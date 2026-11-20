@@ -251,3 +251,30 @@ Reviewers:
 | 165 | maj | C | Acceptance doesn't scale with profiles | **Adopted.** Fixed acceptance profile set with per-profile piece size (§13) |
 | 166 | maj | C | Diode assumptions hard-coded (§1, §7.3, bench, risks) | **Adopted.** (§1, §7.3, §11, §14) |
 | 167 | min | all | "touches" wording, ε_s/kerf_eff undefined, face-filter retry and holeMin-on-hole, broken §12 table, clean-before-construction, coupling into 3 mm acrylic, extruded acrylic block, dark acrylic only on diode, segment limits per board, ledmap multi-select, panel power_plan modelling, K40 trim/no air, galvo F1, rotary out of scope, offcut T1, README/header staleness | **Adopted.** |
+
+## Round 8 — two reviewers on PLAN v3.5
+Reviewers:
+- **S8**: fresh sign-off. Verdicts: M0 READY, M1 READY with schema fixes, M2a NOT READY
+- **H8**: hardware re-check; WLED formats verified against the studio code
+
+| # | Sev | From | Finding | Disposition in v3.6 |
+|---|---|---|---|---|
+| 168 | crit | S8 | Heat/neck/time checks had no thresholds before the full coupon (M2b); no write-back milestone | **Adopted.** Seed values for coupon-fitted fields, flagged uncalibrated; heat patch + serpentine + check square moved into the M0 mini coupon; results form + write-back in M2a |
+| 169 | crit | S8 | Onboarding promised machines and software M2a lacks | **Adopted.** Scoped to M2a built-ins and senders |
+| 170 | crit | H8 | Check square fails on a correct diode (taper) | **Adopted.** kerf_top compensation, top-face measurement, ±0.08 mm, 0/90°, double-compensation signature ≥ 0.15 mm |
+| 171 | crit | H8 | Wiring and fusing sized by ABL (firmware) | **Adopted.** Supply-rated wiring, inline fuse per feed, HARD check, BOM |
+| 172 | crit | H8+S8 | Power formula inconsistent (§5.1 LEDs × 60 mA) | **Adopted.** One formula: pixels × mA_per_pixel |
+| 173 | maj | S8 | K40 adapter orphaned; loses heat order and release passes silently | **Adopted.** Warning, golden-file test, hard warning for lace with no air, m2nano time row |
+| 174 | maj | S8 | M1 bench depends on M2a motifs | **Adopted.** Minimal test motif set in M1 |
+| 175 | maj | S8+H8 | Studio panel pitch units wrong (mm vs LED pitch) | **Adopted.** LED-pitch units; cfg owns wiring |
+| 176 | maj | S8 | Controller profile undefined; schema freeze ambiguous | **Adopted.** LED controller profile stub; explicit M1 freeze list |
+| 177 | maj | S8 | Edge-lit default strip contradicts 3 mm acrylic warning | **Adopted.** 4020 side-emitting default on 3 mm |
+| 178 | maj | H8+S8 | Strip-grid fixed 28×28 vs default 260 mm piece; strip width unverified | **Adopted.** Rows/cols from the actual window (≈ 23×23); row pitch = measured width + 0.5 mm; non-square raster |
+| 179 | maj | H8 | Heat defaults at the limit; PS diffusers | **Adopted.** ABL ≈ 0.02 W/cm², warn at 0.03, diffuser material recorded |
+| 180 | maj | H8 | FPCB on bare aluminium shorts | **Adopted.** Insulating layer |
+| 181 | maj | H8 | 2d-gaps format unspecified | **Adopted.** Flat row-major W×H int array, length test |
+| 182 | maj | H8 | Mixed panels don't need a ledmap | **Adopted.** Per-panel w/h in hw.led.matrix [V], ledmap fallback |
+| 183 | maj | H8 | GRBL laser mode $32 unchecked | **Adopted.** Onboarding + coupon checklist |
+| 184 | min | S8 | Jig fallback unscheduled; jig allowance unnumbered; §6.5 splice | **Adopted.** Allowance ≈ 16.4 mm; M2a glued ≤ default size; fallback in M2b; §6.5 restructured |
+| 185 | min | S8 | LightBurn-first wording, §7.1 universality, write-back target, §10 title and machine fields, CO₂ masking conflict, acrylic kerf conflict, suspect-zone list, rc' kerf, deliverables, cut-order explanation, template per machine | **Adopted.** |
+| 186 | min | H8 | 12" actual size range, 2D segment semantics, F1 Ultra galvo, extruded acrylic as a warning, 2 GPIO outputs, 20 W passes wording | **Adopted.** |
