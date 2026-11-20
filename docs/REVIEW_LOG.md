@@ -343,3 +343,8 @@ Verdicts: **M0 READY; M2a READY; M2c READY** with a dependency label fix; **M1 N
 | 219 | Two "diffuser coupons" | **Adopted.** Distance coupon (M5) vs printed-thickness coupon (M4) |
 | 220 | ll-bom unscheduled; grain shading and cut-away in the print milestone | **Adopted.** ll-bom M2b (+ print in M4); grain and cut-away in M2c |
 | 221 | Stale §14 dovetail risk and §15 corner-post question | **Adopted.** |
+
+## Plan v3.12 (owner request, not yet reviewed)
+- PLA ↔ PETG bond poorly, so they're joined mechanically by default, with options kept open (same-material colours, fused for compatible pairs, opt-in interlocking after a bond test)
+- Bambu filament catalogue imported from the user's Bambu Studio install (official data: 48 types, 342 colours); not bundled, because BambuStudio is AGPL
+- spool inventory seeded black/white

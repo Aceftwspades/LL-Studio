@@ -708,3 +708,63 @@ Rules of thumb:
 - [viewport-lib](https://docs.rs/viewport-lib/0.11.0/src/viewport_lib/renderer/mod.rs.html)
 - [scena](https://docs.rs/crate/scena/1.7.2)
 - [kiss3d egui renderer](https://docs.rs/crate/kiss3d/0.42.0/source/src/renderer/egui_renderer.rs)
+
+---
+
+# Part 6 — Multi-material bonding and the Bambu filament catalogue (2026-11-20)
+
+## 21. PLA ↔ PETG (and other pairs) don't bond well
+- Forum consensus: PETG and PLA give "very little adhesion (if any)" between them [S].
+- One explanation: PLA wets PETG, so PLA printed *onto* PETG holds somewhat, but PETG doesn't stick to PLA [S, anecdotal].
+- That poor bond is exactly why PETG is used as a **support-interface material for PLA** (and vice versa): it peels off cleanly [S].
+- **Bambu Studio "beam interlocking"** adds interleaved beams between materials so dissimilar materials hold mechanically. Settings: beam width, direction, layers, depth, boundary avoidance. Fewer beam layers are stronger but defect-prone, and Bambu advises choosing materials that bond easily in the first place [S]. PrusaSlicer has a similar feature aimed at pairs like PLA/PETG/flex [S]. **Its effectiveness for PLA/PETG is unconfirmed** [V].
+- Results vary by formulation [S].
+- **Implication [D]:** parts that need both PLA (structure) and PETG (near LEDs) should default to **separate parts joined mechanically** (clips, press-fit inserts, slides, screws/inserts, magnets). Alternatives: one material in two colours, or interlocking as an opt-in to test first.
+
+## 22. Bambu filament catalogue (from Bambu's own data)
+- **Source:** Bambu Studio ships Bambu's official colour database, `resources/profiles/BBL/filament/filaments_color_codes.json` (also in the public BambuStudio GitHub repo).
+- **Retrieval:** read from the repo on 2026-11-20. Bambu's website and store CDN were blocked from this environment. The file holds **342 colour entries across 48 filament types**:
+  - **Fields:** `fila_type` (product line), `fila_id` (e.g. GFA00 = PLA Basic, GFA01 = PLA Matte, GFG00 = PETG Basic, GFG01 = PETG Translucent, GFG02 = PETG HF, GFG03 = PETG Matte, GFB01 = ASA, GFS05 = Support for PLA/PETG), `color_code` (e.g. K0 black, W1 jade white), `fila_color_code`, `fila_color` (RGBA hex; an alpha of 80 means translucent, 00 means clear), `fila_color_type` (single colour / gradient / multi-colour), `fila_color_name` (12 languages).
+  - **Lines with most colours:** PLA Basic 38, PLA Matte 25, PLA Silk 18, PETG Basic 17, PETG Matte 17, ABS 16, PETG HF 14, PLA Silk+ 13, PLA Lite 13, PLA Tough 10, PLA Translucent 10, PETG Translucent 9, ASA 6; plus TPU, CF/GF, PA, PC and support grades.
+  - **Licence note:** BambuStudio is AGPL-3.0, so LL Studio (MIT/Apache) **does not bundle this file**. It reads it from the user's own Bambu Studio installation (or an explicit user-triggered download) at runtime, and ships only a tiny hand-entered seed.
+
+**Black, white, grey and clear entries relevant to the owner** (hex from the file):
+
+| Line (fila_id) | Colour (code) | Hex |
+|---|---|---|
+| PLA Basic (GFA00) | **Black (K0)** | #000000 |
+| | **Jade White (W1)** | #FFFFFF |
+| | Light Gray (D2) | #D1D3D5 |
+| | Gray (D0) | #8E9089 |
+| | Dark Gray (D3) | #545454 |
+| PLA Matte (GFA01) | Ivory White (W2) | #FFFFFF |
+| | Bone White (W3) | #CBC6B8 |
+| | Ash Gray (D3) | #9B9EA0 |
+| | Nardo Gray (D0) | #757575 |
+| PETG Basic (GFG00) | Black (K00) | #000000 |
+| | White (W00) | #FFFFFF |
+| | Gray (D00) | #7F7E83 |
+| PETG HF (GFG02) | Black (K0) | #000000 |
+| | White (W0) | #FFFFFF |
+| | Gray (D0) | #ADB1B2 |
+| | Dark Gray (D1) | #515151 |
+| PETG Matte (GFG03) | Black / White / Gray | #000000 / #FFFFFF / #7F7E83 |
+| PETG Translucent (GFG01) | **Clear (C0)** | #00000000 |
+| | Translucent Gray (D0) | #8E8E8E80 |
+| | + orange, light blue, olive, teal, brown, purple, pink | |
+| ASA (GFB01) | Black / White / Gray | #000000 / #FFFAF2 / #8A949E |
+| Support for PLA/PETG (GFS05) | Nature (C0) / Black (K0) | |
+
+One source says PETG HF has been discontinued in favour of PETG Basic [S]. The catalogue still lists both, so the app treats lines as data, not hard-coded choices.
+
+### Part 6 sources
+- [Bambu wiki — beam interlocking](https://wiki.bambulab.com/en/software/bambu-studio/beam-interlocking)
+- [Bambu forum — layer adhesion with different materials](https://forum.bambulab.com/t/when-big-layer-adhesion-issue-using-different-material/69440)
+- [Bambu forum — H2D PETG doesn't adhere to PLA support](https://forum.bambulab.com/t/h2d-petg-does-not-adhere-to-pla-support/231715)
+- [Mixing PLA with PETG: PrusaSlicer interlocking](https://groups.google.com/g/3d-printing-tips--tricks/c/0BARVHdQJA8)
+- [Core Electronics — PLA/PETG supports](https://core-electronics.com.au/guides/3d-printing/how-to-get-cleaner-3d-print-supports-with-pla-and-petg/)
+- [MakerWorld — multi-material interface test](https://makerworld.com/models/464717)
+- [BambuStudio — filaments_color_codes.json](https://raw.githubusercontent.com/bambulab/BambuStudio/master/resources/profiles/BBL/filament/filaments_color_codes.json)
+- [SimplyPrint — Bambu filament lines](https://simplyprint.io/filaments/bambu-lab)
+- [makerparts3d — Bambu filament guide 2026](https://makerparts3d.com/blogs/resources/bambu-lab-filament-guide)
+- [Bambu PLA Basic hex table (PDF)](https://store.bblcdn.com/s7/default/1084369ef84345bbaa5d704a492954e0/Bambu_PLA_Basic_Hex_Code.pdf)
