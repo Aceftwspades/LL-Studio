@@ -398,3 +398,71 @@ egui is the pragmatic pick for a parameter-heavy tool with a canvas [S/D]. The w
 - [tiny-skia](https://github.com/linebender/tiny-skia)
 - [kurbo](https://github.com/linebender/kurbo)
 - [usvg](https://docs.rs/crate/usvg/latest)
+
+---
+
+# Part 3 — Owner's inspiration list (2026-11-20)
+The owner asked for these inspirations: seed of life, fractals, shaders, algorithms, sine waves, kaleidoscopes, multi-layer, and edge-lit LED.
+
+## 11. Additional pattern sources
+| Source | Construction | Layer mapping [D] |
+|---|---|---|
+| **Seed / Flower / Fruit of Life, Metatron's cube** | equal-radius circles on a triangular lattice. Seed = 1 + 6 circles, centres on the central circle's rim. Flower = 19 circles, radius = lattice spacing. Metatron = 13 Fruit-of-Life centres, all 78 pair lines [S] | circle arcs → line graph (arrangement of circles); layers = generations (7 → 19 → 37 circles), or lens "petals" solid on alternate layers |
+| **Fractals** | Sierpinski carpet/triangle, Koch, Apollonian gasket, Hilbert/Gosper curves (laser puzzle precedent), dragon curves are hard to make cuttable [S]. 5-iteration Sierpinski SVGs get "irresponsibly" complex [S] | **iteration depth per layer** (coarse back → fine front) is the natural fractal layering; depth is capped by min feature (auto-limit iterations so the smallest feature ≥ w_e) |
+| **Shader-style (SDF)** | signed distance fields with min/max/smooth-min CSG, domain repetition, polar folds; contours → paths via marching squares (pen-plotter precedent); SDFs struggle with sharp corners [S] | **iso-level per layer**: layer i = {sdf ≤ t_i}, so offsets of the same field give perfectly nested layers. A tiny expression language turns "shader" ideas into cut stacks |
+| **Kaleidoscope** | wallpaper groups: p4m (90° rotation + 4 mirror directions, three-mirror kaleidoscope), p6m (60° + mirrors); rosette groups Dₙ for round pieces; sample a motif in a fundamental domain and reflect [S]; Dunham fills the fundamental region with shrinking random motifs, which reads as fractal-like [S] | universal **symmetry wrapper** around any motif generator: design in the fundamental wedge, replicate under Dₙ / p4m / p6m |
+| **Sine waves / moiré / Lissajous** | sinusoidal line families; moiré needs two near-identical patterns displaced, rotated or at a different pitch [S]; layered perforated metal makes op-art interference [S] | **spaced stack = physical moiré**: pitch or rotation offset between layers makes bands that shift as the viewer moves; Lissajous/harmonograph curves as bands |
+| **"Algorithms"** (general) | Poisson disc, Lloyd, space-filling curves, L-systems, reaction-diffusion, circle packing, flow fields | see §8 table; flow fields need streamline spacing ≥ w_e + g_e |
+
+## 12. Edge-lit LED and hybrid wood + acrylic
+- **Principle:** light travels inside clear acrylic by total internal reflection and escapes where the surface is roughened. **Engrave, don't cut**: "barely ablate" [S]. One example engraves about 1.5 mm deep [S]. Reports range from 0.05–0.3 mm up to half the thickness [S].
+- **Brightness:**
+  - Glow depends on LED count and power more than engraving depth [S].
+  - Simple, solid shapes light better than fine detail [S].
+  - Graduated depth (shallower near the LEDs) evens out falloff [S].
+  - Light fades about 2 in (≈ 50 mm) from the LED edge [S].
+  - Engraving the back face diffuses better [S].
+  - Foil tape on the edges stops leakage [S].
+  - Thicker sheet (6–8 mm) glows better than 3 mm, but 3 mm works [S].
+- **Multi-layer:**
+  - Each acrylic layer gets **its own LED row** [S].
+  - Two layers lose contrast against each other, so choose line vs area engraving per layer [S].
+  - An air gap between the LEDs and the first layer helps diffusion [S].
+  - Stacked edge-lit seven-segment displays light one etched layer per LED row [S].
+- **Hybrid wood + acrylic with WLED.** The Adafruit build uses six layers: four 1/8" plywood and **two etched acrylic**, giving two separately lit edge-glow areas. It runs on an ESP32 (Mini Sparkle Motion) with WLED and a built-in mic for audio-reactive effects [S].
+  - In the Star Illusion build, the layers are each slightly rotated and resized (a transform progression!), with NeoPixels racing along the edges [S].
+  - An Instructables build drives three stacked acrylic layers, each with its own LED row, as independent WLED animations [S].
+- **App implications [D]:**
+  1. A new construction mode, **Edge-lit stack**: acrylic layers with an engrave-fill op (colour 00), an optional cut outline, a **light-entry edge** kept straight and polished (no pattern within the edge band), a base with an LED channel (slot width = strip width + clearance), and per-layer LED-channel assignment.
+  2. **Hybrid stack:** wood lace layers interleaved with acrylic glow layers; the wood rims hide the LED base.
+  3. **Falloff-aware engraving:** warn when engraved art is more than about 60 mm from the light edge (configurable), offer a graduated engrave density, and avoid fine detail on glow layers.
+  4. **WLED export:** a segment map (layer → LED range) as a WLED preset JSON, so each layer is a WLED segment. This ties into the owner's existing WLED effects studio.
+
+### Part 3 sources
+- [Seed of Life — madegooddesigns](https://madegooddesigns.com/tools/seed-of-life/)
+- [Flower of Life — MathWorld](https://mathworld.wolfram.com/FlowerofLife.html)
+- [Satyori — Seed of Life](https://satyori.com/sacred-geometry/seed-of-life/)
+- [Glowforge — starting with fractals](https://community.glowforge.com/t/starting-with-fractals/15404)
+- [Glowforge — multilayer fractal beach](https://community.glowforge.com/t/multilayer-fractal-beach/97269)
+- [trmm — fractal puzzle](https://trmm.net/Fractal_Puzzle/)
+- [Glowforge — laser fractal puzzle](https://community.glowforge.com/t/laser-fractal-puzzle/1152?page=3)
+- [Inigo Quilez — raymarching distance fields](https://iquilezles.org/articles/raymarchingdf)
+- [incoherency — SDFs for CAD](https://incoherency.co.uk/blog/stories/sdf-thoughts.html)
+- [OPENRNDR — pen plotting with marching squares](https://openrndr.discourse.group/t/openrndr-pen-plotting-tricks-axidraw-etc/208/15)
+- [GI 2026 — distance fields and sharp corners](https://cs.uwaterloo.ca/~dvogel/gi2026/papers/1009a.pdf)
+- [Planar symmetry groups](https://math.hws.edu/eck/js/symmetry/symmetry-info.html)
+- [Artlandia — p4m](https://artlandia.com/wonderland/glossary/WallpaperGroupP4M.html)
+- [Dunham — Bridges 2016](https://www.d.umn.edu/~ddunham/bridges16.pdf)
+- [wallpaper (Haskell) recipes](https://hackage.haskell.org/package/wallpaper/docs/Recipes-Wallpaper.html)
+- [Moiré pattern](https://wikipedia.com/wiki/Moire)
+- [Boing Boing — moiré sculpture](https://boingboing.net/2017/04/14/cool-sculpture-creates-moire-p.html)
+- [Instructables — Yet Another Edge-Lit LED Sign](https://www.instructables.com/Yet-Another-Edge-Lit-LED-Sign/)
+- [snijlab — edge-lit acrylic](https://snijlab.nl/en/blogs/news-en/edge-lit-acrylic-panel-laser-cutting)
+- [Glowforge — edge-lit quick tips](https://community.glowforge.com/t/some-quick-tips-on-edge-lit-engraved-acrylic-projects/98349)
+- [Glowforge — acrylic doesn't glow to top](https://community.glowforge.com/t/led-acrylic-doesnt-lit-glow-all-the-way-to-the-top/50514)
+- [Sawmill Creek — edge-lit questions](https://sawmillcreek.org/threads/edge-lit-display-sign-questions.272391/)
+- [all3dp — laser-engraved LED acrylic sign](https://all3dp.com/2/laser-engraved-acrylic-sign/)
+- [Instructables — multi-layered edge-lit acrylic with colour-changing animations](https://www.instructables.com/Multi-Layered-Edge-Lit-Acrylic-Sign-With-Color-Cha)
+- [Adafruit — layered LED art panel (wood + acrylic) with WLED](https://learn.adafruit.com/laser-cut-layered-led-art-panel-wood-acrylic-with-wled/overview)
+- [Adafruit — Star Illusion with WLED](https://learn.adafruit.com/star-illusion-laser-cut-audio-reactive-light-with-wled/overview)
+- [Hackster — edge-lit seven-segment display](https://www.hackster.io/news/this-transparent-edge-lit-seven-segment-display-is-clearly-a-great-build-738c48154faf)

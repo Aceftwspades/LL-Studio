@@ -95,3 +95,63 @@ Reviewers:
 | 71 | maj | Bridge formula unjustified, constant hard-coded | **Adopted.** Linear default, coupon-fitted k/p, uses bridgeSpanFactor, mass rule (§6.3) |
 | 72 | maj | Numbering inconsistent; M'_j symbol in spaced mode; binding front-frame width; glass spacers | **Adopted.** 1..N back→front everywhere; S_j; frame constraint (§5, §7.1) |
 | 73 | min | Cut-time needs an acceleration model; glue vs labels compete for the hidden band | **Adopted.** Trapezoidal model (§6.5); glue reserved first (§5) |
+
+---
+
+## Plan v3 (2026-11-20): owner pivot
+- 3 mm wood on a diode
+- pattern generator first, generic workflows later
+- Rust
+- separate repo, MIT OR Apache-2.0
+- inspiration added: seed of life, fractals, shaders, algorithms, sine waves, kaleidoscopes, multi-layer, edge-lit LED
+
+## Round 4 — three reviewers on PLAN v3
+Reviewers:
+- **P**: pattern artist (layered mandalas, op-art, Islamic)
+- **R**: Rust/geometry engineer (verified crates with a scratch benchmark)
+- **D**: diode production maker
+
+| # | Sev | From | Finding | Disposition in v3.1 |
+|---|---|---|---|---|
+| 74 | crit | P | Buffered graph breaks connectivity for Truchet, waves and vortex (non-crossing curves give islands) | **Adopted.** 2-colour fill policy + bridges; vortex = one frame-ring per layer; generator contract (§3.1) |
+| 75 | crit | P | Uniform walls look cheap; sellable mandalas are positive motifs in negative space | **Adopted.** Motif algebra, variable-width bands, aesthetic per-face fill policies (§3.1) |
+| 76 | crit | P | Deepen closes all faces at N=7 (r=2 ⇒ +4 mm per layer) | **Adopted.** ≤3 layers per band, warning; band composer default (§3.2) |
+| 77 | crit | P | Operators don't encode good mandala layering | **Adopted.** Role-based recipe, half-wedge rotation, fold multiplier (§3.2) |
+| 78 | crit | R | Stroking 59k edges takes 5.2 s/layer; per-face inset 0.31 s | **Adopted.** Face arrangement + per-face inset is the primary path; stroke is fallback (§3.1) |
+| 79 | crit | R | Cross-platform determinism not real (std trig, kurbo, rand) | **Adopted.** libm + clippy ban, own flattening, rand_core, blake3 seeds, pinned i_overlay, CI hash compare (§6.1) |
+| 80 | crit | R | Validators about 60–80 s per stack | **Adopted.** Face-wise checks, suspect-zone tiling, analytic reveal, density SAT, < 3 s budget (§6.3) |
+| 81 | crit | D | Tapered kerf + char halo: front walls look thinner | **Adopted.** kerf_top/bottom + char_halo, front-face option (§6.1, §10) |
+| 82 | crit | D | Incomplete cuts in dense lace not modelled | **Adopted.** Release cuts on 03 with +1 pass, sheet-wide inner-first, hold-down, serpentine coupon (§7.1) |
+| 83 | crit | D | Acceptance skips the hardest case | **Adopted.** Dense Voronoi front layer, zero knife fixes, per-layer time (§13) |
+| 84 | crit | D | Glue rule wrong for lace (squeeze-out into visible holes) | **Adopted.** Eroded, visibility-masked glue zone + coverage radius; glue-dot map (§6.5) |
+| 85 | maj | P | Mandala proportion rules missing | **Adopted.** §3.3 |
+| 86 | maj | P | Islamic: 12-fold tilings, classic θ snapping, centring, layering | **Adopted.** §4 |
+| 87 | maj | P | Voronoi "cracked mud" | **Adopted.** Lloyd 2–4, rounded insets, scaled walls, gradient, mirrored seeds (§4) |
+| 88 | maj | P | Silhouette clip insufficient | **Adopted.** Region-tagged import, feature strokes, eyes, sliver merge; direction field in M3 (§8) |
+| 89 | maj | P | Replace waves with guilloché/rose bands | **Adopted.** (§4) |
+| 90 | maj | P | Finish defaults; backlit conflicts with solid backer | **Adopted.** Finish presets; backlit mode without backer, through-light preview (§5, §7.4) |
+| 91 | maj | R | i_overlay round joins step by angle (45° default) | **Adopted.** Per-radius max_step; clipper2 not drop-in (§6.1) |
+| 92 | maj | R | i32 range is ±2³⁰; overflow rules | **Adopted.** (§6.1) |
+| 93 | maj | R | epaint fills convex shapes only | **Adopted.** i_triangle + egui_wgpu callback (§9) |
+| 94 | maj | R | Uninterruptible i_overlay calls; repaint | **Adopted.** Chunked units, generation checks (§11) |
+| 95 | maj | R | Unstable std hash for memoisation | **Adopted.** blake3 canonical (§11) |
+| 96 | maj | R | M2 too big | **Adopted.** M2a/M2b split (§12) |
+| 97 | maj | R | Windows SmartScreen, CRT, GPU fallback | **Adopted.** (§11) |
+| 98 | maj | D | Heat metric incomplete | **Adopted.** Passes × length SAT + wall-at-risk; two-order coupon (§6.3) |
+| 99 | maj | D | Cut ordering to spread heat; LightBurn reorder | **Adopted.** Heat-spread order, template with reordering off, M0 check (§7.1) |
+| 100 | maj | D | Time model targets the wrong costs | **Adopted.** Shape overhead, streaming floor, raster model (§7.3) |
+| 101 | maj | D | 0.01 mm flattening → node explosion | **Adopted.** 0.03–0.05 mm; arc export in M2 (§6.1) |
+| 102 | maj | D | g 1.5 too small; MDF needs w 2.5, 3 passes | **Adopted.** (§10) |
+| 103 | maj | D | Masking lace is miserable; char can't be sanded | **Adopted.** Pre-seal default, no mask, spray finish, design for dark edges (§7.4) |
+| 104 | maj | D | Locators useless with identical outlines; rotation error visible | **Adopted.** Outline jig ring + hidden rotational key (§6.5) |
+| 105 | min | P | Aesthetic warnings and stronger art acceptance | **Adopted.** (§13) |
+| 106 | min | P | Proptests over full ranges breed blandness | **Adopted.** Curated ranges + advisory extremes (§11) |
+| 107 | min | P | Per-band re-roll | **Adopted.** (§3.2) |
+| 108 | min | D | Micro-tabs, start points, fire guidance, centred front nesting, LightBurn estimate check | **Adopted.** (§7) |
+| 109 | min | R | EdgeOverlay provenance, usvg f32, cargo-about, sidecar, ll-dfm split, bench gates | **Adopted.** (§6.1, §11) |
+
+**Owner inspirations** went into v3.1 as follows:
+- Seed/Flower of Life → v1-α
+- fractals, SDF "shader" mode, sine/Lissajous/moiré, wallpaper-group kaleidoscopes → v1-alg (M3)
+- Dₙ kaleidoscope wrapper → core (§3.4)
+- edge-lit + hybrid + WLED segment export → v1-glow (M4)

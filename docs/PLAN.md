@@ -1,329 +1,381 @@
-# layered-laser — Plan v3
+# layered-laser — Plan v3.1
 
-Status: **draft for review round 4.** It restructures v2.1 (signed off after
-rounds 1–3, archived as `PLAN_v2.1_archive.md`) around the owner's decisions
-of 2026-11-20:
-- **3 mm wood on a diode laser** is the primary target
-- the app is a **pattern generator** first, with generic workflows (bring-your-own layers, scenes) after
-- it is a **Rust** application
-- it lives in a **separate repo** under **MIT OR Apache-2.0**
+Status: revised after **review round 4** (pattern art, Rust architecture with
+crate benchmarks, diode fabrication). It also includes the owner's added
+inspirations: seed of life, fractals, shaders, algorithms, sine waves,
+kaleidoscopes, multi-layer, and edge-lit LED.
 
-Research: `RESEARCH.md` (Part 2 covers patterns, themes and Rust). History:
-`REVIEW_LOG.md`.
+History is in `REVIEW_LOG.md` (rounds 1–3 were on scene-focused v2.1,
+archived as `PLAN_v2.1_archive.md`). Research is in `RESEARCH.md`: Parts 1–3.
 
 ## 1. Product
-A desktop app (Windows first) that generates **layered geometric pattern
-art**, such as mandalas, vortices, Islamic stars, Voronoi lace, Truchet and
-waves. Patterns can be clipped into silhouettes ("mandala animals").
+A desktop app plus CLI, written in Rust and Windows-first, that generates
+**layered geometric pattern art** for laser cutting:
+- mandalas, sacred geometry, vortices, Islamic stars, Voronoi lace, Truchet
+- fractals, shader-style SDF shapes, sine/Lissajous/moiré bands, kaleidoscopes
+- optionally clipped into silhouettes ("mandala animals")
+- **edge-lit acrylic and wood+acrylic hybrids** with a WLED segment map
 
-The output is **LightBurn-ready SVG**, guaranteed to cut and assemble on a
-diode laser in 3 mm wood, with a frame or rim, spacers, nesting, cut-time
-estimate and assembly sheet.
+Output is LightBurn-ready SVG that cuts and assembles correctly on a
+**diode laser in 3 mm wood** (acrylic for edge-lit), with frame or rim,
+spacers, nesting, cut-time estimate and assembly sheet.
 
-The generic workflows from v2.1 (bring-your-own layers, landscape scenes,
-topo, photo) stay on the roadmap after the pattern core.
+Generic workflows (bring-your-own layers, landscape scenes, topo, photo) come
+after the pattern core.
 
-**Differentiator:**
-- Existing pattern generators target plotters or engraving.
-- Existing layered generators produce output that "needs cleanup".
-- This app produces **connected, DFM-validated, layered cut stacks** from parametric patterns, with deterministic seeds and per-layer control.
+**Differentiator:** connected, DFM-validated layered stacks from parametric
+patterns with *designed* layer-to-layer composition, deterministic seeds, and
+per-band and per-layer control. Existing pattern tools target plotters, and
+existing layered generators "need cleanup".
 
 ## 2. Primary user and machine
-- **User:** a hobbyist or small seller on Windows using LightBurn.
-- **Laser:** a 5–20 W diode (default profile: 10 W), 400×400 bed.
-- **Material:** 1/8" (3.0–3.2 mm) birch plywood or MDF.
-- **What a diode means for the design:**
-  - 1–3 passes per cut
-  - char and smoke staining, so masking tape is recommended
+- **User:** a hobbyist or small seller using LightBurn on Windows.
+- **Laser:** a 5–20 W diode (default 10 W), 400×400 bed.
+- **Material:** 1/8" laser-grade birch ply or MDF; 3 mm cast acrylic for edge-lit.
+- **Diode realities that drive the design:**
+  - 1–3 passes
+  - a tapered kerf, widest on the top face
+  - a char halo
   - heat build-up in dense lace
-  - tapered kerf
+  - incomplete cuts from ply voids or warp
   - long cut times
+  - streaming limits on dense node counts
 
-  So cut-time and density checks are **first-class**, not polish.
-
-## 3. Core concepts
+## 3. Core model
 ```
-Stack = Outline × Pattern(s) × LayeringOperator × Construction × Material
+Stack = Outline × Composer(Layers ← Pattern/Motif emitters) × Construction × Material
 ```
-- **Outline / silhouette.** The overall shape and rim: circle, square, hexagon, heart, moon, star, arch, or an **imported single-outline SVG** (an animal silhouette, for example). The rim width is ≥ max(w_e, frameLand).
-- **Pattern.** Emits a **planar line graph** G (vertices plus edges with straight or arc segments), optionally plus **solid regions** (filled faces or motifs) and **open-band strokes**. Layer material is:
 
-  `M = (buffer(G, wall/2) ∪ solids ∪ rim) ∩ outline`, with holes = the faces of G.
+### 3.1 Geometry emitters (round 4 changed this)
+Every layer is `M = Outline_rim ∪ Solid − Holes`, built from these emitters:
 
-- **Layering operator.** A function `(pattern params, layer index i, N) → per-layer params`. It may also emit a window/mask per layer.
-- **Construction.**
-  - **Spaced:** spacers between layers; every layer is one connected sheet.
-  - **Glued sheet:** layers glued face to face; every layer is one connected sheet, with a glue-contact requirement.
-  - **Glued relief** (islands allowed, supported from below) comes later, with topo and relief.
-- **Element provenance.** Every polygon keeps `{element id, source, protected}` until export, so the DFM damage report can name which motif changed.
+| Emitter | What it produces | Notes |
+|---|---|---|
+| **Face arrangement** (primary) | a **noded planar arrangement** (half-edge structure: vertices, edges as lines/arcs, faces), with each face given a **fill policy** | policies: `open`, `solid`, `dot` (small hole in a solid face), `nested` (hole containing a solid inner motif joined by a stem ≥ w_e), `engrave` (solid with texture on op 00/01). An `open` face becomes a hole = face inset by wall/2 with corner radius rc (offset −(wall/2+rc), then +rc round). **Per-face, parallel, no global union**. Benchmarked at 0.31 s for a 20k-cell lace vs 5.2 s for stroking |
+| **Motif algebra** | positive parametric motifs (petal, lancet, ogee, lotus double-petal, teardrop, paisley, dot, scallop, star), each **filled / outlined / inverted**, placed under symmetry and combined with booleans | the "positive motif in negative space" look of sellable mandalas; contract: every motif touches its band separator or neighbour with contact width ≥ w_e |
+| **Variable-width bands** | tapered strokes and bands with width w(t) ≥ w_e, emitted directly as polygons | petals, guilloché, Lissajous, L-system branches |
+| **Iso-field** | a scalar field (SDF expression, noise, reaction–diffusion) → marching squares → polygons | "shader" mode, contours |
+| **Stroke** (fallback) | `buffer(open polylines, w/2)` | only for open bands or graphs without faces |
 
-### 3.1 Why the graph representation
-| DFM rule | How the graph representation enforces it |
+- **Non-crossing families** (Truchet, contours, concentric rings) declare a **2-colour fill policy**: alternate faces are material, plus rim or tile-corner bridges.
+- **Generator contract:** the output is either a connected crossing arrangement, or it declares a fill policy that guarantees connectivity to the rim.
+
+### 3.2 Composer (layer-to-layer design)
+The **default is a role-based band composer**, not a single operator. The
+default mandala recipe for N = 7:
+
+| Layer | Role |
 |---|---|
-| Wall width | = `wall` by construction; the generator guarantees wall ≥ w_e |
-| Connectivity | graph connectivity to the rim, decided before geometry exists |
-| Min hole / drop-out | a face is filled solid when its inscribed radius < g_e/2 or its area < holeMinArea |
-| Inner corners | round joins of radius ≥ kerf |
-| Duplicates | impossible: one union per layer |
+| L1 | solid backer in a contrast finish, optional engraved centre motif |
+| L2 | coarse large-scale lattice |
+| L3–L5 | each owns one ring band, moving outward; positive and negative motifs alternate; each layer rotated **π/n (half-wedge)** from its neighbour so petals interleave |
+| L6 | finest detail plus the **scalloped or petalled outer edge** |
+| L7 | front frame ring plus a raised **centre medallion** (spokes to the frame, or its own small layer) |
 
-## 4. Pattern families (v1 and later)
-| Family | v1? | Algorithm | Notes |
-|---|---|---|---|
-| **Mandala / rosette** | ✅ | n-fold wedge (n = 6…24), ring bands, motif per band from a band-motif library (petal, arc lattice, teardrop, scallop, dot ring, star ring), mirror in wedge | the bestseller |
-| **Vortex / tunnel** | ✅ | concentric copies of the outline shape (polygon, circle, rounded square) | rotation and scale progression per layer |
-| **Voronoi lace** | ✅ | spade Delaunay → Voronoi; Poisson seeds; Lloyd k iterations; optional density field | "organic" family |
-| **Truchet** | ✅ | square or hex grid, quarter-arc / diagonal tiles, seeded orientation | edge-midpoint matching guarantees continuous curves |
-| **Islamic star** | ✅ | Hankin polygons-in-contact on regular tilings (4.4.4.4, 6.6.6, 3.6.3.6, 4.8.8) with contact angle θ; Kaplan's construction | strapwork walls; θ is the main parameter |
-| **Waves / contours** | ✅ | fBm noise isolines (marching squares) or sine-sum | "ocean" and "topo-lite" |
-| Celtic interlace | M5 | grid knot algorithm, crossings tagged over/under | uses the interlace operator |
-| Guilloché / spirograph | M5 | hypotrochoid and rose curves as bands ≥ w | |
-| Penrose P3 | M5 | deflation | |
-| Art deco | M5 | sunburst, fan, stepped band, chevron primitives | |
-| Reaction–diffusion | M6 | Gray–Scott raster → marching squares | |
-| L-system foliage | M6 | turtle → tapered bands | |
+**Operators** are the building blocks recipes are made of:
 
-Every family must pass the **generator contract** (§6.6). Its output is
-DFM-valid for the active material over the full parameter range, and the
-UI clamps parameters to that range.
+| Op | Behaviour | Defaults / limits |
+|---|---|---|
+| Band assign | which bands and families appear on which layer | recipes |
+| Window reveal | front window largest, shrinking toward the back | |
+| Transform progression | rotate/scale per layer | Δθ default **π/n** for rosettes |
+| Deepen | wall growth per layer | **≤ 3 layers per band**; warns at N > 4 because faces close (reveal 2 mm ⇒ +4 mm wall per layer) |
+| Parameter sweep | with easing | Lloyd iterations alone is nearly invisible; prefer cell-size sweep |
+| Family stack | a different family per layer | e.g. Islamic: strapwork front, filled alternating stars and kites behind in a contrast tone |
+| Iteration depth | fractals, Seed→Flower of Life generations | auto-capped where the smallest feature < w_e |
+| Iso-level | SDF/field: layer i = {f ≤ t_i}, perfectly nested | |
+| Pitch/rotation offset | **physical moiré** in spaced stacks | |
+| Interlace | over-strand forward | M7 |
 
-## 5. Layering operators
-| Op | v1? | Per-layer effect | Typical use |
-|---|---|---|---|
-| **Deepen** | ✅ | wall width grows toward the back (front = w_e, back = w_e + (N−1)·step), or faces shrink | classic carved mandala, bevel look |
-| **Window reveal** | ✅ | pattern kept only outside window W_i; W shrinks toward the back (front largest); inside W_i the layer is open; back layer solid or with a centre medallion | stepped well toward the centre |
-| **Transform progression** | ✅ | rotate by i·Δθ, scale by sⁱ about the centre | vortex, spiral |
-| **Parameter sweep** | ✅ | any numeric parameter interpolated over layers with an easing curve (Lloyd iterations, contact angle, noise z, density, phase) | organic depth |
-| **Family stack** | ✅ | different family/params per layer | coarse back, fine front |
-| Silhouette mask | ✅ (as Outline) | every layer clipped to the silhouette; optional per-layer silhouette inset | mandala animals |
-| Field mask | M6 | pattern ∩ {h ≥ τ_i} | pattern carved into topo |
-| Interlace | M5 | over-strands on layer i+1, under-strands on layer i, at crossings | Celtic |
+**Re-roll granularity:** whole piece, per band, per element. Seeds are derived
+as `blake3(seed ‖ path)`, so a re-roll changes only its own scope.
 
-**Reveal rule for patterns.**
-- Visible reveal comes from the operator step: wall growth/2, window inset, or rotation displacement at the rim.
-- The validator checks the visible set V_i (§6.5).
-- The UI shows the minimum step that achieves the material's r.
-- Pattern default r = **2.0 mm** and scene default r = 3.0 mm. Both are [V], to be settled by the coupon reveal test.
+### 3.3 Proportion rules (mandala and rosette defaults)
+- **Bands:** radii in a geometric progression (ratio 1.25–1.6) widening outward, with a thin plain **separator ring** between bands.
+- **Fold count per band:** chosen so cell aspect (2πr/n ÷ band height) stays within **0.6–1.6**, which means n doubles in the outer bands. A fold multiplier per layer and band is available.
+- **Rhythm:** dense and quiet bands alternate, with at least one quiet band. The focal centre differs from every band.
+- **Curves:** arcs or G1-continuous Béziers only, never kinked polylines.
 
-**Back layer.** A solid backer (optionally engraved with a centre motif) is
-art layer 1. N counts art layers only; the back panel for hanging is an
-accessory.
+### 3.4 Symmetry wrapper (kaleidoscope)
+Any motif emitter can be designed in a fundamental domain and replicated
+under:
+- **Dₙ / Cₙ** rosettes, for round pieces
+- **p4m, p6m, p4, p6, p3m1** wallpaper groups, for rectangular pieces
+- a cropping rule: **always crop on a symmetry centre**, never at random
 
-## 6. Geometry engine (carried over from v2.1, adapted)
-### 6.1 Principles
-- **Integer geometry.** Coordinates are **i32 at 1 unit = 1 µm** (±2.1 km range), using **i_overlay** for booleans and offsets ("outline"/buffer), behind a `Geom` trait so the clipper2 crate is a drop-in fallback.
-- **Snapping.** All generator output is snapped to the grid before booleans.
-- **Curves.** Arcs and Béziers are flattened with **kurbo** to 0.01 mm tolerance. Export writes polylines at 3 decimals; arc/Bézier export comes later, with ε added to the constraints.
-- **Coordinates:** SVG convention (y-down, origin top-left).
-- **Faces:** the laser scores the **top face = front**.
-- **Kerf-aware thresholds** on design geometry:
-  - `w_e = w + kerf`
-  - `g_e = max(g − kerf, kerf)`
+## 4. Pattern families
+| Family | Release | Key algorithm and defaults |
+|---|---|---|
+| **Mandala / rosette** | v1-α | band composer, motif library, proportion rules |
+| **Seed / Flower / Fruit of Life, Metatron** | v1-α | arrangement of equal circles on a triangular lattice; layers = generations (7→19→37) or alternating solid lens petals |
+| **Vortex / tunnel** | v1-α | **one frame-ring per layer** (polygon, circle or rounded square) with transform progression; optional Star-Illusion style |
+| **Islamic star** | v1 | Hankin/Kaplan on 4.4.4.4, 6.6.6, 3.6.3.6, 4.8.8, **4.6.12, 3.12.12** with rosette transform (8/10/12-fold); θ snapped to each tiling's classic value (unlockable); star centred; optional double-line strap with a scored centreline |
+| **Voronoi lace** | v1 | 2–4 Lloyd iterations; **rounded cell insets** (rc = 30–50% of inradius); wall scaled with cell size; density gradient to focal point; n-fold mirrored-seed "Voronoi mandala" |
+| **Truchet** | v1 | square/hex tiles, 2-colour fill, corner bridges |
+| **Guilloché / rose / Lissajous / sine bands** | v1-alg | crossing curve families as bands ≥ w_e (replaces "waves"); sine and moiré pitch-offset stacks |
+| **Fractals** | v1-alg | Sierpinski, Koch rim, Apollonian gasket, Hilbert/Gosper; iteration per layer, auto-capped |
+| **Shader / SDF** | v1-alg | small node graph: circle, box, polygon, star, line; union, smooth-union, subtract; polar repeat, grid repeat, mirror, twist; iso-level per layer; marching squares (0.1 mm grid), then simplify; soft-cornered look by nature |
+| Celtic interlace, Penrose, art deco, L-system, reaction–diffusion | M7 | |
 
-  The validator checks the true post-kerf geometry (offset −kerf/2).
-- **Order:** generate → snap → clean → construction processing → simplify (0.01 mm) → snap → **validate** → write.
-- **Tolerance:** every emptiness test means empty after erosion by δ = 0.05 mm.
+## 5. Construction modes
+| Mode | Layers | Key rules |
+|---|---|---|
+| **Spaced** | wood sheets with spacers | each layer a single connected sheet; rim progression (front window largest); hidden region for spacers and labels |
+| **Glued sheet** | wood sheets face to face | each layer a connected sheet; glue rule §6.5; jig + rotational key |
+| **Backlit** | wood sheets + diffuser + LEDs behind | **no solid backer**; diffuser accessory; preview of the through-light set (holes open through every layer); "aligned through-hole motif" option |
+| **Edge-lit** (v1-glow) | acrylic glow layers on an LED base | §5.1 |
+| **Hybrid** (v1-glow) | wood lace layers + acrylic glow layers | wood rims and base hide the LEDs |
+| Glued relief | islands supported from below | M7, with topo |
 
-### 6.2 `classify()` and `clean()` (the safety net; generators should already be valid)
-```
-classify(A, t):
-  O = open(A, t/2);  R = open(A \ O, δ)                    // drop µm perimeter slivers first
-  for each component c of R:
-    contacts = components of c ∩ dilate(O, ε)  (ε = 2 µm); reach = max dist inside c from contacts
-    cusp       : |contacts|==1 ∧ reach ≤ t ∧ c inside a vertex's corner wedge
-    island     : |contacts|==0     neck : |contacts|≥2     protrusion : |contacts|==1 ∧ ¬cusp
+### 5.1 Edge-lit / hybrid rules
+- **Material:** 3 mm cast acrylic (5–6 mm preset glows brighter).
+- **Art:** **engrave (fill, op 00), not cut**, on the **back face**. The geometry is **mirrored** and the sheet flipped for viewing; this is the one sanctioned use of the `cutFace` mirror flag.
+- **Glow-layer constraints** (advisory):
+  - **Light-entry band:** no art within e_band (5 mm) of the LED edge; that edge is a straight cut (laser-cut acrylic edges are flame-polished).
+  - **Falloff:** warn when art is more than d_max (60 mm, preset) from the light edge; offer **graduated engrave density** (sparser near the LEDs).
+  - Prefer solid areas over fine lines on glow layers.
+  - **Contrast:** two glow layers should differ in engraving type (line vs area), per sources.
+- **Base:**
+  - A generated wood box with **one LED channel slot per glow layer**.
+  - Slot pitch ≥ strip width + clearance; the acrylic tab sits in its slot.
+  - Wire exit, controller bay (ESP32 board footprint), and foil-tape and leakage guidance.
+- **WLED export:** `wled_segments.json`. Each glow layer becomes a WLED segment (start/stop LED index from strip density × layer width, plus name), as a preset JSON for the owner's WLED setup. The exact JSON schema is verified against WLED source in M0 [V].
 
-clean(A):
-  PASS 1 (may remove): island/neck/protrusion → remove (protected → thicken); cusp → keep;
-                       gap analysis on (Outline \ A) with g_e: narrow gap → fill
-  PASSES 2..4 (ADD-ONLY): new width violations → thicken; new gap violations → fill; never remove
-  thicken(c) = (c ⊕ disk(w_e/2)) ∩ (A ∪ Free), Free keeps neighbour gaps ≥ g_e; impossible → HARD error at c
-  holes < holeMinArea filled
-```
-- Area is monotone after pass 1, so the loop terminates. Hitting the cap ends in a hard error at a highlighted location.
-- **Damage report:** for each element, `damage = e ∩ (before △ after)`. Damage to a protected element triggers regeneration or a hard error. Other damage is listed with a highlight.
-- User overrides go through the same pipeline, with a diff and accept/revert.
+## 6. Geometry and DFM engine
+### 6.1 Numerics and determinism
+- **Coordinates:** i_overlay integer API (**pinned `=9.2.0`**; upgrades regenerate goldens), **i32 µm, range ±2³⁰ (±1.07 km)**.
+- **Arithmetic:** all own area, cross and distance² maths in **i64** (i128 for products of products).
+- **Round joins:** `ArcOptions.max_step = 2·acos(1 − tol/r)`, computed per radius (i_overlay steps by angle; its default of 45° gives octagonal caps). The clipper2 fallback is *not* drop-in, because its outputs differ, so goldens are per engine.
+- **Floating point:** all transcendental maths in core crates goes through **`libm`**, enforced by clippy `disallowed-methods`.
+  - Arcs are flattened by our own code, not kurbo.
+  - Only `rand_core` raw u64 values are used, converted to floats by us.
+  - spade's exact predicates are fine.
+  - A **CI job compares SVG hashes on Windows vs Linux**.
+- **Faces and kerf:** the top face is the laser side. Per preset: `kerf_top`, `kerf_bottom`, `char_halo`, and a "front = laser side / honeycomb side" option.
+  - Width and reveal checks on the **front** layer use `kerf_top + 2·char_halo`.
+  - Glue contact and fit features use `kerf_bottom`.
+  - Thresholds: `w_e = w + kerf_eff`, `g_e = max(g − kerf_eff, kerf_eff)`.
+- **Export simplification:** cut-layer polylines are simplified at **0.03–0.05 mm**. **Arc export (SVG `A`) comes in M2**, verified in the M0 LightBurn spike. Both cut node count and GRBL streaming stutter.
+- **Order:** generate → snap → (clean) → construction → simplify → snap → validate → write. δ = 0.05 mm emptiness tolerance.
+- **Provenance:** i_overlay `EdgeOverlay` per-edge data carries the element id.
 
-### 6.3 Validators (tiered)
+### 6.2 `classify()` / `clean()` (safety net; unchanged spec from v2.1 §6.2)
+- Sliver-filtered thin-part classification (island / neck / protrusion / corner-wedge cusp).
+- Pass 1 may remove; passes 2–4 only add (thicken within the gap-safe Free region), else hard error.
+- Damage report per element; protected elements regenerate or error.
+- Runs **only in suspect zones** (§6.3).
+
+### 6.3 Validators: tiered and performance-shaped
 - **HARD** (export blocked):
-  - a layer not a single connected sheet (spaced / glued-sheet)
-  - unsupported islands (relief)
+  - layer not a single connected sheet (spaced, glued and backlit modes)
   - open cut paths
   - sheet/stack fit
   - labels outside hidden zones
   - duplicate assertion
-- **ADVISORY** (acknowledge to export; acknowledgements stored): width, gap, reveal, bridge/neck strength, acute corners, **density/heat**, **glue contact**, **cut time over budget**.
-- Generated art must pass all checks, including advisory. Imports run report-only.
+- **ADVISORY** (acknowledge to export):
+  - width, gap, reveal, neck strength, acute corners
+  - density/heat, glue coverage, cut time
+  - edge-lit falloff and light-entry band
+  - aesthetic warnings
+- **Budget:** a full 7-layer validation in **under 3 s** on the reference laptop.
 
-| Check | Method |
+| Check | Method (fast path) |
 |---|---|
-| Width | `erode_δ(P \ open(P, w/2)) = ∅` on post-kerf P, cusps allowed via shared `classify()` |
-| Gap | same on the complement within the outline |
-| Neck strength | necks from `classify()`; width ≥ w·max(1, k·L/L₀)^p; p = 1 and k fitted from the coupon bridge ladder; L₀ = bridgeSpanFactor |
-| Reveal (visible set) | `V_i = M_i \ ∪_{j>i} M_j`; `erode_δ(V_i \ open(V_i, r/2)) = ∅` except zero-reveal-tagged edges |
-| Connectivity | PolyTree: exactly one outer ring per layer (sheet modes) |
-| Glue contact (glued sheet) | area(M_i ∩ M_{i+1}) ≥ c·area(M_{i+1}) (c default 0.25) **and** contact present in each of 4 quadrants/sectors |
-| Drop-outs | waste holes < holeMinArea: filled by the face filter, or flagged on imports |
-| Acute corners | spikes < 30° flagged; inner radius ≥ kerf |
-| **Density / heat** | cut mm per cm² over a sliding 20 mm window > threshold (diode preset) → warning plus a suggested lower density or larger walls |
-| Cut time | trapezoidal acceleration model × passes; per-sheet and total vs a user budget |
+| Width / gap in lace | **face-wise**: wall width is guaranteed by the inset construction; gap = each hole eroded by g_e/2 is non-empty (also feeds the face filter); parallel per face |
+| Width / gap elsewhere | `classify()` only in **suspect zones** (rim/silhouette clip band, motif booleans, iso-field regions, `clean()`-touched areas, imports), tiled with halo t, run in parallel; validator arc tolerance from δ (≈ 30 µm) |
+| Reveal | **analytic per operator** (wall growth/2, window inset, rotation displacement), plus boolean spot checks on V_i in sampled tiles |
+| Connectivity | exactly one i_overlay shape (outer CCW + holes) per layer |
+| Neck strength | necks from `classify()`; width ≥ w·max(1, k·L/L₀)^p, with k and p fitted on the coupon |
+| **Density / heat** | cut length × passes on a 1 mm grid → **summed-area table**; warn above ρ_max (provisional 30 mm/cm² per 20 mm window, 10 W ply), **plus wall-at-risk**: walls < 2·(char_halo + kerf_top) + 1 mm inside hotspots |
+| Glue coverage | §6.5 |
+| Cut time | §7.3 model × passes; per sheet and per layer vs budget |
 
-### 6.4 Hidden region, spacers and frame (spaced mode)
-- `Hidden_i = ∪_{j>i} deflate(S_j, d_ij·tanθ)`, θ = 30°, where d_ij = Σ gaps + Σ sheet thicknesses between i and j.
-- **Rim/frame progression:** the front window is largest and windows shrink toward the back (a stepped rim). The front rim border must be ≥ frameLand + d·tanθ.
-- **Spacers:**
+### 6.4 Spaced-mode specifics (from v2.1 §7.1)
+- Hidden region `∪_{j>i} deflate(S_j, d_ij·tanθ)`.
+- Front rim border ≥ frameLand + d·tanθ.
+- Spacer kit default, nested in offcuts.
+- Labels: single-stroke font, scored, in hidden zones only, **front layer never labelled**, numbering **1..N back→front**.
 
-  | Option | Notes |
-  |---|---|
-  | **Kit** (default) | strips or pads nested in offcuts, all hidden behind rims |
-  | Rings | waste % shown |
-  | Foam | documented |
-  | Blocks | documented |
+### 6.5 Glued-sheet specifics (round 4 rewrite)
+- **Glueable zone:** `G_i = erode(M_i ∩ M_{i+1}, squeeze 1.75 mm) − (area visible through holes of layer i+2 and up)`.
+- **Rule** (advisory): area(G_i) ≥ **8–10%** of area(M_{i+1}), **and every point of M_{i+1} lies within R = 35 mm of G_i** (coverage radius, which prevents lift and rattle).
+- The assembly sheet prints a **glue-dot map**. Recommended: CA/PVA dots or film adhesive. Clamp with a flat caul plus weight, never point clamps.
+- **Alignment** (identical outer outlines can't locate one another):
+  - an auto-exported **outline jig ring** (outline + 0.2 mm, cut from scrap or reusing the sheet's own drop-out hole) with a key notch
+  - a **hidden rotational key** (notch or pin) in back layers
+  - optional centre dowel (diameter from the coupon peg fit)
 
-  Gap depth is snapped to multiples of measured thickness for wood spacers.
-- **Labels:**
-  - single-stroke font, scored, only in hidden zones; glue zones reserved first
-  - **the front layer is never labelled**
-  - user-facing numbering **1..N back→front** everywhere (labels, file names, assembly sheet)
+## 7. Output and production
+### 7.1 LightBurn contract (round 4: release cuts split out)
+| Colour | Op | Notes |
+|---|---|---|
+| 00 `#000000` | engrave (fill) | edge-lit art, textures |
+| 01 `#0000FF` | score | labels, locators, grain arrows |
+| 02 `#FF0000` | **inner cuts** (all holes) | |
+| 03 `#00E000` | **release cuts** (part outlines) | template sets **+1 pass** |
 
-### 6.5 Glued sheet mode
-- Layers stack face to face with no spacers.
-- Hidden region = `deflate(M_{i+1}, margin)`, which hosts labels and glue.
-- **Locator scores:** the outer boundary of layer i+1, inset 0.75 mm, scored on layer i.
-- An optional centre pin (a dowel through the centre medallion), whose diameter comes from the coupon peg fit.
-- Optional outline jig.
+- Layers run 00 → 01 → 02 → 03, giving **sheet-wide inner-first**: all holes of all parts, then all outlines.
+- The template has "Cut inner shapes first" on and travel/nearest-neighbour reordering **off**, so file order holds. The M0 spike verifies that LightBurn preserves file order.
+- **Heat-spreading hole order:** spatial stride/interleave with a minimum distance from the last k cuts. Travel at 100+ mm/s against cuts at 5–10 mm/s makes this nearly free.
+- **Start points:** at concave vertices or corners, not mid-edge.
+- **Hold-down:** marks for pins or magnets in sheet margins and waste (scored crosses), plus optional **micro-tabs** (0.3–0.5 mm) placed only in hidden rim zones of back layers.
+- SVG rules as before: mm with matching viewBox, `<path>` only, `fill="none"` + exact stroke colour, closed cut paths.
 
-### 6.6 Generator contract tests
-For each family × operator:
-1. proptest over the full clamped parameter space and seeds: the output passes every HARD and ADVISORY validator for each material preset
-2. determinism: same seed and params give a byte-identical SVG
-3. performance budget: under 1 s per layer at 400 mm on the reference laptop
+### 7.2 Deliverables
+- **Sheet SVGs** (primary):
+  - nested by finish group
+  - skyline packer with 0/180° rotation
+  - **front layer nested centrally**, away from warped sheet edges
+  - copies count; offcut filling
+- per-layer SVGs
+- **accessories:** spacer kit, back panel, doubled hanger plate, outline jig ring, diffuser (backlit), LED base (edge-lit)
+- **overlay as PNG only**
+- assembly sheet (HTML)
+- cardboard proof export
+- `wled_segments.json` (edge-lit)
+- project file with a **binary geometry sidecar** (delta + varint)
+- **file names:** `01_L7of7-FRONT_sheetA_walnut.svg`
+- **cut order:** front layer first
 
-## 7. Output (unchanged LightBurn contract)
-- **Colours:** 00 `#000000` engrave, 01 `#0000FF` score, 02 `#FF0000` cut, emitted in run order.
-- **SVG structure:**
-  - mm width/height, viewBox 1 unit = 1 mm
-  - `<path>` only, absolute coordinates
-  - no transforms, `<use>`, clip, `<text>` or CSS
-  - `fill="none"` and an exact stroke colour
-  - cut paths closed
-  - start nodes in hidden zones where possible
-- **Sheet SVGs (primary):**
-  - nested per **finish group**
-  - skyline packer, 0/180° rotation (grain)
-  - gap = kerf + 2 mm, margin 5–10 mm
-  - copies count
-  - offcut filling with spacer-kit parts
-- **Also exported:**
-  - per-layer SVGs
-  - accessory SVGs (spacer kit, back panel, doubled hanger plate, jig)
-  - **overlay PNG only**
-  - assembly sheet (HTML)
-  - proof export (cardboard)
-  - project file
-- **File names:** `01_L7of7-FRONT_sheetA_walnut.svg` (cut order first, then layer).
-- **Cut order:** front layer first.
-- **LightBurn template:** the user saves a template project with the 3 layers in M0. The assembly sheet lists coupon-derived settings.
-- **Re-check:** the M0 import spike is re-run against new LightBurn releases.
+### 7.3 Cut-time model (diode-shaped)
+`t = Σ L·passes / v_cut + Σ shapes·t_shape (laser on/off, lead-in) + segment-rate floor (GRBL streaming) + trapezoidal travel + raster engrave model (line interval, overscan) for op 00`
 
-## 8. Preview
-- **Vector canvas:** pan and zoom, egui meshes tessellated from the polygons.
-- **Shadow preview:** tiny-skia raster on a worker thread, with per-layer cast shadows offset by d·tan(elevation) along the light azimuth.
-  - Modes: species/stain plan, unpainted, **backlit** (sheet-count luminance, for the LED mandalas trend).
-- **Per-layer solo/peek:** show one layer, or the stack with the front k layers hidden.
-- **Overlays:** hidden region, DFM issue markers (click → zoom → fix button).
+- Calibrated from one coupon run against a stopwatch.
+- Also reports the delta to LightBurn's own preview estimate, as a regression check.
 
-## 9. Material presets (diode first; provisional until coupon)
-| Preset | kerf | w | g | r (pattern) | passes | default N |
-|---|---|---|---|---|---|---|
-| **1/8" birch ply, 10 W diode** (default) | 0.15 (tapered) | 2.0 | 1.5 | 2.0 | 2 | 7 |
-| 3 mm MDF, 10 W diode | 0.15 | 2.0 | 1.5 | 2.0 | 2–3 | 7 |
-| 1/8" birch ply, 20 W diode | 0.18 | 2.0 | 1.5 | 2.0 | 1 | 7 |
-| 3 mm ply, CO₂ | 0.30 | 2.5 | 2.0 | 2.0 | 1 | 7 |
+### 7.4 Finishing defaults (lace)
+- **Pre-seal or stain before cutting** (shellac or spray lacquer), **no masking** on lace layers; wipe off residue with alcohol or degreaser afterwards.
+- Masking only for low-density layers.
+- After cutting: **spray finish only**. Sanding char out of lace is impossible, so the design assumes dark edges.
+- Warn that water-based stain warps 3 mm sheet: weight it flat before cutting, since focus depends on flatness.
+- **Fire guidance:**
+  - never leave dense-lace jobs unattended
+  - clear smouldering drop-outs between sheets
+  - full air assist on cuts
+- **Finish presets:**
+  - tunnel (dark back → light front)
+  - alternating light/dark
+  - species gradient (maple → cherry → walnut)
+  - 4–5 step stain dilution
+  - spray rainbow/ombré
+  - backlit
+  - edge-lit colour plan
 
-Each preset records speed/power per operation (from the coupon) and machine
-acceleration/max speed (for the time model).
+## 8. Silhouettes ("mandala animals")
+- **Region-tagged SVG import (v1).** SVG groups or ids (head, ear, wing, body, eye) become sub-regions. Each region gets its own family, scale, orientation and **layer offset**: body further back, head forward.
+- **Feature strokes** (solid ear edges, leg gaps) and **solid eyes with a highlight hole**.
+- **Edge clean-up:** faces cut to under 40% of their area by the silhouette are merged into the rim.
+- **Direction-field flow** (pattern following the form, feathers along the wing) comes later (M3).
+
+## 9. Preview
+- **Vector canvas:** triangulate once per result with **i_triangle** (even-odd, from IntShape). The mesh lives in world coordinates in an `Arc`. Pan and zoom go through an `egui_wgpu` paint callback with a transform uniform. Plain epaint can't fill concave shapes with holes.
+- **Shadow raster:** tiny-skia (even-odd).
+- **Modes:**
+  - finish plan
+  - unpainted
+  - **backlit through-light**
+  - **edge-lit glow simulation** (falloff from the light edge, per-layer colour, animated by WLED-like effects later)
+- **Inspection:** per-layer solo/peek, hidden-region overlay, issue markers with fix buttons.
+
+## 10. Material presets (provisional until coupon)
+| Preset | kerf top / bottom | char halo | w | g | holeMin | r | passes | N |
+|---|---|---|---|---|---|---|---|---|
+| **1/8" BB ply, 10 W diode** (default) | 0.22 / 0.10 | 0.15 | 2.0 | **2.5** | 6 mm² | 2.0 | 2 (+1 release) | 7 |
+| 3 mm MDF, 10 W diode | 0.22 / 0.10 | 0.15 | **2.5** | 2.5 | 6 mm² | 2.0 | **3** (+1) | 7 |
+| 1/8" BB ply, 20 W diode | 0.22 / 0.12 | 0.12 | 2.0 | 2.5 | 6 mm² | 2.0 | 1 (+1) | 7 |
+| 3 mm cast acrylic, edge-lit (engrave) | — | — | 1.5 (engrave line) | 1.0 | — | — | engrave 1, outline cut 2–3 | 2–4 glow |
+
+Each preset also stores speeds and powers per op (from the coupon), machine
+accel/max speed, per-shape overhead, and segment rate.
 
 **Coupon:**
-- M0 mini version: kerf comb, width/gap ladder, bridge ladder, reveal test.
-- Full version in M2: adds drop-out series, peg fits, acute spikes, a **dense-lace heat patch**, label legibility and measured-thickness entry.
+- **M0 mini:** kerf top/bottom + char halo, width/gap ladder (0/45/90° to the grain), bridge ladder, reveal test.
+- **Full** adds:
+  - pass-registration drift ladder (far bed corners)
+  - **two-order heat patch** (sequential vs spread)
+  - **through-cut serpentine**
+  - tiny-hole drop/stick test (masked vs pre-sealed, weeding time)
+  - glue squeeze-out strip
+  - timing calibration shapes
+  - peg fits
+  - acute spikes
+  - label legibility
+  - measured thickness
+  - **edge-lit falloff strip** (engraved bars at 10–100 mm from the edge)
 
-## 10. Rust architecture
-**Cargo workspace:**
+## 11. Rust architecture
 ```
 crates/
-  ll-geom      integer polygons, i_overlay wrapper (Geom trait), offsets, classify/clean, validators
-  ll-pattern   pattern families, layering operators, silhouettes, seeded RNG (rand_chacha)
-  ll-stack     construction (frame/rim, spacers, hidden region, labels), nesting, BOM/time model
-  ll-export    SVG writer + contract linter, assembly sheet (HTML), overlay PNG (tiny-skia), project file
-  ll-import    usvg-based silhouette import (M2) and full BYO-layer import (M3)
-  ll-cli       headless: `ll gen project.json -o out/`, `ll coupon`, `ll lint file.svg`
-  ll-app       eframe/egui desktop app (Windows first; Linux/macOS builds free; web build later)
+  ll-geom     i32 polygons, i_overlay wrapper, libm-only math, arc flattening, half-edge arrangement + faces
+  ll-dfm      classify/clean, validators, density SAT, suspect-zone tiling
+  ll-pattern  emitters (faces, motifs, bands, iso-field), families, composer/recipes, symmetry groups, seeds
+  ll-stack    constructions (spaced/glued/backlit/edge-lit/hybrid), rim, spacers, jig, base, labels, nesting, BOM/time
+  ll-export   SVG writer + linter, assembly HTML, overlay PNG, WLED JSON, project file + sidecar
+  ll-import   usvg 0.50 (Path::data f32 → abs_transform → f64), silhouettes with region tags, later BYO layers
+  ll-cli      gen / coupon / lint / bench
+  ll-app      eframe 0.37 + egui_wgpu (glow fallback)
 ```
-- **Pure core:** ll-geom, ll-pattern and ll-stack do no IO. Every stage is a pure function of (params, seed), memoised by a stable hash.
-- **Concurrency:** compute runs on a worker pool (rayon) with generation-counter cancellation. The UI never blocks, and egui repaints only on new results.
-- **Determinism:**
-  - integer geometry
-  - rand_chacha seeded per element, as `seed ⊕ hash(element path)`, so re-rolling one motif doesn't change the others
-  - no HashMap iteration order in outputs
-- **Project file:** versioned JSON with params, seed, overrides, acknowledgements, **resolved geometry** (compact encoding) and generator versions. Old projects reopen unchanged.
+- **Pure core:** stages are pure functions. They are memoised by **blake3 over a canonical serialisation** (f64 stored as bits) plus generator and crate versions, held in a stage-keyed LRU of `Arc` outputs.
+- **Cancellation:** work is split into units (per layer, face batch or tile) with generation-counter checks between them, because i_overlay calls can't be interrupted. The worker holds an `egui::Context` clone and calls `request_repaint()`. Stale results are dropped.
 - **Testing:**
-  - proptest invariants (§6.6)
-  - golden geometry tests (symmetric-difference area) plus `insta` snapshots of the SVG
-  - an SVG linter in CI
-  - criterion performance benches with budgets
-  - GitHub Actions on Windows and Linux
-  - `cargo-deny` for licences and advisories
-- **Distribution:** a single portable Windows `.exe` (GitHub Releases); an installer later.
-- **Licence:** MIT OR Apache-2.0. All dependencies are permissive (RESEARCH §10).
-- **Fonts:** single-stroke Hershey data with its attribution, plus SIL OFL fonts for personalisation text, licence files bundled.
-
-## 11. UX (v1)
-- **Left panel:**
-  - Outline: shape, size in in/mm, or silhouette import
-  - Pattern family plus 3–6 main parameters per family
-  - Layering operator plus its parameters
-  - Layer count
-  - Material preset (measured-thickness field)
-  - Construction (spaced/glued)
-  - Spacer type
-  - Finish plan
-- **Shuffle:** seed history shown as thumbnails.
-- **Per-layer table:** visible area, reveal, cut time, issues. Per-layer overrides of any parameter are a v1 stretch goal.
-- **Advanced (collapsed):** kerf, w/g/r, island/hole limits, θ, bridge factors, density threshold.
-- **Export dialog:** shows the BOM, sheets, time, cost and any advisory issues to acknowledge.
+  - proptests per family × operator × preset over **curated preset ranges**, with extreme ranges tested as advisory
+  - golden tests (symmetric difference) plus `insta` SVG snapshots
+  - Windows/Linux hash equality
+  - **criterion benches as gates:** 20k-cell Voronoi at 400 mm under 0.5 s per layer; full validation under 3 s
+  - `cargo-deny`, plus `cargo-about` for notices (tiny-skia BSD-3)
+  - manual licence check for font data (Hershey attribution, OFL)
+- **Windows build:**
+  - `+crt-static` and `windows_subsystem = "windows"`, portable exe
+  - unsigned in v1, with the documented "More info → Run anyway" step; budget Azure Trusted Signing or an OV certificate for v1.0
+- **Licence:** MIT OR Apache-2.0.
 
 ## 12. Milestones
-| # | Milestone | Done when |
+| # | Milestone | Contents |
 |---|---|---|
-| **M0** | Spikes | `ll-cli` (minimal) writes a 3-part test sheet + mini coupon; LightBurn import verified (size, colours→layers, groups, inner-first, layer-list order); palette 05–28 recorded; user saves the LightBurn template; coupon cut on the user's diode → preset numbers recorded; **i_overlay offset/outline API verified** for round joins and integer precision |
-| **M1** | ll-geom core | Geom trait + i_overlay impl, classify/clean, validators, SVG writer + linter, proptests green |
-| **M2 → v1 "Pattern Studio"** | Patterns | mandala, vortex, Voronoi, Truchet, Islamic star, waves; operators: deepen, window, transform, sweep, family stack; outlines + silhouette import; spaced + glued-sheet; rim progression, spacers, labels; nesting + BOM/time; preview incl. backlit; assembly sheet; full coupon; Windows .exe |
-| M3 | Generic: bring-your-own layers | full usvg multi-layer import (v2.1 §6.4 spec), report-only clean, tiered gate |
-| M4 | Generic: landscape scenes | v2.1 §8 scene engine (coulisse, skylines, stamps), themes mountains/forest + sea; personalisation text |
-| M5 | More patterns | Celtic interlace operator, guilloché, Penrose, art deco; seasonal theme packs |
-| M6 | Fields | marching squares, topo, field-mask operator, reaction–diffusion, glued relief mode |
-| M7 | Photo (assisted) | v2.1 M7 approach (ONNX via `ort` crate, Depth Anything V2 Small) |
-| M8 | Polish | Bézier/arc export, no-fit-polygon nesting, generated `.lbrn2`, web build |
+| **M0** | Spikes | CLI writes test sheet + mini coupon; LightBurn: size, colours 00–03 → layers, **file order kept with reordering off**, inner-first, **SVG arc import**; palette 05–28 recorded; template saved; coupon cut on the owner's diode → preset numbers; WLED segment JSON schema checked against WLED source; i_overlay ArcOptions and EdgeOverlay verified (largely done in round-4 scratch benchmarks) |
+| **M1** | Core | ll-geom (libm, arrangement + faces, face-inset), ll-dfm (fast validators, classify/clean), SVG writer + linter, benches as gates, cross-OS hash CI |
+| **M2a → v1-α** | Mandala first | band composer + motif library + proportion rules, Seed/Flower of Life, vortex, Dₙ symmetry; spaced + glued sheet; release-cut export; heat-spread order; basic nesting; preview (triangulated); CLI + basic GUI |
+| **M2b → v1** | Pattern Studio | Islamic star, Voronoi lace, Truchet; region-tagged silhouettes; backlit mode; full nesting + BOM/time; assembly sheet + glue map + jig; full coupon; exe |
+| **M3 → v1-alg** | Algorithmic pack | fractals, SDF shader mode, guilloché/Lissajous/sine/moiré, wallpaper groups for rectangles, silhouette direction-field |
+| **M4 → v1-glow** | Light | edge-lit + hybrid modes, LED base generator, falloff-aware engraving, glow preview, **WLED segment export** |
+| M5 | Generic: bring-your-own layers | v2.1 §6.4 import, report-only clean, tiered gate |
+| M6 | Generic: landscape scenes | v2.1 §8 engine; personalisation text |
+| M7 | More | Celtic interlace, Penrose, art deco, L-systems, reaction–diffusion; topo/fields, glued relief |
+| M8 | Photo (assisted) | |
+| M9 | Polish | no-fit-polygon nesting, generated `.lbrn2`, web build, code signing |
 
-## 13. Acceptance for v1
-1. **Automated:** 20 seeds × each family × each operator × each preset pass all validators. Tier-1 aesthetic warnings stay under their thresholds: invisible layer, uniform reveal, parallel-edge runs, density hotspots.
-2. **Physical:** the owner cuts three v1 pieces (mandala deepen, vortex transform, Islamic window) on their diode. They must assemble without fixes, and each predicted cut time must be within ±25% of the actual time.
-3. **Art:** blind review by the owner. At least 6 of 10 generated pieces are "would put on the table".
+## 13. Acceptance (v1)
+1. **Automated:** 20 seeds × family × recipe × preset pass all HARD and ADVISORY checks. Aesthetic warnings stay within thresholds:
+   - visible area per layer 8–40%
+   - lace open-area ratio 35–65%
+   - detail density rising toward the front unless the recipe says otherwise
+   - adjacent-band density contrast ≥ 1.5×
+   - cell aspect 0.6–1.6
+   - no edge slivers
+   - no "mush" (≤ 1 cut edge per 4 mm)
+   - symmetry intact at the crop
+2. **Physical:** the owner cuts four pieces on the 10 W diode: mandala, vortex, Islamic, and a **dense Voronoi lace front layer**. Criteria:
+   - **zero knife fixes**
+   - weeding time recorded
+   - acceptable front-face char
+   - predicted time within **±25% per layer**
+   - within ±15% of LightBurn's estimate
+3. **Art:** a blind A/B against 10 purchased bestselling files with **≥ 3 raters**. Generated pieces are chosen or rated equal at least 40% of the time.
 
 ## 14. Risks
 | Risk | Mitigation |
 |---|---|
-| Diode cut times make dense lace unprofitable | time model + density checks are first-class; "cut-time budget" control; coarser presets |
-| Heat/char ruins thin walls on diode | density warning, coupon heat patch, wall minimum from coupon, masking guidance |
-| Patterns look "computer-generic" | curated presets per family, band-motif library, family stacks, silhouette mode, aesthetic warnings, owner art review |
-| i_overlay offset API gaps or precision | M0 spike; Geom trait allows the clipper2 fallback |
-| egui limits for a polished UI | acceptable for v1 tool; core is UI-agnostic |
-| Generator contract too strict, so params feel limited | clamp-with-explanation UI; advisory tier for experts |
-| LightBurn version drift | re-run the M0 spike each release |
-| Solo-dev scope | v1 = 6 families × 5 operators; everything else post-v1 |
+| Lace too slow or too hot on a diode | heat-spread order, density SAT, wall-at-risk, time budget, coarser recipes, release-cut split |
+| Incomplete cuts in dense lace | release cuts +1 pass, laser-grade ply, hold-down, serpentine coupon |
+| "Cheap generator" look | motif algebra, band composer, proportion rules, per-band re-roll, blind A/B acceptance |
+| Cross-platform nondeterminism | libm, own flattening, pinned i_overlay, CI hash compare |
+| Performance | face-wise construction and validation, suspect-zone tiling, benches as gates |
+| Edge-lit physics uncertainty | falloff coupon strip, conservative d_max, graduated engraving |
+| Scope | M2a mandala-first slice; algorithmic and light packs as separate releases |
+| LightBurn drift / order handling | M0 spike re-run each release |
 
 ## 15. Open questions for the owner
-1. Repo name. Working name `layered-laser`; please create an empty GitHub repo so it can be pushed.
-2. Is the 6-family v1 set right, or swap one (e.g. Celtic in, waves out)?
-3. Bed size and wattage confirm: 400×400, 10 W?
-4. Spaced (spacers) or glued, which do you build more?
+1. Repo name, and please create an empty GitHub repo for it.
+2. 400×400 bed, 10 W: confirm.
+3. Spaced or glued: which do you build more?
+4. For edge-lit, do you already have a WLED controller and strip type in mind (density, e.g. 60 LED/m), so the base and segment map default to it?
