@@ -398,3 +398,8 @@ Verdicts: **M0, M1, M2b, M2p, M2c, M3a, M3b READY; M2a and M4 NOT READY** (one-l
 | 247 | Common-line mode lacked HARD-check exceptions; gap method vs hole-opening rule | **Adopted.** |
 | 248 | M2p on the print critical path; ll-data scope | **Adopted.** M2p independent of M2c/M4; catalogue reader moved to ll-profiles |
 | 249 | Acceptance order; no tile-set criterion | **Adopted.** Milestone order; tile-set criterion |
+
+## Plan v3.16 (owner priorities, not yet reviewed)
+- No sales yet. Inlay, lamp shades and tile sets are the priority, so they move to a **new M2f** right after v1 (NFP nesting, Penrose/hat tile sources, lamp-shade generator with cylinder/frustum developments, tray box, solution card).
+- Sound waves and star maps stay in M2p, after M2f. Batch CSV is lower priority.
+- Shadow projection for lamp shades returns as an M2c preview extension.
