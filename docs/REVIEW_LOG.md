@@ -354,3 +354,33 @@ Verdicts: **M0 READY; M2a READY; M2c READY** with a dependency label fix; **M1 N
 - Research part 7: types of laser-cut art and a mathematical pattern catalogue
 - New families: v1-alg gets phyllotaxis, spirals, superformula, circle packings, interference/Chladni, escape-time fractals and op-art; M8 gets hyperbolic, Escher, aperiodic and quasicrystal tilings, organic growth, mazes, kolam, knots and engraved textures
 - New art forms: single-layer lace (M2a), inlay, flexure panels and tile sets (M8), sliceform, string art and shadow lanterns (M8+)
+- Correction to the v3.12 note above: spool inventory was dropped by the owner; only defaults remain.
+
+## Round 12 — three reviewers on PLAN v3.14
+Reviewers:
+- **GM**: generative maths
+- **MP**: maker/product
+- **C12**: consistency. Verdicts: M0 READY; M2c READY; M1, M2a, M2b, M3, M4 NOT READY
+
+| # | Sev | From | Finding | Disposition in v3.15 |
+|---|---|---|---|---|
+| 222 | crit | GM | Iso families island with no repair (Chladni cells, off-axis interference, saddle pinches) | **Adopted.** General component bridger (M3b), saddle-avoiding thresholds, hole closing, Chladni as nodal-band material |
+| 223 | crit | GM | Integer escape-time field unworkable | **Adopted.** Continuous potential equipotentials, external-ray spokes, distance estimate, connected Julia only; Newton → M8/idea |
+| 224 | crit | GM | Kumiko front layer all islands; slivers | **Adopted.** Front = frame ∪ infill; min pitch per infill |
+| 225 | crit | GM | Maze walls are cantilever forests / islands | **Adopted.** Cantilever limit, connected-wall rule, slot+bridge alternative, glued walls + floor |
+| 226 | crit | MP | Personalisation too late; no batch workflow | **Adopted.** New M2p (sound waves, then star maps, batch CSV); street maps stay M7 |
+| 227 | crit | MP+C12 | Single-layer lace underspecified / contradictory | **Adopted.** §5.0 ornament contract in M2a (hang loops, presets, multi-copy nesting, aesthetic-gate exemption) |
+| 228 | crit | MP | No legal/IP risk row | **Adopted.** Trademarks, data licences, toys label, privacy strip, cultural notes |
+| 229 | maj | C12 | M1 frozen schema missing join/filament fields; enum gaps | **Adopted.** Fields added; additive minor-version rule |
+| 230 | maj | C12 | Jali p4m in M2b depends on M3 | **Adopted.** Round jali in M2b; rectangular jali in M3a with wallpaper groups |
+| 231 | maj | C12 | M2b overloaded with 22 tilings | **Adopted.** Islamic set + Cairo in M2b; rest in M3a |
+| 232 | maj | C12+GM+MP | M3 overloaded | **Adopted.** M3a/M3b split; merges (superformula into motifs, phyllotaxis as seeds, spirals into bands, packings into dot fields); tracery → M8; idea list |
+| 233 | maj | C12+GM | Inlay/tile sets/flexure break DFM/export contracts | **Adopted.** §5.0 contracts: inlay kerf offsets + mirrored inserts, tagged parts, common-line mode, NFP nesting moved to M8, flexure rule set + coupon; sliceform/string art/lanterns to idea list |
+| 234 | maj | GM | Op-art warps break min wall | **Adopted.** Domain-warp operator before noding, Jacobian checks, Riley span limit |
+| 235 | maj | GM | Hyperbolic truncation and arcs | **Adopted.** |
+| 236 | maj | GM | Isohedral needs more wallpaper groups; thin necks | **Adopted.** Groups listed; hole opening ≥ g_e/2 always |
+| 237 | maj | GM | Organic growth gotchas | **Adopted.** |
+| 238 | maj | MP | Joining: adhesive missing; PLA clips; magnets | **Adopted.** `adhesive` (wood default), PETG clips, press-fit magnets |
+| 239 | maj | MP | Workflow gaps for new forms; acceptance missing | **Adopted.** §4a/§5.0 details; §13 items 6–9 |
+| 240 | maj | MP | Bambu catalogue import fragile | **Adopted.** Install paths, Orca reader, printer-specific preset validation |
+| 241 | min | all | Jali rule backwards for wood; Penrose duplicate; Celtic merge; iso budget gate; 2-uniform tilings; estimate → COGS; cultural notes; stale spool/AMS text; cut-away tag; beam-interlock writer field; header parts; product list; ll-data crate for M2p/M7 deps; §15 product question | **Adopted.** |
