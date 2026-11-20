@@ -878,3 +878,75 @@ Legend:
 - [Ponoko — laser cut 3D forms](https://www.ponoko.com/blog/how-to-make/creating-laser-cut-3d-forms-super-easily/)
 - [Lasercut Penrose tiles](https://mathematicians.org.uk/projects/penrose-tiles/)
 - [trmm — fractal puzzle](https://trmm.net/Fractal_Puzzle/)
+
+---
+
+# Part 8 — Traditional cutting crafts, tiling library, personalised data art (2026-11-20)
+
+## 25. Traditional crafts as pattern sources
+| Tradition | Structure | Generator mapping [D] |
+|---|---|---|
+| **Kumiko** (Japan) | wooden lattice: a grid (square or triangular) of half-lapped strips, diagonals, then infill pieces. Patterns include asanoha (hemp leaf, p6m), kikkō (tortoiseshell, hex grid), goma, sakura, mikado, rindō, kagome (p6), mitsukude, tsumiishi, seigaiha [S]. A parametric kumiko grid generator exists (Observable) [S] | face arrangement on a triangular or square grid with per-cell **infill motifs**. Layering mirrors real kumiko: **frame grid (jigumi) on the back layer, infill (tsukeko) on the front** |
+| **Wycinanki** (Poland; vytynanka, UNESCO 2024) | Kurpie: single colour, one folded sheet. **Łowicz: multicoloured, built from layered paper** [S] | the mirror/Dₙ wrapper (folding). **Łowicz is literally a layered-cut tradition**, so it becomes a recipe preset |
+| **Jianzhi** (China) | folk paper cut from embroidery patterns, ≥ 6th century; red most common; fold symmetry [S] | single-layer lace + mirror wrapper; red/gold finish preset |
+| **Papel picado** (Mexico) | perforated tissue banners, cut in stacks [S] | single-layer rectangular lace with a top "string" strip; banner sets |
+| **Scherenschnitte** (Germany/Switzerland) | freehand, often asymmetric silhouettes [S] | silhouette + lace fill |
+| **Gothic tracery / rose windows** | built only from circular arcs and straight lines, based on the equilateral triangle; foils and cusps; **recursively nested rings of tangent circles** (Inglis & Kaplan) [S] | arc arrangement with symbolic incidence: a rose-window family (rings, foils, cusps, lancets); mullions on the back layer, cusping on the front |
+| **Jali / mashrabiya** | star-and-polygon screens, e.g. 8-point stars in octagons, p4m, angles in multiples of 22.5°. Holes are no wider than the stone is thick, for strength [S] | Islamic-family presets plus a jali rule: **hole width ≤ k × sheet thickness** as an optional strength guide |
+| **Celtic key patterns and spirals** | shape grammars generate key, step and spiral patterns [S]; over-under errors are common in generators [S] | grammar-based band family; interlace operator (M8) |
+| **Zentangle** | 1500+ documented "tangles" (hand-drawn fill rules) [S] | **region-fill library**: each silhouette region gets a fill rule (pairs with region-tagged silhouettes) |
+
+## 26. Tiling library (core infrastructure)
+- The **11 Archimedean (uniform) tilings**: 3 regular + 8 semiregular [S].
+- Their duals, the **11 Laves (Catalan) tilings**, whose tiles are called planigons. The **Cairo pentagonal tiling** is the dual of the snub square tiling [S].
+- These are the base tilings for Hankin/Islamic stars (§8), kumiko, jali, Truchet variants and plain lace, so a shared **tiling library** (uniform + Laves + Cairo + hyperbolic {p,q} later) should feed the face-arrangement emitter [D].
+
+## 27. Personalised "data art" (strong sellers)
+| Product | Evidence | Generator [D] | Data / licence |
+|---|---|---|---|
+| **Star maps** (night sky for a date and place) | many sellers, from engraved jewellery to laser-etched acrylic at ≈ $97; free laser star-map SVG generators exist (Atomm, MyLaserTools) [S] | stars as **holes sized by magnitude** (≥ holeMin; faint stars engraved), constellation lines engraved/scored or as bridges; **backlit or edge-lit** versions; layered: horizon silhouette, moon phase, text ring | **HYG database is CC-BY-SA 4.0** [S] (share-alike: check obligations for distributed data vs physical products [V]); Yale Bright Star Catalogue terms are unclear (Debian files it as non-free) [S]; The Night Sky uses ESA Hipparcos [S]. Plan: compute positions from a catalogue the user downloads, or ship one with clear terms after a licence check [V] |
+| **Sound-wave art** (voice memos, songs, vows) | engraved plaques ≈ $37–72; memorial versions add a QR code; rings and jewellery; waveform generators for engraving exist [S] | user audio → amplitude envelope → **bars or bands on a connecting baseline**, linear or radial; layered: envelope bands per layer; optional QR code (engraved) | the user's own audio |
+| **Custom street maps** | offered by star-map sellers; layered map tools exist (Part 1) [S] | roads as bands (connected network), water/parks as layers | OpenStreetMap data is **ODbL**; printed "produced works" need "© OpenStreetMap contributors" attribution [D/V] |
+
+### Part 8 sources
+- [Instructables — asanoha kumiko](https://www.instructables.com/How-to-Make-Asanoha-Kumiko-Japanese-Woodworking)
+- [Japan Objects — kumiko](https://japanobjects.com/features/kumiko)
+- [Observable — parametric kumiko grids](https://observablehq.com/@bensimonds/parametric-kumiko-grids)
+- [Japanese traditional patterns (U. Tokyo)](https://www.ms.u-tokyo.ac.jp/~tsuboi/urabe/public_html/pattrn/PatternE.html)
+- [Tanihata — kumiko specifications](https://www.tanihata.co.jp/english/trader/spec/trader-187/)
+- [Fine Woodworking — kumiko](https://finewoodworking.com/?p=226747)
+- [Papercutting (Wikipedia)](https://en.wikipedia.org/wiki/Papercutting)
+- [Jianzhi (Wikipedia)](https://wikipedia.com/wiki/Jianzhi)
+- [KU — wycinanki](https://crees.ku.edu/wycinanki)
+- [Vytynanky / wycinanki (Wikipedia)](https://Www.wikipedia.org/wiki/Wycinanki)
+- [UMFA — traditional paper cutting (PDF)](https://umfa.utah.edu/wp-content/uploads/2008/10/Traditional-Paper-Cutting.pdf)
+- [Tracery (Wikipedia)](https://en.wikipedia.org/wiki/Tracery)
+- [Inglis & Kaplan — Bridges 2012](https://cs.uwaterloo.ca/~csk/publications/Papers/inglis_kaplan_2012_b.pdf)
+- [Tutsplus — Chartres north rose](https://design.tutsplus.com/tutorials/geometric-design-the-north-rose-window-in-chartres--cms-24470)
+- [GeoGebra — Gothic tracery](https://www.geogebra.org/m/Yxb3SgRh)
+- [Jali (Wikipedia)](https://Www.Wikipedia.org/wiki/Jali)
+- [Met Museum — Red Fort jali](https://www.metmuseum.org/learn/educators/curriculum-resources/art-of-the-islamic-world/unit-three/featured-works-of-art/image-15)
+- [MIT tiling search — jali screen](https://tilingsearch.mit.edu/HTML/data193/MET1.html)
+- [MIT fab — laser-cut mashrabiya](https://fab.cba.mit.edu/classes/863.24/people/KareemHEl-Sisi/ccc2.html)
+- [ArchDaily — jaali, mashrabiya, cobogó](https://www.archdaily.com/1040651/jaali-mashrabiya-cobogo-the-lightest-skins-in-architecture)
+- [Aramco World — Mughal jaali](https://www.aramcoworld.com/Articles/May-2022/Art-of-Islamic-Patterns-Mughal-Jaali)
+- [List of Euclidean uniform tilings](https://en.wikipedia.org/wiki/List_of_Euclidean_uniform_tilings)
+- [Cairo pentagonal tiling](https://en.wikipedia.org/wiki/Cairo_pentagonal_tiling)
+- [Georgia Tech — Celtic knot shape grammar](https://shape.design.gatech.edu/Machine/Projects/07_CelticKnot_01/index.html)
+- [Celtic key patterns via collage grammars](https://journal.ub.tu-berlin.de/eceasst/article/view/356)
+- [Knot generator (GitHub)](https://github.com/MrBenGriffin/Knot)
+- [Dunham — Celtic knots in three geometries](https://www.d.umn.edu/~ddunham/dunbrid00.pdf)
+- [The Night Sky — custom star maps](https://www.thenightsky.com/)
+- [Atomm — star map generator](https://www.atomm.com/creativetools/star-map-generator)
+- [MyLaserTools — star map generator](https://www.mylasertools.com/star-map-generator)
+- [Schwarz Signature](https://schwarzsignature.com/)
+- [Gift The Stars](https://giftthestars.com/products/star-map)
+- [Twinkle In Time](https://twinkleintime.com/)
+- [HYG database](https://www.astronexus.com/hyg/964)
+- [ATHYG (GitHub)](https://github.com/astronexus/ATHYG-Database)
+- [Bright Star Catalogue](https://en.wikipedia.org/wiki/Bright_Star_Catalogue)
+- [Debian — yale copyright](https://sources.debian.org/src/yale/5.0.95-3/debian/copyright)
+- [Atomm — sound wave generator](https://www.atomm.com/creativetools/sound-wave-generator)
+- [Atomm — soundwave plaque](https://www.atomm.com/cs/project/99646-laser-engraved-wooden-soundwave-plaque-with-personalized-message-for-mom)
+- [Etsy — ArtsyVoiceprint](https://etsy.com/shop/ArtsyVoiceprint)
+- [Custommade — soundwave + QR sign](https://www.custommade.com/personalized-soundwave-with-qr-code-framed-wood-si/by/schaferartstudio/)
