@@ -2,7 +2,14 @@
 
 A layered geometric pattern generator for laser cutting. It makes mandalas, sacred geometry, vortices, Islamic stars, Voronoi lace, Truchet, fractals, shader-style shapes and moiré, optionally clipped into silhouettes, plus backlit and edge-lit LED pieces with WLED export. Output is LightBurn-ready SVG (with adapters for other laser software) that cuts and assembles correctly on diode and CO₂ lasers, on any sheet size.
 
-**Status:** planning. Repo: `aceftwspades/LL-Studio` (crates use the `ll-` prefix). See [`docs/PLAN.md`](docs/PLAN.md), [`docs/RESEARCH.md`](docs/RESEARCH.md) and [`docs/REVIEW_LOG.md`](docs/REVIEW_LOG.md).
+**Status:** planning. Repo: `aceftwspades/LL-Studio` (crates use the `ll-` prefix).
+
+Docs:
+- [`docs/PLAN.md`](docs/PLAN.md): what we build and in which milestones
+- [`docs/ENGINEERING.md`](docs/ENGINEERING.md): how we write the code (top priority)
+- [`docs/UI_DESIGN.md`](docs/UI_DESIGN.md): how the app looks and behaves (top priority)
+- [`docs/RESEARCH.md`](docs/RESEARCH.md): sourced research, Parts 1–8
+- [`docs/REVIEW_LOG.md`](docs/REVIEW_LOG.md): every review finding and its disposition
 
 Written in Rust. It will ship as a desktop app (egui) plus a headless CLI.
 

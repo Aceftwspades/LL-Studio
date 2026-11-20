@@ -403,3 +403,8 @@ Verdicts: **M0, M1, M2b, M2p, M2c, M3a, M3b READY; M2a and M4 NOT READY** (one-l
 - No sales yet. Inlay, lamp shades and tile sets are the priority, so they move to a **new M2f** right after v1 (NFP nesting, Penrose/hat tile sources, lamp-shade generator with cylinder/frustum developments, tray box, solution card).
 - Sound waves and star maps stay in M2p, after M2f. Batch CSV is lower priority.
 - Shadow projection for lamp shades returns as an M2c preview extension.
+
+## Engineering and UI guides (owner request, top priority)
+- New `docs/ENGINEERING.md`: principles, phased crate plan, lint policy, types/invariants, errors vs issues, pipeline caching and concurrency, performance measurement and budgets, build profiles, compile times, determinism rules, testing, logging, ADRs, CI and PR checklist, checked crate versions
+- New `docs/UI_DESIGN.md`: lessons from LightBurn/XCS/Figma/Blender/Rerun/generative tools, principles, three-workspace layout with wireframe, key flows, controls, design tokens (colour/type/icons/spacing), accessibility, UI performance, copy, egui structure
+- PLAN §11 now defers to the phased crate plan

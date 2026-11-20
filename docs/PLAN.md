@@ -2,6 +2,8 @@
 
 Status: **v3.16**: owner priorities applied. New milestone **M2f (inlay, lamp shades, tile sets)** right after v1, with NFP nesting, the lamp-shade generator and Penrose/hat tile sources pulled forward. M2p (sound waves, star maps) follows. Built on v3.15.1 (reviewed through round 13).
 
+**Implementation references (top priority):** `ENGINEERING.md` (code quality, architecture, performance, testing, CI) and `UI_DESIGN.md` (layout, flows, controls, design tokens, accessibility, UI performance). Where this plan and those documents differ on *how* to build, they win; on *what* to build, this plan wins.
+
 History is in `REVIEW_LOG.md` (rounds 1–3 were on scene-focused v2.1,
 archived as `PLAN_v2.1_archive.md`). Research is in `RESEARCH.md`: Parts 1–8.
 
@@ -929,6 +931,8 @@ Each entry also stores speeds and powers per op (from the coupon). Machine accel
   - **edge-lit falloff strip** (engraved bars at 10–100 mm from the edge)
 
 ## 11. Rust architecture
+
+> **Superseded detail:** the crate list below is the eventual target. **Start with the phased crate plan in ENGINEERING §2.2** (`ll-core`, `ll-gen`, `ll-io`, then `ll-render`, `ll-print`, plus the `ll-cli`/`ll-app` shells) and split only when a boundary proves itself (recorded as an ADR). Lints, errors, caching, concurrency, profiles, testing and CI follow ENGINEERING §3–§12.
 ```
 crates/
   ll-geom     i32 polygons, i_overlay wrapper, libm-only math, arc flattening, half-edge arrangement + faces
