@@ -384,3 +384,17 @@ Reviewers:
 | 239 | maj | MP | Workflow gaps for new forms; acceptance missing | **Adopted.** §4a/§5.0 details; §13 items 6–9 |
 | 240 | maj | MP | Bambu catalogue import fragile | **Adopted.** Install paths, Orca reader, printer-specific preset validation |
 | 241 | min | all | Jali rule backwards for wood; Penrose duplicate; Celtic merge; iso budget gate; 2-uniform tilings; estimate → COGS; cultural notes; stale spool/AMS text; cut-away tag; beam-interlock writer field; header parts; product list; ll-data crate for M2p/M7 deps; §15 product question | **Adopted.** |
+
+## Round 13 — verification of v3.15
+Verdicts: **M0, M1, M2b, M2p, M2c, M3a, M3b READY; M2a and M4 NOT READY** (one-line fixes). All were applied in **v3.15.1**.
+
+| # | Finding | Disposition in v3.15.1 |
+|---|---|---|
+| 242 | M2a acceptance impossible (24 × 75 mm don't fit; names need M2p) | **Adopted.** 16 unnamed 70 mm in M2a; 25 named 55 mm via CSV in M2p |
+| 243 | Newton status inconsistent | **Adopted.** Idea list everywhere |
+| 244 | Adhesive vs mechanical defaults contradictory; "under load" undefined | **Adopted.** Rule: functional joints are always mechanical; adhesive for permanent non-structural print↔wood; "under load" defined |
+| 245 | Material enum/densities mismatch | **Adopted.** |
+| 246 | Stale v1-alg/M3 labels; Apollonian duplicate; direction field; M4 "parallel with M3" | **Adopted.** |
+| 247 | Common-line mode lacked HARD-check exceptions; gap method vs hole-opening rule | **Adopted.** |
+| 248 | M2p on the print critical path; ll-data scope | **Adopted.** M2p independent of M2c/M4; catalogue reader moved to ll-profiles |
+| 249 | Acceptance order; no tile-set criterion | **Adopted.** Milestone order; tile-set criterion |

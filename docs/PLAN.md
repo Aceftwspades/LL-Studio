@@ -1,6 +1,6 @@
-# LL Studio — Plan v3.15
+# LL Studio — Plan v3.15.1
 
-Status: **v3.15, revised after review round 12** (generative maths, maker/product, consistency). New milestone **M2p (personalised)**; M3 split into **M3a/M3b**; single-layer ornaments in M2a; special-form contracts (§5.0); the iso bridger; the escape-time potential; a legal/IP risk row.
+Status: **v3.15.1, revised after review round 12 + round-13 verification** (generative maths, maker/product, consistency). New milestone **M2p (personalised)**; M3 split into **M3a/M3b**; single-layer ornaments in M2a; special-form contracts (§5.0); the iso bridger; the escape-time potential; a legal/IP risk row. Round 13 judged M0, M1, M2b, M2p, M2c, M3a and M3b READY; its M2a/M4 blockers are fixed here.
 
 History is in `REVIEW_LOG.md` (rounds 1–3 were on scene-focused v2.1,
 archived as `PLAN_v2.1_archive.md`). Research is in `RESEARCH.md`: Parts 1–8.
@@ -268,10 +268,10 @@ fundamental domain first.
 | **Islamic star** | v1 | Hankin/Kaplan on 4.4.4.4, 6.6.6, 3.6.3.6, 4.8.8, **4.6.12, 3.12.12** with rosette transform (8/10/12-fold); θ snapped to each tiling's classic value (unlockable); star centred; optional double-line strap with a scored centreline |
 | **Voronoi lace** | v1 | 2–4 Lloyd iterations; **rounded cell insets** (rc = 30–50% of inradius); wall scaled with cell size; density gradient to focal point; n-fold mirrored-seed "Voronoi mandala" |
 | **Truchet** | v1 | square/hex tiles, 2-colour fill, corner bridges |
-| **Guilloché / rose / Lissajous / sine bands** | v1-alg | crossing curve families as bands (replaces "waves"). Defaults: rational R/r whose symmetry matches the band's n, 12–36 strands, band width 2–2.5 mm. **Face filter mandatory**; warn on crossing angles < 20° |
-| **Moiré stacks** | v1-alg | beat period P = p₁p₂/\|p₁−p₂\| (pitch offset) or p/(2·sin(θ/2)) (rotation). Defaults: pitch 4.5–6 mm, Δp ≈ 5% (P ≈ 100 mm) or θ = 3–5°; **spacer gap 6–10 mm** so parallax ≈ half a pitch; unsupported bar span ≤ 60–80 mm, otherwise ties, or use spiral/radial forms |
-| **Fractals** | v1-alg | iteration per layer, capped by feature size, node count and time. Per family: Sierpinski carpet depth 4 at 300 mm (depth 5 fails); Apollonian capped by r ≥ holeMin radius and gap ≥ w; Koch spikes rounded; **Hilbert/Gosper default to engrave** (a cut channel turns the sheet into one long noodle), or slot with bridges |
-| **Shader / SDF** | v1-alg | small node graph: circle, box, polygon, star, line; union, smooth-union, subtract; polar repeat, grid repeat, mirror, twist. Iso-level windows per layer. **Adaptive quadtree marching squares:** a 1 mm coarse pass, refined where \|f\| < cell diagonal × L, with the Lipschitz bound L tracked per node. Then simplify, **fit biarcs (0.02 mm)**, cap node count per layer |
+| **Guilloché / rose / Lissajous / sine bands** | M3a | crossing curve families as bands (replaces "waves"). Defaults: rational R/r whose symmetry matches the band's n, 12–36 strands, band width 2–2.5 mm. **Face filter mandatory**; warn on crossing angles < 20° |
+| **Moiré stacks** | M3a | beat period P = p₁p₂/\|p₁−p₂\| (pitch offset) or p/(2·sin(θ/2)) (rotation). Defaults: pitch 4.5–6 mm, Δp ≈ 5% (P ≈ 100 mm) or θ = 3–5°; **spacer gap 6–10 mm** so parallax ≈ half a pitch; unsupported bar span ≤ 60–80 mm, otherwise ties, or use spiral/radial forms |
+| **Fractals** | M3a | iteration per layer, capped by feature size, node count and time. Per family: Sierpinski carpet depth 4 at 300 mm (depth 5 fails); (Apollonian lives in the dot-field family); Koch spikes rounded; **Hilbert/Gosper default to engrave** (a cut channel turns the sheet into one long noodle), or slot with bridges |
+| **Shader / SDF** | M3b | small node graph: circle, box, polygon, star, line; union, smooth-union, subtract; polar repeat, grid repeat, mirror, twist. Iso-level windows per layer. **Adaptive quadtree marching squares:** a 1 mm coarse pass, refined where \|f\| < cell diagonal × L, with the Lipschitz bound L tracked per node. Then simplify, **fit biarcs (0.02 mm)**, cap node count per layer |
 | **Superformula / superellipse** | v1-alg (M3a) | **merged into the motif + outline library** (not a family); integer or closure-checked m (non-integer m self-intersects) |
 | **Phyllotaxis** (sunflower lace) | M3a | a **seed source for Voronoi lace**: r = c√n, θ = n·137.508°; skip n < n₀ (centre medallion); continue the spiral past the outline (ghost points) before clipping |
 | **Spirals** (Archimedean, logarithmic/golden, Fermat) | M3a | part of the **band family** (with guilloché): n equal-angle spokes, log spiral capped at r_min, a spring/noodle warning for long unsupported turns |
@@ -283,7 +283,7 @@ fundamental domain first.
 | **Tiling library** | Islamic set + Cairo in **M2b**; remaining Archimedean/Laves + **2-uniform** tilings in M3a; hyperbolic in M8 | shared base tilings; Hankin rays still need numeric noding on symbolic tilings |
 | **Iso-field stack + general component bridger** | **M3b** | for SDF and field families. **Bridger:** MST over components using the shortest boundary-to-boundary segments, bars ≥ w_e, preferring spans hidden by layer i+1 (a light version of the v2.1 cost raster). **Thresholds** are kept ≥ δ from the field's critical values (saddles found on the quadtree). Post-contour **opening on material (w_e/2) and closing on holes (g_e/2)** |
 | **Wave interference, Chladni** | M3b (field nodes in the SDF graph) | Chladni ships as **"nodal band = material"** (cutting nodal bands would island every cell) |
-| **Escape-time fractals** | M3b | **continuous potential G = log\|z_n\|/2ⁿ**: its equipotentials are smooth nested bands (no islands); **external rays as spokes**; Milnor distance estimate for the near-set cap; **Julia only for connected c**. Newton basins move to M8 or are dropped (fractal boundaries everywhere) |
+| **Escape-time fractals** | M3b | **continuous potential G = log\|z_n\|/2ⁿ**: its equipotentials are smooth nested bands (no islands); **external rays as spokes**; Milnor distance estimate for the near-set cap; **Julia only for connected c**. Newton basins are on the **idea list** (fractal boundaries everywhere) |
 | Hyperbolic tilings (Poincaré disk {p,q}) | M8 | truncate by **tile-graph depth** (not radius) and fill partial tiles solid; ≈ 3–4 rings at 260 mm with constant walls; diameters are straight lines (the arc/biarc code handles infinite radius); symbolic incidence from the reflection group |
 | Isohedral tessellations ("Escher-style"; UI name avoids the trademark), aperiodic monotiles (hat/spectre), quasicrystal multigrids (**Penrose merged here**) | M8 | needs **wallpaper groups p1, p2, pg, pgg, p3, p31m, p4g, cm** beyond §3.4's five; thin necks (legs) caught by the hole-opening rule (§6.3) |
 | Organic growth (space colonization/leaf veins, DLA, differential growth) | M8 | Murray/pipe taper clamped at w_e (blunt tips); kill radius ≥ w_max + g_e; **closed venation (loops) by default** (rim-rooted trees are cantilever piles); differential-growth loops need spokes |
@@ -296,7 +296,7 @@ fundamental domain first.
 | Art deco, L-system, reaction–diffusion | M8 | |
 
 ### 4a. Personalisation and data-art sources (milestone M2p; street maps in M7)
-- **Personalisation text:** outline fonts (OFL), cut as stencil-connected text or engraved, with a **batch variable-data mode**: an order CSV maps columns to text fields, giving N copies nested (e.g. 20–30 ornaments per 12" sheet), each labelled.
+- **Personalisation text:** outline fonts (OFL), cut as stencil-connected text or engraved, with a **batch variable-data mode**: an order CSV maps columns to text fields, giving N copies nested (e.g. 16 × 70 mm or 25 × 55 mm ornaments per 12" sheet), each labelled.
 - **Sound waves (first):**
   - user audio in **M4A/AAC (iPhone), Opus/OGG (WhatsApp), MP3, WAV**, with a trim range
   - amplitude envelope → bars/bands on a connecting **baseline ≥ w_e**, linear or radial
@@ -546,7 +546,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
   - open cut paths
   - sheet/stack fit
   - labels outside hidden zones
-  - duplicate assertion
+  - duplicate assertion (except shared edges tagged in the tile-set **common-line mode**, §5.0, which also exempts those edges from the closed-cut-path rule)
 - **ADVISORY** (acknowledge to export):
   - width, gap, reveal, neck strength, acute corners
   - density/heat, glue coverage, cut time
@@ -561,7 +561,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
 
 | Check | Method (fast path) |
 |---|---|
-| Width / gap in lace | **face-wise**: wall width is guaranteed by the inset construction; gap = each hole eroded by g_e/2 is non-empty (also feeds the face filter); parallel per face |
+| Width / gap in lace | **face-wise**: wall width is guaranteed by the inset construction; gap = the **hole-opening rule** (§3.1a face filter: opening radius ≥ g_e/2), which also catches thin lobes that a plain "eroded by g_e/2 is non-empty" test misses (also feeds the face filter); parallel per face |
 | Width / gap elsewhere | `classify()` only in **suspect zones** (rim/silhouette clip band, motif booleans, iso-field regions, `clean()`-touched areas, construction features, imports), tiled with halo t, run in parallel; validator arc tolerance from δ (≈ 30 µm) |
 | Reveal | interactive: **analytic per operator** where one applies. Export: **full tiled boolean check** of V_i = M_i \ ⋃_{j>i} M_j for every layer (the role-based composer has no analytic form, so no sampling) |
 | Connectivity | face-only layers: graph connectivity of the arrangement to the rim; layers with boolean steps: exactly one i_overlay shape (outer CCW + holes) |
@@ -675,7 +675,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
 - **Region-tagged SVG import (v1).** SVG groups or ids (head, ear, wing, body, eye) become sub-regions. Each region gets its own family, scale, orientation and **layer offset**: body further back, head forward.
 - **Feature strokes** (solid ear edges, leg gaps) and **solid eyes with a highlight hole**.
 - **Edge clean-up:** faces cut to under 40% of their area by the silhouette are merged into the rim.
-- **Direction-field flow** (pattern following the form, feathers along the wing) comes later (M3).
+- **Direction-field flow** (pattern following the form, feathers along the wing) comes later (M3a).
 
 ## 9. Preview and the second fabrication route
 ### 9.0 2D preview
@@ -765,7 +765,7 @@ The §5.1/§5.4/§6.4/§6.5 laser accessories remain the laser options; **this t
 
 **Printer profile** (machine instance, like laser machines): `{family, bed w×d×h (X2D: 256×256×260; 235.5 wide when a plate uses both nozzles [V]), nozzles [main, aux] + diameters, nozzle↔filament rules (X2D: no TPU on aux/AMS; filament-to-nozzle mapping for > 2 filaments [V]), chamber max 65 °C, AMS slot count + usual colours as defaults (not inventory), target slicer, Bambu Studio version + template 3MF}`.
 
-**Print material entries** are keyed `print material × printer instance` (as finding 155 did for laser materials): `{PLA | PETG | ASA | PC, colour, translucency, max service temperature, density, clearance per side (from the fit coupon), min wall, layer height, elephant-foot compensation owner}`.
+**Print material entries** are keyed `print material × printer instance` (as finding 155 did for laser materials): `{PLA | PETG | ASA | ABS | PC | TPU | PA | other, colour, translucency, max service temperature, density, clearance per side (from the fit coupon), min wall, layer height, elephant-foot compensation owner}`.
 
 **Defaults:**
 
@@ -788,6 +788,7 @@ The §5.1/§5.4/§6.4/§6.5 laser accessories remain the laser options; **this t
 | `interlock` (opt-in) | dissimilar materials fused with Bambu Studio **beam interlocking** (written into the 3MF per-object settings) | user's choice after a **bond-test coupon** passes; marked experimental for PLA ↔ PETG [V] |
 
 - A **compatibility matrix** in ll-profiles drives the defaults and warnings: fusing PLA and PETG without interlock is a hard warning.
+- **Rule:** parts whose function *is* a mechanical joint (edge combs, clip-in LED channels, keyhole inserts, slide-in diffusers, removable parts) are always `mechanical`. `adhesive` is the default for **permanent, non-structural** bonds between a print and wood (e.g. a decorative printed inlay glued onto ply). **"Under load"** = the joint carries hanging weight, is removable, or sits within the LED heat zone.
 - Typical defaults: the edge-lit base is a **PLA (or laser) body + PETG channel/divider inserts clipped or press-fitted**; LED tracks are **PETG clip-in channels** in a PLA or wood frame; diffusers are separate panels in a groove.
 - Mechanical joints are 2.5D features the slab mesher already supports; clips and inserts get their own catalogue entries and fit-coupon rows.
 
@@ -871,7 +872,7 @@ The §5.1/§5.4/§6.4/§6.5 laser accessories remain the laser options; **this t
 
 `time ≈ Σ_layers ( perimeter_len × walls / v_wall + skin_area / (line_w × v_infill) ) + islands × travel_cost + swaps × t_swap + ≈ 4 min heat-up per plate`
 
-`grams = (shells + infill × interior_volume) × density (PLA 1.24, PETG 1.27, ASA 1.07 g/cm³) + purge per swap`
+`grams = (shells + infill × interior_volume) × density (PLA 1.24, PETG 1.27, ASA 1.07, ABS 1.04, PC 1.20, TPU 1.21, PA ≈ 1.14 g/cm³ [V]; catalogue value preferred) + purge per swap`
 
 These are reported **per filament (line + colour)** in grams, metres and cost, so the user can check spools before printing. The app tracks no inventory.
 
@@ -924,7 +925,7 @@ crates/
   ll-geom     i32 polygons, i_overlay wrapper, libm-only math, arc flattening, half-edge arrangement + faces
   ll-dfm      classify/clean, validators, density SAT, suspect-zone tiling
   ll-pattern  emitters (faces, motifs, bands, iso-field), families, composer/recipes, symmetry groups, seeds
-  ll-profiles ALL seven profile schemas (machine, material, stock, LED, LED controller, printer, print material) + built-ins, loader, coupon write-back (schema frozen in M1)
+  ll-profiles (incl. the Bambu/Orca filament catalogue reader, M4) ALL seven profile schemas (machine, material, stock, LED, LED controller, printer, print material) + built-ins, loader, coupon write-back (schema frozen in M1)
   ll-stack    constructions (spaced/glued/backlit/backlit-matrix/edge-lit/hybrid), rim, spacers, jig, base, LED source layout, labels, nesting
   ll-export   SVG writer + linter, assembly HTML, overlay PNG, WLED JSON, project file + sidecar
   ll-mesh     extrusion (M2c), then 2.5D slab mesher (watertight by construction), bed splitting + joints (M4), optional manifold3d (M10)
@@ -933,7 +934,7 @@ crates/
   ll-bom      BOM, cost/time aggregation and assembly-sheet data across laser + print + buy (sits above ll-stack and ll-print: no crate cycle; laser + buy in M2b, print lines added in M4)
   ll-render   3D preview renderer (wgpu offscreen HDR + MSAA, PCSS shadow map, baked AO/irradiance textures, emissive + bloom, AgX) + PNG mock-up renders
   ll-import   usvg 0.50 (Path::data f32 → abs_transform → f64), silhouettes with region tags, later BYO layers
-  ll-data     personalisation + data sources: OFL outline fonts, order-CSV batch, audio decode (e.g. symphonia, MPL-2.0 [V]: cargo-deny allow-list), star catalogue + IANA tz (chrono-tz) + precession, OSM import (M7), Bambu/Orca filament catalogue reader
+  ll-data     personalisation + data sources: OFL outline fonts, order-CSV batch, audio decode (e.g. symphonia, MPL-2.0 [V]: cargo-deny allow-list), star catalogue + IANA tz (chrono-tz) + precession, OSM import (M7)
   ll-cli      gen / coupon / lint / bench
   ll-app      eframe 0.37: wgpu backend (wgpu GL tried first), OpenGL (glow) backend fallback for the 2D UI only
 ```
@@ -958,11 +959,11 @@ crates/
 | **M1** | Core | **ll-profiles schema + loader**: frozen = machine, material, stock and adapter/target fields, plus **LED, LED-controller, printer and print-material profiles as stubs** (fields fixed; printer data in M4, LED data in M5); per-part **`fab`, `join` and filament (catalogue line id, colour code, RGBA, `filament_settings_id`)** fields; print-material enum **PLA / PETG / ASA / ABS / PC / TPU / PA / other** with price/kg and purge. **The freeze allows additive minor-version fields with migrations** (later modes add fields such as flexure and inlay fit); a **minimal test motif set** (2 band types + 2 motifs) for the curved bench gate, so M1 doesn't depend on M2a; ll-geom (libm, **arrangement: symbolic incidence + clustering + iterated snap rounding + face trace, degenerate corpus**, face-inset with margin), **composition pipeline** (§3.1, with the motif-overlap rule and post-composition hole filter), biarc refit, ll-dfm (interactive and export validators, classify/clean), SVG writer + linter; benches as gates (**noding included**: a 20k-cell Voronoi **and** a curved mandala arrangement with bands and motifs); cross-OS hash CI |
 | **M2a → v1-α** | Mandala first | **single-layer lace/ornaments** (§5.0: hang loops, outline presets, multi-copy nesting); **profiles, minimal:** built-ins for **20 W (default)** and 10 W diode + one CO₂ 50–60 W (Ruida), editable stock (12"×12" default, measured size, margins, default 260 mm glued outline, accessory fit check), onboarding (scoped to these built-ins), **coupon results form + write-back**; **LightBurn adapter** (+ K40 Whisperer merge with its warning, golden-file test); glued pieces ≤ default size; band composer + motif library + proportion rules, Seed/Flower of Life, vortex, Dₙ symmetry (replicate curves); **corner-bridge and spoke placers**; spaced + glued sheet **with outline jig, rotational key and glue-dot map**; **spacer kit; Hershey labels in hidden zones; micro-tabs; §7.3 time model** (default constants until coupon calibration); **minimal assembly sheet** (stack order, glue-dot map, jig, cut order); release-cut export; heat-spread order; basic nesting; preview (triangulated); CLI + basic GUI |
 | **M2b → v1** | Pattern Studio | **tilings for Islamic + Cairo**; Islamic star (round/rosette jali), Voronoi lace, Truchet (2-colour + corner bridges); region-tagged silhouettes; **stacked-ring frame**; **ll-bom** (laser + buy); backlit mode (recipe variants, **diffuser accessory, through-light set**); **remaining machine templates, XCS/LaserGRBL/Glowforge adapters, per-stock multi-nest, offcut tracking (offcut polygon becomes the stock outline on T1), jig fallback (segmented ring / corner locators)**; full nesting + BOM/cost; full assembly sheet; full coupon; **`fab=buy` as a BOM line** (e.g. bought opal diffuser); a **renderer spike** (offscreen wgpu target shown in egui); exe |
-| **M2p → v1-personal** | Personalised (**depends on M2b**; before M2c) | personalisation text (OFL outline fonts) + **batch variable-data CSV → N labelled copies**; **sound waves** (M4A/AAC, Opus, MP3, WAV decode; envelope bands + baseline; radial/linear; optional QR); **star maps** (catalogue after licence check, IANA tz, precession, moon phase, holes by magnitude, lace rim); privacy strip option |
+| **M2p → v1-personal** | Personalised (**depends on M2b only**; M2p and M2c are independent and can run in either order or in parallel, and nothing on the print route needs M2p) | personalisation text (OFL outline fonts) + **batch variable-data CSV → N labelled copies**; **sound waves** (M4A/AAC, Opus, MP3, WAV decode; envelope bands + baseline; radial/linear; optional QR); **star maps** (catalogue after licence check, IANA tz, precession, moon phase, holes by magnitude, lace rim); privacy strip option |
 | **M2c → v1.1** | 3D preview (**depends on M2b**: renderer spike, nest placement) | basic `ll-mesh` extrusion (shared caps, per-layer cached builds); `ll-render` offscreen HDR + 4× MSAA, AgX; PCSS shadow map; baked glued-stack AO; char walls + smoke halo; finish colours; **wood grain in sheet coordinates**; exploded view; per-layer solo; **cut-away**; PNG mock-ups (supersampled, tiled); CI screenshot smoke test on a software adapter (llvmpipe/WARP) |
-| **M3a → v1-alg** | Algorithmic pack A (cheap reuse) | wallpaper groups (p4m, p6m, p4, p6, p3m1) + crop rule; superformula in the motif/outline library; phyllotaxis seeds for Voronoi; spirals + guilloché/Lissajous/sine bands; moiré stacks; dot fields/packings (incl. Apollonian); **domain-warp operator** (op-art); kumiko; folk paper-cut presets; rectangular jali; remaining Archimedean/Laves + 2-uniform tilings; fractals (Sierpinski, Koch rim, Hilbert/Gosper engrave); silhouette direction-field |
-| **M3b → v1-alg** | Algorithmic pack B (fields) | iso-field stack + **general component bridger** + saddle-avoiding thresholds + hole closing; SDF shader graph (adaptive quadtree) with field nodes: **interference, Chladni (nodal band = material), escape-time (continuous potential, external-ray spokes, connected Julia)**; export budget gate re-measured on a Chladni and an escape-time layer |
-| **M4 → v1-print** | Print route (accessories) | **depends on M2b (multi-nest with sheet ids, ll-bom, `fab=buy`, jig fallback) and M2c (ll-mesh, ll-render); can run in parallel with M3**. Includes **material pairing/`join` methods + compatibility matrix, clips and press-fit inserts, Bambu filament catalogue import, filament estimate (g / m / cost per filament)**. **Entry spike:** a Bambu project 3MF for the X2D, opened and sliced in Bambu Studio. Printer + print-material built-ins (X2D); `fab` routing + §9.2 part table; full **2.5D slab mesher** with first-layer relief; **edge combs** (per-sheet slot widths, optional crush ribs), spacer clips, split frames (corner mitre + half-lap + pin), jig corners, keyhole inserts, magnet/insert pockets, **flat diffuser panels**; print fit coupon + printed-diffuser thickness coupon; print DFM; plate packing with 45°; Bambu project 3MF + generic 3MF + STL; perimeter-based time + per-filament g/m/cost estimates; GLB export; onboarding question for the printer |
+| **M3a → v1-alg (part A)** | Algorithmic pack A (cheap reuse) | wallpaper groups (p4m, p6m, p4, p6, p3m1) + crop rule; superformula in the motif/outline library; phyllotaxis seeds for Voronoi; spirals + guilloché/Lissajous/sine bands; moiré stacks; dot fields/packings (incl. Apollonian); **domain-warp operator** (op-art); kumiko; folk paper-cut presets; rectangular jali; remaining Archimedean/Laves + 2-uniform tilings; fractals (Sierpinski, Koch rim, Hilbert/Gosper engrave); silhouette direction-field |
+| **M3b → v1-alg (part B)** | Algorithmic pack B (fields) | iso-field stack + **general component bridger** + saddle-avoiding thresholds + hole closing; SDF shader graph (adaptive quadtree) with field nodes: **interference, Chladni (nodal band = material), escape-time (continuous potential, external-ray spokes, connected Julia)**; export budget gate re-measured on a Chladni and an escape-time layer |
+| **M4 → v1-print** | Print route (accessories) | **depends on M2b (multi-nest with sheet ids, ll-bom, `fab=buy`, jig fallback) and M2c (ll-mesh, ll-render); can run in parallel with M3a/M3b**. Includes **material pairing/`join` methods + compatibility matrix, clips and press-fit inserts, Bambu filament catalogue import, filament estimate (g / m / cost per filament)**. **Entry spike:** a Bambu project 3MF for the X2D, opened and sliced in Bambu Studio. Printer + print-material built-ins (X2D); `fab` routing + §9.2 part table; full **2.5D slab mesher** with first-layer relief; **edge combs** (per-sheet slot widths, optional crush ribs), spacer clips, split frames (corner mitre + half-lap + pin), jig corners, keyhole inserts, magnet/insert pockets, **flat diffuser panels**; print fit coupon + printed-diffuser thickness coupon; print DFM; plate packing with 45°; Bambu project 3MF + generic 3MF + STL; perimeter-based time + per-filament g/m/cost estimates; GLB export; onboarding question for the printer |
 | **M5 → v1-glow** | Light | **LED hardware profiles** (BTF strips and panels; chip-specific mA, pixels vs LEDs); **backlit matrix** (strip-grid or panels, aluminium plate, box, `2d-gaps.json` mask, `hw.led.matrix` cfg + studio `panel` shape, wiring probe, ABL for heat, round-trip tests against the studio's `matrix2d` and `fake_wled`), which is not gated on acrylic and can ship first in M5; edge-lit + hybrid (gated on the M0 acrylic coupon) with outline/engrave process options, LED base generator (strip-driven pitch, dividers, power), falloff model, glow preview, **WLED presets + studio shape export**; base-fit and diffuser distance coupons; **3D preview LED simulation** (emissive diffuser, per-layer irradiance bake, hole-wall emission + bounce, wall halo decal, edge-lit emissive, bloom); **printed LED tracks, edge-lit base inserts, pixel baffles** (printed parts gated on M4) |
 | M6 | Generic: bring-your-own layers | v2.1 §6.4 import, report-only clean, tiered gate |
 | M7 | Generic: landscape scenes + **street maps** | v2.1 §8 engine; OSM import with attribution |
@@ -992,11 +993,17 @@ before v1 (M2b).
    - predicted time within **±25% per layer**
    - within ±15% of LightBurn's estimate
 3. **Art (v1):** a blind A/B against 10 purchased bestselling files with **≥ 3 raters**. Generated pieces are chosen or rated equal at least 40% of the time.
-4. **3D preview (M2c):**
+4. **Single-layer ornaments (M2a):** 16 unnamed 70 mm ornaments (4×4) nested on one 12" sheet on the 20 W diode, with zero knife fixes and no broken hang loops.
+5. **Personalised (M2p):**
+   - a 10 s M4A voice memo renders a connected sound-wave stack (baseline ≥ min width)
+   - star positions within 0.5° of Stellarium for 3 date/zone cases, including one across a DST change
+   - a 25-row order CSV gives 25 **named** 55 mm ornaments nested on one 12" sheet
+6. **3D preview (M2c):**
    - 30+ fps orbiting a 7-layer 260 mm lace piece on an integrated GPU (coarse level of detail allowed)
    - preview stack depth = Σ measured thicknesses + gaps (±0.1 mm)
    - PNG mock-up of the owner's first cut piece judged "listing-worthy" by the owner
-5. **Print route (M4):**
+7. **Algorithmic packs (M3a/M3b):** the new families join the 20-seed automated set and the blind A/B art test; field families pass with the bridger (no islands)
+8. **Print route (M4):**
    - print fit coupon printed on the X2D and its clearances written back
    - a 260 mm spaced piece assembled with printed edge combs
    - a **split part** assembled (e.g. jig-corner set or a frame for a > 256 mm piece printed as a test of the split path, though laser stays the default frame)
@@ -1004,13 +1011,7 @@ before v1 (M2b).
    - generic 3MF opens in Bambu Studio and Orca
    - estimated print time within ±30% of Bambu Studio's
    - bond-test coupon printed; default `join` per pair confirmed; filament catalogue imported from the owner's Bambu Studio install
-6. **Single-layer ornaments (M2a):** 24 named 75 mm ornaments nested on one 12" sheet on the 20 W diode, with zero knife fixes and no broken hang loops.
-7. **Personalised (M2p):**
-   - a 10 s M4A voice memo renders a connected sound-wave stack (baseline ≥ min width)
-   - star positions within 0.5° of Stellarium for 3 date/zone cases, including one across a DST change
-   - a 25-row order CSV gives 25 labelled, nested copies
-8. **Algorithmic packs (M3a/M3b):** the new families join the 20-seed automated set and the blind A/B art test; field families pass with the bridger (no islands)
-9. **Special forms (M8):** inlay inserts press-fit by hand with a seam ≤ 0.1 mm; the flexure coupon radius is reached on 3 mm ply without cracking
+9. **Special forms (M8):** inlay inserts press-fit by hand with a seam ≤ 0.1 mm; the flexure coupon radius is reached on 3 mm ply without cracking; a tile set (e.g. 40 Penrose tiles) nests with NFP, cuts with common-line mode, and every tile fits the solution card
 
 ## 14. Risks
 | Risk | Mitigation |
@@ -1039,14 +1040,14 @@ before v1 (M2b).
 | Humidity changes ply thickness | measure at assembly time; crush ribs; per-sheet slot widths |
 | **Legal / IP** | **Trademarks:** UI names "isohedral tessellations" and "region fills" (not "Escher" / "Zentangle"); QR credit line. **Data:** star catalogue licence checked before shipping (HYG is CC-BY-SA; prefer documented-terms sources or a user download); OSM attribution printed; geocoding user-typed. **Toys:** tile sets, puzzles and mazes carry a "not a toy / 14+" label (CPSIA/EN 71 avoidance). **Privacy:** strip-source-data export. **Cultural:** presets credit traditions; never auto-insert religious text or calligraphy; no indigenous-made claims |
 | Bambu Studio catalogue format or path drifts | version-tagged reader, Orca fallback, manual user-defined filaments |
-| Algorithmic pack overload | split into M3a (reuse) / M3b (fields); tracery and Newton moved to M8; idea list for the rest |
+| Algorithmic pack overload | split into M3a (reuse) / M3b (fields); tracery moved to M8; Newton fractals on the idea list; idea list for the rest |
 
 ## 15. Open questions for the owner
 1. ~~Repo name~~: **LL Studio** (`aceftwspades/LL-Studio`). The owner creates the empty repo; then it gets pushed.
 2. ~~Machine~~: answered. A **20 W diode** on 12"×12" 3 mm ply is the default (changed from 10 W at the owner's request); all machines, stock and LEDs are profiles.
 3. Spaced or glued: which do you build more? (Both are supported; this only sets the default.)
 4. Which BTF strip and panel do you already own, so the default LED profile matches?
-5. ~~Print defaults~~: answered. PLA for structure and PETG near LEDs stay the defaults, joined mechanically rather than fused (options kept open). Colours are mostly black and white for now. No spool management; a filament estimate (g / m / cost per filament) instead.
+5. ~~Print defaults~~: answered. PLA for structure and PETG near LEDs stay the defaults, joined mechanically (or with adhesive for permanent non-structural print↔wood bonds, §9.2) rather than fused (options kept open). Colours are mostly black and white for now. No spool management; a filament estimate (g / m / cost per filament) instead.
 6. Printed **edge combs** (flat-printed slotted strips, half-lapped at the corners) as the **default spacer** for spaced builds once M4 ships, or keep wood spacer kits as the default?
 7. **Which 5 products sold best for you last year?** That answer orders M2p and M3a.
 8. Which art forms matter most beyond patterns: ornaments, personalised pieces (sound waves, star maps), inlay, flexure lamp shades, tile sets?
