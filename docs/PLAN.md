@@ -1,6 +1,6 @@
-# LL Studio — Plan v3.10
+# LL Studio — Plan v3.11
 
-Status: **v3.10, revised after review round 10** (3D graphics, Bambu/print route, consistency). Adds the 3D preview (§9.1, its own milestone **M2c**) and 3D printing as a second fabrication route (§9.2, milestone **M4**). Milestones M0–M2a keep their sign-off; M2b got smaller (the 3D preview moved out). Owner default: 20 W diode, 12" square 3 mm ply, Bambu Lab X2D.
+Status: **v3.11** (round-11 verification fixes applied on top of **v3.10, revised after review round 10**) (3D graphics, Bambu/print route, consistency). Adds the 3D preview (§9.1, its own milestone **M2c**) and 3D printing as a second fabrication route (§9.2, milestone **M4**). Milestones M0–M2a keep their sign-off; M2b got smaller (the 3D preview moved out). Owner default: 20 W diode, 12" square 3 mm ply, Bambu Lab X2D.
 
 History is in `REVIEW_LOG.md` (rounds 1–3 were on scene-focused v2.1,
 archived as `PLAN_v2.1_archive.md`). Research is in `RESEARCH.md`: Parts 1–4.
@@ -93,7 +93,7 @@ Starting values come from RESEARCH §13, all provisional until the coupon replac
 
 All seeds are flagged "uncalibrated" in the UI and on the assembly sheet.
 
-**Stock profile** `{nominal label, measured w×h (required), measured thickness, grain axis, price, margin (default 3–5 mm, per stock and machine), shape polygon (offcuts may have holes)}`:
+**Stock profile** `{nominal label, measured w×h (required), measured thickness (default for new sheets), **sheet instances [{sheet_id, measured thickness}]** (each physical sheet; the nest output records the sheet_id of every part, so per-sheet fits such as printed comb slots know each layer's real thickness; frozen in M1), grain axis, price, margin (default 3–5 mm, per stock and machine), shape polygon (offcuts may have holes)}`:
 
 | Preset | Size |
 |---|---|
@@ -419,7 +419,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
 ### 5.4 Backlit matrix (addressable backlight)
 - **Stack:**
   - backlit wood lace (no backer)
-  - the M2b **diffuser accessory**
+  - the **diffuser accessory**: route per the §9.2 part table (buy or print on a blue diode; laser-cut opal acrylic only on a CO₂ profile)
   - an **LED matrix source** on an **aluminium back plate** (spreads heat; MDF only with a low ABL) with an **insulating layer** (Kapton or thermal pad; scratched FPCB mask and injection joints short on bare aluminium), a laser-cut wire channel and adhesive-pad zones
   - a box with wire exit, vents and a controller bay
 - **Matrix sources:**
@@ -430,7 +430,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
   | **BTF panels** | 16×16 / 8×32 / 8×8, for windows that are multiples of 160/80 mm. **Mixed sizes are exported through `hw.led.matrix` with per-panel w/h** (the studio's `layout()` handles it; [V] on a device), with a ledmap as fallback |
   | The app also offers | an oversized box (rim overhang) or a smaller window, and reports uncovered or overhanging areas |
 
-- **Diffuser** (defaults, then replaced by the **diffuser coupon**):
+- **Diffuser** (defaults, then replaced by the **diffuser *distance* coupon**, M5):
   - one opal sheet at **≈ 15–20 mm (1.5–2× pitch)**; a layer only 2–3 mm off the LEDs does almost nothing at 10 mm pitch
   - an optional second sheet ≈ 8–10 mm further
   - optional laser-cut **egg-crate baffles** for a crisp pixel-art look
@@ -561,7 +561,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
   - **front layer nested centrally**, away from warped sheet edges
   - copies count; offcut filling
 - per-layer SVGs
-- **accessories:** spacer kit, back panel, doubled hanger plate, outline jig ring, diffuser (backlit), LED base (edge-lit)
+- **accessories:** spacer kit, back panel, doubled hanger plate, outline jig ring, **stacked-ring frame** (M2b), diffuser (backlit; laser only on CO₂ profiles, else buy/print per the §9.2 table), LED base (edge-lit)
 - **overlay as PNG only**
 - assembly sheet (HTML)
 - cardboard proof export
@@ -689,13 +689,13 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
 | Frame / shadow box | stacked-ring frame (M2b) | split frame (M4) | store frame | laser for ≥ 230 mm; print for small pieces |
 | Back panel, hanger | ✅ (M2a/M2b) | keyhole insert (M4) | — | laser panel + printed keyhole insert (PETG) |
 | Alignment jig | ring / segmented (M2a / M2b) | jig corners (M4) | — | laser ring ≤ 260 mm; printed corners above |
-| Diffuser (backlit) | **no**: opal and white acrylic transmit 450 nm on a blue diode | flat diffuser panel (**M4**) | opal sheet | **buy or print**; `fab=buy` exists from **M2b** (BOM line only) |
+| Diffuser (backlit) | **blue diode: no** (opal and white acrylic transmit 450 nm); **CO₂ profile: opal acrylic** (M2b) | flat diffuser panel (**M4**) | opal sheet | **buy or print**; `fab=buy` exists from **M2b** (BOM line only) |
 | Pixel baffles (egg-crate) | ✅ black ply (M5) | ✅ (M5) | — | print |
 | LED tracks / channels | — | ✅ (M5) | aluminium profile | print (PETG) |
 | Edge-lit base | ✅ base generator (M5) | body or inserts (M5) | — | laser body + printed channel/divider inserts |
 | Monolithic colour relief | — | ✅ (M8) | — | print |
 
-The §5.1/§5.4/§6.4/§6.5 laser accessories stay valid; this table decides defaults. §7.2 deliverables include the 3MF, STL, GLB and PNG outputs.
+The §5.1/§5.4/§6.4/§6.5 laser accessories remain the laser options; **this table decides route availability and defaults**, and wins where they differ. §7.2 deliverables include the 3MF, STL, GLB and PNG outputs.
 
 **Printer profile** (machine instance, like laser machines): `{family, bed w×d×h (X2D: 256×256×260; 235.5 wide when a plate uses both nozzles [V]), nozzles [main, aux] + diameters, nozzle↔filament rules (X2D: no TPU on aux/AMS; filament-to-nozzle mapping for > 2 filaments [V]), chamber max 65 °C, AMS slots + loaded colours, target slicer, Bambu Studio version + template 3MF}`.
 
@@ -734,7 +734,7 @@ The §5.1/§5.4/§6.4/§6.5 laser accessories stay valid; this table decides def
   - Bed-width checks are per plate (235.5 mm if a plate uses both nozzles).
 - **Diffusers (flat panels):**
   - solid layers, wall loops 1, textured PEI, no ironing
-  - thickness from the **diffuser coupon** (0.4 / 0.6 / 0.8 / 1.2 mm in white PLA and natural PETG)
+  - thickness from the **printed-diffuser *thickness* coupon** (M4; 0.4 / 0.6 / 0.8 / 1.2 mm in white PLA and natural PETG). This is separate from the §5.4 distance coupon (M5).
   - optional white-then-black bordered panel
 - **Hardware:** **magnet pockets** for back panels (6×3, 8×3, 10×2 mm) and **M3 heat-set insert** holes. Magnets go in either by press-fit from the back or via a layer pause written into the project (`custom_gcode_per_layer.xml`).
 - **Printed art layers (M8):**
@@ -834,7 +834,7 @@ crates/
   ll-mesh     extrusion (M2c), then 2.5D slab mesher (watertight by construction), bed splitting + joints (M4), optional manifold3d (M10)
   ll-print    printed-part catalogue generators, print DFM, plate packing (consumes printer/print-material profiles from ll-profiles)
   ll-export3d generic 3MF (threemf), Bambu project 3MF template adapter (per Bambu Studio version), STL, glTF/GLB (gltf-json)
-  ll-bom      BOM, cost/time aggregation and assembly-sheet data across laser + print + buy (sits above ll-stack and ll-print: no crate cycle)
+  ll-bom      BOM, cost/time aggregation and assembly-sheet data across laser + print + buy (sits above ll-stack and ll-print: no crate cycle; laser + buy in M2b, print lines added in M4)
   ll-render   3D preview renderer (wgpu offscreen HDR + MSAA, PCSS shadow map, baked AO/irradiance textures, emissive + bloom, AgX) + PNG mock-up renders
   ll-import   usvg 0.50 (Path::data f32 → abs_transform → f64), silhouettes with region tags, later BYO layers
   ll-cli      gen / coupon / lint / bench
@@ -860,11 +860,11 @@ crates/
 | **M0** | Spikes | CLI writes test sheet + mini coupon; LightBurn: size, colours 00–03 → layers, **file order kept with all optimisation off**, **SVG `A` vs cubic import**; palette 05–28 recorded; LightBurn template saved for the owner's diode (a CO₂ template is shipped as a documented example, unverified, since the owner has no CO₂); coupon cut on the owner's diode → preset numbers; **coated-engrave acrylic coupon** (frost brightness + falloff strip; decides whether M5 (glow) is viable on the diode); i_overlay ArcOptions and EdgeOverlay verified (largely done in round-4 scratch benchmarks). The WLED format is already verified against the owner's studio (§5.2) |
 | **M1** | Core | **ll-profiles schema + loader**: frozen = machine, material, stock and adapter/target fields, plus **LED, LED-controller, printer and print-material profiles as stubs** (fields fixed; printer data in M4, LED data in M5); a per-part `fab` field; a **minimal test motif set** (2 band types + 2 motifs) for the curved bench gate, so M1 doesn't depend on M2a; ll-geom (libm, **arrangement: symbolic incidence + clustering + iterated snap rounding + face trace, degenerate corpus**, face-inset with margin), **composition pipeline** (§3.1, with the motif-overlap rule and post-composition hole filter), biarc refit, ll-dfm (interactive and export validators, classify/clean), SVG writer + linter; benches as gates (**noding included**: a 20k-cell Voronoi **and** a curved mandala arrangement with bands and motifs); cross-OS hash CI |
 | **M2a → v1-α** | Mandala first | **profiles, minimal:** built-ins for **20 W (default)** and 10 W diode + one CO₂ 50–60 W (Ruida), editable stock (12"×12" default, measured size, margins, default 260 mm glued outline, accessory fit check), onboarding (scoped to these built-ins), **coupon results form + write-back**; **LightBurn adapter** (+ K40 Whisperer merge with its warning, golden-file test); glued pieces ≤ default size; band composer + motif library + proportion rules, Seed/Flower of Life, vortex, Dₙ symmetry (replicate curves); **corner-bridge and spoke placers**; spaced + glued sheet **with outline jig, rotational key and glue-dot map**; **spacer kit; Hershey labels in hidden zones; micro-tabs; §7.3 time model** (default constants until coupon calibration); **minimal assembly sheet** (stack order, glue-dot map, jig, cut order); release-cut export; heat-spread order; basic nesting; preview (triangulated); CLI + basic GUI |
-| **M2b → v1** | Pattern Studio | Islamic star, Voronoi lace, Truchet (2-colour + corner bridges); region-tagged silhouettes; backlit mode (recipe variants, **diffuser accessory, through-light set**); **remaining machine templates, XCS/LaserGRBL/Glowforge adapters, per-stock multi-nest, offcut tracking (offcut polygon becomes the stock outline on T1), jig fallback (segmented ring / corner locators)**; full nesting + BOM/cost; full assembly sheet; full coupon; **`fab=buy` as a BOM line** (e.g. bought opal diffuser); a **renderer spike** (offscreen wgpu target shown in egui); exe |
-| **M2c → v1.1** | 3D preview | basic `ll-mesh` extrusion (shared caps, per-layer cached builds); `ll-render` offscreen HDR + 4× MSAA, AgX; PCSS shadow map; baked glued-stack AO; char walls + smoke halo; finish colours; exploded view; per-layer solo; PNG mock-ups (supersampled, tiled); CI screenshot smoke test on a software adapter (llvmpipe/WARP) |
+| **M2b → v1** | Pattern Studio | Islamic star, Voronoi lace, Truchet (2-colour + corner bridges); region-tagged silhouettes; **stacked-ring frame**; **ll-bom** (laser + buy); backlit mode (recipe variants, **diffuser accessory, through-light set**); **remaining machine templates, XCS/LaserGRBL/Glowforge adapters, per-stock multi-nest, offcut tracking (offcut polygon becomes the stock outline on T1), jig fallback (segmented ring / corner locators)**; full nesting + BOM/cost; full assembly sheet; full coupon; **`fab=buy` as a BOM line** (e.g. bought opal diffuser); a **renderer spike** (offscreen wgpu target shown in egui); exe |
+| **M2c → v1.1** | 3D preview (**depends on M2b**: renderer spike, nest placement) | basic `ll-mesh` extrusion (shared caps, per-layer cached builds); `ll-render` offscreen HDR + 4× MSAA, AgX; PCSS shadow map; baked glued-stack AO; char walls + smoke halo; finish colours; **wood grain in sheet coordinates**; exploded view; per-layer solo; **cut-away**; PNG mock-ups (supersampled, tiled); CI screenshot smoke test on a software adapter (llvmpipe/WARP) |
 | **M3 → v1-alg** | Algorithmic pack | fractals, SDF shader mode (adaptive quadtree), guilloché/Lissajous/sine, moiré stacks, wallpaper groups for rectangles, silhouette direction-field |
-| **M4 → v1-print** | Print route (accessories) | **depends on M2c only; can run in parallel with M3**. **Entry spike:** a Bambu project 3MF for the X2D, opened and sliced in Bambu Studio. Printer + print-material built-ins (X2D); `fab` routing + §9.2 part table; full **2.5D slab mesher** with first-layer relief; **edge combs** (per-sheet slot widths, optional crush ribs), spacer clips, split frames (corner mitre + half-lap + pin), jig corners, keyhole inserts, magnet/insert pockets, **flat diffuser panels**; print fit coupon + diffuser coupon; print DFM; plate packing with 45°; Bambu project 3MF + generic 3MF + STL; perimeter-based time/gram estimates per colour; GLB export; grain shading; cut-away; onboarding question for the printer |
-| **M5 → v1-glow** | Light | **LED hardware profiles** (BTF strips and panels; chip-specific mA, pixels vs LEDs); **backlit matrix** (strip-grid or panels, aluminium plate, box, `2d-gaps.json` mask, `hw.led.matrix` cfg + studio `panel` shape, wiring probe, ABL for heat, round-trip tests against the studio's `matrix2d` and `fake_wled`), which is not gated on acrylic and can ship first in M5; edge-lit + hybrid (gated on the M0 acrylic coupon) with outline/engrave process options, LED base generator (strip-driven pitch, dividers, power), falloff model, glow preview, **WLED presets + studio shape export**; base-fit and diffuser coupons; **3D preview LED simulation** (emissive diffuser, per-layer irradiance bake, hole-wall emission + bounce, wall halo decal, edge-lit emissive, bloom); **printed LED tracks, edge-lit base inserts, pixel baffles** (printed parts gated on M4) |
+| **M4 → v1-print** | Print route (accessories) | **depends on M2b (multi-nest with sheet ids, ll-bom, `fab=buy`, jig fallback) and M2c (ll-mesh, ll-render); can run in parallel with M3**. **Entry spike:** a Bambu project 3MF for the X2D, opened and sliced in Bambu Studio. Printer + print-material built-ins (X2D); `fab` routing + §9.2 part table; full **2.5D slab mesher** with first-layer relief; **edge combs** (per-sheet slot widths, optional crush ribs), spacer clips, split frames (corner mitre + half-lap + pin), jig corners, keyhole inserts, magnet/insert pockets, **flat diffuser panels**; print fit coupon + printed-diffuser thickness coupon; print DFM; plate packing with 45°; Bambu project 3MF + generic 3MF + STL; perimeter-based time/gram estimates per colour; GLB export; onboarding question for the printer |
+| **M5 → v1-glow** | Light | **LED hardware profiles** (BTF strips and panels; chip-specific mA, pixels vs LEDs); **backlit matrix** (strip-grid or panels, aluminium plate, box, `2d-gaps.json` mask, `hw.led.matrix` cfg + studio `panel` shape, wiring probe, ABL for heat, round-trip tests against the studio's `matrix2d` and `fake_wled`), which is not gated on acrylic and can ship first in M5; edge-lit + hybrid (gated on the M0 acrylic coupon) with outline/engrave process options, LED base generator (strip-driven pitch, dividers, power), falloff model, glow preview, **WLED presets + studio shape export**; base-fit and diffuser distance coupons; **3D preview LED simulation** (emissive diffuser, per-layer irradiance bake, hole-wall emission + bounce, wall halo decal, edge-lit emissive, bloom); **printed LED tracks, edge-lit base inserts, pixel baffles** (printed parts gated on M4) |
 | M6 | Generic: bring-your-own layers | v2.1 §6.4 import, report-only clean, tiered gate |
 | M7 | Generic: landscape scenes | v2.1 §8 engine; personalisation text |
 | M8 | More (incl. **printed art layers + monolithic colour relief + hybrid stacks**) | Celtic interlace, Penrose, art deco, L-systems, reaction–diffusion; topo/fields, glued relief |
@@ -876,7 +876,7 @@ crates/
 v1-α. Export shows progress and per-layer caching. The budget **must** be met
 before v1 (M2b).
 
-## 13. Acceptance (v1)
+## 13. Acceptance (per release)
 1. **Automated:** 20 seeds × family × recipe × the **fixed acceptance profile set** pass all HARD and ADVISORY checks. The set is the owner's **20 W diode + 12"×12" stock at 260 mm**; 10 W diode + 400×400 (low-power coverage); CO₂ 60 W + 600×400; K40 + 300×200 at 180 mm **spaced** (no jig) / 170 mm glued, each with its own piece size. Other profiles are covered by property tests, not acceptance. Aesthetic warnings stay within thresholds:
    - visible area per layer 8–40%
    - lace open-area ratio 35–65%
@@ -892,6 +892,7 @@ before v1 (M2b).
    - acceptable front-face char
    - predicted time within **±25% per layer**
    - within ±15% of LightBurn's estimate
+3. **Art (v1):** a blind A/B against 10 purchased bestselling files with **≥ 3 raters**. Generated pieces are chosen or rated equal at least 40% of the time.
 4. **3D preview (M2c):**
    - 30+ fps orbiting a 7-layer 260 mm lace piece on an integrated GPU (coarse level of detail allowed)
    - preview stack depth = Σ measured thicknesses + gaps (±0.1 mm)
@@ -899,11 +900,10 @@ before v1 (M2b).
 5. **Print route (M4):**
    - print fit coupon printed on the X2D and its clearances written back
    - a 260 mm spaced piece assembled with printed edge combs
-   - a frame split for the bed assembled with invisible-enough seams
+   - a **split part** assembled (e.g. jig-corner set or a frame for a > 256 mm piece printed as a test of the split path, though laser stays the default frame)
    - Bambu project 3MF opens and slices for the X2D with the correct filament slots
    - generic 3MF opens in Bambu Studio and Orca
    - estimated print time within ±30% of Bambu Studio's
-3. **Art:** a blind A/B against 10 purchased bestselling files with **≥ 3 raters**. Generated pieces are chosen or rated equal at least 40% of the time.
 
 ## 14. Risks
 | Risk | Mitigation |
@@ -921,7 +921,7 @@ before v1 (M2b).
 | Non-LightBurn software silently drops layers or double-kerfs | per-software adapters; kerf-offset-0 rule and 10 mm check square |
 | LED heat in closed boxes | heat-sized ABL, aluminium plate, W/cm² warning, `2d-gaps` dark pixels |
 | Bambu 3MF project format is undocumented and changes | template-based generation, a Bambu Studio verification spike per release, generic 3MF fallback |
-| X2D bed (256 mm) is smaller than 12" pieces | auto-split with dovetail/pin joints; warn when splitting would cross visible faces |
+| X2D bed (256 mm) is smaller than 12" pieces | laser-first route rule; 45° packing; corner splits with half-lap + pin (dovetails for hidden panels); warn when splitting would cross visible faces |
 | 3D renderer scope creep | fixed feature list (offscreen HDR, PCSS shadow map, baked AO/irradiance, emissive, bloom); no PBR/IBL; one renderer only |
 | Printed parts near LEDs soften | PETG default near LEDs, temperature check |
 | M2b/M2c schedule pressure | 3D preview split into its own milestone (M2c); renderer spike in M2b |
@@ -937,4 +937,4 @@ before v1 (M2b).
 3. Spaced or glued: which do you build more? (Both are supported; this only sets the default.)
 4. Which BTF strip and panel do you already own, so the default LED profile matches?
 5. Print route defaults: PLA for structure and PETG near LEDs (OK?), and which AMS colours you normally keep loaded (to seed filament slots).
-6. Stack combs (printed slotted corner posts) as the **default spacer** for spaced builds once M4 ships, or keep wood spacer kits as the default?
+6. Printed **edge combs** (flat-printed slotted strips, half-lapped at the corners) as the **default spacer** for spaced builds once M4 ships, or keep wood spacer kits as the default?

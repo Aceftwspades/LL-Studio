@@ -329,3 +329,17 @@ Reviewers:
 | 211 | maj | B | Thin printed plates warp | **Adopted.** 3 mm (or ≥ 2 mm + brim), face-down on PEI, no ASA |
 | 212 | maj | B | Generic 3MF colours unreliable in Bambu Studio | **Adopted.** Stated honestly [V]; meaningful names |
 | 213 | min | all | C0–C4 rename, GRBL `M4`, "glow fallback" wording, print materials keyed per printer instance, X2D [V], fit/diffuser coupon contents, magnets/inserts, process presets, materials, MakerWorld thumbnails, wood grain in sheet coordinates, smoke halo, acrylic sorting, cut-away capping, PNG supersample/tile, GLB materials and USDZ note, risks, onboarding printer question, §7.2 3D outputs | **Adopted.** |
+
+## Round 11 — verification of v3.10
+Verdicts: **M0 READY; M2a READY; M2c READY** with a dependency label fix; **M1 NOT READY** (per-sheet thickness needed before the schema freeze); **M2b and M4 NOT READY** (stale and contradictory items). All were applied in **v3.11**.
+
+| # | Finding | Disposition in v3.11 |
+|---|---|---|
+| 214 | No per-sheet thickness in the frozen stock/nest schema (needed by per-sheet comb slots) | **Adopted.** Stock sheet instances `{sheet_id, measured thickness}`; nest records sheet_id per part; frozen in M1 |
+| 215 | Stacked-ring frame only in the table | **Adopted.** Added to M2b and §7.2 |
+| 216 | Diffuser laser status contradictory; CO₂ can cut opal | **Adopted.** Table, §5.4 and §7.2 aligned; the table wins |
+| 217 | "M4 depends on M2c only" wrong; M2c's dependency unstated | **Adopted.** M2c depends on M2b; M4 depends on M2b + M2c |
+| 218 | §13 numbering/title; acceptance tested the split frame the plan advises against | **Adopted.** Per-release acceptance, renumbered; a split part tests the split path |
+| 219 | Two "diffuser coupons" | **Adopted.** Distance coupon (M5) vs printed-thickness coupon (M4) |
+| 220 | ll-bom unscheduled; grain shading and cut-away in the print milestone | **Adopted.** ll-bom M2b (+ print in M4); grain and cut-away in M2c |
+| 221 | Stale §14 dovetail risk and §15 corner-post question | **Adopted.** |
