@@ -626,7 +626,7 @@ Rules of thumb:
 | Nozzles | **dual** with mechanical switching: main direct drive + auxiliary Bowden; 0.2/0.4/0.6/0.8 mm; 300 °C [S] |
 | Chamber / bed | **active chamber up to 65 °C**; bed 120 °C, so ASA, PETG and engineering materials are viable [S] |
 | Speed | 1000 mm/s, 20 000 mm/s², 40 mm³/s flow; optional Vision Encoder for 50 µm-class accuracy [S] |
-| Multi-colour | AMS 2 Pro: 4 per unit, up to 25 with several units; more than two filaments run through the auxiliary nozzle [S] |
+| Multi-colour | AMS 2 Pro: 4 per unit, up to 25 with several units; "more than two filaments run through the auxiliary nozzle" [S, **V**: the filament-to-nozzle mapping must be checked in the M4 spike] |
 | Limits | **no TPU** on the auxiliary nozzle or through AMS 2 Pro [S]; Bowden auxiliary is a noted drawback [S] |
 | Laser | **none**: laser modules (10 W / 40 W, 310×270 / 310×250 area) are H2D/H2C-only [S] |
 | Price | $649 base / $899 Combo (US) [S] |

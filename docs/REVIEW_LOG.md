@@ -291,3 +291,41 @@ All were applied in **v3.7**.
 | 189 | M2a | Duplicated coupon items (heat patch, serpentine) | **Adopted.** Removed from the "Full adds" list |
 | 190 | M1 | "Four profile kinds" (now five); ll-profiles list | **Adopted.** |
 | 191 | min | rho_max seed wording; supply/fuse HARD check missing from §6.3; ABL 1 A ≠ 10–25%; warn vs required thresholds; `$32` not on the coupon checklist; strip-grid ≈ 23×23 wrong; stale 784 px; K40 glued acceptance piece fails the jig fit; duplicated masking bullet | **Adopted.** |
+
+---
+
+## Plan v3.8–v3.9 (owner requests)
+- 20 W diode is the default; 12" square 3 mm ply confirmed
+- 3D preview with basic LED light
+- 3D printing as an option for the owner's Bambu Lab X2D
+
+## Round 10 — three reviewers on PLAN v3.9
+Reviewers:
+- **G**: graphics engineer; checked eframe 0.37 / wgpu 30 / egui-wgpu CallbackTrait / three-d 0.19 / gltf-json
+- **B**: Bambu/print expert; confirmed X2D specs
+- **C10**: consistency. Verdicts: M0, M1 (with fixes), M2a READY; M2b and M4 NOT READY
+
+| # | Sev | From | Finding | Disposition in v3.10 |
+|---|---|---|---|---|
+| 192 | crit | G+C10 | 3D preview (M2b) depends on the M4 mesher; GLB in an M4 crate | **Adopted.** Basic ll-mesh in the new M2c; full slab mesher in M4; GLB in M4 |
+| 193 | crit | G | egui paint pass has no depth buffer or MSAA, so the renderer can't live in the callback | **Adopted.** Offscreen HDR + depth + 4× MSAA in prepare(), native texture shown in egui; stills reuse it |
+| 194 | crit | G | Backward cookie light gives the wrong look | **Adopted.** Per-layer irradiance bake (§5.4 pipeline), hole-wall emission, bounce, wall halo decal |
+| 195 | crit | B | Upright corner-post combs snap; elephant foot; ply variance | **Adopted.** Flat edge combs + half-lap corners, first-layer relief (app owns EF compensation), per-sheet slot widths, crush ribs; wood kit stays the default until proven |
+| 196 | crit | B | Bambu 3MF fields that actually break | **Adopted.** Application/3mfVersion, production-extension objects, equal-length filament arrays, X2D filament_map, identify_id, per-version templates with refusal + fallback, M4-entry spike |
+| 197 | crit | B | Monolithic relief overlaps; "dual nozzle saves purges" wrong | **Adopted.** Slab i = ⋃_{j≥i} M_j; N−1 swaps; seams/stringing guidance |
+| 198 | maj | C10 | Profile ownership; crate cycle (BOM) | **Adopted.** All profiles in ll-profiles; ll-print consumes; new ll-bom above ll-stack/ll-print |
+| 199 | maj | C10 | Acceptance missing for 3D preview and print | **Adopted.** §13 items 4–5 |
+| 200 | maj | C10 | Part ownership across routes unresolved (diffuser on a diode, jig, spacers, hanger, base) | **Adopted.** Part × route × milestone × default table; fab=buy in M2b |
+| 201 | maj | C10+G | M2b scope too big | **Adopted.** 3D preview moved to M2c; renderer spike in M2b |
+| 202 | maj | C10 | Milestone dependencies unstated | **Adopted.** M4 depends on M2c only (parallel to M3); M5 printed parts gated on M4 |
+| 203 | maj | G | Shadow spec for thin layers; contact AO | **Adopted.** Ortho 4096², back-face shadow pass, capped bias, PCSS, baked 2D AO |
+| 204 | maj | G | No HDR or tone mapping | **Adopted.** Rgba16F, dual-Kawase bloom, AgX |
+| 205 | maj | G | Fallback contradiction (2D on egui_wgpu); drop three-d | **Adopted.** 2D as egui::Mesh on both backends; 3D wgpu-only (wgpu GL first); no second renderer |
+| 206 | maj | G | Mesh budget ×2; LOD by polygon simplify unsafe | **Adopted.** Shared cap buffer, per-layer cached worker builds, coarser source flattening, MSAA |
+| 207 | maj | B | Splitting: 45° packing, corner splits, half-laps, per-plate width | **Adopted.** |
+| 208 | maj | B | Laser often better than split prints | **Adopted.** Route rule + defaults table |
+| 209 | maj | B | Diffuser guidance wrong for flat panels; opaque walls | **Adopted.** |
+| 210 | maj | B | Estimate formula wrong for perimeter-heavy parts; grams per colour | **Adopted.** |
+| 211 | maj | B | Thin printed plates warp | **Adopted.** 3 mm (or ≥ 2 mm + brim), face-down on PEI, no ASA |
+| 212 | maj | B | Generic 3MF colours unreliable in Bambu Studio | **Adopted.** Stated honestly [V]; meaningful names |
+| 213 | min | all | C0–C4 rename, GRBL `M4`, "glow fallback" wording, print materials keyed per printer instance, X2D [V], fit/diffuser coupon contents, magnets/inserts, process presets, materials, MakerWorld thumbnails, wood grain in sheet coordinates, smoke halo, acrylic sorting, cut-away capping, PNG supersample/tile, GLB materials and USDZ note, risks, onboarding printer question, §7.2 3D outputs | **Adopted.** |
