@@ -1,6 +1,6 @@
 # LL Studio — Plan v3.12
 
-Status: **v3.12**: adds material pairing/joining (PLA↔PETG joined mechanically by default, with fused/interlock as options) and the Bambu filament catalogue + spool inventory, on top of v3.11 (reviewed through round 11).
+Status: **v3.12**: adds material pairing/joining (PLA↔PETG joined mechanically by default, with fused/interlock as options), the Bambu filament catalogue and a per-filament estimate (no spool management), on top of v3.11 (reviewed through round 11).
 
 History is in `REVIEW_LOG.md` (rounds 1–3 were on scene-focused v2.1,
 archived as `PLAN_v2.1_archive.md`). Research is in `RESEARCH.md`: Parts 1–4.
@@ -724,15 +724,17 @@ The §5.1/§5.4/§6.4/§6.5 laser accessories remain the laser options; **this t
 - Typical defaults: the edge-lit base is a **PLA (or laser) body + PETG channel/divider inserts clipped or press-fitted**; LED tracks are **PETG clip-in channels** in a PLA or wood frame; diffusers are separate panels in a groove.
 - Mechanical joints are 2.5D features the slab mesher already supports; clips and inserts get their own catalogue entries and fit-coupon rows.
 
-**Filament catalogue and spool inventory.**
+**Filament catalogue and filament estimate** (the app does **not** manage spools; owner decision).
 - **Catalogue:** imported at runtime from the user's **Bambu Studio installation** (`resources/profiles/BBL/filament/filaments_color_codes.json`: 48 types, 342 colours, official names and RGBA hex) and its filament presets (system preset names for `filament_settings_id`, §9.2 exports). There is also an explicit user-triggered refresh from the BambuStudio GitHub repo.
 - **Not bundled:** BambuStudio is AGPL, so the app ships only a small hand-entered seed.
 - Other brands are added as user-defined filaments.
-- **Inventory ("My spools"):** `{line, colour, fila_id/colour code, hex, AMS slot, remaining grams}`.
-  - The owner's current seed is **black and white** (assumed PLA Basic Black #000000 and Jade White #FFFFFF until confirmed).
-  - The part defaults, the colour/finish picker for printed parts, the 3D preview colours (translucent where the catalogue alpha < FF) and the 3MF filament list all draw from the inventory first.
-  - Missing spools are flagged ("this design wants PETG near the LEDs; you have no PETG").
-  - Grams per slot (§9.2 estimates) are checked against remaining grams.
+- **Choosing filaments:** each printed part gets a line + colour picked from the catalogue. Defaults are PLA Basic Black / Jade White for structure (the owner's colours today) and a PETG line near LEDs. The 3D preview uses the catalogue hex, rendered translucent where alpha < FF. The 3MF filament list and `filament_colour` come from the chosen entries.
+- **Filament estimate** (shown in the BOM and export dialog, per piece and per batch of copies), broken down **per filament (line + colour)**:
+  - **grams** (formula above) and **metres** (grams ÷ density ÷ 2.405 mm² cross-section for 1.75 mm filament)
+  - **cost** (price per kg, editable, default per line)
+  - purge/flush grams for colour swaps
+  - plus print time per plate
+  - labelled "estimate; Bambu Studio's slice is authoritative"
 
 **Process presets:** 0.20 mm layers for structure, 0.12 mm for visible parts; seam on a hidden face; ironing only on large flat tops; auto-brim on long rails; visible face down on textured PEI.
 
@@ -802,7 +804,7 @@ The §5.1/§5.4/§6.4/§6.5 laser accessories remain the laser options; **this t
 
 `grams = (shells + infill × interior_volume) × density (PLA 1.24, PETG 1.27, ASA 1.07 g/cm³) + purge per swap`
 
-These are reported **per colour/slot**, so the user can check AMS spools before printing.
+These are reported **per filament (line + colour)** in grams, metres and cost, so the user can check spools before printing. The app tracks no inventory.
 
 The app never talks to the printer directly; the user opens the 3MF in Bambu Studio and sends it as usual.
 
@@ -888,7 +890,7 @@ crates/
 | **M2b → v1** | Pattern Studio | Islamic star, Voronoi lace, Truchet (2-colour + corner bridges); region-tagged silhouettes; **stacked-ring frame**; **ll-bom** (laser + buy); backlit mode (recipe variants, **diffuser accessory, through-light set**); **remaining machine templates, XCS/LaserGRBL/Glowforge adapters, per-stock multi-nest, offcut tracking (offcut polygon becomes the stock outline on T1), jig fallback (segmented ring / corner locators)**; full nesting + BOM/cost; full assembly sheet; full coupon; **`fab=buy` as a BOM line** (e.g. bought opal diffuser); a **renderer spike** (offscreen wgpu target shown in egui); exe |
 | **M2c → v1.1** | 3D preview (**depends on M2b**: renderer spike, nest placement) | basic `ll-mesh` extrusion (shared caps, per-layer cached builds); `ll-render` offscreen HDR + 4× MSAA, AgX; PCSS shadow map; baked glued-stack AO; char walls + smoke halo; finish colours; **wood grain in sheet coordinates**; exploded view; per-layer solo; **cut-away**; PNG mock-ups (supersampled, tiled); CI screenshot smoke test on a software adapter (llvmpipe/WARP) |
 | **M3 → v1-alg** | Algorithmic pack | fractals, SDF shader mode (adaptive quadtree), guilloché/Lissajous/sine, moiré stacks, wallpaper groups for rectangles, silhouette direction-field |
-| **M4 → v1-print** | Print route (accessories) | **depends on M2b (multi-nest with sheet ids, ll-bom, `fab=buy`, jig fallback) and M2c (ll-mesh, ll-render); can run in parallel with M3**. Includes **material pairing/`join` methods + compatibility matrix, clips and press-fit inserts, Bambu filament catalogue import + spool inventory**. **Entry spike:** a Bambu project 3MF for the X2D, opened and sliced in Bambu Studio. Printer + print-material built-ins (X2D); `fab` routing + §9.2 part table; full **2.5D slab mesher** with first-layer relief; **edge combs** (per-sheet slot widths, optional crush ribs), spacer clips, split frames (corner mitre + half-lap + pin), jig corners, keyhole inserts, magnet/insert pockets, **flat diffuser panels**; print fit coupon + printed-diffuser thickness coupon; print DFM; plate packing with 45°; Bambu project 3MF + generic 3MF + STL; perimeter-based time/gram estimates per colour; GLB export; onboarding question for the printer |
+| **M4 → v1-print** | Print route (accessories) | **depends on M2b (multi-nest with sheet ids, ll-bom, `fab=buy`, jig fallback) and M2c (ll-mesh, ll-render); can run in parallel with M3**. Includes **material pairing/`join` methods + compatibility matrix, clips and press-fit inserts, Bambu filament catalogue import, filament estimate (g / m / cost per filament)**. **Entry spike:** a Bambu project 3MF for the X2D, opened and sliced in Bambu Studio. Printer + print-material built-ins (X2D); `fab` routing + §9.2 part table; full **2.5D slab mesher** with first-layer relief; **edge combs** (per-sheet slot widths, optional crush ribs), spacer clips, split frames (corner mitre + half-lap + pin), jig corners, keyhole inserts, magnet/insert pockets, **flat diffuser panels**; print fit coupon + printed-diffuser thickness coupon; print DFM; plate packing with 45°; Bambu project 3MF + generic 3MF + STL; perimeter-based time/gram estimates per colour; GLB export; onboarding question for the printer |
 | **M5 → v1-glow** | Light | **LED hardware profiles** (BTF strips and panels; chip-specific mA, pixels vs LEDs); **backlit matrix** (strip-grid or panels, aluminium plate, box, `2d-gaps.json` mask, `hw.led.matrix` cfg + studio `panel` shape, wiring probe, ABL for heat, round-trip tests against the studio's `matrix2d` and `fake_wled`), which is not gated on acrylic and can ship first in M5; edge-lit + hybrid (gated on the M0 acrylic coupon) with outline/engrave process options, LED base generator (strip-driven pitch, dividers, power), falloff model, glow preview, **WLED presets + studio shape export**; base-fit and diffuser distance coupons; **3D preview LED simulation** (emissive diffuser, per-layer irradiance bake, hole-wall emission + bounce, wall halo decal, edge-lit emissive, bloom); **printed LED tracks, edge-lit base inserts, pixel baffles** (printed parts gated on M4) |
 | M6 | Generic: bring-your-own layers | v2.1 §6.4 import, report-only clean, tiered gate |
 | M7 | Generic: landscape scenes | v2.1 §8 engine; personalisation text |
@@ -953,7 +955,7 @@ before v1 (M2b).
 | wgpu / integrated-GPU variance | CI screenshot smoke test on llvmpipe/WARP; coarse level of detail; wgpu GL backend before giving up |
 | Mesh rebuild latency | per-layer geometry-hash caching, worker builds, keep old mesh until upload |
 | `threemf` crate maturity | thin wrapper; Bambu writer owns its own XML; golden files |
-| AMS spool runs short mid-print | grams per colour/slot shown before export |
+| A spool runs short mid-print | filament estimate per filament (g/m) shown before export; the user checks spools (no inventory tracking) |
 | Humidity changes ply thickness | measure at assembly time; crush ribs; per-sheet slot widths |
 
 ## 15. Open questions for the owner
@@ -961,5 +963,5 @@ before v1 (M2b).
 2. ~~Machine~~: answered. A **20 W diode** on 12"×12" 3 mm ply is the default (changed from 10 W at the owner's request); all machines, stock and LEDs are profiles.
 3. Spaced or glued: which do you build more? (Both are supported; this only sets the default.)
 4. Which BTF strip and panel do you already own, so the default LED profile matches?
-5. ~~Print defaults~~: answered. PLA for structure and PETG near LEDs stay the defaults, joined mechanically rather than fused (options kept open). Inventory is mostly black and white for now. **Which line are your spools** (PLA Basic, PLA Matte, PETG Basic/HF)?
+5. ~~Print defaults~~: answered. PLA for structure and PETG near LEDs stay the defaults, joined mechanically rather than fused (options kept open). Colours are mostly black and white for now. No spool management; a filament estimate (g / m / cost per filament) instead.
 6. Printed **edge combs** (flat-printed slotted strips, half-lapped at the corners) as the **default spacer** for spaced builds once M4 ships, or keep wood spacer kits as the default?

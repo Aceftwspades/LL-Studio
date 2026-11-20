@@ -348,3 +348,4 @@ Verdicts: **M0 READY; M2a READY; M2c READY** with a dependency label fix; **M1 N
 - PLA ↔ PETG bond poorly, so they're joined mechanically by default, with options kept open (same-material colours, fused for compatible pairs, opt-in interlocking after a bond test)
 - Bambu filament catalogue imported from the user's Bambu Studio install (official data: 48 types, 342 colours); not bundled, because BambuStudio is AGPL
 - spool inventory seeded black/white
+- Owner decision: the app does **not** manage spools; it shows a **filament estimate** per filament (line + colour) in grams, metres and cost, plus purge and print time.
