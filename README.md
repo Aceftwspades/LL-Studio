@@ -1,8 +1,8 @@
-# layered-laser
+# LL Studio
 
 A layered geometric pattern generator for laser cutting. It makes mandalas, vortices, Islamic stars, Voronoi lace, Truchet and waves, optionally clipped into silhouettes. Output is LightBurn-ready SVG that cuts and assembles correctly on a diode laser in 3 mm wood.
 
-**Status:** planning. See [`docs/PLAN.md`](docs/PLAN.md), [`docs/RESEARCH.md`](docs/RESEARCH.md) and [`docs/REVIEW_LOG.md`](docs/REVIEW_LOG.md).
+**Status:** planning. Repo: `aceftwspades/LL-Studio` (crates use the `ll-` prefix). See [`docs/PLAN.md`](docs/PLAN.md), [`docs/RESEARCH.md`](docs/RESEARCH.md) and [`docs/REVIEW_LOG.md`](docs/REVIEW_LOG.md).
 
 Written in Rust. It will ship as a desktop app (egui) plus a headless CLI.
 

@@ -467,3 +467,149 @@ The owner asked for these inspirations: seed of life, fractals, shaders, algorit
 - [Adafruit — layered LED art panel (wood + acrylic) with WLED](https://learn.adafruit.com/laser-cut-layered-led-art-panel-wood-acrylic-with-wled/overview)
 - [Adafruit — Star Illusion with WLED](https://learn.adafruit.com/star-illusion-laser-cut-audio-reactive-light-with-wled/overview)
 - [Hackster — edge-lit seven-segment display](https://www.hackster.io/news/this-transparent-edge-lit-seven-segment-display-is-clearly-a-great-build-738c48154faf)
+
+---
+
+# Part 4 — Machine, stock and LED hardware profiles (2026-11-20, owner request)
+The owner usually cuts **12"×12" sheets of 3 mm ply on a diode**, but everything must be adjustable: all common laser types and sizes, all sheet sizes, the common BTF-Lighting strips, and BTF 16×16 panels for pure backlight. They don't own a CO₂ laser, but want CO₂ options.
+
+## 13. Laser types (which can do what)
+| Type | Wavelength | Cuts 3 mm ply? | Cuts clear acrylic? | Notes |
+|---|---|---|---|---|
+| **Blue diode** (5–40 W optical) | 450 nm | yes; passes depend on power | **no** (beam passes through); coated engrave only | the owner's class [S] |
+| **CO₂ glass tube** (40–150 W) | 10.6 µm | yes, 1 pass at ≥ 40–50 W | **yes**, flame-polished edge | standard for wood and acrylic [S] |
+| **CO₂ RF** (e.g. Glowforge-type 45 W) | 10.6 µm | yes | yes | |
+| **Fiber / galvo** (1064 nm) | 1064 nm | **no**: plywood doesn't absorb 1.06 µm well; marking only [S] | no | **not supported for cutting** |
+| **IR diode module** (≈ 2 W, 1064 nm) | 1064 nm | no | no | metal/plastic marking; not supported |
+| **Hybrid** (diode + fiber, e.g. F1 Ultra 20 W + 20 W, 220×220 field) | both | the diode part only, small field [S] | no | |
+
+**Diode power vs 3 mm plywood** (hobby sources; wide spread; starting points only) [S]:
+
+| Power | Passes | Speed |
+|---|---|---|
+| 5 W | 3–4 (up to 6) | ≈ 3 mm/s |
+| 10 W | 2–3 | ≈ 5 mm/s |
+| 20 W | 2 (1–2 often) | 5–8 mm/s |
+| 40 W | 1–2 | 10–13 mm/s |
+
+Glue type, core quality, air assist and focus change results. A 10 W user couldn't cut 5 mm ply [S].
+
+**CO₂:** 3 mm Baltic birch cuts in 1 pass at around 30–35 mm/s, 30–60% power, on 60–80 W machines (community data) [S]. Real-world maximum thickness is about half the lab claims [S].
+
+## 14. Common machine beds (work area)
+| Class | Examples | Work area |
+|---|---|---|
+| Open-frame diode | Ortur LM3, Atomstack A20 Pro, xTool D1-class | **400×400** [S] (some 430×400, 410×400) |
+| Large diode | Sculpfun S30 Pro Max-class | 600×600 [S] |
+| Enclosed diode | xTool S1 20/40 W | 498×319 [S] |
+| Small diode | Glowforge Aura 6 W | 12"×12" (305×305) [S] |
+| Desktop RF CO₂ | Glowforge Pro 45 W | ≈ 495×279 (11"×19.5") [S] |
+| Desktop CO₂ | xTool P2S 55 W | 600×305 [S] |
+| Entry CO₂ | K40-class 40 W | ≈ 300×200 [D, common knowledge, V] |
+| Mid CO₂ | OMTech 50 W Turbo-535 | 500×300 [S] |
+| | 60 W Turbo-646 | 600×400 [S] |
+| | 60 W Turbo-756 | 700×500 [S] |
+| Large CO₂ | OMTech 80–150 W | up to 51"×35" (≈ 1300×900) [S] |
+| Fiber hybrid | F1 Ultra | 220×220 (conveyor 220×500) [S] |
+
+## 15. Sheet stock
+| Sheet | Actual size | Notes |
+|---|---|---|
+| **12"×12" nominal** (owner default) | **11.75"×11.75" (298.5 mm)**, ±1/8" [S] | |
+| 12"×20" nominal ("Glowforge size") | 11.75"×19.25" [S]; sometimes 11"×20" | |
+| Metric laser ply | 600×400, 600×300, 400×400, 300×200 [S] | |
+| 3 mm Baltic birch (B/BB) | thickness varies | warp and size inconsistency reported, so **measure** [S] |
+
+→ The stock size **must** be editable and separate from the bed. The default stock is 298.5×298.5 mm (12" nominal).
+
+## 16. BTF-Lighting addressable LEDs (manufacturer and retail data; conflicts flagged)
+### Strips
+| Strip | V | LEDs/m (pitch) | PCB width | Max W/m | Cut unit | Notes |
+|---|---|---|---|---|---|---|
+| **WS2812B** | 5 | 30 (33.3 mm) | 10 mm | 6 | every LED | BTF page [S] |
+| | | **60 (16.7)** | 10 mm (IP30/65), 12 mm (IP67) | 11 | every LED | [S] |
+| | | 74 (13.5) | 12 mm | — | every LED | [S] |
+| | | 96 (10.4) | 12 mm | 17 | every LED | [S] |
+| | | 100 (10.0) | 10 mm | 18 | every LED | [S] |
+| | | **144 (6.9)** | 12 mm per BTF (some listings say 10 mm) | 25 | every LED | black PCB only [S], width conflict [V] |
+| WS2812B ECO | 5 | same densities | same | same | | alloy wires, cheaper; more voltage drop [S/D] |
+| **SK6812 RGBW** | 5/12 | 30, 60 (10 mm), 144 (12 mm) | | 12 (12 V, 60/m) | every LED | true white channel, good for edge-lit whites [S] |
+| **WS2815** | 12 | 30, 60, 100, 144 | 10 mm (IP30/65), 12 mm (IP67) | — | every LED | dual data line (backup), GRB order [S] |
+| **FCOB WS2812B** | 5 | 180 | — | 9 | | continuous line light (no dots) [S] |
+| **FCOB WS2811** | 12/24 | 630 / 720 / 864 | 10 / 12 mm | 12 V: 9–10 W/m | 41.5–82.5 mm segments (pixel = segment; sources conflict) | dot-free light, coarse addressing [S] |
+| 2020 narrow WS2812B (third-party, not confirmed as BTF) | 5 | 60 / 160 | **5 mm** | — | every LED | [S], **[V] BTF availability** |
+| SK6812 4020 **side-emitting** (third-party) | 5 | 60 / 90 / 144 | 5 mm | ≈ 9 W/m at 90/m | every LED | made for edge lighting [S], [V] |
+
+Rules of thumb:
+- About **60 mA (0.3 W) per RGB pixel at full white** (from 0.3 W/px on panels [S], and 18 W/m ÷ 60 ≈ 0.3 W) [D].
+- Plan power with WLED ABL (auto brightness limiter).
+
+### Panels (BTF WS2812B flexible matrices)
+| Panel | Pixels | Size | Pitch | Max power |
+|---|---|---|---|---|
+| **16×16** | 256 | **≈ 160×160 mm** (some listings 16–17 cm) [S] | **10 mm** [S] | 0.3 W/px → **≈ 77 W, ≈ 15 A at 5 V** at full white [S/D] |
+| 8×32 | 256 | ≈ 80×320 mm | 10 mm | ≈ 77 W |
+| 8×8 | 64 | ≈ 80×80 mm | 10 mm | ≈ 19 W |
+
+**Diffusion:**
+- For the 16×16 panel (10 mm raster), one diffuser sheet ≈ 10 mm away gives medium results; **two layers (one close, one ≈ 8 mm further) work best** [S].
+- Rule of thumb: diffuser distance ≥ LED pitch [S].
+- A thicker diffuser blurs more and dims [S].
+- Target: no visible points, but no colour bleed into neighbouring cells [S].
+
+**WLED 2D:**
+- Panels must be identical.
+- Set horizontal × vertical panel counts (4 × 16×16 = 2×2 → 32×32), first-LED corner, serpentine, and orientation.
+- `ledmap.json` (with width/height) handles irregular wiring.
+- Chained panels act as one matrix [S].
+
+**Fit vs the owner's stock:**
+- A 2×2 panel tile is **320 mm**, larger than a 298.5 mm sheet. A 12" piece can't be fully backed by a 2×2 grid of art-sized area unless the frame/box is bigger than the art (rim overhang), or 1×1 / 1×2 / 8×32 combinations are used [D].
+- The app must compute the panel tile vs art window and flag uncovered or overhanging areas.
+
+### Part 4 sources
+- [BTF WS2812B 5V strip](https://www.btf-lighting.com/products/ws2812b-rgb-addressable-led-strip-dc5v)
+- [BTF WS2812B 5V collection](https://www.btf-lighting.com/collections/ws2812b-5v)
+- [BTF FCOB WS2812B](https://www.btf-lighting.com/products/fcob-ws2812b-rgb-addressable-led-strip-180pixels)
+- [BTF FCOB collection](https://www.btf-lighting.com/collections/fcob-led-strip)
+- [BTF FCOB WS2811 864](https://www.btf-lighting.com/en-intl/products/ws2811-rgb-fcob-high-density-864led-strip)
+- [BTF FCOB WS2811 630/720](https://www.btf-lighting.com/en-intl/products/fcob-ws2811-rgb-addressable-led-strip-630-720leds)
+- [BTF 12V SK6812 30/m](https://www.btf-lighting.com/products/12v-sk6812-30leds-individually-addressable-rgbw-strip)
+- [BTF 12V SK6812 60/m](https://www.btf-lighting.com/products/12v-sk6812-60leds-individually-addressable-rgbw-strip)
+- [BTF WS2815](https://www.btf-lighting.com/en-intl/products/ws2815-rgb-addressable-led-strip-dc12v)
+- [BTF SK6812 manual](https://device.report/manual/19632541)
+- [BTF WS2812B ECO manual](https://manuals.plus/asin/B088B9QWHT)
+- [BTF WS2812B 60/m (Amazon DE)](https://www.amazon.de/BTF-LIGHTING-WS2812B-300LEDs-Streifen-NichtWasserdicht/dp/B01CDTEJBG)
+- [BTF 16×16 panel (Amazon)](https://www.amazon.com/BTF-LIGHTING-Individual-Addressable-Flexible-Controllers/dp/B088BTYJH6)
+- [16×16 panel specs (sharvi)](https://sharvielectronics.com/product/ws2812b-addressable-flexible-led-matrix-panel-16x16-cm/)
+- [16×16 panel (ledlightinghut)](https://www.ledlightinghut.com/16x16-ws2812b-digital-flexible-led-panel.html)
+- [BTF panels (Alibaba)](https://www.alibaba.com/product-detail/BTF-Lighting-WS2812B-RGB-Dream-Color_62321393383.html)
+- [Diffuser for 16×16 matrix (Printables)](https://prusaprinters.org/prints/86013-diffusor-and-cover-for-16x16-ws2812b-led-matrix)
+- [Hackaday — diffusers](https://hackaday.com/2017/04/25/ask-hackaday-what-about-the-diffusers)
+- [Adafruit — LED diffusion tips](https://learn.adafruit.com/make-it-glow-neopixel-and-led-diffusion-tips-tricks.md?view=all)
+- [Waveform — diffuser distance](https://waveformlighting.com/knowledgebase/led-strip-lights/led-light-panel-for-pbr-material-scanner)
+- [LED matrix materials guide](https://marian42.github.io/article/ledmatrix-tutorial/)
+- [WLED 2D support](https://mm.kno.wled.ge/WLEDSR/2D-Support/)
+- [WLED 2D LED preferences](https://mm.kno.wled.ge/WLEDSR/LED-Preferences/)
+- [WLED forum — two chained 16×16](https://wled.discourse.group/t/two-chained-16x16-panels-configuration/5102)
+- [WLED docs — 2D and mixed setups](https://deepwiki.com/wled/WLED-Docs/7.2-2d-and-mixed-setups)
+- [Superlighting — SK6812 4020 side-emitting](https://www.superlightingled.com/sk6812-4020-side-view-led-strip-c-5_120_711.html)
+- [FS-4020 spec sheet](https://cdn.shopify.com/s/files/1/0621/7816/4960/files/FS-4020-RGB-90-5-NS-Spec_Sheet.pdf)
+- [Ultra-narrow 2020 strip (third-party)](https://www.ayzeze.co.nl/en/products/667bbcdd13e00a018948c9d4)
+- [ZapCraft — 3 mm ply 10 W vs 20 W](https://zapcraft.net/3mm-plywood-laser-cutting-settings-chart-10w-vs-20w-diode/)
+- [CNCSourced — laser cutting plywood](https://www.cncsourced.com/guides/laser-cutting-plywood/)
+- [Laser Tinkerer — diode settings](https://lasertinkerer.com/settings/)
+- [Bonny Creations — 3 mm basswood ply](https://www.bonnycreations.com/settings/materials/3mm-basswood-plywood)
+- [Bonny Creations — OMTech 60 W](https://www.bonnycreations.com/settings/machines/omtech-60w-co2)
+- [Bonny Creations — OMTech 80 W](https://www.bonnycreations.com/settings/machines/omtech-80w-co2)
+- [OMTech CO₂ machines](https://omtech.com/collections/co2-laser-machines)
+- [OMTech Turbo series](https://omtech.uk/collections/turbo-series)
+- [Atomm — best laser engravers 2026](https://www.atomm.com/blog/2436-best-laser-engraver)
+- [Atomm — best engraving machines 2026](https://www.atomm.com/blog/2453-best-engraving-machine)
+- [Trotec — fiber laser](https://troteclaser.com/en-gb/resources/laser-wiki/fiber-laser)
+- [ULS — plywood](https://www.ulsinc.com/materials/plywood)
+- [fslaser — applications](https://fslaser.com/Applications)
+- [Baltic birch 12×12 / 12×20 actual sizes (Etsy)](https://www.etsy.com/listing/1800370636)
+- [Woodworkers Source 12×20 pack](https://www.woodworkerssource.com/plywood/laser-engraver-18-baltic-birch-12x20-glowforge-pack.html)
+- [Kitronik laser plywood](https://kitronik.co.uk/collections/plywood/Birch-Laser-Plywood)
+- [Core Electronics 600×300 birch](https://core-electronics.com.au/birch-laserply-600-x-300mm-3mm.html.plain.md)
