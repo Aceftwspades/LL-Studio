@@ -478,7 +478,7 @@ The owner usually cuts **12"×12" sheets of 3 mm ply on a diode**, but everythin
 |---|---|---|---|---|
 | **Blue diode** (5–40 W optical) | 450 nm | yes; passes depend on power | **no** (beam passes through); coated engrave only | the owner's class [S] |
 | **CO₂ glass tube** (40–150 W) | 10.6 µm | yes, 1 pass at ≥ 40–50 W | **yes**, flame-polished edge | standard for wood and acrylic [S] |
-| **CO₂ RF** (e.g. Glowforge-type 45 W) | 10.6 µm | yes | yes | |
+| **CO₂ RF** (Epilog / Trotec / ULS-class) | 10.6 µm | yes | yes | *Round 7 correction: Glowforge uses glass tubes, not RF, and its cut area is ≈ 279 mm deep* |
 | **Fiber / galvo** (1064 nm) | 1064 nm | **no**: plywood doesn't absorb 1.06 µm well; marking only [S] | no | **not supported for cutting** |
 | **IR diode module** (≈ 2 W, 1064 nm) | 1064 nm | no | no | metal/plastic marking; not supported |
 | **Hybrid** (diode + fiber, e.g. F1 Ultra 20 W + 20 W, 220×220 field) | both | the diode part only, small field [S] | no | |
@@ -503,7 +503,7 @@ Glue type, core quality, air assist and focus change results. A 10 W user couldn
 | Large diode | Sculpfun S30 Pro Max-class | 600×600 [S] |
 | Enclosed diode | xTool S1 20/40 W | 498×319 [S] |
 | Small diode | Glowforge Aura 6 W | 12"×12" (305×305) [S] |
-| Desktop RF CO₂ | Glowforge Pro 45 W | ≈ 495×279 (11"×19.5") [S] |
+| Desktop **glass** CO₂, cloud software | Glowforge Pro 45 W | ≈ 495×279 (11"×19.5") [S]; the cut area is smaller than a 12" sheet |
 | Desktop CO₂ | xTool P2S 55 W | 600×305 [S] |
 | Entry CO₂ | K40-class 40 W | ≈ 300×200 [D, common knowledge, V] |
 | Mid CO₂ | OMTech 50 W Turbo-535 | 500×300 [S] |
@@ -532,7 +532,7 @@ Glue type, core quality, air assist and focus change results. A 10 W user couldn
 | | | 96 (10.4) | 12 mm | 17 | every LED | [S] |
 | | | 100 (10.0) | 10 mm | 18 | every LED | [S] |
 | | | **144 (6.9)** | 12 mm per BTF (some listings say 10 mm) | 25 | every LED | black PCB only [S], width conflict [V] |
-| WS2812B ECO | 5 | same densities | same | same | | alloy wires, cheaper; more voltage drop [S/D] |
+| WS2812B ECO | 5 | same densities | same | same | | alloy bond wire *inside the LED package* (not gold); *round 7 correction: not thinner rails, no extra voltage drop* |
 | **SK6812 RGBW** | 5/12 | 30, 60 (10 mm), 144 (12 mm) | | 12 (12 V, 60/m) | every LED | true white channel, good for edge-lit whites [S] |
 | **WS2815** | 12 | 30, 60, 100, 144 | 10 mm (IP30/65), 12 mm (IP67) | — | every LED | dual data line (backup), GRB order [S] |
 | **FCOB WS2812B** | 5 | 180 | — | 9 | | continuous line light (no dots) [S] |
@@ -541,7 +541,7 @@ Glue type, core quality, air assist and focus change results. A 10 W user couldn
 | SK6812 4020 **side-emitting** (third-party) | 5 | 60 / 90 / 144 | 5 mm | ≈ 9 W/m at 90/m | every LED | made for edge lighting [S], [V] |
 
 Rules of thumb:
-- About **60 mA (0.3 W) per RGB pixel at full white** (from 0.3 W/px on panels [S], and 18 W/m ÷ 60 ≈ 0.3 W) [D].
+- About **60 mA (0.3 W) per RGB pixel at full white** (from 0.3 W/px on panels [S], and 18 W/m ÷ 60 ≈ 0.3 W) [D]. *Round 7 correction: use per-chip figures. WS2812B ≈ 55 mA (WLED ABL and the studio's `power_plan` default), WS2815 12 V ≈ 12–15 mA, SK6812 RGBW ≈ 80 mA with all four channels. Real draw on panels sags below nameplate because of thin FPCB traces.*
 - Plan power with WLED ABL (auto brightness limiter).
 
 ### Panels (BTF WS2812B flexible matrices)
@@ -552,7 +552,7 @@ Rules of thumb:
 | 8×8 | 64 | ≈ 80×80 mm | 10 mm | ≈ 19 W |
 
 **Diffusion:**
-- For the 16×16 panel (10 mm raster), one diffuser sheet ≈ 10 mm away gives medium results; **two layers (one close, one ≈ 8 mm further) work best** [S].
+- For the 16×16 panel (10 mm raster), one diffuser sheet ≈ 10 mm away gives medium results; **two layers (one close, one ≈ 8 mm further) work best** [S]. *Round 7 review: a sheet only 2–3 mm off the LEDs does little at 10 mm pitch. Plan default is opal at ≈ 15–20 mm plus an optional second sheet, calibrated with a diffuser coupon.*
 - Rule of thumb: diffuser distance ≥ LED pitch [S].
 - A thicker diffuser blurs more and dims [S].
 - Target: no visible points, but no colour bleed into neighbouring cells [S].

@@ -203,3 +203,51 @@ All of these were applied in v3.3.
 | 136 | maj | Noding benchmark is straight-line only; no budget-miss policy | **Adopted.** Curved mandala gate; budget-miss policy (§12) |
 | 137 | maj | Margin and order leaks (simplify tolerance, construction after clean, spokes cut by F_i, no re-roll) | **Adopted.** Simplify tolerance capped and counted, construction features are suspect zones, bands/spokes composed last, re-roll (§3.1, §6.1) |
 | 138 | min | Table wording "lines/arcs"; wall-at-risk noise | **Adopted.** |
+
+---
+
+## Plan v3.4 (2026-11-20): owner request
+- profiles for all common laser types and sizes
+- adjustable stock (owner uses 12"×12" 3 mm ply)
+- BTF strip specs
+- CO₂ options
+- BTF 16×16 panels as a pure backlight
+- name: **LL Studio**
+
+## Round 7 — three reviewers on PLAN v3.4
+Reviewers:
+- **L**: LED/WLED maker; checked the owner's studio: matrix2d.py, device_wiring.py, shapes.py, power_plan.py
+- **M**: multi-machine laser shop operator
+- **C**: consistency sign-off. Verdicts: M0 READY, M1 READY with fixes, M2a NOT READY
+
+| # | Sev | From | Finding | Disposition in v3.5 |
+|---|---|---|---|---|
+| 139 | crit | L | Plan re-implements 2D that the studio already has (`panel` shape, `hw.led.matrix` panels, device_wiring) | **Adopted.** Export into the studio's formats; round-trip tests against matrix2d/fake_wled (§5.2, §12) |
+| 140 | crit | L | Through-light mask can't be a segment list; ledmap −1 distorts effects | **Adopted.** `2d-gaps.json` (0 = dark); startY/stopY in segment template (§5.2, §5.4) |
+| 141 | crit | L | 15 A panel figure unrealistic; heat is the limit | **Adopted.** ABL sized for heat (2–2.5 A per panel), feed both ends, aluminium plate, W/cm² warning (§5.3, §5.4) |
+| 142 | crit | L | Pixels vs LEDs conflated (FCOB/WS2811/WS2814) | **Adopted.** leds_per_m / pixels_per_m / leds_per_pixel (§5.3) |
+| 143 | crit | M | Export assumes LightBurn; K40 Whisperer, LaserGRBL, XCS and Glowforge differ | **Adopted.** target_software + per-software adapters (§2.1, §7.1) |
+| 144 | crit | M | Double kerf compensation via downstream kerf offset | **Adopted.** Kerf-offset-0 rule + 10 mm check square (§6.1) |
+| 145 | crit | M | Glowforge is glass not RF; 279 mm cut area < 12" sheet | **Adopted.** Separate Glowforge family; RF = Epilog/Trotec/ULS (§2.1, RESEARCH) |
+| 146 | crit | C | Glued jig can't fit 12" stock; no default piece size or margin | **Adopted.** Default 260 mm outline, 3–5 mm margins, accessory HARD fit check, segmented-ring / corner-locator jig fallback (§2.1, §6.3, §6.5) |
+| 147 | maj | L | Per-chip mA (55 / 12–15 / 80) and per-output ABL | **Adopted.** (§5.2, §5.3) |
+| 148 | maj | L | ECO description wrong | **Adopted.** (§5.3, RESEARCH) |
+| 149 | maj | L | Panel wiring varies; don't assume | **Adopted.** Wiring-probe preset + studio device_wiring (§5.3) |
+| 150 | maj | L | Better 12" option: 100/m strip-grid at 10 mm pitch (28×28 = 280 mm) | **Adopted.** Default matrix source for 12" pieces (§5.4) |
+| 151 | maj | L | Diffuser 2–3 mm useless; 15–20 mm default, coupon, baffles | **Adopted.** (§5.4, RESEARCH) |
+| 152 | maj | L | Data signal integrity (level shifter, resistor, jumper length, WS2815 BI) | **Adopted.** (§5.3) |
+| 153 | maj | L | Missing strips (WS2813, WS2811 12 V, WS2814, SK6812 white variants, mini-E) and IP envelopes | **Adopted.** (§5.3) |
+| 154 | maj | M | Watts aren't the key; measured cut speed; air, lens, bed and controller fields | **Adopted.** Machine profile schema (§2.1) |
+| 155 | maj | M | Materials keyed per laser type, not per machine instance | **Adopted.** material × machine_profile_id (§2.1) |
+| 156 | maj | M+C | Heat ρ_max in mm/cm² tuned to 10 W; hard-coded | **Adopted.** Energy density J/cm², rho_max per entry from coupon; CO₂ flame-up and flashback advisories (§6.3) |
+| 157 | maj | M | Time model GRBL-shaped | **Adopted.** Per-controller model table (§7.3) |
+| 158 | maj | M | CO₂ LightBurn layer settings (min power, ramp, M4, firing floor) | **Adopted.** (§7.1) |
+| 159 | maj | M | CO₂ numbers: kerf from lens, char by air, acrylic w 2.0 and V-kerf, cast only, keep pre-seal on CO₂ | **Adopted.** (§2.1, §10, §5.1) |
+| 160 | maj | M | Stock: measured size, margins, sheet > bed per machine, multi-stock, offcuts, T1 outline | **Adopted.** (§2.1, §7.1) |
+| 161 | maj | C | Profile schema missing fields (rho_max, release passes, finish default, k/p, λ, outline default); template vs passes | **Adopted.** Schema fields; "SVG cannot carry passes"; per-machine template / M9 `.lbrn2` (§2.1, §7.1) |
+| 162 | maj | C | Profile system in M2a unrealistic; schema needed in M1 | **Adopted.** Schema frozen in M1; M2a minimal built-ins; rest in M2b (§12) |
+| 163 | maj | C | `ll-profiles` missing from crates; backlit-matrix missing from ll-stack | **Adopted.** (§11) |
+| 164 | maj | C | Backlit (M2b) vs backlit matrix (M4) overlap; L1 vs diffuser conflict; HARD list | **Adopted.** M2b owns diffuser + through-light; M4 reuses them; HARD list updated (§5, §6.3) |
+| 165 | maj | C | Acceptance doesn't scale with profiles | **Adopted.** Fixed acceptance profile set with per-profile piece size (§13) |
+| 166 | maj | C | Diode assumptions hard-coded (§1, §7.3, bench, risks) | **Adopted.** (§1, §7.3, §11, §14) |
+| 167 | min | all | "touches" wording, ε_s/kerf_eff undefined, face-filter retry and holeMin-on-hole, broken §12 table, clean-before-construction, coupling into 3 mm acrylic, extruded acrylic block, dark acrylic only on diode, segment limits per board, ledmap multi-select, panel power_plan modelling, K40 trim/no air, galvo F1, rotary out of scope, offcut T1, README/header staleness | **Adopted.** |

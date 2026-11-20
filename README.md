@@ -1,6 +1,6 @@
 # LL Studio
 
-A layered geometric pattern generator for laser cutting. It makes mandalas, vortices, Islamic stars, Voronoi lace, Truchet and waves, optionally clipped into silhouettes. Output is LightBurn-ready SVG that cuts and assembles correctly on a diode laser in 3 mm wood.
+A layered geometric pattern generator for laser cutting. It makes mandalas, sacred geometry, vortices, Islamic stars, Voronoi lace, Truchet, fractals, shader-style shapes and moiré, optionally clipped into silhouettes, plus backlit and edge-lit LED pieces with WLED export. Output is LightBurn-ready SVG (with adapters for other laser software) that cuts and assembles correctly on diode and CO₂ lasers, on any sheet size.
 
 **Status:** planning. Repo: `aceftwspades/LL-Studio` (crates use the `ll-` prefix). See [`docs/PLAN.md`](docs/PLAN.md), [`docs/RESEARCH.md`](docs/RESEARCH.md) and [`docs/REVIEW_LOG.md`](docs/REVIEW_LOG.md).
 

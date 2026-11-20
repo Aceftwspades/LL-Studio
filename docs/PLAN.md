@@ -1,13 +1,9 @@
-# LL Studio — Plan v3.4
+# LL Studio — Plan v3.5
 
-Status: **draft v3.4 for review round 7**: adds the profile system (all laser types and beds, all stock sizes, the owner's 12"×12" default), CO₂ options, BTF LED hardware profiles and a BTF-panel backlit matrix mode. Previously revised after **review round 6** (blocker verification: M0 ready; M1 and M2a blockers fixed in this version), which followed **round 5** (consistency sign-off; edge-lit, WLED and
-algorithms specialist), which followed round 4 (pattern art, Rust architecture with
-crate benchmarks, diode fabrication). It also includes the owner's added
-inspirations: seed of life, fractals, shaders, algorithms, sine waves,
-kaleidoscopes, multi-layer, and edge-lit LED.
+Status: **v3.5, revised after review round 7** (LED/WLED hardware, machine/stock profiles, consistency sign-off). Round-7 verdicts before this revision: M0 ready; M1 ready with the fixes now applied; M2a not ready until its blockers were fixed. Those fixes are in this version and go to review round 8.
 
 History is in `REVIEW_LOG.md` (rounds 1–3 were on scene-focused v2.1,
-archived as `PLAN_v2.1_archive.md`). Research is in `RESEARCH.md`: Parts 1–3.
+archived as `PLAN_v2.1_archive.md`). Research is in `RESEARCH.md`: Parts 1–4.
 
 ## 1. Product
 A desktop app plus CLI, written in Rust and Windows-first, that generates
@@ -18,7 +14,7 @@ A desktop app plus CLI, written in Rust and Windows-first, that generates
 - **edge-lit acrylic and wood+acrylic hybrids** with a WLED segment map
 
 Output is LightBurn-ready SVG that cuts and assembles correctly on a
-**diode laser in 3 mm wood** (acrylic for edge-lit), with frame or rim,
+**laser** (any supported diode or CO₂ profile; the default is a 10 W diode in 3 mm wood; acrylic for edge-lit), with frame or rim,
 spacers, nesting, cut-time estimate and assembly sheet.
 
 Generic workflows (bring-your-own layers, landscape scenes, topo, photo) come
@@ -48,26 +44,54 @@ There are four profile kinds. Each is a versioned JSON file:
 - users can duplicate and edit them
 - coupon results write back into the material×laser entry
 
-**Laser profile** `{type, power_W, bed_w×h, max_speed, accel, per-shape overhead, segment rate, kerf model, char model, can_cut[], can_engrave[]}`:
+**Machine profile** (one per physical machine, **not per laser type**):
+```
+{ id, family, source: blue_diode | co2_glass | co2_rf | fiber_galvo | ir_module | hybrid,
+  optical_W (seed only; "marketing W" helper flags electrical-vs-optical gaps, e.g. old "40 W" diodes ≈ 5.5 W optical),
+  bed_w×h, unreachable margins, enclosure: open | enclosed | passthrough,
+  controller: grbl | ruida | trocen | xtool | glowforge | m2nano | galvo,
+  target_software: lightburn | xcs | lasergrbl | glowforge | k40whisperer,
+  air_assist: none | weak | strong, lens_focal (CO₂: 1.5/2/2.5/4"), bed_type: honeycomb | pins | blade,
+  motion: max_speed, accel, corner model, per-shape overhead, segment-rate floor (GRBL only),
+  measured: through-cut speed × passes on 3 mm ply (from the coupon serpentine; the real key, watts are only a seed) }
+```
 
-| Type | Built-in templates | Cutting support |
-|---|---|---|
-| Blue diode | 5 W, **10 W (default)**, 20 W, 40 W; beds 400×400 (default), 430×400, 600×600, 498×319 (enclosed), 305×305 (small) | wood/MDF/opaque acrylic; **clear acrylic: coated engrave only** |
-| CO₂ glass | K40-class 40 W 300×200; 50 W 500×300; 55 W 600×305; 60 W 600×400 / 700×500; 80–100 W 900×600; 130–150 W 1300×900 | wood, MDF, **acrylic cut with flame-polished edges**, bare acrylic engrave |
-| CO₂ RF | 45 W ≈ 495×279 (Glowforge-class) | as CO₂ |
-| Fiber / galvo, IR module | 1064 nm templates | **refused for cut stacks** (plywood doesn't absorb 1.06 µm); allowed only for engrave-only accessory plates |
-| Hybrid (diode + fiber) | 220×220 field | diode part only |
+| Family (built-in templates; all editable) | Bed | Controller → software | Cuts |
+|---|---|---|---|
+| **Blue diode 10 W, open frame (owner default)** | 400×400 | grbl → LightBurn | 3 mm ply 2–3 passes |
+| Blue diode 2–5 W ("old 20/40 W") | 400×400 | grbl → LightBurn / LaserGRBL | **engrave-mostly; lace not recommended** |
+| Blue diode 20 W | 400×400, 430×400, 600×600 | grbl | ≈ 2 passes |
+| Blue diode 40 W; 60–70 W stacks [V] | 400×400, 600×600 | grbl | 1–2 passes / ≈ 1 [V] |
+| Enclosed diode (S1-class) | 498×319 | xtool → XCS or LightBurn | |
+| Galvo diode (F1-class) | ≈ 115 field | galvo | galvo time model; small pieces only |
+| Hybrid diode + fiber | 220×220 | xtool | diode part only |
+| **K40-class 40 W glass** | 300×200 (**12" sheet must be trimmed**) | m2nano → K40 Whisperer (or Ruida/GRBL upgrade) | air assist default **none** |
+| Desktop glass CO₂ (xTool P2/P2S/P3, Gweike Cloud, OMTech Polar) | e.g. 600×305 | xtool / ruida | |
+| Glass CO₂ 50–60 W (OMTech/Thunder Nova-class) | 500×300, 600×400, 700×500 | ruida → LightBurn | 1 pass |
+| Glass CO₂ 80–150 W | 900×600, 1300×900 | ruida → LightBurn | 1 pass |
+| **Glowforge** (Basic/Plus/Pro/HD: **glass tube**, cloud software) | **≈ 279×495 cut area** [V]; a 12"×12" sheet fits the tray but **not** the cut area | glowforge | no LightBurn; step order only |
+| RF CO₂ (Epilog/Trotec/ULS-class) | e.g. 610×305 | proprietary → driver/LightBurn where supported | |
+| Fiber / galvo, IR module | — | galvo | **refused for cut stacks**; engrave-only accessory plates |
+| Rotary | — | — | out of scope |
 
-**Material profile** `{name, measured thickness, grain}`, plus a per-laser-type table:
-- `kerf_top/bottom`, `char_halo`, `w`, `g`, `r`, `holeMin`, passes, speed/power per op
-- starting values from RESEARCH §13 (e.g. 3 mm ply: 5 W 3–4 passes @ ≈ 3 mm/s, 10 W 2–3 @ ≈ 5, 20 W ≈ 2 @ 5–8, 40 W 1–2 @ 10–13, CO₂ 60–80 W 1 pass @ ≈ 30 mm/s)
-- all marked provisional until the coupon replaces them
+**Material entries** are keyed `material × machine_profile_id`, with class defaults as fallback. Coupon results write back to the **instance**. Fields:
+- `kerf_top/bottom` (CO₂: derived from `lens_focal`; ≈ 0.15 at 1.5", 0.20 at 2", 0.25–0.30 at 2.5–4")
+- `char_halo` (CO₂: 0.05 with strong air, 0.08–0.10 with weak/none)
+- `w`, `g`, `r`, `holeMin`
+- passes and speed/power per op
+- **`release_extra_passes`**, **`rho_max`** (energy density, §6.3)
+- **neck `k`, `p`**, **`finish_default`** (pre-seal / mask / none)
+- **`outline_process_default`**, falloff **λ**
+- **min power** (Ruida), **M4 dynamic power** (GRBL)
+- the tube's minimum firing level (CO₂)
 
-**Stock profile** `{w×h actual, nominal label, thickness, grain axis, price}`:
+Starting values come from RESEARCH §13, all provisional until the coupon replaces them.
+
+**Stock profile** `{nominal label, measured w×h (required), measured thickness, grain axis, price, margin (default 3–5 mm, per stock and machine), shape polygon (offcuts may have holes)}`:
 
 | Preset | Size |
 |---|---|
-| **12"×12" nominal (default)** | 298.5×298.5 |
+| **12"×12" nominal (default)** | 298.5×298.5 (±1/8"; measure) |
 | 12"×20" nominal | 298.5×489 |
 | 300×300 | |
 | 400×400 | |
@@ -75,8 +99,24 @@ There are four profile kinds. Each is a versioned JSON file:
 | 600×300 | |
 | 300×200 | |
 | custom | |
+| **saved offcut** | |
 
-- Maximum part size = min(bed, stock) − margins. Nesting checks stock **and** bed separately: a sheet larger than the bed is flagged, and an offer is made to trim it to a "bed-sized sub-sheet".
+- **Default piece size:** outline ≤ **min(bed cut area, stock) − 2·margin − jig allowance**. On 12" stock the default glued outline is **≤ 260 mm**, which leaves room for the jig (§6.5). Accessories get a **HARD fit check**.
+- **Sheet larger than the bed:**
+  - open frame: overhang allowed
+  - enclosed / Glowforge: usable area = cut area, and the sheet is trimmed
+  - pass-through: tiling only when the user explicitly opts into camera registration
+- **Multiple stocks per job:** per-layer stock assignment (e.g. walnut front, birch body), one nest per stock and finish group.
+- **Offcut tracking:** after export, the remaining sheet polygon is saved as a reusable stock item and offered first to spacer and jig nests.
+
+**Onboarding (first run, 5 questions):**
+1. Machine family/model (sets bed, controller, software)
+2. Sending software
+3. Air assist yes/no
+4. Sheet preset + measured W×H×thickness
+5. "Have you cut the coupon?" (no → it is generated next)
+
+Everything else is under Advanced. **Owner path:** 10 W diode, LightBurn on GRBL, air yes, 298.5² × measured 3 mm.
 
 **LED hardware profile** (§5.3): strips and panels with electrical and geometric data.
 
@@ -113,7 +153,7 @@ The emitters:
 | Emitter | What it produces | Notes |
 |---|---|---|
 | **Face arrangement** (primary) | a **noded planar arrangement** (half-edge structure: vertices, edges as lines/arcs, faces), with each face given a **fill policy** | policies: `open`, `solid`, `dot` (small hole in a solid face), `nested` (hole containing a solid inner motif joined by a stem ≥ w_e), `engrave` (solid with texture on op 00/01). An `open` face becomes a hole = face inset by wall/2 with corner radius rc (offset −(wall/2+rc), then +rc round). **Per-face, parallel, no global union**. Benchmarked at 0.31 s for a 20k-cell lace vs 5.2 s for stroking |
-| **Motif algebra** | positive parametric motifs (petal, lancet, ogee, lotus double-petal, teardrop, paisley, dot, scallop, star), each **filled / outlined / inverted**, placed under symmetry and combined with booleans | the "positive motif in negative space" look of sellable mandalas; contract: every motif touches its band separator or neighbour with contact width ≥ w_e |
+| **Motif algebra** | positive parametric motifs (petal, lancet, ogee, lotus double-petal, teardrop, paisley, dot, scallop, star), each **filled / outlined / inverted**, placed under symmetry and combined with booleans | the "positive motif in negative space" look of sellable mandalas; contract: every motif **overlaps** its band separator or neighbour by ≥ w_e + m_num (§3.1 overlap rule) |
 | **Variable-width bands** | tapered strokes and bands with width w(t) ≥ w_e, emitted directly as polygons | petals, guilloché, Lissajous, L-system branches |
 | **Iso-field** | a scalar field (SDF expression, noise, reaction–diffusion) → marching squares → polygons | "shader" mode, contours |
 | **Stroke** (fallback) | `buffer(open polylines, w/2)` | only for open bands or graphs without faces |
@@ -147,7 +187,8 @@ The pipeline:
    - The §3.1 emitter table's "lines/arcs" means edges carry source-curve provenance; geometry is flattened before noding.
 4. **Face filter:**
    - a face is opened only if inradius ≥ wall/2 + max(rc, g_e/2) and area ≥ holeMin
-   - if inradius ≥ wall/2 + g_e/2 but < wall/2 + rc, it retries with rc' = max(kerf, 0.8·(inradius − wall/2))
+   - if inradius ≥ wall/2 + g_e/2 but < wall/2 + rc, it retries with rc' = 0.8·(inradius − wall/2), **only if rc' ≥ kerf**; otherwise the face becomes solid
+   - **holeMin is tested on the resulting hole** (after inset), not on the face
    - otherwise it becomes `solid` and is **reported**
    - a face that passes the filter therefore always passes the gap rule
    - micro-faces from residual degeneracy are merged
@@ -228,8 +269,8 @@ fundamental domain first.
 |---|---|---|
 | **Spaced** | wood sheets with spacers | each layer a single connected sheet; rim progression (front window largest); hidden region for spacers and labels |
 | **Glued sheet** | wood sheets face to face | each layer a connected sheet; glue rule §6.5; jig + rotational key |
-| **Backlit** | wood sheets + diffuser + LEDs behind | **no solid backer**: recipes get a backlit variant where L1 becomes the diffuser accessory (a mode × recipe compatibility table lives in ll-pattern); preview of the through-light set (holes open through every layer); "aligned through-hole motif" option |
-| **Backlit matrix** (v1-glow) | wood lace stack + diffuser + **BTF 16×16 / 8×32 / 8×8 WS2812B panels** as a pure backlight | §5.4; addressable, so WLED 2D effects show through the lace |
+| **Backlit** (M2b) | wood sheets + **diffuser accessory** + any light source behind | **no solid backer**: recipes have a backlit variant where L1 is removed and the **diffuser accessory** (§5.4 distances) takes its place. A mode × recipe compatibility table lives in ll-pattern. M2b owns the **through-light set** (holes open through every layer), its preview, the "dark piece" warning (< 5% of window) and the "aligned through-hole motif" option |
+| **Backlit matrix** (v1-glow) | the backlit stack above + an addressable **LED matrix source** (BTF panels **or a strip-grid**) | §5.4; reuses M2b's through-light set and diffuser accessory |
 | **Edge-lit** (v1-glow) | acrylic glow layers on an LED base | §5.1 |
 | **Hybrid** (v1-glow) | wood lace layers + acrylic glow layers | wood rims and base hide the LEDs |
 | Glued relief | islands supported from below | M7, with topo |
@@ -239,12 +280,13 @@ fundamental domain first.
 - **`outline_process`:**
   - `supplier_blank` (diode default): glow layers are rectangles or discs sized to bought blanks; the outline goes on a non-output reference layer
   - `score_snap`: straight lines only
-  - `co2_service`: cut and engrave in one SVG for a CO₂ laser or cutting service
+  - `co2` (owned CO₂ profile or a cutting service): cut with flame-polished edges and bare engrave, in one SVG
 - **`engrave_process`:**
   - `coated` (diode): an absorbing coat (tempera paint, dark masking tape or marker) on the engrave face, engrave, then wash; steps go on the assembly sheet
   - `bare` (CO₂)
-- Opaque dark acrylic can be diode-cut slowly, for **non-glow** parts only.
-- **Material:** **cast** acrylic for glow, since it frosts white (extruded engraves clearer). Thickness varies ±10–15%, so **measure it**. The light-entry edge is a **factory edge, sanded and polished**. Diode edges are rough; CO₂ flame-polishing doesn't apply here.
+- Opaque **black or dark** acrylic can be diode-cut slowly, for **non-glow** parts only. Blue, clear and white grades transmit 450 nm. **Extruded acrylic is blocked for glow layers** (it doesn't frost), with a warning.
+- **Light coupling:** a 5050 LED's 5 mm emitter is wider than 3 mm acrylic, so part of the light is lost. The app prefers 5–6 mm acrylic or 4020 side-emitting strips and flags it otherwise. Channel width = strip **envelope** (incl. IP coating) + 0.5 mm.
+- **Material:** **cast** acrylic for glow, since it frosts white (extruded engraves clearer). Thickness varies ±10–15%, so **measure it**. The light-entry edge is a **factory edge, sanded and polished**. Diode edges are rough; with a CO₂ profile the cut edge is flame-polished and can serve as the entry edge.
 
 **Engraving:**
 - Engrave on the **back face**: `cutFace = bottom` mirrors the geometry about the sheet's vertical axis, and a **flip fiducial** is scored on waste or the reference layer.
@@ -278,70 +320,107 @@ fundamental domain first.
   Each segment:
 
   ```
-  {"id":k,"n":"L3 glow","start":a,"stop":b,"grp":1,"spc":0,"of":0,"on":true,"rev":bool,"fx":0,"col":[[r,g,b],[0,0,0],[0,0,0]]}
+  {"id":k,"n":"L3 glow","start":a,"stop":b,"startY":y0,"stopY":y1,"grp":1,"spc":0,"of":0,"on":true,"rev":bool,"fx":0,"col":[[r,g,b],[0,0,0],[0,0,0]]}
   ```
 
   - `stop` is **exclusive**.
   - Layers map to segments in daisy-chain order; gap LEDs belong to no segment.
   - `rev` is set so effects run the same way on every layer.
-  - At most 32 segments.
-- **cfg hint:** `hw.led.total` and the ABL `maxpwr`.
+  - `startY`/`stopY` only for 2D (rectangular segments).
+  - The segment limit comes from the controller profile (≈ 32 on ESP32, ≈ 16 on ESP8266).
+  - Multiple ledmaps (`ledmap1..9.json`, format `{"n":..,"width":W,"height":H,"map":[...]}`) can be selected per preset with `"ledmap":n`, for alternative depth mappings.
+- **cfg hint:** `hw.led.total`; ABL **per output** (`hw.led.ins[i].ledma`, `maxpwr`) and global `hw.led.maxpwr`, using the per-chip mA from the LED profile (§5.3).
 - **Studio shape export** (best integration): `{"kind":"shape","parts":[{"kind":"strip","params":{"n":..,"pitch":1},"pos":[x,y,z_layer],"rot":..}]}` in LED-pitch units. The studio's `power_plan.py`, `build_sheet.py` and effect simulator then work unchanged. An optional **ledmap** (layers × LEDs as a 2-D matrix) lets 2-D effects sweep through depth.
 - The §9 glow preview stays **static per segment colour**; animation belongs to the studio.
-- **2D matrix export** (backlit matrix, §5.4): WLED 2D configuration (matrix width/height, panel count H×V, first-LED corner, serpentine, orientation) plus `ledmap.json` (with width/height) when wiring is irregular, plus a **through-light pixel mask**: the matrix pixels whose light reaches the viewer through holes in every layer, as a ledmap or segment list, so effects can target what is visible.
+- **2D matrix export** (backlit matrix, §5.4). The owner's studio already implements WLED 2D (`native/matrix2d.py`, `shapes.py` part kind `"panel"`, `device_wiring.py`), so LL Studio **exports into it** and does not re-implement matrix walking:
+  - a cfg fragment in exactly WLED's form, `hw.led.matrix = {"mpc":N,"panels":[{"w","h","x","y","b","r","v","s"}]}` (x/y pixel offsets; b/r start corner; v vertical; s serpentine)
+  - a studio **shape** with one `panel` part per physical panel `{"w","h","pitch","serpentine","vertical"}` (pitch in mm), or one panel part for a strip-grid
+  - the **through-light mask as `2d-gaps.json`** (0 = counted but dark, 1 = shown). Hidden pixels stay in the chain and the effect geometry, but draw no power or heat. A ledmap with −1 would distort effects, and segments can only be rectangles.
+  - **M4 acceptance:** exported cfg round-trips through the studio's `matrix2d.panels_of()`/`layout()` and runs against `tests/fake_wled.py`.
 
-### 5.3 LED hardware profiles (BTF-Lighting built-ins; RESEARCH §16)
+### 5.3 LED hardware profiles (BTF-Lighting built-ins; RESEARCH §16, corrected in round 7)
 Each profile records:
-- voltage, chip, colour order, LEDs/m (pitch)
-- PCB width and **thickness envelope** (LED height)
-- emitting direction (top or side)
-- cut unit (every LED, or FCOB segment length)
-- **max W per LED** (default 0.3 W at full white) and max W/m
-- IP rating (width changes with sheathing)
-- data-line notes (WS2815 backup line)
+- chip, voltage, colour order
+- **`leds_per_m`, `pixels_per_m`, `leds_per_pixel`** (separate: FCOB/WS2811/WS2814 drive several LEDs per IC). WLED counts, segments and power always use **pixels**.
+- PCB width and the **full envelope** (w×h incl. IP coating: IP30 bare; IP65 silicone top ≈ same width, 4–5 mm tall; IP67 sleeve ≈ 12–13 mm wide, 5–6 mm tall)
+- emitting direction (top/side) and emitter size
+- cut unit
+- **mA per pixel at full white, by chip:**
 
-**Built-in strips:**
-- **WS2812B 5 V**: 30 / **60** / 74 / 96 / 100 / 144 per m. 10 mm PCB (12 mm for 74/96/144, conflicting sources).
-- **WS2812B ECO**: same densities.
-- **SK6812 RGBW**: 5/12 V, 30/60/144 per m.
-- **WS2815 12 V**: 30/60/100/144 per m, GRB.
-- **FCOB WS2812B 5 V**: 180/m.
-- **FCOB WS2811 12/24 V**: 630/720/864 per m, segment-addressed, dot-free.
-- **Narrow 2020 5 mm** and **SK6812 4020 side-emitting 5 mm**: third-party, flagged [V].
+  | Chip | mA per pixel | Notes |
+  |---|---|---|
+  | WS2812B 5 V | **55** | matches WLED ABL and the studio's `power_plan` default |
+  | WS2815 12 V | **12–15** | WLED preset 12 |
+  | SK6812 RGBW, all 4 channels | **≈ 80** | WLED ABL scales RGBW by ¾ |
+  | FCOB | per pixel segment | |
 
-**Built-in panels:** WS2812B **16×16** (≈ 160×160 mm, 10 mm pitch, 256 px), **8×32** (≈ 80×320), **8×8** (≈ 80×80). All 5 V, flexible FPCB.
+- rail resistance `ohm_m`, measured or from copper weight
+- data notes: WS2815/WS2813 backup line (WS2815 BI to GND on the first pixel)
+
+**Built-in strips** (every number overridable; [V] where sources conflict):
+
+| Strip | Densities / variants | Notes |
+|---|---|---|
+| WS2812B 5 V | 30 / **60** / 74 / 96 / **100** / 144 per m | 10 mm, or 12 mm for 74/96/144 [V] |
+| WS2812B **ECO** | same | alloy bond wire in the package; **not** thinner rails or more voltage drop |
+| WS2813 5 V | | dual data line |
+| SK6812 RGBW 5/12 V | 30 / 60 / 144 per m | **WW / NW / CW** white variants (white temperature is the reason to buy) |
+| WS2815 12 V | 30 / 60 / 100 / 144 per m | GRB |
+| WS2811 12 V | 60 LEDs/m = 20 px/m | 3 LEDs per IC, cut every 50 mm |
+| WS2814 RGBW 12/24 V | | grouped pixels |
+| FCOB WS2812B 5 V | 180 LEDs/m [V] | |
+| FCOB WS2811 12/24 V | 630 / 720 / 864 LEDs/m | pixel = cut segment, 41.5–82.5 mm [V] |
+| SK6812 mini-E / 2020 4–5 mm, SK6812 4020 side-emitting 5 mm | | [V] BTF availability |
+
+**Built-in panels** (WS2812B 5 V flexible FPCB):
+
+| Panel | Size | Pitch |
+|---|---|---|
+| **16×16** | ≈ 160×160 | 10 mm |
+| 8×32 | ≈ 80×320 | 10 mm (usually 8-LED serpentine columns) |
+| 8×8 | ≈ 80×80 | 10 mm |
+
+Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the board edge), and there is a measured-gap override.
 
 **Rules:**
-- **Every dimension is overridable.** Seller listings vary by ±1 cm, so the app asks the owner to measure one unit, and the base generator uses the measured value.
-- **Power:** px × W/px (0.3 W) → peak amps. A 16×16 panel is about **77 W, ≈ 15 A at 5 V** at full white.
-  - The app recommends a supply size and a WLED **ABL limit** (default 4 A per panel, for USB-class supplies), and marks injection points.
-  - 12 V strips (WS2815, FCOB WS2811, SK6812 12 V) are suggested for long runs.
+- **Measure one unit.** Listings vary by ±1 cm, so generators use measured values.
+- **Wiring is not assumed.** The serpentine pattern and start corner vary by batch. A **wiring-probe preset** (lights px 0, 1, w, w+1) plus the studio's `device_wiring`/`camera_map` confirm it.
+- **Power and heat:** peak = pixels × mA. That is a nameplate figure; FPCB traces sag well below it at full white.
+  - **ABL is sized for heat, not the supply:** default **2–2.5 A per 16×16 panel** (≈ 10–12 W). Indoor backlight needs only 10–25% brightness.
+  - Warn above ≈ **0.05 W/cm²** in a closed box. The diffuser acrylic softens near 80 °C.
+  - **Feed panels at both ends** (BTF panels have extra power leads), and mark injection points.
+  - Panel power is modelled as a **2-ended feed per panel**. The studio's 1D `power_plan` ladder applies to strips only.
+- **Signal integrity:** the BOM includes a **74AHCT125 level shifter** and a 330 Ω series resistor. Warn when a data jumper between channels is longer than about 30 cm.
 - **Edge-lit picks:**
 
   | Strip | Why |
   |---|---|
-  | SK6812 RGBW | whites |
-  | FCOB | dot-free entry band; makes the entry band shorter |
-  | Side-emitting 4020 | tight pitch |
-  | WS2812B 60/m 10 mm | default |
+  | SK6812 RGBW (W temperature chosen) | whites |
+  | FCOB | dot-free entry band |
+  | 4020 side-emitting | tight pitch, better coupling into 3 mm |
+  | WS2812B 60/m | default |
 
-### 5.4 Backlit matrix (BTF panels as pure backlight)
+### 5.4 Backlit matrix (addressable backlight)
 - **Stack:**
-  - wood lace layers, with no solid backer (backlit recipe variant)
-  - a **diffuser**: 1–2 sheets of white acrylic, paper or film
-  - the **panel grid** on a mounting plate
-  - a box with a wire exit, a vented controller bay and supply sizing
-- **Diffuser distance:** ≥ LED pitch (10 mm). The default is **two diffuser layers**: one ≈ 2–3 mm off the LEDs, one ≈ 8–10 mm further. The box depth behind the art is derived from this, plus panel thickness and mounting.
-  - The preview's **diffusion model** blurs each pixel with a kernel sized from the distances. It flags visible dots (too close) or bleed (too far) relative to the lace's smallest through-holes.
-- **Tiling vs stock:**
-  - The panel grid (multiples of 160 mm, or mixed 16×16 + 8×32) is computed against the art window.
-  - A **12" piece** has a ≈ 290 mm window, but a **2×2 grid is 320 mm**. The app offers: a frame/box larger than the art (rim overhang, box parts nested from several sheets), a 1×2 + 8×32 mix, or a smaller window. It reports uncovered or overhanging areas.
-  - Panels must be identical for WLED 2D (otherwise ledmap).
-- **Through-light design:**
-  - The validator computes the **through-light set** (holes open through every layer) and its coverage over panel pixels.
-  - Warn when through-light is under 5% of the window: the piece will look dark.
-  - Offer the "aligned through-hole motif" recipe option.
-- **Mounting:** panels are flexible, so mount them on a rigid back plate with a laser-cut wire channel and adhesive-pad zones. No LED may sit under a wood rim without a light path (wasted power).
+  - backlit wood lace (no backer)
+  - the M2b **diffuser accessory**
+  - an **LED matrix source** on an **aluminium back plate** (spreads heat; MDF only with a low ABL) with a laser-cut wire channel and adhesive-pad zones
+  - a box with wire exit, vents and a controller bay
+- **Matrix sources:**
+
+  | Source | Notes |
+  |---|---|
+  | **Strip-grid (default for 12" pieces)** | **WS2812B 100/m** rows at **10 mm pitch** (the panel raster). 28 rows × 28 px = **280 mm** fits a ≈ 290 mm window; serpentine; a WLED matrix with `mpc=1`. Cheaper, with feedable rows and no overhang |
+  | **BTF panels** | 16×16 / 8×32 / 8×8, for windows that are multiples of 160/80 mm. **Mixed sizes force a ledmap** (WLED 2D needs identical panels) |
+  | The app also offers | an oversized box (rim overhang) or a smaller window, and reports uncovered or overhanging areas |
+
+- **Diffuser** (defaults, then replaced by the **diffuser coupon**):
+  - one opal sheet at **≈ 15–20 mm (1.5–2× pitch)**; a layer only 2–3 mm off the LEDs does almost nothing at 10 mm pitch
+  - an optional second sheet ≈ 8–10 mm further
+  - optional laser-cut **egg-crate baffles** for a crisp pixel-art look
+  - box depth is derived from these distances
+- **Preview diffusion model:** each pixel is blurred with a kernel sized from the distances. The preview flags visible dots or bleed relative to the lace's smallest through-holes.
+- **Through-light mask:** pixels with no through-light path are exported **dark in `2d-gaps.json`**, which saves power and heat. No LED sits under a wood rim doing nothing.
 
 ## 6. Geometry and DFM engine
 ### 6.1 Numerics and determinism
@@ -356,7 +435,10 @@ Each profile records:
 - **Faces and kerf:** the top face is the laser side. Per preset: `kerf_top`, `kerf_bottom`, `char_halo`, and a "front = laser side / honeycomb side" option.
   - Width and reveal checks on the **front** layer use `kerf_top + 2·char_halo`.
   - Glue contact and fit features use `kerf_bottom`.
-  - Thresholds: `w_e = w + kerf_eff`, `g_e = max(g − kerf_eff, kerf_eff)`.
+  - Thresholds: `w_e = w + kerf_eff`, `g_e = max(g − kerf_eff, kerf_eff)`. **`kerf_eff` = kerf_top + 2·char_halo on the front layer, kerf_top on other visible faces, kerf_bottom for glue and fit features.**
+  - **ε_s = 10 µm** (snap grid cell), **ε_c = 20 µm** (cluster diameter). ISR drift is asserted per segment (≤ 2 grid cells) in debug builds and the degenerate corpus.
+  - **Clean runs before construction.** Construction features (key notch, micro-tabs, labels, jig) are **validated, not cleaned**: their generators must emit valid geometry, and a violation is a hard error at that feature.
+  - **Kerf offset = 0 downstream (every adapter).** The app compensates kerf itself, so the export contract and assembly sheet state that LightBurn/XCS/Glowforge kerf offset must be **0**. The coupon includes a **10.00 mm check square** (must measure 10.00 ± 0.05) that catches double compensation.
 - **Export simplification and arcs:** i_overlay outputs polylines, so arcs are lost after the inset. Export therefore **refits biarcs and arcs** to final contours (0.02 mm tolerance; source-arc provenance used as a hint), writes SVG `A` or cubics (whichever M0 shows LightBurn imports best), and falls back to polylines simplified at 0.03–0.05 mm. The result is fewer nodes and less GRBL stutter.
 - **Inset margin:** the inset targets `wall = w_e (+ kerf_top + 2·char_halo on the front layer) + m_num`, with `m_num = 2·ε_s + ε_c + flattening sagitta + max(fit tolerance 0.02, fallback simplify tolerance)`.
   - The fallback simplify tolerance is capped at **0.03 mm**, so m_num ≈ **0.08 mm**.
@@ -372,7 +454,9 @@ Each profile records:
 
 ### 6.3 Validators: tiered and performance-shaped
 - **HARD** (export blocked):
-  - layer not a single connected sheet (spaced, glued and backlit modes)
+  - layer not a single connected sheet (spaced, glued, backlit and backlit-matrix modes)
+  - accessory does not fit its stock (jig, spacers, base, back plate)
+  - unsupported operation for the machine profile (e.g. cut on fiber/galvo, clear acrylic cut on a blue diode)
   - open cut paths
   - sheet/stack fit
   - labels outside hidden zones
@@ -396,7 +480,7 @@ Each profile records:
 | Reveal | interactive: **analytic per operator** where one applies. Export: **full tiled boolean check** of V_i = M_i \ ⋃_{j>i} M_j for every layer (the role-based composer has no analytic form, so no sampling) |
 | Connectivity | face-only layers: graph connectivity of the arrangement to the rim; layers with boolean steps: exactly one i_overlay shape (outer CCW + holes) |
 | Neck strength | necks from `classify()`; width ≥ w·max(1, k·L/L₀)^p, with k and p fitted on the coupon |
-| **Density / heat** | cut length × passes on a 1 mm grid → **summed-area table**; warn above ρ_max (provisional 30 mm/cm² per 20 mm window, 10 W ply), **plus wall-at-risk**: walls ≤ w_e + 0.5 mm, only **inside hotspots above ρ_max**, reported as **one warning per region** (not per wall) so it isn't ignored |
+| **Density / heat** | **energy density** Σ P·L/v (× passes) per 20 mm window on a 1 mm grid → summed-area table, in J/cm². Warn above the material×machine **`rho_max`**, fitted from the coupon two-order heat patch, so it scales across diode and CO₂ automatically. **Wall-at-risk:** walls ≤ w_e + 0.5 mm inside hotspots above `rho_max`, one warning per region. **CO₂ extras:** flame-up risk on slivers and drop-outs, and honeycomb flashback on the back face, both advising pins/blade bed and strong air |
 | Glue coverage | §6.5 |
 | Cut time | §7.3 model × passes; per sheet and per layer vs budget |
 
@@ -410,7 +494,7 @@ Each profile records:
 - **Glueable zone:** `G_i = erode(M_i ∩ M_{i+1}, squeeze 1.75 mm)`. The erosion keeps glue away from every hole edge of both layers; round 4's visibility mask was a no-op and is dropped.
 - **Rule** (advisory): area(G_i) ≥ **8–10%** of area(M_{i+1}), **and every point of M_{i+1} lies within R = 35 mm of G_i** (coverage radius, which prevents lift and rattle).
 - The assembly sheet prints a **glue-dot map**. Recommended: CA/PVA dots or film adhesive. Clamp with a flat caul plus weight, never point clamps.
-- **Alignment** (identical outer outlines can't locate one another):
+- **Alignment** (identical outer outlines can't locate one another). The jig must pass the accessory fit check. When outline + jig ring exceeds the stock (e.g. a 290 mm piece on 12" sheets), the jig falls back to a **segmented ring** (4 arcs with dowel joints, nested anywhere) or **corner locators** (2 L-blocks + the rotational key):
   - an auto-exported **outline jig ring** (outline + 0.2 mm, cut from scrap or reusing the sheet's own drop-out hole) with a key notch
   - a **hidden rotational key** (notch or pin) in back layers
   - optional centre dowel (diameter from the coupon peg fit)
@@ -422,8 +506,20 @@ Each profile records:
 | 00 `#000000` | engrave (fill) | edge-lit art, textures |
 | 01 `#0000FF` | score | labels, locators, grain arrows |
 | 02 `#FF0000` | **inner cuts** (all holes) | |
-| 03 `#00E000` | **release cuts** (part outlines) | template sets **+1 pass** |
+| 03 `#00E000` | **release cuts** (part outlines) | extra passes come from the machine's LightBurn layer settings |
 
+- **The SVG cannot carry passes, power or speed.** Profile passes feed only the time model and the assembly sheet. The LightBurn path ships a per-machine `.lbrn2` (M9 generator; until then a user-saved template per machine).
+- **Export adapters**, chosen by `target_software` in the machine profile:
+
+  | Target | Adapter |
+  |---|---|
+  | **LightBurn** (GRBL or Ruida) | the 4-colour contract above; layer-setting guidance per controller: Ruida **min power ≈ 0.85·max for cuts** (lace is mostly decelerating corners; the coupon tunes it), ramp and perforation off; GRBL **M4 dynamic power** for cuts; CO₂ score floor = tube minimum firing level (≈ 10–12%) |
+  | **K40 Whisperer** | release cuts **merged into red** (Whisperer reads only red/blue/black and does inside-first itself); green would be silently ignored |
+  | **LaserGRBL / xTool XCS** | **one SVG per op**, numbered in run order |
+  | **Glowforge** | colours plus a step-order instruction on the assembly sheet; warns that path order within a step isn't controllable, so heat spreading is lost |
+  | **Direct G-code for GRBL** | exact order, software-independent (M9) |
+
+- **Sheet outline:** goes on LightBurn tool layer **T1** (shown for alignment, never fired).
 - Layers run 00 → 01 → 02 → 03, giving **sheet-wide inner-first**: all holes of all parts, then all outlines.
 - The template has **all LightBurn cut optimisation off**, including "Cut inner shapes first", which is itself a reordering. Inner-first comes from layer order 02 → 03, and heat spreading comes from file order. The M0 spike verifies that LightBurn keeps file order with optimisation off.
 - **Heat-spreading hole order:** spatial stride/interleave with a minimum distance from the last k cuts. Travel at 100+ mm/s against cuts at 5–10 mm/s makes this nearly free.
@@ -448,13 +544,21 @@ Each profile records:
 - **overlay as PNG only**
 - assembly sheet (HTML)
 - cardboard proof export
-- `wled_segments.json` (edge-lit)
+- WLED exports (§5.2): `presets.json` fragment, cfg fragment (ABL, `hw.led.matrix`), `2d-gaps.json`, ledmaps, studio shape JSON
+- backlit-matrix accessories: box, aluminium back-plate drilling/adhesive template, diffuser frames, baffles
 - project file with a **binary geometry sidecar** (delta + varint)
 - **file names:** `01_L7of7-FRONT_sheetA_walnut.svg`
 - **cut order:** front layer first
 
-### 7.3 Cut-time model (diode-shaped)
-`t = Σ L·passes / v_cut + Σ shapes·t_shape (laser on/off, lead-in) + segment-rate floor (GRBL streaming) + trapezoidal travel + raster engrave model (line interval, overscan) for op 00`
+### 7.3 Cut-time model (per controller)
+`t = Σ L·passes / v_cut + Σ shapes·t_shape (laser on/off, lead-in) + [segment-rate floor, GRBL only] + trapezoidal travel + corner model + raster engrave model (line interval, overscan) for op 00`
+
+| Controller | Model |
+|---|---|
+| GRBL / ESP32 diode | segment-rate floor; accel 500–2500 mm/s² |
+| Ruida / Trocen | buffered DSP: no streaming floor; accel (cut 2000–5000) and **corner speed** dominate on lace |
+| Galvo | jump and mark delays |
+| Glowforge / xTool cloud | no model; "use the app's estimate" |
 
 - Calibrated from one coupon run against a stopwatch.
 - Also reports the delta to LightBurn's own preview estimate, as a regression check.
@@ -506,9 +610,14 @@ The table below shows the main built-in entries. The profile system (§2.1) gene
 | 3 mm cast acrylic, edge-lit, CO₂ service | 0.15 | — | engrave line ≥ 0.3 | — | — | — | bare engrave + cut | 2–4 glow |
 | **1/8" BB ply, CO₂ 40–60 W** | 0.20 / 0.15 | 0.05 | 1.8 | 1.8 | 4 mm² | 2.0 | 1 (+0 release) | 7 |
 | 3 mm MDF, CO₂ 40–60 W | 0.20 / 0.15 | 0.05 | 2.0 | 1.8 | 4 mm² | 2.0 | 1 | 7 |
-| 3 mm cast acrylic, CO₂ (cut parts / glow) | 0.15 | 0 | 1.5 | 1.5 | 4 mm² | 2.0 | 1 | — |
+| 3 mm **cast** acrylic, CO₂ (cut parts / glow) | **V-kerf 0.20 / 0.10** | 0 | **2.0** (thin walls warp/fuse during slow flame-polish cuts) | 1.5 | 4 mm² | 2.0 | 1 | — |
 
-On CO₂, the heat and density checks and the release-cut split default to milder settings, and the pre-seal default is relaxed (smoke staining is lower with good air assist). All of these remain editable.
+On CO₂:
+- heat checks scale automatically through energy density and `rho_max` (§6.3)
+- release extra passes default to 0
+- **pre-seal/masking stays the default**: strong air pushes smoke onto the top face, so CO₂ ply stains too
+- CO₂ kerf comes from `lens_focal`
+- char 0.08–0.10 with weak or no air
 
 Each preset also stores speeds and powers per op (from the coupon), machine
 accel/max speed, per-shape overhead, and segment rate.
@@ -534,7 +643,8 @@ crates/
   ll-geom     i32 polygons, i_overlay wrapper, libm-only math, arc flattening, half-edge arrangement + faces
   ll-dfm      classify/clean, validators, density SAT, suspect-zone tiling
   ll-pattern  emitters (faces, motifs, bands, iso-field), families, composer/recipes, symmetry groups, seeds
-  ll-stack    constructions (spaced/glued/backlit/edge-lit/hybrid), rim, spacers, jig, base, labels, nesting, BOM/time
+  ll-profiles machine / material / stock / LED profile schema, built-ins, loader, coupon write-back (schema frozen in M1)
+  ll-stack    constructions (spaced/glued/backlit/backlit-matrix/edge-lit/hybrid), rim, spacers, jig, base, LED source layout, labels, nesting, BOM/time
   ll-export   SVG writer + linter, assembly HTML, overlay PNG, WLED JSON, project file + sidecar
   ll-import   usvg 0.50 (Path::data f32 → abs_transform → f64), silhouettes with region tags, later BYO layers
   ll-cli      gen / coupon / lint / bench
@@ -546,7 +656,7 @@ crates/
   - proptests per family × operator × preset over **curated preset ranges**, with extreme ranges tested as advisory
   - golden tests (symmetric difference) plus `insta` SVG snapshots
   - Windows/Linux hash equality
-  - **criterion benches as gates:** 20k-cell Voronoi at 400 mm under 0.5 s per layer; full validation under 3 s
+  - **criterion benches as gates:** a curved mandala arrangement (bands + motifs) at the default 260 mm, and a 20k-cell Voronoi at 400 mm as a **stress test**; interactive and export budgets per §6.3
   - `cargo-deny`, plus `cargo-about` for notices (tiny-skia BSD-3)
   - manual licence check for font data (Hershey attribution, OFL)
 - **Windows build:**
@@ -558,24 +668,24 @@ crates/
 | # | Milestone | Contents |
 |---|---|---|
 | **M0** | Spikes | CLI writes test sheet + mini coupon; LightBurn: size, colours 00–03 → layers, **file order kept with all optimisation off**, **SVG `A` vs cubic import**; palette 05–28 recorded; template saved; coupon cut on the owner's diode → preset numbers; **coated-engrave acrylic coupon** (frost brightness + falloff strip; decides whether M4 is viable on the diode); i_overlay ArcOptions and EdgeOverlay verified (largely done in round-4 scratch benchmarks). The WLED format is already verified against the owner's studio (§5.2) |
-| **M1** | Core | ll-geom (libm, **arrangement: symbolic incidence + clustering + iterated snap rounding + face trace, degenerate corpus**, face-inset with margin), **composition pipeline** (§3.1, with the motif-overlap rule and post-composition hole filter), biarc refit, ll-dfm (interactive and export validators, classify/clean), SVG writer + linter; benches as gates (**noding included**: a 20k-cell Voronoi **and** a curved mandala arrangement with bands and motifs); cross-OS hash CI |
-| **M2a → v1-α** | Mandala first | **profile system** (laser / material / stock: all built-in laser classes, the CO₂ and diode presets, editable stock with the 12"×12" default, bed vs stock checks); band composer + motif library + proportion rules, Seed/Flower of Life, vortex, Dₙ symmetry (replicate curves); **corner-bridge and spoke placers**; spaced + glued sheet **with outline jig, rotational key and glue-dot map**; **spacer kit; Hershey labels in hidden zones; micro-tabs; §7.3 time model** (default constants until coupon calibration); **minimal assembly sheet** (stack order, glue-dot map, jig, cut order); release-cut export; heat-spread order; basic nesting; preview (triangulated); CLI + basic GUI |
-| **M2b → v1** | Pattern Studio | Islamic star, Voronoi lace, Truchet (2-colour + corner bridges); region-tagged silhouettes; backlit mode (recipe variants); full nesting + BOM/cost; full assembly sheet; full coupon; exe |
+| **M1** | Core | **ll-profiles schema + loader (frozen: every field ll-dfm/ll-stack consume)**; ll-geom (libm, **arrangement: symbolic incidence + clustering + iterated snap rounding + face trace, degenerate corpus**, face-inset with margin), **composition pipeline** (§3.1, with the motif-overlap rule and post-composition hole filter), biarc refit, ll-dfm (interactive and export validators, classify/clean), SVG writer + linter; benches as gates (**noding included**: a 20k-cell Voronoi **and** a curved mandala arrangement with bands and motifs); cross-OS hash CI |
+| **M2a → v1-α** | Mandala first | **profiles, minimal:** built-ins for 10 W and 20 W diode + one CO₂ 50–60 W (Ruida), editable stock (12"×12" default, measured size, margins, default 260 mm glued outline, accessory fit check), onboarding; **LightBurn adapter** (+ K40 Whisperer merge, trivial); band composer + motif library + proportion rules, Seed/Flower of Life, vortex, Dₙ symmetry (replicate curves); **corner-bridge and spoke placers**; spaced + glued sheet **with outline jig, rotational key and glue-dot map**; **spacer kit; Hershey labels in hidden zones; micro-tabs; §7.3 time model** (default constants until coupon calibration); **minimal assembly sheet** (stack order, glue-dot map, jig, cut order); release-cut export; heat-spread order; basic nesting; preview (triangulated); CLI + basic GUI |
+| **M2b → v1** | Pattern Studio | Islamic star, Voronoi lace, Truchet (2-colour + corner bridges); region-tagged silhouettes; backlit mode (recipe variants, **diffuser accessory, through-light set**); **remaining machine templates, XCS/LaserGRBL/Glowforge adapters, per-stock multi-nest, offcut tracking**; full nesting + BOM/cost; full assembly sheet; full coupon; exe |
+| **M3 → v1-alg** | Algorithmic pack | fractals, SDF shader mode (adaptive quadtree), guilloché/Lissajous/sine, moiré stacks, wallpaper groups for rectangles, silhouette direction-field |
+| **M4 → v1-glow** | Light | **LED hardware profiles** (BTF strips and panels; chip-specific mA, pixels vs LEDs); **backlit matrix** (strip-grid or panels, aluminium plate, box, `2d-gaps.json` mask, `hw.led.matrix` cfg + studio `panel` shape, wiring probe, ABL for heat, round-trip tests against the studio's `matrix2d` and `fake_wled`), which is not gated on acrylic and can ship first in M4; edge-lit + hybrid (gated on the M0 acrylic coupon) with outline/engrave process options, LED base generator (strip-driven pitch, dividers, power), falloff model, glow preview, **WLED presets + studio shape export**; base-fit and diffuser coupons |
+| M5 | Generic: bring-your-own layers | v2.1 §6.4 import, report-only clean, tiered gate |
+| M6 | Generic: landscape scenes | v2.1 §8 engine; personalisation text |
+| M7 | More | Celtic interlace, Penrose, art deco, L-systems, reaction–diffusion; topo/fields, glued relief |
+| M8 | Photo (assisted) | |
+| M9 | Polish | no-fit-polygon nesting, generated `.lbrn2`, direct GRBL G-code, web build, code signing |
 
 **Budget miss policy:** missing the export validation budget (3 s per layer /
 20 s per stack) in M2a is logged as a performance bug and does not block
 v1-α. Export shows progress and per-layer caching. The budget **must** be met
 before v1 (M2b).
-| **M3 → v1-alg** | Algorithmic pack | fractals, SDF shader mode (adaptive quadtree), guilloché/Lissajous/sine, moiré stacks, wallpaper groups for rectangles, silhouette direction-field |
-| **M4 → v1-glow** | Light | **LED hardware profiles** (BTF strips and panels); **backlit matrix** (panel grid, diffuser stack, box, through-light mask, WLED 2D + ledmap export), which is not gated on acrylic and can ship first in M4; edge-lit + hybrid (gated on the M0 acrylic coupon) with outline/engrave process options, LED base generator (strip-driven pitch, dividers, power), falloff model, glow preview, **WLED presets + studio shape export**; base-fit and diffuser coupons |
-| M5 | Generic: bring-your-own layers | v2.1 §6.4 import, report-only clean, tiered gate |
-| M6 | Generic: landscape scenes | v2.1 §8 engine; personalisation text |
-| M7 | More | Celtic interlace, Penrose, art deco, L-systems, reaction–diffusion; topo/fields, glued relief |
-| M8 | Photo (assisted) | |
-| M9 | Polish | no-fit-polygon nesting, generated `.lbrn2`, web build, code signing |
 
 ## 13. Acceptance (v1)
-1. **Automated:** 20 seeds × family × recipe × preset pass all HARD and ADVISORY checks. Aesthetic warnings stay within thresholds:
+1. **Automated:** 20 seeds × family × recipe × the **fixed acceptance profile set** pass all HARD and ADVISORY checks. The set is the owner's 10 W diode + 12"×12" stock at 260 mm; 20 W diode + 400×400; CO₂ 60 W + 600×400; K40 + 300×200 at 180 mm, each with its own piece size. Other profiles are covered by property tests, not acceptance. Aesthetic warnings stay within thresholds:
    - visible area per layer 8–40%
    - lace open-area ratio 35–65%
    - detail density rising toward the front unless the recipe says otherwise
@@ -603,6 +713,10 @@ before v1 (M2b).
 | Edge-lit physics uncertainty | falloff coupon strip, conservative d_max, graduated engraving |
 | Scope | M2a mandala-first slice; algorithmic and light packs as separate releases |
 | LightBurn drift / order handling | M0 spike re-run each release |
+| Unverified numbers for CO₂, 5 W, 40 W, 60–70 W diode, Glowforge area, BTF widths | all marked provisional/[V]; coupon write-back per machine instance; onboarding asks for measured values |
+| Profile scope creep | M1 freezes the schema; M2a ships only 3 machine built-ins; the rest come in M2b |
+| Non-LightBurn software silently drops layers or double-kerfs | per-software adapters; kerf-offset-0 rule and 10 mm check square |
+| LED heat in closed boxes | heat-sized ABL, aluminium plate, W/cm² warning, `2d-gaps` dark pixels |
 
 ## 15. Open questions for the owner
 1. ~~Repo name~~: **LL Studio** (`aceftwspades/LL-Studio`). The owner creates the empty repo; then it gets pushed.
