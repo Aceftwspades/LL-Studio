@@ -1,6 +1,7 @@
-# layered-laser — Plan v3.1
+# layered-laser — Plan v3.2
 
-Status: revised after **review round 4** (pattern art, Rust architecture with
+Status: revised after **review round 5** (consistency sign-off; edge-lit, WLED and
+algorithms specialist), which followed round 4 (pattern art, Rust architecture with
 crate benchmarks, diode fabrication). It also includes the owner's added
 inspirations: seed of life, fractals, shaders, algorithms, sine waves,
 kaleidoscopes, multi-layer, and edge-lit LED.
@@ -46,8 +47,24 @@ existing layered generators "need cleanup".
 Stack = Outline × Composer(Layers ← Pattern/Motif emitters) × Construction × Material
 ```
 
-### 3.1 Geometry emitters (round 4 changed this)
-Every layer is `M = Outline_rim ∪ Solid − Holes`, built from these emitters:
+### 3.1 Geometry emitters (changed in round 4; composition order fixed in round 5)
+Every layer is built from the emitters below, in a **fixed composition order**:
+
+```
+S  = Outline region (rim = an arrangement edge at full wall from the outline)
+H  = ⋃ inset(open faces)                  // disjoint by construction → assembled as hole contours, NO union
+M0 = S − H                                 // "face-only" region: wall-by-construction holds here only
+M1 = M0 ∪ P        P = positive motifs (filled/outlined), placed in open-face space or as `nested` content
+M2 = M1 − I        I = inverted motifs / extra cut-outs
+M3 = M2 ∪ B        B = variable-width bands, bridges, spokes
+M4 = M3 − F_i      F_i = iso-field windows for layer i
+M  = M4 ∩ Outline
+```
+
+- Areas touched by steps M1–M4 are **suspect zones**, checked by `classify()` (§6.3).
+- Only untouched face-only areas may claim wall-by-construction.
+
+The emitters:
 
 | Emitter | What it produces | Notes |
 |---|---|---|
@@ -57,8 +74,40 @@ Every layer is `M = Outline_rim ∪ Solid − Holes`, built from these emitters:
 | **Iso-field** | a scalar field (SDF expression, noise, reaction–diffusion) → marching squares → polygons | "shader" mode, contours |
 | **Stroke** (fallback) | `buffer(open polylines, w/2)` | only for open bands or graphs without faces |
 
-- **Non-crossing families** (Truchet, contours, concentric rings) declare a **2-colour fill policy**: alternate faces are material, plus rim or tile-corner bridges.
+- **Non-crossing families** (Truchet, contours, concentric rings) declare a **2-colour fill policy**: alternate faces are material.
 - **Generator contract:** the output is either a connected crossing arrangement, or it declares a fill policy that guarantees connectivity to the rim.
+
+**Bridge placers (in M2a, deterministic):**
+1. **Corner bridges.** Where 2-colour material faces touch only at a vertex, insert a bar of width ≥ w_e across the vertex. Otherwise the neck width is zero.
+2. **Spoke placer.** For disconnected components (concentric rings, mandala separators, vortex rings), place radial spokes:
+   - on symmetry axes (n-fold, with half-wedge offset)
+   - width ≥ w_e
+   - preferring positions covered by layer i+1's material (cheap coverage sampling along the spoke)
+
+   The neck rule validates every spoke.
+3. General hidden-route bridging (v2.1 §7.3 cost-raster method) waits for bring-your-own import (M5).
+
+**Fill-policy checks:** `nested` stems (cantilevers) and corner bridges are always suspect zones.
+
+### 3.1a Arrangement robustness (round 5 C1)
+There is no Rust crate for arc arrangements, and i_overlay is polygon-only.
+The pipeline:
+
+1. **Curves stay symbolic until noding.** Each segment keeps provenance: source curve id plus arc parameters, used later for arc refitting.
+2. **Symbolic incidence for lattice families** (Seed/Flower of Life, Islamic, rosettes). Intersection vertices come from the construction (known lattice and incidence), not from numeric intersection. Each vertex is created once and rounded once, so a 6- or 12-way point stays a single vertex.
+3. **General families:** flatten to polylines (ε_f = 5 µm), then **iterated snap rounding** on the µm grid (hot pixels of ε_s = 10 µm), then **vertex clustering** within ε_c = 20 µm. Then build the half-edge structure and trace faces.
+4. **Face filter:**
+   - faces with area < holeMin, or inradius < wall/2 + rc, first retry with rc' = max(kerf, 0.8·(inradius − wall/2))
+   - otherwise they become `solid` and are **reported**
+   - micro-faces from residual degeneracy are merged
+5. **Degenerate-input proptest corpus:**
+   - Flower of Life at random radius and rotation
+   - tangent circles
+   - circles tangent to the bound
+   - overlapping collinear edges
+   - 12-way vertices
+   - near-tangent crossings
+6. The M1 benchmark gate **includes noding**, not just insets.
 
 ### 3.2 Composer (layer-to-layer design)
 The **default is a role-based band composer**, not a single operator. The
@@ -82,8 +131,8 @@ default mandala recipe for N = 7:
 | Deepen | wall growth per layer | **≤ 3 layers per band**; warns at N > 4 because faces close (reveal 2 mm ⇒ +4 mm wall per layer) |
 | Parameter sweep | with easing | Lloyd iterations alone is nearly invisible; prefer cell-size sweep |
 | Family stack | a different family per layer | e.g. Islamic: strapwork front, filled alternating stars and kites behind in a contrast tone |
-| Iteration depth | fractals, Seed→Flower of Life generations | auto-capped where the smallest feature < w_e |
-| Iso-level | SDF/field: layer i = {f ≤ t_i}, perfectly nested | |
+| Iteration depth | fractals, Seed→Flower of Life generations | auto-capped where the smallest feature < w_e, node count > cap, or cut time > budget |
+| Iso-level | SDF/field: the field shapes are **windows**: M_i = Outline − {f ≤ t_i}, t_i growing toward the front; then an opening (−w/2, +w/2) removes ridge necks, and `classify()` runs on every level | the field-as-material sense makes polar-repeated discs fall out as islands |
 | Pitch/rotation offset | **physical moiré** in spaced stacks | |
 | Interlace | over-strand forward | M7 |
 
@@ -103,18 +152,24 @@ under:
 - **p4m, p6m, p4, p6, p3m1** wallpaper groups, for rectangular pieces
 - a cropping rule: **always crop on a symmetry centre**, never at random
 
+**Replicate curves, not faces.** Replicating faces and joining them at mirror
+lines leaves slivers. Instead, the curves are replicated and the arrangement is
+noded in the full domain. Motifs that cross a mirror line are clipped to the
+fundamental domain first.
+
 ## 4. Pattern families
 | Family | Release | Key algorithm and defaults |
 |---|---|---|
 | **Mandala / rosette** | v1-α | band composer, motif library, proportion rules |
-| **Seed / Flower / Fruit of Life, Metatron** | v1-α | arrangement of equal circles on a triangular lattice; layers = generations (7→19→37) or alternating solid lens petals |
+| **Seed / Flower / Fruit of Life, Metatron** | v1-α | arrangement of equal circles on a triangular lattice with symbolic incidence; layers = generations (7→19→37) or alternating solid lens petals; **minimum circle radius derived from the smallest-face inradius** (≈ 12 mm at w = 2); bounding circle offset so no circle is tangent to it |
 | **Vortex / tunnel** | v1-α | **one frame-ring per layer** (polygon, circle or rounded square) with transform progression; optional Star-Illusion style |
 | **Islamic star** | v1 | Hankin/Kaplan on 4.4.4.4, 6.6.6, 3.6.3.6, 4.8.8, **4.6.12, 3.12.12** with rosette transform (8/10/12-fold); θ snapped to each tiling's classic value (unlockable); star centred; optional double-line strap with a scored centreline |
 | **Voronoi lace** | v1 | 2–4 Lloyd iterations; **rounded cell insets** (rc = 30–50% of inradius); wall scaled with cell size; density gradient to focal point; n-fold mirrored-seed "Voronoi mandala" |
 | **Truchet** | v1 | square/hex tiles, 2-colour fill, corner bridges |
-| **Guilloché / rose / Lissajous / sine bands** | v1-alg | crossing curve families as bands ≥ w_e (replaces "waves"); sine and moiré pitch-offset stacks |
-| **Fractals** | v1-alg | Sierpinski, Koch rim, Apollonian gasket, Hilbert/Gosper; iteration per layer, auto-capped |
-| **Shader / SDF** | v1-alg | small node graph: circle, box, polygon, star, line; union, smooth-union, subtract; polar repeat, grid repeat, mirror, twist; iso-level per layer; marching squares (0.1 mm grid), then simplify; soft-cornered look by nature |
+| **Guilloché / rose / Lissajous / sine bands** | v1-alg | crossing curve families as bands (replaces "waves"). Defaults: rational R/r whose symmetry matches the band's n, 12–36 strands, band width 2–2.5 mm. **Face filter mandatory**; warn on crossing angles < 20° |
+| **Moiré stacks** | v1-alg | beat period P = p₁p₂/\|p₁−p₂\| (pitch offset) or p/(2·sin(θ/2)) (rotation). Defaults: pitch 4.5–6 mm, Δp ≈ 5% (P ≈ 100 mm) or θ = 3–5°; **spacer gap 6–10 mm** so parallax ≈ half a pitch; unsupported bar span ≤ 60–80 mm, otherwise ties, or use spiral/radial forms |
+| **Fractals** | v1-alg | iteration per layer, capped by feature size, node count and time. Per family: Sierpinski carpet depth 4 at 300 mm (depth 5 fails); Apollonian capped by r ≥ holeMin radius and gap ≥ w; Koch spikes rounded; **Hilbert/Gosper default to engrave** (a cut channel turns the sheet into one long noodle), or slot with bridges |
+| **Shader / SDF** | v1-alg | small node graph: circle, box, polygon, star, line; union, smooth-union, subtract; polar repeat, grid repeat, mirror, twist. Iso-level windows per layer. **Adaptive quadtree marching squares:** a 1 mm coarse pass, refined where \|f\| < cell diagonal × L, with the Lipschitz bound L tracked per node. Then simplify, **fit biarcs (0.02 mm)**, cap node count per layer |
 | Celtic interlace, Penrose, art deco, L-system, reaction–diffusion | M7 | |
 
 ## 5. Construction modes
@@ -122,24 +177,65 @@ under:
 |---|---|---|
 | **Spaced** | wood sheets with spacers | each layer a single connected sheet; rim progression (front window largest); hidden region for spacers and labels |
 | **Glued sheet** | wood sheets face to face | each layer a connected sheet; glue rule §6.5; jig + rotational key |
-| **Backlit** | wood sheets + diffuser + LEDs behind | **no solid backer**; diffuser accessory; preview of the through-light set (holes open through every layer); "aligned through-hole motif" option |
+| **Backlit** | wood sheets + diffuser + LEDs behind | **no solid backer**: recipes get a backlit variant where L1 becomes the diffuser accessory (a mode × recipe compatibility table lives in ll-pattern); preview of the through-light set (holes open through every layer); "aligned through-hole motif" option |
 | **Edge-lit** (v1-glow) | acrylic glow layers on an LED base | §5.1 |
 | **Hybrid** (v1-glow) | wood lace layers + acrylic glow layers | wood rims and base hide the LEDs |
 | Glued relief | islands supported from below | M7, with topo |
 
-### 5.1 Edge-lit / hybrid rules
-- **Material:** 3 mm cast acrylic (5–6 mm preset glows brighter).
-- **Art:** **engrave (fill, op 00), not cut**, on the **back face**. The geometry is **mirrored** and the sheet flipped for viewing; this is the one sanctioned use of the `cutFace` mirror flag.
-- **Glow-layer constraints** (advisory):
-  - **Light-entry band:** no art within e_band (5 mm) of the LED edge; that edge is a straight cut (laser-cut acrylic edges are flame-polished).
-  - **Falloff:** warn when art is more than d_max (60 mm, preset) from the light edge; offer **graduated engrave density** (sparser near the LEDs).
-  - Prefer solid areas over fine lines on glow layers.
-  - **Contrast:** two glow layers should differ in engraving type (line vs area), per sources.
-- **Base:**
-  - A generated wood box with **one LED channel slot per glow layer**.
-  - Slot pitch ≥ strip width + clearance; the acrylic tab sits in its slot.
-  - Wire exit, controller bay (ESP32 board footprint), and foil-tape and leakage guidance.
-- **WLED export:** `wled_segments.json`. Each glow layer becomes a WLED segment (start/stop LED index from strip density × layer width, plus name), as a preset JSON for the owner's WLED setup. The exact JSON schema is verified against WLED source in M0 [V].
+### 5.1 Edge-lit / hybrid rules (rewritten in round 5)
+**A blue 450 nm diode cannot cut clear acrylic, and cannot reliably engrave it bare**, because the beam passes through. So:
+- **`outline_process`:**
+  - `supplier_blank` (diode default): glow layers are rectangles or discs sized to bought blanks; the outline goes on a non-output reference layer
+  - `score_snap`: straight lines only
+  - `co2_service`: cut and engrave in one SVG for a CO₂ laser or cutting service
+- **`engrave_process`:**
+  - `coated` (diode): an absorbing coat (tempera paint, dark masking tape or marker) on the engrave face, engrave, then wash; steps go on the assembly sheet
+  - `bare` (CO₂)
+- Opaque dark acrylic can be diode-cut slowly, for **non-glow** parts only.
+- **Material:** **cast** acrylic for glow, since it frosts white (extruded engraves clearer). Thickness varies ±10–15%, so **measure it**. The light-entry edge is a **factory edge, sanded and polished**. Diode edges are rough; CO₂ flame-polishing doesn't apply here.
+
+**Engraving:**
+- Engrave on the **back face**: `cutFace = bottom` mirrors the geometry about the sheet's vertical axis, and a **flip fiducial** is scored on waste or the reference layer.
+- Minimum line 0.4–0.5 mm, line interval ≈ 0.1 mm.
+- **No labels or score marks on glow layers** (they would glow); labels go on the base or the wood.
+
+**Glow-layer constraints** (advisory):
+- **Light-entry band:** ≥ the LED pitch (≈ 17 mm at 60/m), or hidden behind the wood rim, since hotspots repeat at the LED pitch.
+- **Falloff:** a model exp(−d/λ), with λ from the coated-engrave falloff coupon. Warn beyond d_max. **Alternate light-entry edges per layer** (bottom, top, left, right) fixes pitch, crosstalk and falloff at once; pieces over 120 mm need two lit edges.
+- Graduated engrave density; solid areas over fine lines; adjacent glow layers differ in engraving type (line vs area).
+
+**Base generator:**
+- **Pitch comes from the strip, not the wood.**
+  - 10 mm WS2812B flat: ≥ 14 mm pitch (strip + 2 mm opaque walls).
+  - 5 mm strips (2020/3535 LEDs, 144–160/m): ≈ 8–9 mm.
+  - Side-emitting SK6812 4020: also offered.
+  - A hybrid build is therefore a **spaced stack whose pitch comes from the base**.
+- **Opaque dividers** between channels (height = LED + air gap) stop crosstalk.
+- **LED-to-edge gap:** 2–4 mm, with a ledge in the slot.
+- **Slot width:** measured acrylic thickness + 0.25 mm, with a shim/wedge option.
+- **Strip length:** snapped to whole LED cut points; dark LEDs or jumper leads between channels are reported.
+- **Power:** LEDs × 60 mA → supply size, power-injection points, and a vented ESP32 bay.
+
+### 5.2 WLED export (verified against the owner's wled-effects-studio: `native/sequence.py`, `tests/fake_wled.py`)
+- **`presets.json` fragment:**
+
+  ```
+  {"0":{}, "<id>":{"n":"Layers","on":true,"bri":128,"transition":7,"mainseg":0,"seg":[...]}}
+  ```
+
+  Each segment:
+
+  ```
+  {"id":k,"n":"L3 glow","start":a,"stop":b,"grp":1,"spc":0,"of":0,"on":true,"rev":bool,"fx":0,"col":[[r,g,b],[0,0,0],[0,0,0]]}
+  ```
+
+  - `stop` is **exclusive**.
+  - Layers map to segments in daisy-chain order; gap LEDs belong to no segment.
+  - `rev` is set so effects run the same way on every layer.
+  - At most 32 segments.
+- **cfg hint:** `hw.led.total` and the ABL `maxpwr`.
+- **Studio shape export** (best integration): `{"kind":"shape","parts":[{"kind":"strip","params":{"n":..,"pitch":1},"pos":[x,y,z_layer],"rot":..}]}` in LED-pitch units. The studio's `power_plan.py`, `build_sheet.py` and effect simulator then work unchanged. An optional **ledmap** (layers × LEDs as a 2-D matrix) lets 2-D effects sweep through depth.
+- The §9 glow preview stays **static per segment colour**; animation belongs to the studio.
 
 ## 6. Geometry and DFM engine
 ### 6.1 Numerics and determinism
@@ -155,8 +251,9 @@ under:
   - Width and reveal checks on the **front** layer use `kerf_top + 2·char_halo`.
   - Glue contact and fit features use `kerf_bottom`.
   - Thresholds: `w_e = w + kerf_eff`, `g_e = max(g − kerf_eff, kerf_eff)`.
-- **Export simplification:** cut-layer polylines are simplified at **0.03–0.05 mm**. **Arc export (SVG `A`) comes in M2**, verified in the M0 LightBurn spike. Both cut node count and GRBL streaming stutter.
-- **Order:** generate → snap → (clean) → construction → simplify → snap → validate → write. δ = 0.05 mm emptiness tolerance.
+- **Export simplification and arcs:** i_overlay outputs polylines, so arcs are lost after the inset. Export therefore **refits biarcs and arcs** to final contours (0.02 mm tolerance; source-arc provenance used as a hint), writes SVG `A` or cubics (whichever M0 shows LightBurn imports best), and falls back to polylines simplified at 0.03–0.05 mm. The result is fewer nodes and less GRBL stutter.
+- **Inset margin:** the inset targets `wall = w_e (+ kerf_top + 2·char_halo on the front layer) + m_num`, with `m_num = 2·ε_s + flattening sagitta + fit tolerance` (≈ 0.05 mm). Snapping and refitting then cannot break the guarantee.
+- **Order:** generate → node (§3.1a) → compose (§3.1) → (clean in suspect zones) → construction → refit/simplify → snap → **validate the written geometry** → write. δ = 0.05 mm emptiness tolerance.
 - **Provenance:** i_overlay `EdgeOverlay` per-edge data carries the element id.
 
 ### 6.2 `classify()` / `clean()` (safety net; unchanged spec from v2.1 §6.2)
@@ -177,16 +274,21 @@ under:
   - density/heat, glue coverage, cut time
   - edge-lit falloff and light-entry band
   - aesthetic warnings
-- **Budget:** a full 7-layer validation in **under 3 s** on the reference laptop.
+- **Budget (honest version, round 5):**
+  - **Interactive:** cheap checks only (face filter, analytic reveal estimate, graph connectivity, density SAT), **< 300 ms per layer**.
+  - **Export:** full validation in the background, **≤ 3 s per layer and ≤ 20 s per 7-layer stack** on the reference laptop. This is a criterion gate in M1, re-measured on mandala layers in M2a, where motif booleans make most of the layer a suspect zone.
+- **Connectivity:** face-only layers use **graph connectivity** of the arrangement to the rim. Layers with boolean steps use the i_overlay shape count; that whole-layer overlay is already paid for by the composition steps.
+- **Duplicates:** per op, a segment-hash check on final contours (cheap). This replaces v2.1's "impossible by single union" argument, which no longer holds.
+- **Drop-outs:** waste holes < holeMin are filled by the face filter (generated art) or flagged (imports).
 
 | Check | Method (fast path) |
 |---|---|
 | Width / gap in lace | **face-wise**: wall width is guaranteed by the inset construction; gap = each hole eroded by g_e/2 is non-empty (also feeds the face filter); parallel per face |
 | Width / gap elsewhere | `classify()` only in **suspect zones** (rim/silhouette clip band, motif booleans, iso-field regions, `clean()`-touched areas, imports), tiled with halo t, run in parallel; validator arc tolerance from δ (≈ 30 µm) |
-| Reveal | **analytic per operator** (wall growth/2, window inset, rotation displacement), plus boolean spot checks on V_i in sampled tiles |
+| Reveal | interactive: **analytic per operator** where one applies. Export: **full tiled boolean check** of V_i = M_i \ ⋃_{j>i} M_j for every layer (the role-based composer has no analytic form, so no sampling) |
 | Connectivity | exactly one i_overlay shape (outer CCW + holes) per layer |
 | Neck strength | necks from `classify()`; width ≥ w·max(1, k·L/L₀)^p, with k and p fitted on the coupon |
-| **Density / heat** | cut length × passes on a 1 mm grid → **summed-area table**; warn above ρ_max (provisional 30 mm/cm² per 20 mm window, 10 W ply), **plus wall-at-risk**: walls < 2·(char_halo + kerf_top) + 1 mm inside hotspots |
+| **Density / heat** | cut length × passes on a 1 mm grid → **summed-area table**; warn above ρ_max (provisional 30 mm/cm² per 20 mm window, 10 W ply), **plus wall-at-risk**: walls ≤ w_e + 0.5 mm inside hotspots. This fires on near-minimum walls at defaults by design; round 4's formula could never fire |
 | Glue coverage | §6.5 |
 | Cut time | §7.3 model × passes; per sheet and per layer vs budget |
 
@@ -197,7 +299,7 @@ under:
 - Labels: single-stroke font, scored, in hidden zones only, **front layer never labelled**, numbering **1..N back→front**.
 
 ### 6.5 Glued-sheet specifics (round 4 rewrite)
-- **Glueable zone:** `G_i = erode(M_i ∩ M_{i+1}, squeeze 1.75 mm) − (area visible through holes of layer i+2 and up)`.
+- **Glueable zone:** `G_i = erode(M_i ∩ M_{i+1}, squeeze 1.75 mm)`. The erosion keeps glue away from every hole edge of both layers; round 4's visibility mask was a no-op and is dropped.
 - **Rule** (advisory): area(G_i) ≥ **8–10%** of area(M_{i+1}), **and every point of M_{i+1} lies within R = 35 mm of G_i** (coverage radius, which prevents lift and rattle).
 - The assembly sheet prints a **glue-dot map**. Recommended: CA/PVA dots or film adhesive. Clamp with a flat caul plus weight, never point clamps.
 - **Alignment** (identical outer outlines can't locate one another):
@@ -215,11 +317,17 @@ under:
 | 03 `#00E000` | **release cuts** (part outlines) | template sets **+1 pass** |
 
 - Layers run 00 → 01 → 02 → 03, giving **sheet-wide inner-first**: all holes of all parts, then all outlines.
-- The template has "Cut inner shapes first" on and travel/nearest-neighbour reordering **off**, so file order holds. The M0 spike verifies that LightBurn preserves file order.
+- The template has **all LightBurn cut optimisation off**, including "Cut inner shapes first", which is itself a reordering. Inner-first comes from layer order 02 → 03, and heat spreading comes from file order. The M0 spike verifies that LightBurn keeps file order with optimisation off.
 - **Heat-spreading hole order:** spatial stride/interleave with a minimum distance from the last k cuts. Travel at 100+ mm/s against cuts at 5–10 mm/s makes this nearly free.
 - **Start points:** at concave vertices or corners, not mid-edge.
 - **Hold-down:** marks for pins or magnets in sheet margins and waste (scored crosses), plus optional **micro-tabs** (0.3–0.5 mm) placed only in hidden rim zones of back layers.
-- SVG rules as before: mm with matching viewBox, `<path>` only, `fill="none"` + exact stroke colour, closed cut paths.
+- **SVG rules:**
+  - width/height in mm with viewBox 1 unit = 1 mm
+  - `<path>` only, absolute coordinates
+  - no transforms, `<use>`, clip, `<text>` or CSS
+  - `fill="none"` and an exact stroke colour
+  - cut paths closed
+- **Hidden region and labels:** `Hidden_i` as in §6.4. Labels never go on the front layer or on glow layers.
 
 ### 7.2 Deliverables
 - **Sheet SVGs** (primary):
@@ -274,7 +382,7 @@ under:
   - finish plan
   - unpainted
   - **backlit through-light**
-  - **edge-lit glow simulation** (falloff from the light edge, per-layer colour, animated by WLED-like effects later)
+  - **edge-lit glow simulation:** exp(−d/λ) falloff (λ from the coupon) plus hotspots at the LED pitch near the entry band; masked by wood layers in hybrids; static per segment colour (animation belongs to the WLED studio)
 - **Inspection:** per-layer solo/peek, hidden-region overlay, issue markers with fix buttons.
 
 ## 10. Material presets (provisional until coupon)
@@ -283,7 +391,8 @@ under:
 | **1/8" BB ply, 10 W diode** (default) | 0.22 / 0.10 | 0.15 | 2.0 | **2.5** | 6 mm² | 2.0 | 2 (+1 release) | 7 |
 | 3 mm MDF, 10 W diode | 0.22 / 0.10 | 0.15 | **2.5** | 2.5 | 6 mm² | 2.0 | **3** (+1) | 7 |
 | 1/8" BB ply, 20 W diode | 0.22 / 0.12 | 0.12 | 2.0 | 2.5 | 6 mm² | 2.0 | 1 (+1) | 7 |
-| 3 mm cast acrylic, edge-lit (engrave) | — | — | 1.5 (engrave line) | 1.0 | — | — | engrave 1, outline cut 2–3 | 2–4 glow |
+| 3 mm cast acrylic, edge-lit, **diode** | — | — | engrave line ≥ 0.4–0.5 | — | — | — | **coated engrave** at ≈ 0.1 mm interval; **no cut** (supplier blank / score-snap) | 2–4 glow |
+| 3 mm cast acrylic, edge-lit, CO₂ service | 0.15 | — | engrave line ≥ 0.3 | — | — | — | bare engrave + cut | 2–4 glow |
 
 Each preset also stores speeds and powers per op (from the coupon), machine
 accel/max speed, per-shape overhead, and segment rate.
@@ -332,12 +441,12 @@ crates/
 ## 12. Milestones
 | # | Milestone | Contents |
 |---|---|---|
-| **M0** | Spikes | CLI writes test sheet + mini coupon; LightBurn: size, colours 00–03 → layers, **file order kept with reordering off**, inner-first, **SVG arc import**; palette 05–28 recorded; template saved; coupon cut on the owner's diode → preset numbers; WLED segment JSON schema checked against WLED source; i_overlay ArcOptions and EdgeOverlay verified (largely done in round-4 scratch benchmarks) |
-| **M1** | Core | ll-geom (libm, arrangement + faces, face-inset), ll-dfm (fast validators, classify/clean), SVG writer + linter, benches as gates, cross-OS hash CI |
-| **M2a → v1-α** | Mandala first | band composer + motif library + proportion rules, Seed/Flower of Life, vortex, Dₙ symmetry; spaced + glued sheet; release-cut export; heat-spread order; basic nesting; preview (triangulated); CLI + basic GUI |
-| **M2b → v1** | Pattern Studio | Islamic star, Voronoi lace, Truchet; region-tagged silhouettes; backlit mode; full nesting + BOM/time; assembly sheet + glue map + jig; full coupon; exe |
-| **M3 → v1-alg** | Algorithmic pack | fractals, SDF shader mode, guilloché/Lissajous/sine/moiré, wallpaper groups for rectangles, silhouette direction-field |
-| **M4 → v1-glow** | Light | edge-lit + hybrid modes, LED base generator, falloff-aware engraving, glow preview, **WLED segment export** |
+| **M0** | Spikes | CLI writes test sheet + mini coupon; LightBurn: size, colours 00–03 → layers, **file order kept with all optimisation off**, **SVG `A` vs cubic import**; palette 05–28 recorded; template saved; coupon cut on the owner's diode → preset numbers; **coated-engrave acrylic coupon** (frost brightness + falloff strip; decides whether M4 is viable on the diode); i_overlay ArcOptions and EdgeOverlay verified (largely done in round-4 scratch benchmarks). The WLED format is already verified against the owner's studio (§5.2) |
+| **M1** | Core | ll-geom (libm, **arrangement: symbolic incidence + iterated snap rounding + clustering + face trace, degenerate corpus**, face-inset with margin), **composition pipeline** (§3.1), biarc refit, ll-dfm (interactive and export validators, classify/clean), SVG writer + linter; benches as gates (**noding included**); cross-OS hash CI |
+| **M2a → v1-α** | Mandala first | band composer + motif library + proportion rules, Seed/Flower of Life, vortex, Dₙ symmetry (replicate curves); **corner-bridge and spoke placers**; spaced + glued sheet **with outline jig, rotational key and glue-dot map**; release-cut export; heat-spread order; basic nesting; preview (triangulated); CLI + basic GUI |
+| **M2b → v1** | Pattern Studio | Islamic star, Voronoi lace, Truchet (2-colour + corner bridges); region-tagged silhouettes; backlit mode (recipe variants); full nesting + BOM/time; assembly sheet; full coupon; exe |
+| **M3 → v1-alg** | Algorithmic pack | fractals, SDF shader mode (adaptive quadtree), guilloché/Lissajous/sine, moiré stacks, wallpaper groups for rectangles, silhouette direction-field |
+| **M4 → v1-glow** | Light (gated on the M0 acrylic coupon) | edge-lit + hybrid modes with outline/engrave process options, LED base generator (strip-driven pitch, dividers, power), falloff model, glow preview, **WLED presets + studio shape + ledmap export**, base-fit coupon |
 | M5 | Generic: bring-your-own layers | v2.1 §6.4 import, report-only clean, tiered gate |
 | M6 | Generic: landscape scenes | v2.1 §8 engine; personalisation text |
 | M7 | More | Celtic interlace, Penrose, art deco, L-systems, reaction–diffusion; topo/fields, glued relief |
@@ -378,4 +487,4 @@ crates/
 1. Repo name, and please create an empty GitHub repo for it.
 2. 400×400 bed, 10 W: confirm.
 3. Spaced or glued: which do you build more?
-4. For edge-lit, do you already have a WLED controller and strip type in mind (density, e.g. 60 LED/m), so the base and segment map default to it?
+4. For edge-lit: which strip (width, LEDs/m, side- or top-emitting) and controller? Strip choice sets the layer pitch (§5.1). Do you have access to a CO₂ laser or cutting service for acrylic outlines, or should glow layers use supplier blanks?

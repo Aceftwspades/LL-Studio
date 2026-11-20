@@ -432,6 +432,7 @@ The owner asked for these inspirations: seed of life, fractals, shaders, algorit
 - **Hybrid wood + acrylic with WLED.** The Adafruit build uses six layers: four 1/8" plywood and **two etched acrylic**, giving two separately lit edge-glow areas. It runs on an ESP32 (Mini Sparkle Motion) with WLED and a built-in mic for audio-reactive effects [S].
   - In the Star Illusion build, the layers are each slightly rotated and resized (a transform progression!), with NeoPixels racing along the edges [S].
   - An Instructables build drives three stacked acrylic layers, each with its own LED row, as independent WLED animations [S].
+- **Diode caveat (round 5):** a 450 nm blue diode **cannot cut clear acrylic** and won't reliably engrave it bare, because the beam passes through. The depth numbers above are from CO₂/Glowforge. On a diode: use supplier blanks or score-and-snap for outlines, and coat before engraving (tempera paint, dark tape or marker), then wash. Cast acrylic frosts white; extruded engraves clearer [review/D, to verify with the M0 coupon].
 - **App implications [D]:**
   1. A new construction mode, **Edge-lit stack**: acrylic layers with an engrave-fill op (colour 00), an optional cut outline, a **light-entry edge** kept straight and polished (no pattern within the edge band), a base with an LED channel (slot width = strip width + clearance), and per-layer LED-channel assignment.
   2. **Hybrid stack:** wood lace layers interleaved with acrylic glow layers; the wood rims hide the LED base.

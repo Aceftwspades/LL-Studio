@@ -155,3 +155,33 @@ Reviewers:
 - fractals, SDF "shader" mode, sine/Lissajous/moiré, wallpaper-group kaleidoscopes → v1-alg (M3)
 - Dₙ kaleidoscope wrapper → core (§3.4)
 - edge-lit + hybrid + WLED segment export → v1-glow (M4)
+
+## Round 5 — two reviewers on PLAN v3.1
+Reviewers:
+- **S**: consistency sign-off. Verdict: *NOT READY for M2a; M0 can start; M1 after C1*.
+- **E**: edge-lit/WLED/generative specialist, who verified the WLED format against the owner's studio repo.
+
+| # | Sev | From | Finding | Disposition in v3.2 |
+|---|---|---|---|---|
+| 110 | crit | S | Arrangement robustness unspecified (Flower of Life degeneracy, irrational intersections, no arc-arrangement crate) | **Adopted.** §3.1a: symbolic incidence, iterated snap rounding, clustering, face filter retry, degenerate corpus, noding in benchmarks |
+| 111 | crit | S | Layer algebra erases positive motifs; order undefined; "wall by construction" false after booleans | **Adopted.** Fixed composition order (§3.1); wall guarantee only for face-only areas; the rest are suspect zones |
+| 112 | crit | E | 450 nm diode cannot cut clear acrylic or engrave it bare | **Adopted.** outline/engrave process options, coated engrave, supplier blanks, CO₂ service; M4 gated on M0 acrylic coupon (§5.1, §10, §12); RESEARCH corrected |
+| 113 | crit | E | Iso-field-as-material → islands | **Adopted.** Field shapes are windows; opening; classify per level (§3.2) |
+| 114 | crit | E | Uniform 0.1 mm marching squares = 16M cells, kinked output | **Adopted.** Adaptive quadtree with Lipschitz tracking, biarc fit, node cap (§4) |
+| 115 | maj | S | #78 benchmark excluded noding | **Adopted.** Noding included in gates (§3.1a, §12) |
+| 116 | maj | S | #80 budget unsupported for mandala layers | **Adopted.** Interactive vs export budgets; re-measured on mandalas in M2a (§6.3) |
+| 117 | maj | S | Wall-at-risk never fires at defaults | **Adopted.** ≤ w_e + 0.5 mm in hotspots (§6.3) |
+| 118 | maj | S | Arcs lost after inset; no refit | **Adopted.** Biarc/arc refit at export (§6.1) |
+| 119 | maj | S | Bridges had no placer or milestone; rings need spokes in M2a | **Adopted.** Corner-bridge + spoke placers in M2a (§3.1) |
+| 120 | maj | S | "Cut inner shapes first" contradicts "reordering off" | **Adopted.** All LightBurn optimisation off; inner-first from layer order (§7.1) |
+| 121 | maj | S | Inset guarantees only wall/2; numeric margin; outer faces; silent solidification | **Adopted.** Inset margin, rim as full-wall edge, rc retry + report (§3.1a, §6.1) |
+| 122 | maj | S | "No global union" vs one-shape and duplicates checks | **Adopted.** Graph connectivity for face-only layers; segment-hash duplicate check (§6.3) |
+| 123 | maj | S | Fill policies unvalidated | **Adopted.** Nested stems and corner bridges always suspect (§3.1) |
+| 124 | maj | S | Analytic reveal doesn't cover the composer | **Adopted.** Full tiled boolean reveal at export (§6.3) |
+| 125 | maj | S | Glued in M2a without jig, key or glue map; backlit vs L1; cutFace undefined; labels on glow layers | **Adopted.** Jig, key and glue map moved to M2a; backlit recipe variants; cutFace defined with flip fiducial; no labels on glow layers |
+| 126 | maj | E | LED physics and base underspecified | **Adopted.** Strip-driven pitch, alternate entry edges, dividers, LED gap, slot tolerance, strip cut points, power (§5.1) |
+| 127 | maj | E | WLED export needs a concrete spec | **Adopted.** presets.json + segment fields (stop exclusive), cfg hint, studio shape and ledmap export (§5.2) |
+| 128 | maj | E | Symmetry wrapper seams | **Adopted.** Replicate curves, node in full domain (§3.4) |
+| 129 | maj | E | Guilloché tiny faces | **Adopted.** Mandatory face filter, crossing-angle warning, defaults (§4) |
+| 130 | maj | E | Moiré needs numbers | **Adopted.** Beat formulas, pitch, gap and span defaults (§4) |
+| 131 | min | E+S | Fractal caps per family; Seed of Life radius and bound; acrylic engrave params; flip mark; glow preview model; base coupon; holeMin, SVG and Hidden_i dangling refs; G_i mask no-op | **Adopted.** (§4, §5.1, §6.3, §6.5, §7.1, §9, §10, §12) |
