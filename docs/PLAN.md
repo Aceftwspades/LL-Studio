@@ -1,6 +1,6 @@
-# LL Studio — Plan v3.6
+# LL Studio — Plan v3.7
 
-Status: **v3.6, revised after review round 8** (fresh sign-off + hardware re-check). Round-8 verdicts before this revision: M0 READY, M1 READY with the schema fixes now applied, M2a NOT READY until two critical issues were fixed (seed values for coupon-fitted fields; onboarding scoped to M2a). Those fixes are in this version.
+Status: **v3.7, signed off for M0 and M1, with M2a blockers cleared.** Round 8 (fresh sign-off + hardware re-check) → v3.6 → round 9 verification. Round 9 judged M0 and M1 READY; its three one-line M2a blockers (L0 definition, K40 onboarding mismatch, duplicated coupon items) and its minor findings are fixed in this version. The M4 hardware numbers (strip-grid sizing, ABL) were corrected too.
 
 History is in `REVIEW_LOG.md` (rounds 1–3 were on scene-focused v2.1,
 archived as `PLAN_v2.1_archive.md`). Research is in `RESEARCH.md`: Parts 1–4.
@@ -39,7 +39,7 @@ existing layered generators "need cleanup".
   - streaming limits on dense node counts
 
 ### 2.1 Profiles
-There are four profile kinds. Each is a versioned JSON file:
+There are five profile kinds (machine, material, stock, LED hardware, LED controller). Each is a versioned JSON file:
 - built-ins ship in `ll-profiles`
 - users can duplicate and edit them
 - coupon results write back into the **material × machine-instance** entry (coupon import UI ships in M2a: the user types the measured values into a form generated with the coupon)
@@ -86,8 +86,8 @@ There are four profile kinds. Each is a versioned JSON file:
 - the tube's minimum firing level (CO₂)
 
 Starting values come from RESEARCH §13, all provisional until the coupon replaces them. **Seed values for coupon-fitted fields**, so every check works before any coupon is cut:
-- `rho_max` per class: diode 10 W ≈ 30 mm/cm² × passes-equivalent energy, converted to J/cm² using the profile's P and v; CO₂ from the same mm/cm² seed at 1 pass
-- neck `k = 1`, `p = 1`
+- `rho_max` per class: a seed of **30 mm of cut length per cm²** (per 20 mm window) at the class's passes, converted to J/cm² as 30 × passes × P / v using the profile's power P and cut speed v. CO₂ uses the same 30 mm/cm² seed at 1 pass.
+- neck `k = 1`, `p = 1`, **`L0 = 10 mm`** (the neck rule's reference span, stored with k and p)
 - falloff `λ = 40 mm`
 - measured cut speed = the RESEARCH §13 class value
 
@@ -115,13 +115,13 @@ All seeds are flagged "uncalibrated" in the UI and on the assembly sheet.
 - **Multiple stocks per job:** per-layer stock assignment (e.g. walnut front, birch body), one nest per stock and finish group.
 - **Offcut tracking:** after export, the remaining sheet polygon is saved as a reusable stock item and offered first to spacer and jig nests.
 
-**Onboarding (first run).** M2a offers only the M2a built-ins (10/20 W diode, one CO₂) and the LightBurn/K40 senders; the lists grow with M2b. The questions:
+**Onboarding (first run).** M2a offers only the M2a built-ins (10/20 W diode, one CO₂) and the LightBurn sender (K40 Whisperer is selectable only by duplicating the CO₂ built-in as a K40 profile; a K40 built-in ships in M2b); the lists grow with M2b. The questions:
 1. Machine family/model (sets bed, controller, software)
 2. Sending software
 3. Air assist yes/no
 4. Sheet preset + measured W×H×thickness
 5. "Have you cut the coupon?" (no → it is generated next; the results form writes back to the machine instance)
-6. GRBL only: **is laser mode on (`$32=1`)?** Without it, M4 dynamic power behaves like M3 and dwells at every vertex, over-burning lace. Also on the coupon checklist.
+6. GRBL only: **is laser mode on (`$32=1`)?** Without it, M4 dynamic power behaves like M3 and dwells at every vertex, over-burning lace. Also on the coupon pre-cut checklist (§10).
 
 Everything else is under Advanced. **Owner path:** 10 W diode, LightBurn on GRBL, air yes, 298.5² × measured 3 mm.
 
@@ -365,7 +365,7 @@ Each profile records:
 - rail resistance `ohm_m`, measured or from copper weight
 - data notes: WS2815/WS2813 backup line (WS2815 BI to GND on the first pixel)
 
-An **LED controller profile** (ESP32 / ESP32-S3 / ESP8266 board) records GPIO outputs, segment limit and level-shifter presence. It is part of the M1-frozen schema as a stub; its data comes in M4. Large matrices (e.g. 784 px) are split across **2 GPIO outputs** to keep the frame rate up.
+An **LED controller profile** (ESP32 / ESP32-S3 / ESP8266 board) records GPIO outputs, segment limit and level-shifter presence. It is part of the M1-frozen schema as a stub; its data comes in M4. Large matrices (e.g. > 500 px) are split across **2 GPIO outputs** to keep the frame rate up.
 
 **Built-in strips** (every number overridable; [V] where sources conflict):
 
@@ -400,9 +400,9 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
     - every feed wire is sized for the **supply's rated current**, with an **inline fuse per feed** rated at or below the wire's capacity
     - **HARD check:** supply current ≤ what the feed wiring and fuses can carry
     - fuse, supply amps and wire gauge go in the BOM
-    - for example, a 784 px strip-grid peaks at ≈ 43 A at 55 mA, so a smaller supply plus fusing is chosen deliberately
-  - **ABL is sized for heat:** default ≈ **0.02 W/cm²** (≈ 1 A per 16×16 panel), which matches the 10–25% brightness an indoor backlight needs.
-  - Warn above **0.03 W/cm²** in a closed box; above that, vents and the aluminium plate are required. **Diffuser material is recorded**: PMMA softens near 80 °C, but many "opal" sheets are polystyrene (≈ 70 °C).
+    - for example, a 20×20 = 400 px strip-grid peaks at ≈ 22 A at 55 mA, so a smaller supply plus fusing is chosen deliberately
+  - **ABL is sized for heat:** default ≈ **0.02 W/cm²** (≈ 1 A per 16×16 panel, about 7% of its 14 A nameplate). Indoor backlight behind a diffuser typically needs 5–25%, so this is a conservative start the user can raise.
+  - **Advisory warning above 0.03 W/cm²** in a closed box; **HARD requirement above 0.05 W/cm²**: vents and the aluminium plate must be in the build. **Diffuser material is recorded**: PMMA softens near 80 °C, but many "opal" sheets are polystyrene (≈ 70 °C).
   - **Feed panels at both ends** (BTF panels have extra power leads), and mark injection points.
   - Panel power is modelled as a **2-ended feed per panel**. The studio's 1D `power_plan` ladder applies to strips only.
 - **Signal integrity:** the BOM includes a **74AHCT125 level shifter** and a 330 Ω series resistor. Warn when a data jumper between channels is longer than about 30 cm.
@@ -425,7 +425,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
 
   | Source | Notes |
   |---|---|
-  | **Strip-grid (default for 12" pieces)** | **WS2812B 100/m** rows. Rows = floor(window_h / row pitch) and columns = floor(window_w / 10 mm), computed from the **actual window**: about **23×23 for the default 260 mm piece**. **Row pitch = measured PCB width + 0.5 mm** (BTF strips have been reported at 12–14 mm), so the raster may be non-square, with X/Y pitch in the shape export. Strip width is [V] until measured. Serpentine; a WLED matrix with `mpc=1`. Cheaper, with feedable rows and no overhang |
+    | **Strip-grid (default for 12" pieces)** | **WS2812B 100/m** rows (10 mm LED pitch along the strip; PCB width ≈ 10 mm [V], reported 12–14 mm). Rows = floor(window_h / row pitch) with **row pitch = measured PCB width + 0.5 mm** (≥ 10.5 mm); columns = floor(window_w / 10 mm). Computed from the **actual window**: a ≈ 230 mm window gives ≈ **15–21 rows × 23 columns**, a non-square raster with X/Y pitch in the shape export. Serpentine; a WLED matrix with `mpc=1`. Cheaper, with feedable rows and no overhang |
   | **BTF panels** | 16×16 / 8×32 / 8×8, for windows that are multiples of 160/80 mm. **Mixed sizes are exported through `hw.led.matrix` with per-panel w/h** (the studio's `layout()` handles it; [V] on a device), with a ledmap as fallback |
   | The app also offers | an oversized box (rim overhang) or a smaller window, and reports uncovered or overhanging areas |
 
@@ -473,6 +473,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
 ### 6.3 Validators: tiered and performance-shaped
 - **HARD** (export blocked):
   - layer not a single connected sheet (spaced, glued, backlit and backlit-matrix modes)
+  - LED supply current exceeds the feed wiring or fuse capacity (§5.3)
   - accessory does not fit its stock (jig, spacers, base, back plate)
   - unsupported operation for the machine profile (e.g. cut on fiber/galvo, clear acrylic cut on a blue diode)
   - open cut paths
@@ -497,7 +498,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
 | Width / gap elsewhere | `classify()` only in **suspect zones** (rim/silhouette clip band, motif booleans, iso-field regions, `clean()`-touched areas, construction features, imports), tiled with halo t, run in parallel; validator arc tolerance from δ (≈ 30 µm) |
 | Reveal | interactive: **analytic per operator** where one applies. Export: **full tiled boolean check** of V_i = M_i \ ⋃_{j>i} M_j for every layer (the role-based composer has no analytic form, so no sampling) |
 | Connectivity | face-only layers: graph connectivity of the arrangement to the rim; layers with boolean steps: exactly one i_overlay shape (outer CCW + holes) |
-| Neck strength | necks from `classify()`; width ≥ w·max(1, k·L/L₀)^p, with k and p fitted on the coupon |
+| Neck strength | necks from `classify()`; width ≥ w·max(1, k·L/L0)^p, with k, p and L0 stored per material entry (seeds k = 1, p = 1, L0 = 10 mm), and k and p fitted on the coupon |
 | **Density / heat** | **energy density** Σ P·L/v (× passes) per 20 mm window on a 1 mm grid → summed-area table, in J/cm². Warn above the material×machine **`rho_max`**, fitted from the coupon two-order heat patch, so it scales across diode and CO₂ automatically. **Wall-at-risk:** walls ≤ w_e + 0.5 mm inside hotspots above `rho_max`, one warning per region. **CO₂ extras:** flame-up risk on slivers and drop-outs, and honeycomb flashback on the back face, both advising pins/blade bed and strong air |
 | Glue coverage | §6.5 |
 | Cut time | §7.3 model × passes; per sheet and per layer vs budget |
@@ -587,7 +588,6 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
 
 ### 7.4 Finishing defaults (lace)
 - **Pre-seal or stain before cutting** (shellac or spray lacquer), **no masking** on lace layers, on diode and CO₂ alike (pre-seal is the lace default; masking is for low-density layers); wipe off residue with alcohol or degreaser afterwards.
-- Masking only for low-density layers.
 - After cutting: **spray finish only**. Sanding char out of lace is impossible, so the design assumes dark edges.
 - Warn that water-based stain warps 3 mm sheet: weight it flat before cutting, since focus depends on flatness.
 - **Fire guidance:**
@@ -645,10 +645,9 @@ Each entry also stores speeds and powers per op (from the coupon). Machine accel
 
 **Coupon:**
 - **M0 mini:** kerf top/bottom + char halo, width/gap ladder (0/45/90° to the grain), bridge ladder, reveal test, **10.00 mm check square**, **through-cut serpentine** (measured speed × passes), **two-order heat patch** (seeds `rho_max`).
+- **Pre-cut checklist printed with every coupon:** GRBL laser mode `$32=1`; downstream kerf offset 0; focus; air assist; sheet flat or pinned.
 - **Full** adds:
   - pass-registration drift ladder (far bed corners)
-  - **two-order heat patch** (sequential vs spread)
-  - **through-cut serpentine**
   - tiny-hole drop/stick test (masked vs pre-sealed, weeding time)
   - glue squeeze-out strip
   - timing calibration shapes
@@ -664,7 +663,7 @@ crates/
   ll-geom     i32 polygons, i_overlay wrapper, libm-only math, arc flattening, half-edge arrangement + faces
   ll-dfm      classify/clean, validators, density SAT, suspect-zone tiling
   ll-pattern  emitters (faces, motifs, bands, iso-field), families, composer/recipes, symmetry groups, seeds
-  ll-profiles machine / material / stock / LED profile schema, built-ins, loader, coupon write-back (schema frozen in M1)
+  ll-profiles machine / material / stock / LED / LED-controller profile schema, built-ins, loader, coupon write-back (schema frozen in M1)
   ll-stack    constructions (spaced/glued/backlit/backlit-matrix/edge-lit/hybrid), rim, spacers, jig, base, LED source layout, labels, nesting, BOM/time
   ll-export   SVG writer + linter, assembly HTML, overlay PNG, WLED JSON, project file + sidecar
   ll-import   usvg 0.50 (Path::data f32 → abs_transform → f64), silhouettes with region tags, later BYO layers
@@ -706,7 +705,7 @@ v1-α. Export shows progress and per-layer caching. The budget **must** be met
 before v1 (M2b).
 
 ## 13. Acceptance (v1)
-1. **Automated:** 20 seeds × family × recipe × the **fixed acceptance profile set** pass all HARD and ADVISORY checks. The set is the owner's 10 W diode + 12"×12" stock at 260 mm; 20 W diode + 400×400; CO₂ 60 W + 600×400; K40 + 300×200 at 180 mm, each with its own piece size. Other profiles are covered by property tests, not acceptance. Aesthetic warnings stay within thresholds:
+1. **Automated:** 20 seeds × family × recipe × the **fixed acceptance profile set** pass all HARD and ADVISORY checks. The set is the owner's 10 W diode + 12"×12" stock at 260 mm; 20 W diode + 400×400; CO₂ 60 W + 600×400; K40 + 300×200 at 180 mm **spaced** (no jig) / 170 mm glued, each with its own piece size. Other profiles are covered by property tests, not acceptance. Aesthetic warnings stay within thresholds:
    - visible area per layer 8–40%
    - lace open-area ratio 35–65%
    - detail density rising toward the front unless the recipe says otherwise

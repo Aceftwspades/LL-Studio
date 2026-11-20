@@ -278,3 +278,16 @@ Reviewers:
 | 184 | min | S8 | Jig fallback unscheduled; jig allowance unnumbered; §6.5 splice | **Adopted.** Allowance ≈ 16.4 mm; M2a glued ≤ default size; fallback in M2b; §6.5 restructured |
 | 185 | min | S8 | LightBurn-first wording, §7.1 universality, write-back target, §10 title and machine fields, CO₂ masking conflict, acrylic kerf conflict, suspect-zone list, rc' kerf, deliverables, cut-order explanation, template per machine | **Adopted.** |
 | 186 | min | H8 | 12" actual size range, 2D segment semantics, F1 Ultra galvo, extruded acrylic as a warning, 2 GPIO outputs, 20 W passes wording | **Adopted.** |
+
+## Round 9 — verification of v3.6
+Verdicts: **M0 READY. M1 READY** once the profile-kind count is fixed and L0 is defined. **M2a NOT READY** until three one-line fixes are made.
+
+All were applied in **v3.7**.
+
+| # | Sev | Finding | Disposition in v3.7 |
+|---|---|---|---|
+| 187 | M2a | Neck rule L₀ undefined | **Adopted.** L0 field, seed 10 mm |
+| 188 | M2a | K40 sender offered without a K40 built-in | **Adopted.** M2a: LightBurn sender; K40 via a duplicated profile; K40 built-in in M2b |
+| 189 | M2a | Duplicated coupon items (heat patch, serpentine) | **Adopted.** Removed from the "Full adds" list |
+| 190 | M1 | "Four profile kinds" (now five); ll-profiles list | **Adopted.** |
+| 191 | min | rho_max seed wording; supply/fuse HARD check missing from §6.3; ABL 1 A ≠ 10–25%; warn vs required thresholds; `$32` not on the coupon checklist; strip-grid ≈ 23×23 wrong; stale 784 px; K40 glued acceptance piece fails the jig fit; duplicated masking bullet | **Adopted.** |
