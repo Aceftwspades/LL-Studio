@@ -1,6 +1,6 @@
-# layered-laser — Plan v3.2
+# layered-laser — Plan v3.3
 
-Status: revised after **review round 5** (consistency sign-off; edge-lit, WLED and
+Status: revised after **review round 6** (blocker verification: M0 ready; M1 and M2a blockers fixed in this version), which followed **round 5** (consistency sign-off; edge-lit, WLED and
 algorithms specialist), which followed round 4 (pattern art, Rust architecture with
 crate benchmarks, diode fabrication). It also includes the owner's added
 inspirations: seed of life, fractals, shaders, algorithms, sine waves,
@@ -51,17 +51,21 @@ Stack = Outline × Composer(Layers ← Pattern/Motif emitters) × Construction �
 Every layer is built from the emitters below, in a **fixed composition order**:
 
 ```
-S  = Outline region (rim = an arrangement edge at full wall from the outline)
+S  = Outline region; the rim and per-layer window are arrangement edges (noded in §3.1a, full wall)
 H  = ⋃ inset(open faces)                  // disjoint by construction → assembled as hole contours, NO union
 M0 = S − H                                 // "face-only" region: wall-by-construction holds here only
 M1 = M0 ∪ P        P = positive motifs (filled/outlined), placed in open-face space or as `nested` content
 M2 = M1 − I        I = inverted motifs / extra cut-outs
-M3 = M2 ∪ B        B = variable-width bands, bridges, spokes
-M4 = M3 − F_i      F_i = iso-field windows for layer i
+M3 = M2 − F_i      F_i = iso-field windows for layer i
+M4 = M3 ∪ B        B = variable-width bands, bridges, spokes  (LAST, so nothing cuts a bridge again)
 M  = M4 ∩ Outline
+after M1, M2, M3, M4: post-composition hole filter → any NEW hole with area < holeMin
+                     or width < g_e is filled and reported (prevents µm gaps and double cut paths)
 ```
 
-- Areas touched by steps M1–M4 are **suspect zones**, checked by `classify()` (§6.3).
+- **Motif overlap rule:** a positive motif must **overlap** the surrounding material (hole boundary, separator ring or neighbour) by ≥ **w_e + m_num**, never merely touch it. Our flattened motifs and i_overlay's round-join holes never share exact edges.
+- **Recovery:** if an inverted motif cuts a motif's contact, that motif is **re-rolled** (up to 8 seeded retries) before a hard error, so automated acceptance seeds don't die on one bad placement.
+- Areas touched by steps M1–M4, and construction features added later (key notch, micro-tabs, labels), are **suspect zones** checked by `classify()` (§6.3).
 - Only untouched face-only areas may claim wall-by-construction.
 
 The emitters:
@@ -95,10 +99,17 @@ The pipeline:
 
 1. **Curves stay symbolic until noding.** Each segment keeps provenance: source curve id plus arc parameters, used later for arc refitting.
 2. **Symbolic incidence for lattice families** (Seed/Flower of Life, Islamic, rosettes). Intersection vertices come from the construction (known lattice and incidence), not from numeric intersection. Each vertex is created once and rounded once, so a 6- or 12-way point stays a single vertex.
-3. **General families:** flatten to polylines (ε_f = 5 µm), then **iterated snap rounding** on the µm grid (hot pixels of ε_s = 10 µm), then **vertex clustering** within ε_c = 20 µm. Then build the half-edge structure and trace faces.
+3. **General families:** flatten to polylines (ε_f = 5 µm), then cluster, then snap-round:
+   - **Vertex clustering first:** greedy and non-transitive, with cluster **diameter ≤ ε_c = 20 µm**.
+   - **Then iterated snap rounding** on a **10 µm snap grid**, where each hot pixel is one grid cell. ISR runs last, so no crossings are introduced after it.
+   - Then build the half-edge structure and trace faces.
+   - **Mixed arrangements** (e.g. Flower of Life plus its bound circle and band separators): symbolic lattice vertices are inserted as **fixed hot pixels** before ISR, so numerically noded curves snap onto them instead of creating near-duplicates.
+   - The §3.1 emitter table's "lines/arcs" means edges carry source-curve provenance; geometry is flattened before noding.
 4. **Face filter:**
-   - faces with area < holeMin, or inradius < wall/2 + rc, first retry with rc' = max(kerf, 0.8·(inradius − wall/2))
-   - otherwise they become `solid` and are **reported**
+   - a face is opened only if inradius ≥ wall/2 + max(rc, g_e/2) and area ≥ holeMin
+   - if inradius ≥ wall/2 + g_e/2 but < wall/2 + rc, it retries with rc' = max(kerf, 0.8·(inradius − wall/2))
+   - otherwise it becomes `solid` and is **reported**
+   - a face that passes the filter therefore always passes the gap rule
    - micro-faces from residual degeneracy are merged
 5. **Degenerate-input proptest corpus:**
    - Flower of Life at random radius and rotation
@@ -252,7 +263,9 @@ fundamental domain first.
   - Glue contact and fit features use `kerf_bottom`.
   - Thresholds: `w_e = w + kerf_eff`, `g_e = max(g − kerf_eff, kerf_eff)`.
 - **Export simplification and arcs:** i_overlay outputs polylines, so arcs are lost after the inset. Export therefore **refits biarcs and arcs** to final contours (0.02 mm tolerance; source-arc provenance used as a hint), writes SVG `A` or cubics (whichever M0 shows LightBurn imports best), and falls back to polylines simplified at 0.03–0.05 mm. The result is fewer nodes and less GRBL stutter.
-- **Inset margin:** the inset targets `wall = w_e (+ kerf_top + 2·char_halo on the front layer) + m_num`, with `m_num = 2·ε_s + flattening sagitta + fit tolerance` (≈ 0.05 mm). Snapping and refitting then cannot break the guarantee.
+- **Inset margin:** the inset targets `wall = w_e (+ kerf_top + 2·char_halo on the front layer) + m_num`, with `m_num = 2·ε_s + ε_c + flattening sagitta + max(fit tolerance 0.02, fallback simplify tolerance)`.
+  - The fallback simplify tolerance is capped at **0.03 mm**, so m_num ≈ **0.08 mm**.
+  - Snapping, clustering, refitting and simplifying then cannot break the guarantee.
 - **Order:** generate → node (§3.1a) → compose (§3.1) → (clean in suspect zones) → construction → refit/simplify → snap → **validate the written geometry** → write. δ = 0.05 mm emptiness tolerance.
 - **Provenance:** i_overlay `EdgeOverlay` per-edge data carries the element id.
 
@@ -286,9 +299,9 @@ fundamental domain first.
 | Width / gap in lace | **face-wise**: wall width is guaranteed by the inset construction; gap = each hole eroded by g_e/2 is non-empty (also feeds the face filter); parallel per face |
 | Width / gap elsewhere | `classify()` only in **suspect zones** (rim/silhouette clip band, motif booleans, iso-field regions, `clean()`-touched areas, imports), tiled with halo t, run in parallel; validator arc tolerance from δ (≈ 30 µm) |
 | Reveal | interactive: **analytic per operator** where one applies. Export: **full tiled boolean check** of V_i = M_i \ ⋃_{j>i} M_j for every layer (the role-based composer has no analytic form, so no sampling) |
-| Connectivity | exactly one i_overlay shape (outer CCW + holes) per layer |
+| Connectivity | face-only layers: graph connectivity of the arrangement to the rim; layers with boolean steps: exactly one i_overlay shape (outer CCW + holes) |
 | Neck strength | necks from `classify()`; width ≥ w·max(1, k·L/L₀)^p, with k and p fitted on the coupon |
-| **Density / heat** | cut length × passes on a 1 mm grid → **summed-area table**; warn above ρ_max (provisional 30 mm/cm² per 20 mm window, 10 W ply), **plus wall-at-risk**: walls ≤ w_e + 0.5 mm inside hotspots. This fires on near-minimum walls at defaults by design; round 4's formula could never fire |
+| **Density / heat** | cut length × passes on a 1 mm grid → **summed-area table**; warn above ρ_max (provisional 30 mm/cm² per 20 mm window, 10 W ply), **plus wall-at-risk**: walls ≤ w_e + 0.5 mm, only **inside hotspots above ρ_max**, reported as **one warning per region** (not per wall) so it isn't ignored |
 | Glue coverage | §6.5 |
 | Cut time | §7.3 model × passes; per sheet and per layer vs budget |
 
@@ -442,9 +455,14 @@ crates/
 | # | Milestone | Contents |
 |---|---|---|
 | **M0** | Spikes | CLI writes test sheet + mini coupon; LightBurn: size, colours 00–03 → layers, **file order kept with all optimisation off**, **SVG `A` vs cubic import**; palette 05–28 recorded; template saved; coupon cut on the owner's diode → preset numbers; **coated-engrave acrylic coupon** (frost brightness + falloff strip; decides whether M4 is viable on the diode); i_overlay ArcOptions and EdgeOverlay verified (largely done in round-4 scratch benchmarks). The WLED format is already verified against the owner's studio (§5.2) |
-| **M1** | Core | ll-geom (libm, **arrangement: symbolic incidence + iterated snap rounding + clustering + face trace, degenerate corpus**, face-inset with margin), **composition pipeline** (§3.1), biarc refit, ll-dfm (interactive and export validators, classify/clean), SVG writer + linter; benches as gates (**noding included**); cross-OS hash CI |
-| **M2a → v1-α** | Mandala first | band composer + motif library + proportion rules, Seed/Flower of Life, vortex, Dₙ symmetry (replicate curves); **corner-bridge and spoke placers**; spaced + glued sheet **with outline jig, rotational key and glue-dot map**; release-cut export; heat-spread order; basic nesting; preview (triangulated); CLI + basic GUI |
-| **M2b → v1** | Pattern Studio | Islamic star, Voronoi lace, Truchet (2-colour + corner bridges); region-tagged silhouettes; backlit mode (recipe variants); full nesting + BOM/time; assembly sheet; full coupon; exe |
+| **M1** | Core | ll-geom (libm, **arrangement: symbolic incidence + clustering + iterated snap rounding + face trace, degenerate corpus**, face-inset with margin), **composition pipeline** (§3.1, with the motif-overlap rule and post-composition hole filter), biarc refit, ll-dfm (interactive and export validators, classify/clean), SVG writer + linter; benches as gates (**noding included**: a 20k-cell Voronoi **and** a curved mandala arrangement with bands and motifs); cross-OS hash CI |
+| **M2a → v1-α** | Mandala first | band composer + motif library + proportion rules, Seed/Flower of Life, vortex, Dₙ symmetry (replicate curves); **corner-bridge and spoke placers**; spaced + glued sheet **with outline jig, rotational key and glue-dot map**; **spacer kit; Hershey labels in hidden zones; micro-tabs; §7.3 time model** (default constants until coupon calibration); **minimal assembly sheet** (stack order, glue-dot map, jig, cut order); release-cut export; heat-spread order; basic nesting; preview (triangulated); CLI + basic GUI |
+| **M2b → v1** | Pattern Studio | Islamic star, Voronoi lace, Truchet (2-colour + corner bridges); region-tagged silhouettes; backlit mode (recipe variants); full nesting + BOM/cost; full assembly sheet; full coupon; exe |
+
+**Budget miss policy:** missing the export validation budget (3 s per layer /
+20 s per stack) in M2a is logged as a performance bug and does not block
+v1-α. Export shows progress and per-layer caching. The budget **must** be met
+before v1 (M2b).
 | **M3 → v1-alg** | Algorithmic pack | fractals, SDF shader mode (adaptive quadtree), guilloché/Lissajous/sine, moiré stacks, wallpaper groups for rectangles, silhouette direction-field |
 | **M4 → v1-glow** | Light (gated on the M0 acrylic coupon) | edge-lit + hybrid modes with outline/engrave process options, LED base generator (strip-driven pitch, dividers, power), falloff model, glow preview, **WLED presets + studio shape + ledmap export**, base-fit coupon |
 | M5 | Generic: bring-your-own layers | v2.1 §6.4 import, report-only clean, tiered gate |

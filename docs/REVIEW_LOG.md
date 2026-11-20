@@ -185,3 +185,21 @@ Reviewers:
 | 129 | maj | E | Guilloché tiny faces | **Adopted.** Mandatory face filter, crossing-angle warning, defaults (§4) |
 | 130 | maj | E | Moiré needs numbers | **Adopted.** Beat formulas, pitch, gap and span defaults (§4) |
 | 131 | min | E+S | Fractal caps per family; Seed of Life radius and bound; acrylic engrave params; flip mark; glow preview model; base coupon; holeMin, SVG and Hidden_i dangling refs; G_i mask no-op | **Adopted.** (§4, §5.1, §6.3, §6.5, §7.1, §9, §10, §12) |
+
+## Round 6 — sign-off reviewer on PLAN v3.2
+Verdicts:
+- **M0: READY**
+- **M1: READY once C2 fixed**
+- **M2a: NOT READY** until C1 and MAJOR-2 are fixed
+
+All of these were applied in v3.3.
+
+| # | Sev | Finding | Disposition in v3.3 |
+|---|---|---|---|
+| 132 | crit | Positive motifs "touch" holes: µm gaps / zero necks; no filter for holes created after composition | **Adopted.** Overlap ≥ w_e + m_num; post-composition hole filter after each step; re-roll on severed contact (§3.1) |
+| 133 | crit | Clustering after ISR can create crossings; transitive chaining; ε_c missing from margin; hot-pixel/grid contradiction; lattice + numeric join | **Adopted.** Cluster first (bounded diameter), ISR last on 10 µm grid, ε_c in m_num, lattice vertices as fixed hot pixels (§3.1a, §6.1) |
+| 134 | maj | Connectivity table contradiction; face filter threshold vs gap rule | **Adopted.** (§6.3, §3.1a) |
+| 135 | maj | M2a dependencies (assembly sheet, glue map, time model, spacer kit, labels, micro-tabs) | **Adopted.** Moved into M2a (§12) |
+| 136 | maj | Noding benchmark is straight-line only; no budget-miss policy | **Adopted.** Curved mandala gate; budget-miss policy (§12) |
+| 137 | maj | Margin and order leaks (simplify tolerance, construction after clean, spokes cut by F_i, no re-roll) | **Adopted.** Simplify tolerance capped and counted, construction features are suspect zones, bands/spokes composed last, re-roll (§3.1, §6.1) |
+| 138 | min | Table wording "lines/arcs"; wall-at-risk noise | **Adopted.** |
