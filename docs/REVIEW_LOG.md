@@ -349,3 +349,8 @@ Verdicts: **M0 READY; M2a READY; M2c READY** with a dependency label fix; **M1 N
 - Bambu filament catalogue imported from the user's Bambu Studio install (official data: 48 types, 342 colours); not bundled, because BambuStudio is AGPL
 - spool inventory seeded black/white
 - Owner decision: the app does **not** manage spools; it shows a **filament estimate** per filament (line + colour) in grams, metres and cost, plus purge and print time.
+
+## Plan v3.13 (owner request, not yet reviewed)
+- Research part 7: types of laser-cut art and a mathematical pattern catalogue
+- New families: v1-alg gets phyllotaxis, spirals, superformula, circle packings, interference/Chladni, escape-time fractals and op-art; M8 gets hyperbolic, Escher, aperiodic and quasicrystal tilings, organic growth, mazes, kolam, knots and engraved textures
+- New art forms: single-layer lace (M2a), inlay, flexure panels and tile sets (M8), sliceform, string art and shadow lanterns (M8+)

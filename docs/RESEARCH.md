@@ -768,3 +768,113 @@ One source says PETG HF has been discontinued in favour of PETG Basic [S]. The c
 - [SimplyPrint — Bambu filament lines](https://simplyprint.io/filaments/bambu-lab)
 - [makerparts3d — Bambu filament guide 2026](https://makerparts3d.com/blogs/resources/bambu-lab-filament-guide)
 - [Bambu PLA Basic hex table (PDF)](https://store.bblcdn.com/s7/default/1084369ef84345bbaa5d704a492954e0/Bambu_PLA_Basic_Hex_Code.pdf)
+
+---
+
+# Part 7 — Types of laser-cut art and mathematically generated patterns (2026-11-20)
+
+## 23. Kinds of laser-cut art, and how LL Studio could make each
+| Art form | What it is | LL Studio fit [D] |
+|---|---|---|
+| **Layered shadow box / relief** | stacked sheets for depth [S] | **core** (spaced / glued) |
+| **Topographic / stacked relief** | contour layers glued | planned (field sources, M8) |
+| **Edge-lit / backlit** | engraved acrylic / lit lace | planned (M5) |
+| **Single-layer lace / filigree / stencils** | one sheet of connected lace: window hangings, ornaments, coasters, jewellery | **trivial: N = 1** of the existing engine. Expose it as a mode |
+| **Inlay / marquetry** | one material fitted into a recess or cut-out of another [S] | **new mode**: emit each pattern as positive + negative parts with **kerf-compensated fit** (two-species tilings: Truchet, Islamic, Penrose, Escher) |
+| **Living hinges / kerf bending** | repeated cuts make rigid sheet bend: straight, wave, cross (two-axis) patterns [S] | **new mode "flexure panel"**: lamp shades, cylinders, wrapped boxes; patterns: straight/wave/cross, **auxetic rotating squares** and **re-entrant** cells [S] |
+| **Kirigami / pop-up** | cut (+fold) sheets that deform into 3D [S] | later; fold lines = score op |
+| **Sliceform / egg-crate** | interlocking slotted ribs; no glue; slot width must match material [S] | **new mode**: from **parametric surfaces** (hyperbolic paraboloid, saddle, torus, sphere) or 3D SDFs; tools like Lamina check assemblability [S] |
+| **Stacked-slice sculpture** | 3D model sliced into glued contours [S] | extension of the SDF mode: **3D SDF → slices** |
+| **Lamps / lanterns, shadow projection** | patterns cast shadows on surrounding surfaces [S]; Voronoi and leaf/branch lamps; the Hyphae lamp grows veins by space colonization [S] | panels or flexure cylinders with any family; preview could project shadows (later) |
+| **Puzzles and tile sets** | Penrose tiles in ply [S], aperiodic "hat" tiles (laser-cut files exist; non-convex tiles waste material) [S], fractal and Gosper-curve puzzles [S] | **new mode "tile set"**: separate tiles nested efficiently, with optional engraved markings |
+| **Mazes / labyrinths** | marble mazes, two-level mazes (12 mm walls + 1.5 mm lids in one build) [S]; maze generators exporting SVG exist [S] | **new family** (perfect, circular "theta", Cretan/Chartres labyrinths); the layered form is walls + floor |
+| **String art** | holes + thread along a mathematical path | holes cut + **threading sequence** printed on the assembly sheet (modular-multiplication circles, Maurer roses) |
+| **Engraved line art** | fractal engravings take hours [S]; attractors, stippling and single-line drawings suit engraving [S] | **engrave textures** (op 00/01) rather than cuts |
+| **Kinetic** | moving parts | out of scope |
+
+## 24. Mathematical pattern catalogue (new candidates beyond Parts 2–3)
+Legend:
+- **Cut** = makes connected, cuttable lace
+- **Engr** = engrave-only
+- **Emitter** = which §3.1 emitter covers it (face = face arrangement, band, iso = iso-field, motif)
+
+| Family | Construction | Cut? | Emitter | Layering idea | Priority |
+|---|---|---|---|---|---|
+| **Phyllotaxis / Fermat spiral** | point n at r = c√n, θ = n·137.508° (golden angle gives the densest packing; spiral counts are Fibonacci numbers) [S] | ✓ holes, or **Voronoi of the points = sunflower lace** | face / motif | radial windows, growth per layer, cell inset | **A** |
+| **Spirals** (Archimedean, logarithmic / golden, Fermat) | r = a + bθ; r = a·e^{bθ} | ✓ as bands with spokes | band | rotation per layer, nautilus chambers | **A** |
+| **Superformula / superellipse** (Gielis) | r(θ) = (\|cos(mθ/4)/a\|^n₂ + \|sin(mθ/4)/b\|^n₃)^(−1/n₁) | ✓ | motif + outline | morph parameters across layers (sweep) | **A**: also feeds the motif library and outline shapes [S] |
+| **Circle packings** (Poisson-disc, Doyle spirals, Steiner / Pappus chains) | packing algorithms; inversive geometry | ✓ holes with walls | face / motif | radius sweep, nested packings | **A** |
+| **Wave interference / ripples** | f = Σ sin(k\|p − sᵢ\| + φᵢ) from point sources | ✓ via iso windows | iso | threshold per layer | **A** (iso-field is ready) |
+| **Chladni figures** | square-plate nodal lines: cos(nπx)cos(mπy) − cos(mπx)cos(nπy) = 0 [S] | ✓ via iso | iso | a different (n, m) mode per layer, or \|f\| thresholds | **A** |
+| **Escape-time fractals** (Mandelbrot, Julia, Newton) | iteration-count field; escape images are raster, so vector output needs contouring [S] | ✓ with smoothing + min-feature cap | iso | **iteration bands = naturally nested layers** | **A/B** |
+| **Op-art** (Vasarely / Riley) | grid and line families under radial bulge or wave displacement; op art as a rule system [S] | ✓ bands | band / face | displacement grows per layer, "Vega" bulge | **A** (transform/sweep operators) |
+| **Hyperbolic tilings** ({p,q} in the Poincaré disk, Escher *Circle Limit*) | regular tilings; edges are circle arcs; generators exist [S]; a laser-cut coaster precedent needed diameter tuning [S] | ✓ to depth where cells ≥ min feature | face (arc arrangement, symbolic incidence) | depth rings per layer | **B** (striking) |
+| **Escher isohedral tessellations** | Heesch's 28 asymmetric isohedral types without reflections; Kaplan's isohedral library (93 types) [S] | ✓ lace or tile set | face / tile set | outline progression, figure/ground alternation | **B** |
+| **Aperiodic monotiles** (hat / spectre, 2023) | substitution rules [S] | ✓ lace or tile set | face | substitution level per layer | **B** (novelty) |
+| **Quasicrystal multigrids** (de Bruijn pentagrid; 7/8/12-fold) | n line families → dual tiling (generalises Penrose) [D] | ✓ | face | n-fold mandalas | **B** |
+| **Organic growth**: space colonization / leaf venation, DLA, differential growth | attraction-point growth of veins (Runions et al.), as in the Hyphae lamp [S]; edge-based differential growth (Floraform) [S] | ✓: **trees rooted in the rim are connected by construction** | band (tapered) | generation depth per layer | **B** |
+| **Mazes / labyrinths** | DFS / Prim / Wilson spanning trees; theta (circular) mazes; Cretan / Chartres construction | ✓ | face / band | walls layer + floor layer | **B** |
+| **Kolam / sona** | loops around dot grids | ✓ with corner bridges | band | dot grid on one layer, loops on the next | **B** |
+| **Torus knots, weaves, chain-link** | (p, q) torus knots; over/under grids | ✓ via interlace | band | **over-strands forward** (M8 interlace) | **B** |
+| **Cellular automata** (Rule 30/90, Life, cave CA) | 1D/2D rules; Rule 90 gives Sierpinski [D] | ✓ blocky, or engrave | face (grid) | generation rows per layer | **C** |
+| **Maurer rose / modular multiplication** (times-table circle) | chords k → m·k mod N give cardioid/nephroid envelopes [D] | thin lines → bands or **string art** | band / string art | multiplier per layer | **C** |
+| **Strange attractors** (Clifford, de Jong, Lorenz) | iterated maps; vector generators exist for plotters and lasers [S] | ✗ point clouds → **engrave**, or density → iso → cut | engrave / iso | | **C** |
+| **Flow fields / streamlines** | curl-noise streamlines with spacing ≥ w_e + g_e | ✓ bands tied to rim | band | field phase per layer | **C** |
+| **Stippling / TSP single-line, halftone** | image → points → one tour | ✗ engrave | engrave (photo milestone) | | **C** |
+| **Fourier epicycle outlines, harmonograph** | Fourier series / damped pendulums | bands | band | | **C** |
+
+### Part 7 sources
+- [Thunder Laser — laser cutting art guide](https://www.thunderlaser.com/laser-blogs/laser-cutting-art-guide.html)
+- [Sculpteo — designing laser-cut hinges](https://learn.sculpteo.com/en/how-can-i-design-a-model-with-a-hinge-for-laser-cutting)
+- [youblob — living-hinge box](https://youblob.com/us/blueprints/postmodern-laser-cut-box)
+- [Boundary curvature guided kirigami (PMC)](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC8792031/)
+- [Continuum theory of planar kirigami (arXiv)](https://arxiv.org/pdf/2108.00336)
+- [Mizzi et al. — laser-cut auxetics](https://eng.ox.ac.uk/media/9677/mizzi-ijms-2020.pdf)
+- [Planar kirigami metamaterials (arXiv)](https://arxiv.org/pdf/2206.00153)
+- [Buckling-induced kirigami](https://ar5iv.labs.arxiv.org/html/1702.06470)
+- [Phyllotaxis packing (arXiv)](https://arxiv.org/html/1201.1432)
+- [Algorithmic Botany — phyllotaxis chapter](https://algorithmicbotany.org/papers/abop/abop-ch4.pdf)
+- [mill_ui — parametric generators for CNC](https://github.com/qprime/mill_ui/issues/205)
+- [Aperiodic hat monotile (arXiv)](https://arxiv.org/pdf/2303.10798v1)
+- [Kaplan — hat site](https://cs.uwaterloo.ca/~csk/hat/)
+- [Bridges 2024 — hat/spectre tiles in materials](https://archive.bridgesmathart.org/2024/bridges2024-389.pdf)
+- [Aperiodic monotile files (GitHub)](https://github.com/leathrum/aperiodic-monotile)
+- [Escher tessellations by recognizable figures](https://mathstat.slu.edu/escher/index.php/Tessellations_by_Recognizable_Figures)
+- [Kaplan dissertation — Escherization](https://cs.uwaterloo.ca/~csk/other/phd/kaplan_diss_escher_print.pdf)
+- [Isohedral tiles and notations](https://isohedral.ca/isohedral-tiles-tilings-and-notations/)
+- [Instructables — Poincaré disk coasters](https://www.instructables.com/Poincare-disk-tiling-coasters)
+- [hypertiling library (arXiv)](https://arxiv.org/html/2309.10844v3)
+- [hyperbolic-tiling generator (GitHub)](https://www.github.com/looeee/hyperbolic-tiling)
+- [Scientific American — hyperbolic plane](https://www.scientificamerican.com/blog/roots-of-unity/everything-looks-better-in-the-hyperbolic-plane/)
+- [Chladni (Wikipedia)](https://Www.wikipedia.org/wiki/Chladni)
+- [Harvard — Chladni plates](https://sciencedemonstrations.fas.harvard.edu/presentations/chladni-Plates)
+- [Toronto — Chladni patterns](https://www.physics.utoronto.ca/~nonlin/chladni.html)
+- [Nervous System — Floraform](https://n-e-r-v-o-u-s.com/blog/?tag=growth)
+- [Floraform (STARTS)](https://starts-prize.aec.at/floraform)
+- [Cabbage — differential growth (arXiv)](https://arxiv.org/html/2504.18040v1)
+- [Bridges 2012 — Nervous System](https://gallery.bridgesmathart.org/exhibitions/2012-joint-mathematics-meetings/nervous)
+- [Space colonization trees (academia)](https://www.academia.edu/25999351/Modeling_trees_with_a_space_colonization_algorithm)
+- [McNeel — space colonization](https://discourse.mcneel.com/t/space-colonisation-algorithm-trees/216483)
+- [Instructables — petal lantern](https://www.instructables.com/Petal-Lantern)
+- [Grasshopper — hex field lamp](https://www.grasshopper3d.com/photo/albums/hex-field-lamp)
+- [Strange attractor generator](https://madegooddesigns.com/?p=175088)
+- [Clifford attractor](https://kevinawge.github.io/Blog/Clifford.html)
+- [Fractal generator](https://madegooddesigns.com/?p=136543)
+- [Glowforge — fractal engravings](https://community.glowforge.com/t/more-fractal-engravings-including-my-largest-so-far/78282)
+- [Paul Bourke — fractals](https://paulbourke.net/fractals/)
+- [Julia set coasters (Maple)](https://mapleprimes.com/art/4-Julia-Coaster-By-Elena-Shmoylova)
+- [Instructables — two-level laser maze](https://instructables.com/Laser-Cut-Two-Level-Maze)
+- [MazeMaker (GitHub)](https://github.com/KaroCodes/MazeMaker)
+- [Glowforge — maze designer](https://community.glowforge.com/t/i-made-a-maze-designer-application/25643)
+- [LightBurn — maze generator](https://forum.lightburnsoftware.com/t/lazer-maze-generator/12353)
+- [trmm — maze puzzle](https://trmm.net/Maze_puzzle)
+- [LACMA — METAVASARELY](https://www.lacma.org/lab/project/metavasarely)
+- [Op art generator](https://madegooddesigns.com/?p=134399)
+- [Wolfram — Op Art](https://demonstrations.wolfram.com/OpArt/)
+- [Lamina3d (PyPI)](https://pypi.org/project/lamina3d/)
+- [LightBurn — open-source 3D-to-laser tool](https://forum.lightburnsoftware.com/t/free-open-source-tool-to-turn-3d-models-into-laser-cut-parts-slicer-for-fusion-360-replacement/192975)
+- [Glowforge — slot-together models](https://community.glowforge.com/t/best-way-to-design-laser-cut-slot-together-models/127190)
+- [Sliceform popup tools](https://superhivemarket.com/products/sliceform-popup-tools/docs)
+- [Ponoko — laser cut 3D forms](https://www.ponoko.com/blog/how-to-make/creating-laser-cut-3d-forms-super-easily/)
+- [Lasercut Penrose tiles](https://mathematicians.org.uk/projects/penrose-tiles/)
+- [trmm — fractal puzzle](https://trmm.net/Fractal_Puzzle/)
