@@ -1,6 +1,6 @@
-# LL Studio — Plan v3.7
+# LL Studio — Plan v3.8
 
-Status: **v3.7, signed off for M0 and M1, with M2a blockers cleared.** Round 8 (fresh sign-off + hardware re-check) → v3.6 → round 9 verification. Round 9 judged M0 and M1 READY; its three one-line M2a blockers (L0 definition, K40 onboarding mismatch, duplicated coupon items) and its minor findings are fixed in this version. The M4 hardware numbers (strip-grid sizing, ABL) were corrected too.
+Status: **v3.8 (owner default changed to a 20 W diode; 12" square 3 mm ply confirmed)**, otherwise as **v3.7, signed off for M0 and M1, with M2a blockers cleared.** Round 8 (fresh sign-off + hardware re-check) → v3.6 → round 9 verification. Round 9 judged M0 and M1 READY; its three one-line M2a blockers (L0 definition, K40 onboarding mismatch, duplicated coupon items) and its minor findings are fixed in this version. The M4 hardware numbers (strip-grid sizing, ABL) were corrected too.
 
 History is in `REVIEW_LOG.md` (rounds 1–3 were on scene-focused v2.1,
 archived as `PLAN_v2.1_archive.md`). Research is in `RESEARCH.md`: Parts 1–4.
@@ -14,7 +14,7 @@ A desktop app plus CLI, written in Rust and Windows-first, that generates
 - **edge-lit acrylic and wood+acrylic hybrids** with a WLED segment map
 
 Output is laser-software-ready SVG (LightBurn first, with adapters for other senders, §7.1) that cuts and assembles correctly on a
-**laser** (any supported diode or CO₂ profile; the default is a 10 W diode in 3 mm wood; acrylic for edge-lit), with frame or rim,
+**laser** (any supported diode or CO₂ profile; the default is a **20 W** diode in 3 mm wood; acrylic for edge-lit), with frame or rim,
 spacers, nesting, cut-time estimate and assembly sheet.
 
 Generic workflows (bring-your-own layers, landscape scenes, topo, photo) come
@@ -27,7 +27,7 @@ existing layered generators "need cleanup".
 
 ## 2. Primary user, machines and stock (profile-driven since v3.4)
 - **User:** a hobbyist or small seller on Windows. LightBurn is the primary sender; other senders are handled by adapters.
-- **Owner's own setup (the defaults only; everything is adjustable):** a 10 W blue diode cutting **12"×12" nominal sheets of 3 mm ply** (actual 298.5×298.5 mm).
+- **Owner's own setup (the defaults only; everything is adjustable):** a **20 W blue diode** cutting **12"×12" nominal sheets of 3 mm ply** (commonly 298.5–305 mm actual, so measured; seed 298.5).
 - **Everything is a profile** (§2.1), so the app works for any common laser, bed, sheet and LED hardware.
 - **Diode realities that drive the design** (the default machine class):
   - 1–3 passes
@@ -58,9 +58,9 @@ There are five profile kinds (machine, material, stock, LED hardware, LED contro
 
 | Family (built-in templates; all editable) | Bed | Controller → software | Cuts |
 |---|---|---|---|
-| **Blue diode 10 W, open frame (owner default)** | 400×400 | grbl → LightBurn | 3 mm ply 2–3 passes |
 | Blue diode 2–5 W ("old 20/40 W") | 400×400 | grbl → LightBurn / LaserGRBL | **engrave-mostly; lace not recommended** |
-| Blue diode 20 W | 400×400, 430×400, 600×600 | grbl | 1 cut pass + 1 release pass (= the ≈ 2 passes in RESEARCH §13) |
+| **Blue diode 20 W, open frame (owner default)** | 400×400 (also 430×400, 600×600) | grbl → LightBurn | 3 mm ply 1–2 passes (seed: 2 @ ≈ 8 mm/s; coupon decides) + 1 release pass |
+| Blue diode 10 W | 400×400 | grbl → LightBurn | 3 mm ply 2–3 passes |
 | Blue diode 40 W; 60–70 W stacks [V] | 400×400, 600×600 | grbl | 1–2 passes / ≈ 1 [V] |
 | Enclosed diode (S1-class) | 498×319 | xtool → XCS or LightBurn | |
 | Galvo diode (F1-class) | ≈ 115 field | galvo | galvo time model; small pieces only |
@@ -123,7 +123,7 @@ All seeds are flagged "uncalibrated" in the UI and on the assembly sheet.
 5. "Have you cut the coupon?" (no → it is generated next; the results form writes back to the machine instance)
 6. GRBL only: **is laser mode on (`$32=1`)?** Without it, M4 dynamic power behaves like M3 and dwells at every vertex, over-burning lace. Also on the coupon pre-cut checklist (§10).
 
-Everything else is under Advanced. **Owner path:** 10 W diode, LightBurn on GRBL, air yes, 298.5² × measured 3 mm.
+Everything else is under Advanced. **Owner path:** 20 W diode, LightBurn on GRBL, air yes, 298.5² × measured 3 mm.
 
 **LED hardware profile** (§5.3): strips and panels with electrical and geometric data.
 
@@ -621,13 +621,14 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
 
 ## 10. Material presets (class-default material entries; each machine instance copies and calibrates them; provisional until coupon)
 
-The table below shows the main built-in entries. The profile system (§2.1) generates the rest (5 W/40 W diode, every CO₂ class), scaling speed and passes from RESEARCH §13. The owner's default is the 10 W diode row with **12"×12" stock**.
+The table below shows the main built-in entries. The profile system (§2.1) generates the rest (5 W/40 W diode, every CO₂ class), scaling speed and passes from RESEARCH §13. The owner's default is the **20 W diode** row with **12"×12" stock**.
 
 | Preset | kerf top / bottom | char halo | w | g | holeMin | r | passes | N |
 |---|---|---|---|---|---|---|---|---|
-| **1/8" BB ply, 10 W diode** (default) | 0.22 / 0.10 | 0.15 | 2.0 | **2.5** | 6 mm² | 2.0 | 2 (+1 release) | 7 |
+| **1/8" BB ply, 20 W diode** (owner default) | 0.22 / 0.12 | 0.12 | 2.0 | **2.5** | 6 mm² | 2.0 | 1–2 (seed 2 @ ≈ 8 mm/s) (+1 release) | 7 |
+| 3 mm MDF, 20 W diode | 0.22 / 0.12 | 0.12 | **2.5** | 2.5 | 6 mm² | 2.0 | 2 (+1) | 7 |
+| 1/8" BB ply, 10 W diode | 0.22 / 0.10 | 0.15 | 2.0 | 2.5 | 6 mm² | 2.0 | 2 (+1 release) | 7 |
 | 3 mm MDF, 10 W diode | 0.22 / 0.10 | 0.15 | **2.5** | 2.5 | 6 mm² | 2.0 | **3** (+1) | 7 |
-| 1/8" BB ply, 20 W diode | 0.22 / 0.12 | 0.12 | 2.0 | 2.5 | 6 mm² | 2.0 | 1 (+1) | 7 |
 | 3 mm cast acrylic, edge-lit, **diode** | — | — | engrave line ≥ 0.4–0.5 | — | — | — | **coated engrave** at ≈ 0.1 mm interval; **no cut** (supplier blank / score-snap) | 2–4 glow |
 | 3 mm cast acrylic, edge-lit, CO₂ | V-kerf 0.20 / 0.10 (as the cut row below) | — | engrave line ≥ 0.3 | — | — | — | bare engrave + cut | 2–4 glow |
 | **1/8" BB ply, CO₂ 40–60 W** | 0.20 / 0.15 | 0.05 | 1.8 | 1.8 | 4 mm² | 2.0 | 1 (+0 release) | 7 |
@@ -689,7 +690,7 @@ crates/
 |---|---|---|
 | **M0** | Spikes | CLI writes test sheet + mini coupon; LightBurn: size, colours 00–03 → layers, **file order kept with all optimisation off**, **SVG `A` vs cubic import**; palette 05–28 recorded; LightBurn template saved for the owner's diode (a CO₂ template is shipped as a documented example, unverified, since the owner has no CO₂); coupon cut on the owner's diode → preset numbers; **coated-engrave acrylic coupon** (frost brightness + falloff strip; decides whether M4 is viable on the diode); i_overlay ArcOptions and EdgeOverlay verified (largely done in round-4 scratch benchmarks). The WLED format is already verified against the owner's studio (§5.2) |
 | **M1** | Core | **ll-profiles schema + loader**: frozen = machine, material, stock and adapter/target fields, plus **LED and LED-controller profiles as stubs** (fields fixed, data in M4); a **minimal test motif set** (2 band types + 2 motifs) for the curved bench gate, so M1 doesn't depend on M2a; ll-geom (libm, **arrangement: symbolic incidence + clustering + iterated snap rounding + face trace, degenerate corpus**, face-inset with margin), **composition pipeline** (§3.1, with the motif-overlap rule and post-composition hole filter), biarc refit, ll-dfm (interactive and export validators, classify/clean), SVG writer + linter; benches as gates (**noding included**: a 20k-cell Voronoi **and** a curved mandala arrangement with bands and motifs); cross-OS hash CI |
-| **M2a → v1-α** | Mandala first | **profiles, minimal:** built-ins for 10 W and 20 W diode + one CO₂ 50–60 W (Ruida), editable stock (12"×12" default, measured size, margins, default 260 mm glued outline, accessory fit check), onboarding (scoped to these built-ins), **coupon results form + write-back**; **LightBurn adapter** (+ K40 Whisperer merge with its warning, golden-file test); glued pieces ≤ default size; band composer + motif library + proportion rules, Seed/Flower of Life, vortex, Dₙ symmetry (replicate curves); **corner-bridge and spoke placers**; spaced + glued sheet **with outline jig, rotational key and glue-dot map**; **spacer kit; Hershey labels in hidden zones; micro-tabs; §7.3 time model** (default constants until coupon calibration); **minimal assembly sheet** (stack order, glue-dot map, jig, cut order); release-cut export; heat-spread order; basic nesting; preview (triangulated); CLI + basic GUI |
+| **M2a → v1-α** | Mandala first | **profiles, minimal:** built-ins for **20 W (default)** and 10 W diode + one CO₂ 50–60 W (Ruida), editable stock (12"×12" default, measured size, margins, default 260 mm glued outline, accessory fit check), onboarding (scoped to these built-ins), **coupon results form + write-back**; **LightBurn adapter** (+ K40 Whisperer merge with its warning, golden-file test); glued pieces ≤ default size; band composer + motif library + proportion rules, Seed/Flower of Life, vortex, Dₙ symmetry (replicate curves); **corner-bridge and spoke placers**; spaced + glued sheet **with outline jig, rotational key and glue-dot map**; **spacer kit; Hershey labels in hidden zones; micro-tabs; §7.3 time model** (default constants until coupon calibration); **minimal assembly sheet** (stack order, glue-dot map, jig, cut order); release-cut export; heat-spread order; basic nesting; preview (triangulated); CLI + basic GUI |
 | **M2b → v1** | Pattern Studio | Islamic star, Voronoi lace, Truchet (2-colour + corner bridges); region-tagged silhouettes; backlit mode (recipe variants, **diffuser accessory, through-light set**); **remaining machine templates, XCS/LaserGRBL/Glowforge adapters, per-stock multi-nest, offcut tracking (offcut polygon becomes the stock outline on T1), jig fallback (segmented ring / corner locators)**; full nesting + BOM/cost; full assembly sheet; full coupon; exe |
 | **M3 → v1-alg** | Algorithmic pack | fractals, SDF shader mode (adaptive quadtree), guilloché/Lissajous/sine, moiré stacks, wallpaper groups for rectangles, silhouette direction-field |
 | **M4 → v1-glow** | Light | **LED hardware profiles** (BTF strips and panels; chip-specific mA, pixels vs LEDs); **backlit matrix** (strip-grid or panels, aluminium plate, box, `2d-gaps.json` mask, `hw.led.matrix` cfg + studio `panel` shape, wiring probe, ABL for heat, round-trip tests against the studio's `matrix2d` and `fake_wled`), which is not gated on acrylic and can ship first in M4; edge-lit + hybrid (gated on the M0 acrylic coupon) with outline/engrave process options, LED base generator (strip-driven pitch, dividers, power), falloff model, glow preview, **WLED presets + studio shape export**; base-fit and diffuser coupons |
@@ -705,7 +706,7 @@ v1-α. Export shows progress and per-layer caching. The budget **must** be met
 before v1 (M2b).
 
 ## 13. Acceptance (v1)
-1. **Automated:** 20 seeds × family × recipe × the **fixed acceptance profile set** pass all HARD and ADVISORY checks. The set is the owner's 10 W diode + 12"×12" stock at 260 mm; 20 W diode + 400×400; CO₂ 60 W + 600×400; K40 + 300×200 at 180 mm **spaced** (no jig) / 170 mm glued, each with its own piece size. Other profiles are covered by property tests, not acceptance. Aesthetic warnings stay within thresholds:
+1. **Automated:** 20 seeds × family × recipe × the **fixed acceptance profile set** pass all HARD and ADVISORY checks. The set is the owner's **20 W diode + 12"×12" stock at 260 mm**; 10 W diode + 400×400 (low-power coverage); CO₂ 60 W + 600×400; K40 + 300×200 at 180 mm **spaced** (no jig) / 170 mm glued, each with its own piece size. Other profiles are covered by property tests, not acceptance. Aesthetic warnings stay within thresholds:
    - visible area per layer 8–40%
    - lace open-area ratio 35–65%
    - detail density rising toward the front unless the recipe says otherwise
@@ -714,7 +715,7 @@ before v1 (M2b).
    - no edge slivers
    - no "mush" (≤ 1 cut edge per 4 mm)
    - symmetry intact at the crop
-2. **Physical:** the owner cuts four pieces on the 10 W diode: mandala, vortex, Islamic, and a **dense Voronoi lace front layer**. Criteria:
+2. **Physical:** the owner cuts four pieces on the **20 W diode**: mandala, vortex, Islamic, and a **dense Voronoi lace front layer**. Criteria:
    - **zero knife fixes**
    - weeding time recorded
    - acceptable front-face char
@@ -740,6 +741,6 @@ before v1 (M2b).
 
 ## 15. Open questions for the owner
 1. ~~Repo name~~: **LL Studio** (`aceftwspades/LL-Studio`). The owner creates the empty repo; then it gets pushed.
-2. ~~Machine~~: answered. A 10 W diode on 12"×12" 3 mm ply is the default; all machines, stock and LEDs are profiles.
+2. ~~Machine~~: answered. A **20 W diode** on 12"×12" 3 mm ply is the default (changed from 10 W at the owner's request); all machines, stock and LEDs are profiles.
 3. Spaced or glued: which do you build more? (Both are supported; this only sets the default.)
 4. Which BTF strip and panel do you already own, so the default LED profile matches?
