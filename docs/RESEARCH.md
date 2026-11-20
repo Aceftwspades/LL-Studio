@@ -613,3 +613,98 @@ Rules of thumb:
 - [Woodworkers Source 12×20 pack](https://www.woodworkerssource.com/plywood/laser-engraver-18-baltic-birch-12x20-glowforge-pack.html)
 - [Kitronik laser plywood](https://kitronik.co.uk/collections/plywood/Birch-Laser-Plywood)
 - [Core Electronics 600×300 birch](https://core-electronics.com.au/birch-laserply-600-x-300mm-3mm.html.plain.md)
+
+---
+
+# Part 5 — 3D preview and 3D-printing integration (Bambu Lab X2D) (2026-11-20)
+
+## 17. Owner's printer: Bambu Lab X2D
+| Spec | Value |
+|---|---|
+| Released | April 2026; X-series flagship, 2nd generation [S] |
+| Build volume | **256×256×260 mm**; **235.5×256×256 with both nozzles** [S] |
+| Nozzles | **dual** with mechanical switching: main direct drive + auxiliary Bowden; 0.2/0.4/0.6/0.8 mm; 300 °C [S] |
+| Chamber / bed | **active chamber up to 65 °C**; bed 120 °C, so ASA, PETG and engineering materials are viable [S] |
+| Speed | 1000 mm/s, 20 000 mm/s², 40 mm³/s flow; optional Vision Encoder for 50 µm-class accuracy [S] |
+| Multi-colour | AMS 2 Pro: 4 per unit, up to 25 with several units; more than two filaments run through the auxiliary nozzle [S] |
+| Limits | **no TPU** on the auxiliary nozzle or through AMS 2 Pro [S]; Bowden auxiliary is a noted drawback [S] |
+| Laser | **none**: laser modules (10 W / 40 W, 310×270 / 310×250 area) are H2D/H2C-only [S] |
+| Price | $649 base / $899 Combo (US) [S] |
+
+**Key constraint [D]:** the 256 mm bed is **smaller than a 12" sheet (≈ 298.5 mm)** and smaller than a 260 mm piece plus any frame. So printed frames, jigs and full-size printed layers for the owner's default piece **must be split** into segments with joints, or limited to pieces ≤ about 230 mm (spaced frames) / 250 mm (flat parts).
+
+## 18. Bambu Studio file workflow
+- A **3MF project** is a zip with geometry, plates, per-object and per-part settings, filament slots and colours [S]:
+  - `Metadata/model_settings.config`: plates and per-object/per-part extruder assignment (0 = default)
+  - `project_settings.config`: filaments
+  - up to 36 plates per project [S]
+- **Undocumented.** Generators reverse-engineer it from Bambu Studio's source and verify by slicing with the Bambu Studio CLI [S]. A proven pattern: start from a **template project saved by Bambu Studio** for the target printer, then override per object and per plate [S].
+- **"Open as project" vs "import geometry only":** generic 3MF/STL always imports as geometry; project features need a correct Bambu 3MF [S].
+- **CLI:** `--slice` with embedded or loaded settings, exporting a G-code 3MF (`Metadata/plate_N.gcode`) [S]. Only Bambu-made 3MFs with embedded presets reliably slice [S]; some printer/CLI combinations have bugs [S]. Good for optional time/filament estimates, not a core dependency [D].
+
+## 19. Printing for layered laser art
+- **Spacers and boxes:** laser-cut shadow-box templates already pair with 3D-printed spacer STLs [S].
+- **Diffusers:**
+  - a few thin white layers (e.g. 3 × 0.2 mm) then black, for diffuse-then-block [S]
+  - **1 wall, no solid perimeter**, more diffusion with infill than vase mode [S]
+  - thinner diffuses less but transmits more; test 2 layers at 0.2 mm and go thicker if hotspots show [S]
+  - printing cooler, faster and with more fan gives a more opaque, more diffusing part [S]
+- **Material near LEDs:** **PLA LED channels deform from heat; PETG works** [S]. Translucent PETG shifts colour the least; natural PLA shifts colour temperature; cold-white PLA blocks too much light [S]. White filament suits RGB [S].
+- **Fit to plywood:** FDM sliding clearance ≈ 0.15–0.25 mm per side (PLA), 0.2–0.3 (PETG); press-fit advice conflicts [S]. **Print a fit coupon** against the *measured* ply thickness [S].
+- **Multi-colour relief (HueForge-style):** colour changes at set layer heights through AMS; 100% infill, 0.08 mm layers typical; Z scale fixed for colour fidelity; purge waste on single-nozzle colour swaps [S]. The dual nozzle reduces purges for 2-material parts [D].
+
+## 20. Rust 3D stack (crates.io, checked 2026-11-20)
+| Need | Crate | Version | Licence | Notes |
+|---|---|---|---|---|
+| 3MF write | **threemf** | 0.8.1 | 0BSD | core 3MF; Bambu metadata added by us [D] |
+| | lib3mf (pure Rust) | 0.1.7 | MIT | alternative |
+| STL | stl_io | 0.11.0 | MIT | |
+| Triangulation | **i_triangle** | 0.51.0 | MIT/Apache | already chosen for the 2D preview |
+| 3D booleans (optional) | **manifold3d** | 0.4.2 | Apache/MIT | bindings to the Manifold library (C++), robust mesh CSG |
+| | manifold-rs | 0.7.0 | MIT/Apache | |
+| | csgrs | 0.20.1 | MIT | |
+| Rendering | three-d | 0.19.0 | MIT | OpenGL/glow based |
+| | **wgpu** via egui_wgpu | | MIT/Apache | as planned for the 2D canvas |
+| | viewport-lib | | **GPL-3.0** (avoid) | has bloom/shadows [S] |
+| | scena | | | has bloom/emissive/shadows [S] |
+| Maths | glam | 0.34.3 | MIT/Apache | |
+| glTF export | gltf / gltf-json | | MIT/Apache [V] | for AR/sharing mock-ups |
+
+### Part 5 sources
+- [Tom's Hardware — X2D review](https://www.tomshardware.com/3d-printing/bambu-lab-x2d-review)
+- [TechRadar — X2D review](https://www.techradar.com/pro/bambu-lab-x2d-3d-printer-review)
+- [How-To Geek — X2D review](https://www.howtogeek.com/bambu-lab-x2d-review/)
+- [Bambu store — X2D](https://us.store.bambulab.com/products/x2d)
+- [bambuhub — X2D specs](https://bambuhub.net/printers/x2d)
+- [Notebookcheck — X2D Combo review](https://www.notebookcheck.net/Bambu-Lab-X2D-Combo-review-Dual-nozzle-3D-printer-tested.1311491.0.html)
+- [Bambu blog — X2D launch](https://blog.bambulab.com/xcellence-made-simple-bambu-lab-presents-the-x2d/)
+- [Hackster — X2D release](https://www.hackster.io/news/bambu-catches-us-off-guard-with-surprise-x2d-release-8bcf1522d453)
+- [3D Printing Industry — X2D](https://3dprintingindustry.com/news/bambu-lab-launches-x2d-dual-nozzle-3d-printer-targeting-reduced-post-processing-and-material-waste-251005/)
+- [Bambu buying guide (laser modules)](https://bambulab.com/cs/support/buying-guide)
+- [Bambu store — laser module](https://us.store.bambulab.com/products/laser-module)
+- [Bambu blog — H2D launch](https://blog.bambulab.com/bambu-lab-launches-h2d-to-rethink-personal-manufacturing)
+- [Bambu wiki — project-based workflow](https://wiki.bambulab.com/en/software/bambu-studio/project-based-workflow)
+- [Printago — 3MF structure](https://printago.io/blog/3mf-file-format)
+- [x3dstudios — multi-colour setup](https://x3dstudios.com/blog/prepare-multi-color-print-bambu-studio)
+- [n3dmelbourne — 3MF import errors](https://www.n3dmelbourne.com/guides/3mf-import-errors)
+- [m-esm/bambu-3mf-export](https://github.com/m-esm/bambu-3mf-export)
+- [Valpatel cad-agent PR #216](https://github.com/Valpatel/cad-agent/pull/216)
+- [Bambu Studio CLI wiki](https://github.com/bambulab/BambuStudio/wiki/Command-Line-Usage)
+- [Printago — Bambu Studio CLI reference](https://printago.io/blog/bambu-studio-cli-reference)
+- [Bambu forum — CLI cannot apply external presets](https://forum.bambulab.com/t/cli-cannot-apply-external-presets/197842)
+- [BambuStudio issue 9636](https://github.com/bambulab/BambuStudio/issues/9636)
+- [MakerWorld — light diffuser box](https://makerworld.com/en/models/65433-light-stand-diffuser-box)
+- [Printables — pixel art matrix diffuser](https://printables.com/model/600039-pixel-art-matrix-display)
+- [Etsy — 3D printed light boxes](https://www.etsy.com/market/3d_printing_light_boxes)
+- [Bambu forum — LED diffuser in transparent PC](https://forum.bambulab.com/t/led-diffuser-using-transparent-pc/185469)
+- [MakerWorld — photography LED diffuser](https://makerworld.com/en/models/1965637)
+- [Sovol — FDM tolerances](https://www.sovol3d.com/blogs/news/fdm-3d-printing-tolerances-clearances-how-to-design-parts-that-fit)
+- [Snapmaker — tolerances](https://www.snapmaker.com/blog/3d-printing-tolerances)
+- [MakerWorld — tolerance and fit test](https://makerworld.com/en/models/2820462-tolerance-fit-test)
+- [Snapmaker — HueForge relief](https://www.snapmaker.com/blog/how-to-turn-a-2d-image-into-a-multi-color-3d-printed-relief-with-hueforge/)
+- [Tom's Hardware — HueForge](https://www.tomshardware.com/how-to/hugeforge-paint-with-3d-printer)
+- [threemf](https://docs.rs/crate/threemf/0.8.0/source/README.md)
+- [lib3mf](https://docs.rs/crate/lib3mf/0.1.6/source/src/lib.rs)
+- [viewport-lib](https://docs.rs/viewport-lib/0.11.0/src/viewport_lib/renderer/mod.rs.html)
+- [scena](https://docs.rs/crate/scena/1.7.2)
+- [kiss3d egui renderer](https://docs.rs/crate/kiss3d/0.42.0/source/src/renderer/egui_renderer.rs)
