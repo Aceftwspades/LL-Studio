@@ -6,7 +6,11 @@ A layered geometric pattern generator for laser cutting. It makes mandalas, sacr
 
 Docs:
 - [`docs/PLAN.md`](docs/PLAN.md): what we build and in which milestones
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): crate graph, pipeline stages, threads, cache, project file
+- [`docs/adr/`](docs/adr/): architecture decision records
+- [`docs/M0_TASKS.md`](docs/M0_TASKS.md): repository skeleton and first tasks
 - [`docs/ENGINEERING.md`](docs/ENGINEERING.md): how we write the code (top priority)
+- [`docs/GLOSSARY.md`](docs/GLOSSARY.md): terms used in code and UI
 - [`docs/UI_DESIGN.md`](docs/UI_DESIGN.md): how the app looks and behaves (top priority)
 - [`docs/RESEARCH.md`](docs/RESEARCH.md): sourced research, Parts 1–8
 - [`docs/REVIEW_LOG.md`](docs/REVIEW_LOG.md): every review finding and its disposition

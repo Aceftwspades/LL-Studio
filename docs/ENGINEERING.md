@@ -1,396 +1,250 @@
-# LL Studio — Engineering Guide (code quality, clean implementation, performance)
+# LL Studio — Engineering Guide (rules for code quality, performance, tooling)
 
-Status: **v2, 2026-11-21, revised after review round 14** (a Rust engineer verified the configs against Rust 1.97 stable, crates.io and the i_overlay 9.2.0 source). **Top-priority reference for all implementation work.**
-`PLAN.md` says *what* to build; this document says *how*. When they disagree, fix one of them; never diverge silently.
+Status: **v3, 2026-11-21, revised after review round 15.** That round ran architecture prototypes, a skeleton workspace that passed build, clippy, test, dist and deny on rustc 1.97, an egui 0.37 prototype, and a cross-doc consistency check. **Top-priority reference.**
 
-Tags:
-- **[S]** sourced (links at the end)
-- **[D]** our decision
-- **[V]** verify in a spike
-- **[✓]** verified in round 14 on the real toolchain
+| Document | Role |
+|---|---|
+| `ARCHITECTURE.md` | the runtime design: crate graph, module maps, model types, stage table, threads, cache, undo, project file |
+| `M0_TASKS.md` | the repo skeleton and first tasks |
+| `docs/adr/` | the decisions |
+| this guide | the **rules** |
+
+When documents disagree on *how*, this guide and ARCHITECTURE win; on *what*, PLAN wins. Fix the loser in the same PR.
+
+Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified in round 14/15.
 
 ---
 
 ## 1. Principles
-1. **A pure, deterministic core.**
-   - Geometry, patterns, DFM and export are pure functions of `(model, profiles, seed)`.
-   - No IO, globals, clocks, environment or unseeded randomness. The CLI and UI are thin shells [D].
-2. **One representation per concept**: integer µm polygons, one model type per concept, one `Issue` type [D].
-3. **Invariants in types and tests**, not in comments (§4, §9) [D].
-4. **Boring code**: plain structs and enums, functions before traits, generics only to remove real duplication, macros only for boilerplate [D].
-5. **Measure, then optimise the measured hot path** (§7) [S].
-6. **The UI thread never computes geometry, and never blocks** (§6) [D].
-7. **Automation enforces style**: lints, CI and templates. Reviews focus on design (§12) [D].
+1. **A pure, deterministic core:**
+   - `ll-model`, `ll-core`, `ll-gen`, `ll-mesh` and `ll-print` have no IO, clock, environment or unseeded randomness
+   - `ll-engine` uses threads but no fs, env or clock (time is injected)
+   - only `ll-io`, `ll-app` and `ll-cli` do IO [D]
+2. **One representation per concept**: integer µm geometry, one model (`ll-model`), one `Issue` type [D].
+3. **Invariants in types and tests**, not comments [D].
+4. **Boring code**: structs and enums, functions before traits, generics only to remove real duplication [D].
+5. **Measure, then optimise** the measured hot path [S].
+6. **The UI thread never computes and never blocks.** The coordinator wakes it (ARCHITECTURE §5) [✓].
+7. **Automation enforces style**; reviews focus on design [D].
 
-## 2. Workspace and crate graph
-### 2.1 Rules
-- **Split a crate only for:**
-  - a compiler-enforced boundary, or
-  - isolation of a heavy dependency (wgpu, 3MF/zip, audio)
+## 2. Workspace
+- **Crate graph and responsibilities:** ARCHITECTURE §1 (ADR-0001).
+  - Split further only for a compiler-enforced boundary or heavy-dependency isolation; each split gets an ADR [S].
+  - No giant common crate [S].
+- **`[workspace.package]`:** `edition = "2024"`, `resolver = "3"`, `rust-version = "1.97"`, `publish = false`, `license = "MIT OR Apache-2.0"` [✓].
+- **Shared versions and lints:** `[workspace.dependencies]`; `[workspace.lints]`, with `[lints] workspace = true` in every member (not implicit; per-crate overrides are rejected) [S][✓].
+- **Features:** additive only (`render`, `print`, `audio`, `osm`, `profiling`); `cargo hack --each-feature` nightly on Linux [D].
+- **Toolchain:** `rust-toolchain.toml` pins `1.97.0` (components rustfmt + clippy, profile minimal). Bumps are deliberate PRs that also refresh the gungraun baselines. The fuzz workspace uses a **pinned nightly date** [✓].
+- **Lockfile:** `Cargo.lock` committed, `--locked` everywhere (it pins i_overlay's transitive crates) [✓].
+- **Line endings:** `.gitattributes` sets `* text=auto eol=lf` and `fixtures/** -text`. Writers emit `\n` and never embed OS paths, which the cross-OS hash comparison depends on [✓].
 
-  Otherwise use a module. A small crate with one dependent is a module [S].
-- **No giant common crate** that every edit rebuilds [S].
-- **Shared settings:**
-  - versions in `[workspace.dependencies]`
-  - lints in `[workspace.lints]`, which every member opts into with `[lints] workspace = true`; this is not implicit [S][✓]
-  - all crates `publish = false` (an app, not a library ecosystem)
-- **One-way dependencies:**
+## 3. Lints and style
+- **Formatting:** `rustfmt` defaults.
+- **Clippy:** `cargo clippy --all-targets --locked -- -D warnings`. **Cherry-picked lints, not the whole `pedantic` group** [S].
+- **The lint table** is in `M0_TASKS.md` and verified clean [✓]. It includes `allow_attributes` and `allow_attributes_without_reason`, so **exceptions must be `#[expect(lint, reason = "…")]`**, and an expectation that stops firing fails the build [✓].
+- **Docs on test, bench and bin roots:** one doc line (`//! Integration tests for X.`) satisfies `missing_docs`. No `allow`, no policing script [✓].
+- **Integration-test helpers:** `#[cfg(test)] mod common;` with `pub(crate)` items. `allow-unwrap-in-tests` doesn't cover non-`#[test]` helpers otherwise [✓].
+- **The CLI writes output** with `writeln!(io::stdout().lock(), …)`. `print_stdout`/`print_stderr` stay banned [✓].
+- **`clippy.toml`:**
+  - one root file, **generated by `cargo xtask gen-clippy-toml`** (a crate-local file would *replace* it) [✓]
+  - `allow-unwrap-in-tests`, `allow-expect-in-tests`, `allow-panic-in-tests`
+  - **disallowed-methods** (f32 and f64 versions): `sin cos tan asin acos atan atan2 sin_cos sinh cosh tanh asinh acosh atanh exp exp2 exp_m1 ln log log2 log10 ln_1p powf powi cbrt hypot`, plus `Instant::now`, `Instant::elapsed`, `SystemTime::now`, `SystemTime::elapsed`, `env::var`, `env::var_os`, `env::vars`, `env::vars_os`
+  - **disallowed-types:** `HashMap`, `HashSet`
 
-  ```
-  ll-model  ←  ll-core  ←  ll-gen  ←  ll-io  ←  ll-app / ll-cli
-      ↑            ↑           ↑
-      └─────────── ll-render (mesh + preview)    ll-print (M4)
-  ```
-
-  Framework crates (egui, wgpu) appear only in `ll-app` and `ll-render`.
-
-### 2.2 Phased crate plan (round 14 fixed the dependency direction)
-| Phase | Crate | Contents |
-|---|---|---|
-| M0–M1 | **`ll-model`** | **serde data types only**: the project/document model, the profile schemas (machine, material, stock, LED, controller, printer, print material), `Issue`/`IssueCode`/`IssueId`, units and ids. No logic beyond validation constructors. Everything else depends on it, so validators can read kerf, w_e and g_e without an upward dependency |
-| M0–M1 | `ll-core` | integer geometry, arrangement, offsets, classify/clean, validators, extrusion helpers |
-| M1–M2 | `ll-gen` | emitters, families, composer, symmetry, construction, nesting |
-| M1–M2 | `ll-io` | loaders, **migrations**, SVG writer and linter, project file, assembly sheet, BOM, adapters, catalogue reader |
-| **M2c** | **`ll-render`** | **extrusion mesher (basic slab mesher)** + wgpu preview |
-| M4 | `ll-print` | full slab mesher with bed splitting, print catalogue, 3MF writers |
-| M0+ | `ll-cli`, `ll-app` | shells; the app owns the coordinator, undo and UI |
-
-Later splits (`ll-geom`/`ll-dfm`, `ll-pattern`/`ll-stack`, `ll-export`/`ll-bom`/`ll-import`/`ll-data`) happen when a crate passes ~10k lines or gains an independent consumer. Each split gets an ADR.
-
-### 2.3 Features
-- Optional heavy subsystems sit behind features: `render`, `audio` (M2p), `osm` (M7), `profiling` (puffin).
-- Features are **additive only** [D].
-- CI runs `cargo hack check --each-feature` [D].
-
-### 2.4 Toolchain
-- **`rust-toolchain.toml` pins the exact stable version** (start at 1.97). Bumps are deliberate PRs that fix new clippy lints in one go. MSRV equals the pinned toolchain, since this is an unpublished app; egui 0.37 needs ≥ 1.95 [✓].
-- **`Cargo.lock` is committed; CI builds with `--locked`.** This pins transitive crates too (an `=9.2.0` on i_overlay does not pin i_float, i_shape or i_tree) [✓][D].
-
-## 3. Code style and lints
-- **Formatting:** `rustfmt` defaults; `cargo fmt --check`.
-- **Clippy:** `cargo clippy --all-targets --locked -- -D warnings`. **The `pedantic` group is not enabled wholesale**: it has intentional false positives, so lints are cherry-picked [S]. Every lint name below compiles on 1.97 [✓]:
-
-```toml
-[workspace.lints.rust]
-unsafe_code = "deny"              # deny (not forbid): a crate that truly needs it uses a local
-                                  # #[expect(unsafe_code, reason = "...")]; forbid can't be lifted [✓]
-missing_docs = "warn"             # see per-root exemption below
-unreachable_pub = "warn"
-
-[workspace.lints.clippy]
-all = { level = "warn", priority = -1 }
-unwrap_used = "warn"
-expect_used = "warn"
-panic = "warn"
-todo = "warn"
-dbg_macro = "warn"
-print_stdout = "warn"
-cast_possible_truncation = "warn"
-cast_sign_loss = "warn"
-float_cmp = "warn"
-needless_pass_by_value = "warn"
-redundant_closure_for_method_calls = "warn"
-semicolon_if_nothing_returned = "warn"
-```
-
-- **`missing_docs` on test, bench and bin roots:** it fires on `tests/*.rs`, `benches/*.rs` and `main.rs` crate roots, which would fail `-D warnings` [✓]. Each such root starts with `#![allow(missing_docs)]`, and a lint-check script enforces that only those roots carry it.
-- **No per-crate lint overrides** under `workspace = true`: Cargo rejects them [✓]. Exceptions are local `#[expect(lint, reason = "…")]` attributes, which fail when the lint stops firing [✓].
-- **One root `clippy.toml`.** A crate-local `clippy.toml` *replaces* the root one [✓], so there is only one file. Its contents:
-
-```toml
-allow-unwrap-in-tests = true      # unwrap/expect/panic lints are NOT test-exempt by default [✓]
-allow-expect-in-tests = true
-allow-panic-in-tests = true
-disallowed-methods = [            # workspace-wide: determinism + purity [✓ format verified]
-  # f32 and f64 variants of each:
-  { path = "f64::sin", reason = "use libm" }, # … cos tan asin acos atan atan2 sin_cos exp exp2 exp_m1
-                                              # ln log log2 log10 ln_1p powf powi cbrt hypot sinh cosh tanh
-  { path = "std::time::Instant::now", reason = "core is pure; inject time" },
-  { path = "std::time::SystemTime::now", reason = "core is pure" },
-  { path = "std::env::var", reason = "core is pure" },
-]
-disallowed-types = [ { path = "std::collections::HashMap", reason = "iteration order; use BTreeMap or IndexMap" } ]
-```
-
-  - The full list (both float widths, all listed functions, **including `powi`**, whose precision is unspecified) is generated by a script and checked in.
-  - `ll-app` and `ll-io` legitimately read time and files; they use the `#[expect]` escape hatch locally at the IO boundary.
-  - Filesystem bans are enforced by architecture (no `std::fs` imports in `ll-model`/`core`/`gen`, checked by a CI grep) rather than lint noise.
-- **Size limits (soft):**
-  - files ≈ 1000 lines
-  - functions ≈ 80 lines
-  - beyond that, split or justify in review [D]
-- **Naming:** Rust API Guidelines; units in names where no newtype applies; domain terms from `GLOSSARY.md` [S][D].
+  All verified firing, with no std/derive noise [✓].
+- **IO and render crates** (`ll-io`, `ll-app`, `ll-cli`, `ll-render`) carry **module-level** `#[expect(clippy::disallowed_methods, reason = "IO/render boundary")]` in their time, env and camera-maths modules only. The **`xtask core-purity-grep`** (no `std::fs`, `std::env`, `std::time` in pure crates) is the real enforcement [✓][D].
+- **Tests that need trig or HashMap** use a local `#[expect]` [✓].
+- **Size limits (soft):** files ≈ 1000 lines, functions ≈ 80 lines [D].
+- **Naming:** Rust API Guidelines; domain terms from `GLOSSARY.md`; **never `gen` as an identifier** (reserved in edition 2024) [✓].
 
 ## 4. Types and invariants
-- **Coordinates:**
-  - **storage is `i32` µm** (i_overlay's integer API, ±2³⁰ range)
-  - **arithmetic is `i64`** (areas, cross products), and `i128` for products of products (PLAN §6.1)
-  - one `IntPoint { x: i32, y: i32 }` type
-- **Unit newtypes with private fields** (unforgeable):
-  - `Um(i32)` with `Um::new_checked(i64) -> Result<Um, RangeError>`
-  - `Mm(f64)` is used only at UI and profile edges, with `Mm::to_um() -> Result<Um, _>` (rejects NaN, normalises −0)
-  - operations implemented only where meaningful [S][D]
-- **Identity newtypes** (private fields): `LayerIndex`, `SheetId`, `PartId`, `MaterialId`, `ElementId`. **Element ids are stable paths** (e.g. `band:3/motif:petal/inst:7`), never vector indices, so seeds and caches survive reordering [D].
-- **Parse, don't validate:** constructors return `Result` and the type guarantees the invariant (`Polygon` closed and oriented, `Rgba`, `Seed`, `Clearance`, `Thickness`) [D].
-- **Enums over bools** (`Fab`, `Join`, `Severity`). **No `#[non_exhaustive]` inside the workspace**: it forces wildcard arms and kills the exhaustiveness checking we want, e.g. for `IssueCode` [D].
-- **Shared immutable data:** `Arc<[T]>`/`Arc<Struct>`, with no deep clones in hot paths [D].
+- **Coordinates:** `IntPoint { x: i32, y: i32 }` µm storage, **i64** arithmetic, i128 for products of products [D].
+- **Unit newtypes with private fields** [D]:
+  - `Um(i32)` via `Um::new_checked(i64)`
+  - `Mm(f64)` only at UI and profile edges
+  - **user-entered decimals are parsed exactly with integer arithmetic** (round half away from zero at 1 µm)
+  - f64 → µm uses round-half-to-even
+  - NaN rejected, −0 normalised
+- **Identity newtypes** with private fields; **`ElementPath` holds stable ids, never indices** (e.g. `layer:L7f2/band:B3a1/motif:petal/inst:7`) (ARCHITECTURE §3) [D].
+- **Parse, don't validate:** validated constructors (`Polygon`, `Rgba`, `Seed`, `Clearance`, `Thickness`).
+- **Enums over bools; no `#[non_exhaustive]` inside the workspace** (keep exhaustiveness checking) [D].
+- **Shared immutable data** in `Arc`; no deep clones in hot paths.
 
 ## 5. Errors versus issues
-- **Errors** (the operation couldn't run):
-  - `thiserror` enums per crate, with context
-  - `anyhow` only in `ll-app`/`ll-cli`; libraries never expose `anyhow` [S]
-- **Issues** (the operation ran and found a design problem) are data:
+- **Errors:**
+  - `thiserror` per crate; `anyhow` only in the shells [S]
+  - `Err` means **could not run**
+- **Issues:** the `Issue` type, `IssueId`, multi-layer subjects, the severity mapping (`Hard` blocks; `Advisory` needs an ack, which covers PLAN's "hard warnings"; `Info`) and `FixAction` as an `Edit` carrying `base_rev` are all defined in ARCHITECTURE §3 [D].
+  - Text comes from `(IssueCode, IssueParams)` via one message table.
+  - Acks are stored by `IssueId`, which stays stable across unrelated edits.
+- **No panics** on user-reachable paths; property tests and fuzzing hunt them; workers catch them (ARCHITECTURE §5).
 
-  ```rust
-  pub struct Issue {
-      pub id: IssueId,            // stable: hash(code, part, quantised location, input key) → persisted acks
-      pub severity: Severity,     // Hard | Advisory | Info
-      pub code: IssueCode,        // exhaustive enum
-      pub part: Option<PartId>,
-      pub location: Option<IntRect>,
-      pub params: IssueParams,    // structured values: measured 1.40 mm, required 2.00 mm, …
-      pub fix: Option<FixAction>,
-  }
-  ```
+## 6. Pipeline, concurrency, undo, persistence (rules; design in ARCHITECTURE)
+1. **Stage table, keys and cache:** ARCHITECTURE §4 and §7.
+   - Bump `STAGE_VERSION` whenever a stage's output can change; a golden test enforces it.
+   - `ENGINE_VERSION` is in every key.
+2. **Threads:** coordinator + interactive pool + background pool (1–2 threads, low priority) + IO thread (ARCHITECTURE §5).
+3. **Wake the UI:** the coordinator holds the repaint handle and calls `request_repaint()` after every send. The UI drains with `try_recv` per frame [✓].
+4. **Updates are tagged** `(topic, rev)`: state topics keep the newest rev; events are FIFO and never dropped [✓].
+5. **Cancellation:** per-scope tokens (interactive, export, variations, thumbnails), never one global counter. Coarse LOD during drags [✓].
+6. **No blocking inside rayon tasks:**
+   - no single-flight guards, channel receives or locks across `par_iter`
+   - **dedup happens in the coordinator**; workers read the cache non-blocking [✓ a deadlock was reproduced otherwise]
+7. **Panics:** `panic = "unwind"`; `catch_unwind` inside every `spawn` closure (a panic in `spawn` otherwise aborts the process); pool `panic_handler`; coordinator supervisor [✓].
+8. **Determinism under parallelism:** collect in index order; merge face outputs by face id; no parallel float reductions; results identical with 1 thread and N threads (property test) [D].
+9. **Undo:** immutable `Arc<Project>` roots in a ring of 200; `Edit` (undoable) vs `Intent`; gesture coalescing (ADR-0005).
+10. **Autosave:** the coordinator hands an immutable root to the IO thread (~60 s / idle). The panic hook only flushes the log and sets a recovery flag.
+11. **Project file:** `.llproj` zip, only `project.ron` is migrated, derived cache keyed by `ENGINE_VERSION` (ADR-0006). The migration chain is tested against committed old-file fixtures.
+12. **No async runtime in the core**; network work runs on an `ll-io` thread. The `Executor` trait leaves a door open for WASM later.
 
-  - Text is rendered from `(code, params)` through one message table (localisable later).
-  - **Advisory acknowledgements** are stored by `IssueId` in the project file. An ack becomes invalid when its `IssueId` changes, i.e. when its inputs change [D].
-- **No panics** on paths reachable from user input. Property tests and fuzzing hunt them; workers also catch them (§6.4).
+## 7. Performance
+### 7.1 Gates and budgets
+- **Regression gates (CI):**
+  - **gungraun 0.20.0** (Apache-2.0/MIT; renamed from iai-callgrind) on Linux with apt Valgrind
+  - **base and head benchmarked in the same job** (save baseline on the merge-base, then compare)
+  - fails on > 10% instruction regression
+  - `gungraun-runner` pinned to the library version; baselines invalidated on toolchain bumps [✓]
+- **Budgets (wall-clock, criterion 0.8)**, measured on the **reference machine** (`docs/REFERENCE_MACHINE.md`, the owner's PC, recorded in M0):
 
-## 6. Pipeline, caching and concurrency
-### 6.1 Stage graph with Merkle keys (round 14: cheaper and stricter)
-- Each stage is a pure `fn(&Inputs) -> Output`. Its key is:
+  | Budget | Target |
+  |---|---|
+  | interactive validation | ≤ 300 ms per layer |
+  | export validation | ≤ 3 s per layer and **≤ 20 s per 7-layer stack** |
+  | 20k-cell Voronoi | ≤ 0.5 s per layer |
+  | preview | 30+ fps on the owner's GPU (manual acceptance) |
 
-  ```
-  key = blake3::keyed_hash( STAGE_ID ‖ STAGE_VERSION ‖ upstream_keys… ‖ canonical(local_params) )
-  ```
-
-- **Upstream geometry is never re-hashed**: only its key is used, so an edit re-hashes a few bytes, not megabytes [D].
-- **`STAGE_VERSION` is a manually bumped constant per stage.** A test fails when a stage's golden outputs change without a bump. This prevents stale caches in dev builds, where the crate version doesn't change [D].
-- **Canonical encoding:**
-  - a hand-written `CanonicalHash::hash_into(&mut blake3::Hasher)` trait (or postcard with a fixed schema)
-  - fields in declared order; collections as `BTreeMap`/sorted `Vec`
-  - lengths and strings length-prefixed; `usize` written as `u64` (wasm32 differs)
-  - **floats hashed as the quantised value the stage actually uses** (e.g. µm i32), so two slider positions that quantise equally hit the cache; NaN rejected and −0 normalised at parse
-- **Profiles enter keys by content hash**, not by id [D].
-- **Cache:**
-  - **byte-weighted** LRU (e.g. `quick_cache` with a weighter; default budget 512 MB, configurable)
-  - **single-flight**: concurrent requests for the same key share one computation [D]
-
-### 6.2 Threads and pools
-- **Two rayon `ThreadPool`s:**
-  - **interactive**: preview, cheap validation; about ¾ of the cores
-  - **background**: export validation, NFP nesting, thumbnails; low priority by size
-
-  Rayon has no priorities, so separate pools stop exports starving the UI [D].
-- **No async runtime in the core.** Networking (catalogue refresh, OSM) runs on its own thread in `ll-io`. rayon is never called from an async executor thread, and vice versa [S].
-- The executor sits behind a small `Executor` trait, so a future WASM build (wasm-bindgen-rayon; no blocking main thread) can swap it [D].
-
-### 6.3 UI ↔ coordinator protocol
-- **Flow:**
-  - the UI sends `Command`s over an **unbounded** channel
-  - the **coordinator thread** coalesces them per generation, applies them to the model (undo, §6.5) and schedules stages
-  - results come back as `Update`s on a **latest-wins** channel
-- **The UI only uses `try_recv`**, never blocking. It calls `ctx.request_repaint()` when an update arrives (UI_DESIGN §8) [D].
-- **Cancellation:**
-  - a shared `AtomicU64` generation; workers check it between units
-  - `par_iter().try_for_each` short-circuits on cancel
-  - i_overlay calls are short units [D]
-- **Deadlock rules:**
-  - never block on a channel or lock inside a rayon task
-  - never hold a lock across a `par_iter`
-  - the coordinator owns the model, and workers get immutable `Arc` snapshots [D]
-
-### 6.4 Panics and recovery
-- **`panic = "unwind"` in all profiles** (never abort).
-- **Panic handling:**
-  - every job is wrapped in `catch_unwind`, which turns a panic into an `Update::Failed { stage, message }` shown as an error toast
-  - the coordinator stays alive and the app keeps running [D]
-- **Autosave:** periodic snapshots (every ~60 s and on idle) to a recovery file, written atomically (temp + rename) [D].
-- **The panic hook only flushes the log and sets a recovery flag.** No IO on the model inside the hook, since it could deadlock on locks [D].
-- The next start offers "Restore unsaved work from 14:02?".
-
-### 6.5 Undo model
-- **Command pattern:** every model edit is a `Command` with `apply`/`revert`, stored in a bounded history (default 200).
-- Continuous drags **coalesce** into one entry on pointer release.
-- Project-level, not widget-level. egui's snapshot `Undoer` (which now has redo) is only for transient widget state [S][D].
-
-### 6.6 Project file versioning
-- The file is a **versioned envelope** `{format_version, app_version, model, sidecar refs}`.
-- A **migration chain** `v1→v2→…` lives in `ll-io`, one function per step, each tested against **committed old-file fixtures**.
-- Unknown newer versions open read-only with a warning [D].
-
-## 7. Performance engineering
-### 7.1 Measure (round 14: gates vs budgets separated)
-- **Regression gates (CI, Linux only):**
-  - **gungraun** (the renamed iai-callgrind) gives instruction counts, stable on noisy runners
-  - it fails on > 10% regression against a stored baseline for hot kernels: offset, noding, classify, nesting, triangulation
-  - it needs Valgrind, so **Linux runners only** [✓]
-- **Budget checks (wall-clock):**
-  - **criterion** benchmarks (divan unmaintained since 2025-04 [✓]) on a **fixed reference machine** (self-hosted runner or the release checklist)
-  - budgets: interactive validation < 300 ms per layer; export ≤ 3 s per layer; Voronoi 20k cells < 0.5 s per layer
-  - hosted runners are too noisy for millisecond budgets [D]
-- **Manual acceptance:** 30+ fps preview on an integrated GPU, which CI can't test [D].
-- **Profiling:**
-  - puffin scopes behind the `profiling` feature, with the puffin_egui window in debug; investigate spans over 1–2 ms [S]
-  - `cargo flamegraph`/`perf`
-  - DHAT/heaptrack for allocations [S]
-  - `cargo build --timings` for compile-time work [S]
+  Budgets are checked at milestone exit and in the release checklist, not per PR. A miss is logged as a performance bug; M2a policy per PLAN §12 [D].
+- **Profiling:** puffin scopes behind `profiling` (investigate spans over 1–2 ms); flamegraph/perf; DHAT/heaptrack; `cargo build --timings` [S].
+- **Memory:** budget table in ARCHITECTURE §8, measured in M1–M2.
 
 ### 7.2 Fast by default
-- **Allocation discipline:**
-  - reuse buffers (`clear()`, not new)
-  - `SmallVec` **1.x** (latest stable 1.16.6; 2.0 is beta [✓])
-  - **reuse i_overlay buffers per worker** (`thread_local` overlay/outline instances) [V: confirm the API supports reuse]
-  - bumpalo only where *our* temporaries dominate; it doesn't help when the hot code allocates std `Vec`s internally [D]
-- **Data layout:** contiguous `Vec<IntPoint>`; flat slice loops; structure-of-arrays where a pass touches one field [S][D].
-- **Spatial queries:** rstar R*-tree for nearest-neighbour and range queries (bridges, spokes, glue coverage, nesting candidates); a uniform grid + summed-area table for density [S].
-- **Algorithms before micro-optimisation:** per-face inset (17× faster than a stroke union in round 4); suspect-zone tiling; analytic answers first [D].
-- **Parallelism:** outermost independent loop only; tasks ≥ ~50 µs; no nested `par_iter` without a benchmark [D].
-- **egui canvas:**
-  - geometry is triangulated once per result and stored as **`Shape::Mesh(Arc<Mesh>)`**, so it isn't copied each frame
-  - above ~100k vertices it switches to a **wgpu `PaintCallback` with persistent GPU buffers** and a transform uniform, so it isn't re-uploaded each frame (PLAN §9.0) [D]
+- **Allocation discipline:** reuse buffers; `SmallVec` 1.x (1.16.6); per-worker reuse of i_overlay buffers where its API allows [V]; bumpalo only for our own temporaries [D].
+- **Data layout:** contiguous `Vec<IntPoint>`, flat loops, structure-of-arrays where a pass touches one field [S].
+- **Spatial index:** rstar for nearest-neighbour and range queries; a grid + summed-area table for density [S].
+- **Algorithms first:** per-face inset (17× faster than a stroke union); suspect-zone tiling; tile content-hash reuse (ARCHITECTURE §4) [D].
+- **Parallelism:** outermost loop only, tasks ≥ ~50 µs, no nested `par_iter` without a benchmark [D].
+- **Canvas:** layers go through a **wgpu paint callback with persistent buffers** from M2a. `Shape::Mesh(Arc<Mesh>)` is copied every frame and cloned on transform, so it is used for small overlays only (ADR-0002) [✓].
 
-### 7.3 Build profiles [✓ parse and build]
+### 7.3 Build profiles [✓]
 
 ```toml
 [profile.dev]
 opt-level = 1
 panic = "unwind"
 [profile.dev.package."*"]
-opt-level = 3                    # deps (i_overlay, rstar, egui) fast in dev [✓]
+opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 16
 panic = "unwind"
-[profile.dist]                   # shipped exe
-inherits = "release"             # [✓]
+[profile.dist]
+inherits = "release"
 lto = "fat"
 codegen-units = 1
-strip = true
+debug = "line-tables-only"       # keep symbols for crash reports; archive the PDB privately (verify MSVC strip/PDB interplay [V])
 ```
 
-- PGO (≈ 10–20% on CPU-bound work [S]) is an optional later step on `dist`, trained on the benchmark corpus.
-- No `target-cpu=native` in shipped builds.
+PGO is optional later; no `target-cpu=native`.
 
 ### 7.4 Compile times
-- Linux defaults to LLD (Rust ≥ 1.90) [S]; mold optional (no gain in one benchmark [S]).
-- **sccache** in CI (≈ 612 s → 149 s warm in one report) with `CARGO_INCREMENTAL=0` [S].
-- Few proc-macros; heavy crates behind features; `cargo machete` for unused dependencies [D].
+- LLD is the default on Linux; mold is optional [S].
+- **Swatinem/rust-cache** (simpler than sccache on hosted runners).
+- Tools installed prebuilt via `taiki-e/install-action`.
+- Few proc-macros; heavy crates behind features; `cargo machete` [✓][D].
 
-## 8. Determinism rules (complete list)
-1. `libm` only for transcendental functions (the disallowed-methods list, §3, includes `powi`) [✓].
-2. **No parallel float reductions.** Any `sum`/`reduce` over floats is sequential in index order. Results must not depend on rayon chunking or core count, and a property test runs with 1 and N threads and compares [D].
-3. Collect parallel results **in index order**, never completion order.
-4. `rand_core` raw u64 only. Seeds = **`blake3::derive_key("ll-studio seed v1", seed_le ‖ len(path) ‖ path)`**, using stable element paths (§4) [D].
-5. `BTreeMap`/sorted `Vec` wherever order reaches output (HashMap banned, §3).
-6. **SVG coordinates are written from integers** (µm → mm with exact decimal formatting of an integer), never through float formatting [D].
-7. **Dependencies can't be linted**: usvg and kurbo use std trig and i_overlay's *float* outline code uses `powi` [✓]. So the core uses only i_overlay's **integer** API (whose arc code uses integer CORDIC [✓]). Imported SVG is quantised to µm and **canonicalised** before it reaches the core, and import determinism across OSes is a documented [V] item.
-8. `Cargo.lock` committed, `--locked` builds; i_overlay upgrades regenerate goldens.
-9. CI compares output hashes between Windows and Linux (§12).
+## 8. Determinism rules
+1. `libm` only for transcendental functions (the full list in §3) [✓].
+2. No parallel float reductions; same result with 1 or N threads.
+3. Collect results in index order; merge per-face outputs by face id; **snap rounding and vertex clustering process vertices in sorted order** [D].
+4. Seeds: `blake3::derive_key("ll-studio seed v1", seed_le ‖ len(path) ‖ path)` with stable `ElementPath`s.
+5. `BTreeMap`/sorted `Vec` (HashMap and HashSet banned).
+6. **SVG and arcs from integers:** coordinates, arc radii and control points are quantised to µm *before* writing, and written from integers. The post-write validator flattens arcs with our own deterministic integer routine (ADR-0003).
+7. **Dependencies can't be linted:** usvg and kurbo use std trig, and i_overlay's float outline uses `powi`. So the core uses only i_overlay's **integer** API [✓], and imports are quantised and canonicalised at the boundary; import determinism across OSes is [V].
+8. `Cargo.lock` + `--locked`; `ENGINE_VERSION` in keys; i_overlay upgrades regenerate goldens.
+9. **Cross-OS check:** the same corpus manifest and `--locked` binary on Windows and Linux produce `{case: blake3}` JSON, and the compare job fails on any difference.
 
-## 9. Testing strategy
-| Layer | Tool | Notes |
+## 9. Testing
+| Tier | Tool | Notes |
 |---|---|---|
-| Unit | `#[test]` | pure functions, formulas, unit conversions |
-| **Property** | **proptest** | generates **(seed, params)**, not raw geometry, so shrinking stays meaningful; invariants: connected sheet, walls/gaps, determinism, 1-vs-N threads, no panics. **Commit `proptest-regressions/`** |
-| **Golden** | **insta** for **small fixtures** | large outputs are gated by **hash + metrics** (area, part count, min wall), not full-SVG snapshots, which churn |
-| Degenerate corpus | fixtures + proptest | PLAN §3.1a |
-| Migrations | fixtures | every old project-file version opens and upgrades |
-| Fuzz | cargo-fuzz | **nightly, Linux only**: SVG import, parsers, arrangement |
-| UI | **egui_kittest** | AccessKit role/name queries on every OS; **screenshot tests Linux/llvmpipe only, with tolerance** [S] |
-| Perf | gungraun (gates) / criterion (budgets) | §7.1 |
-| Feature matrix | `cargo hack check --each-feature` | |
+| Unit | `#[test]` | |
+| Property | proptest | generates **(seed, params)** so shrinking stays meaningful; commit `proptest-regressions/`; covers determinism and 1-vs-N threads |
+| Golden | insta | **small fixtures only**; large outputs gated by **hash + metrics** (area, part count, min wall) |
+| Corpus | fixtures | the degenerate set (PLAN §3.1a); fixtures < 1 MB, each folder with a README |
+| Migrations | fixtures | every old project version opens |
+| Fuzz | cargo-fuzz | **separate `fuzz/` workspace, pinned nightly**, Linux nightly job |
+| UI | egui_kittest 0.37 | AccessKit queries on every OS. **kittest panics on missing glyphs and on unnamed widgets**, which enforces "no emoji" and accessibility; never call `allow_missing_glyphs` in production tests [✓]. Screenshot tests Linux-only with **lavapipe** (`mesa-vulkan-drivers`) |
+| Perf | gungraun / criterion | §7.1 |
+| **Acceptance** | nextest `acceptance` profile | **nightly: reduced matrix** (5 seeds × families × the owner profile); **release: the full PLAN §13 matrix**; physical results logged in `docs/acceptance/LOG.md` |
 
-- **Runner:** **cargo-nextest** with a **PR profile budget of ≈ 5 min**; heavy property and corpus runs go in a **nightly** profile [S][D].
-- **Ownership:** tests live beside code (`mod tests`), integration tests per crate, shared fixtures under `/fixtures` (each with a README naming its source/owner and how to regenerate it).
+- **Runner:** cargo-nextest profiles `default` / `ci` (job `timeout-minutes` + `slow-timeout` enforce the ≈ 5 min PR budget) / `nightly` / `acceptance` [✓].
 
 ## 10. Logging and diagnostics
-- `tracing` spans per stage (stage, key prefix, duration, layer).
-- `tracing-subscriber` writes a rolling file in the app data directory.
-- Panic hook = flush the log + set the recovery flag (§6.4).
-- `--diag` dumps versions, profiles and the last report for bug reports.
+- `tracing` spans per stage, written to a rolling file.
+- The panic hook flushes the log and sets the recovery flag.
+- `--diag` dumps versions, profiles and the last report.
 
-## 11. Documentation and decisions
-- rustdoc on public items (what, invariants, units, errors); module docs explain the why.
-- **ADRs** in `docs/adr/` (one page each). The first batch:
-  - ll-model split
-  - renderer choice
-  - i_overlay pinning
-  - no salsa
-  - Merkle keys
-  - two pools
-- `docs/GLOSSARY.md`; `CHANGELOG.md`; `CONTRIBUTING.md` (setup, `just` recipes, PR checklist).
+## 11. Documentation
+- rustdoc on public items.
+- **ADRs** in `docs/adr/` (0001–0006 accepted).
+- `GLOSSARY.md`, `CHANGELOG.md` (git-cliff), `CONTRIBUTING.md` (`just` recipes, PR checklist).
 
-## 12. CI and review
-**CI jobs:**
+## 12. CI, release, supply chain
+- **Workflows** (ci, nightly, release) and the job list: `M0_TASKS.md` [✓ designed from the skeleton].
+- **Artifacts:** PR artifacts kept 7 days; release symbols kept permanently.
+- **`deny.toml`:**
+  - licence allow-list: MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, Unicode-3.0, OFL-1.1, LicenseRef-UFL-1.0, CC0-1.0, Zlib, BSD-3-Clause, ISC
+  - `private = { ignore = true }` (our `publish = false` crates are otherwise reported as unlicensed)
+  - `allow-wildcard-paths = true` (workspace path dependencies)
+  - `unknown-registry` / `unknown-git` = deny [✓]
+- **Release:** a tag triggers the Windows `dist` build → code signing (Azure Trusted Signing or OV certificate via `signtool`) → zip with the cargo-about licence bundle → PDB archived privately → changelog [D].
+- **Updates:** a quarterly manual (or Renovate) bump of the toolchain + lockfile; new dependencies need a PR note (why, licence, unsafe surface).
+- **PR checklist:**
+  - [ ] pure crates stay pure
+  - [ ] invariant → type or property test
+  - [ ] new problem → `IssueCode` + params + message (+ fix)
+  - [ ] stage output changed → `STAGE_VERSION` bump
+  - [ ] hot path → benchmark numbers
+  - [ ] model changed → migration + fixture
+  - [ ] docs and ADR
 
-| OS | Steps |
-|---|---|
-| **Linux** | fmt · clippy · nextest (PR profile) · `cargo deny check` (licences, advisories, **bans and sources**) · `cargo about` · `cargo hack --each-feature` · gungraun gate · fuzz smoke (nightly job) · kittest screenshots |
-| **Windows** | build `--locked` · clippy · nextest · export of the hash corpus |
-| **Compare** | downloads both artifacts and diffs the output hashes (determinism) |
-
-**Supply chain:**
-- `cargo deny` bans known-problem crates and pins allowed registries and sources
-- new dependencies need a PR note (why, licence, unsafe surface)
-- `cargo vet` is optional later
-
-sccache throughout.
-
-**PR checklist:**
-- [ ] Core stays pure (no IO, time, env, HashMap order)?
-- [ ] New invariant → type or property test?
-- [ ] New user-visible problem → `IssueCode` + params + message (+ fix)?
-- [ ] Stage behaviour changed → `STAGE_VERSION` bumped and goldens updated?
-- [ ] Hot path → benchmark numbers in the PR?
-- [ ] Project model changed → migration + fixture?
-- [ ] Public items documented; ADR if architectural?
-
-## 13. Versions checked (crates.io)
+## 13. Versions (crates.io, 2026-11-21)
 | Crate | Version | Licence | Note |
 |---|---|---|---|
-| egui / eframe / egui_kittest | 0.37.0 | MIT/Apache | MSRV 1.95 [✓] |
-| egui_tiles | 0.18.0 | MIT/Apache | egui 0.37 |
-| egui_dock | 0.22.0 | MIT | |
-| egui-snarl | 0.12.0 | MIT/Apache | M3b node graph |
-| egui-phosphor | 0.14.0 | MIT/Apache | confirm egui 0.37 compatibility [V] |
-| puffin / puffin_egui | 0.20 / 0.30 | MIT/Apache | |
-| tracing / tracing-subscriber | 0.1.44 / 0.3.23 | MIT | |
+| egui / eframe / egui_kittest | 0.37.0 | MIT/Apache | eframe default `system_fonts` (OS fallback for CJK etc.) [✓] |
+| egui_tiles / egui_dock | 0.18 / 0.22 | MIT(/Apache) | only if docking is needed |
+| **egui-phosphor** | 0.14 | MIT/Apache | **incompatible with egui 0.37** (requires 0.36) [✓], so **vendor Phosphor.ttf + codepoint constants** (MIT) |
+| egui-snarl | 0.12 | MIT/Apache | M3b |
+| nucleo-matcher | current [V] | MPL-2.0 [V] | command-palette fuzzy match |
+| notify | 8 | CC0/MIT-ish [V] | theme hot reload (watch the directory) [✓] |
+| i_overlay / i_triangle | **=9.2.0** / 0.51 | MIT/Apache | integer API (ADR-0003) |
+| rayon / libm / rand_core | current | MIT/Apache | |
+| wgpu | 30 (via egui-wgpu 0.37) | MIT/Apache | |
+| tiny-skia / usvg / spade | 0.12 / 0.50 / 2.15 | BSD-3 / MIT-Apache / MIT-Apache | |
+| postcard / ron / serde | current / 0.12.3 / 1.0.229 | MIT/Apache | |
+| puffin / tracing | 0.20 / 0.1.44 | MIT/Apache, MIT | |
 | thiserror / anyhow | 2.0.21 / 1.0.104 | MIT/Apache | |
-| rstar | 0.14.0 | MIT/Apache | |
-| smallvec | **1.16.6** | MIT/Apache | 2.0 still beta [✓] |
-| quick_cache | latest [V] | MIT | weighted LRU |
-| criterion | 0.8.2 | MIT/Apache | budgets |
-| **gungraun** | **0.20.0** | [V] | renamed iai-callgrind (last 0.16.1, 2025-07) [✓]; Linux/Valgrind only |
-| insta / proptest | 1.49.0 / 1.12.0 | Apache / MIT-Apache | |
-| blake3 | 1.8.7 | CC0/Apache | `keyed_hash`, `derive_key` |
-| serde / ron | 1.0.229 / 0.12.3 | MIT/Apache | |
-| cargo-nextest / cargo-hack / cargo-deny | current | MIT/Apache | |
+| rstar / smallvec / bumpalo | 0.14 / **1.16.6** / 3.20 | MIT/Apache | |
+| lru (geometry cache) | current [V] | MIT | Mutex LRU weighted by bytes (ARCHITECTURE §7) |
+| quick_cache | 0.7.0 | MIT | small caches only, shards ≤ 4 (it drops large entries per shard [✓]) |
+| criterion / gungraun | 0.8.2 / 0.20.0 | MIT/Apache, Apache/MIT | |
+| insta / proptest / blake3 | 1.49 / 1.12 / 1.8.7 | Apache / MIT-Apache / CC0-Apache | |
+| cargo-nextest / hack / deny / about / machete | 0.9.152 / 0.6.46 / 0.22 / 0.9.3 / 0.10.1 | MIT/Apache | |
 
 ## Sources
 - [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/)
-- [Cargo — lints table](https://doc.rust-lang.org/cargo/reference/lints.html)
+- [Cargo — lints](https://doc.rust-lang.org/cargo/reference/lints.html)
 - [Clippy book](https://doc.rust-lang.org/clippy/)
-- [Clippy lint list](https://rust-lang.github.io/rust-clippy/stable/index.html)
-- [Corgea — Rust best practices 2026](https://corgea.com/learn/rust-security-best-practices)
-- [Reintech — Cargo workspace best practices](https://reintech.io/blog/cargo-workspace-best-practices-large-rust-projects)
-- [Leapcell — large project organisation](https://leapcell.medium.com/mastering-large-project-organization-in-rust-a21d62fb1e8e)
-- [OneHorizon — modern Rust best practices 2026](https://onehorizon.ai/blog/modern-rust-best-practices-in-2026-beyond-the-borrow-checker)
-- [DEV — taming Rust compile times 2026](https://dev.to/eme_gug_0821b41b948be6516/taming-rust-compile-times-in-2026-a-practical-playbook-with-cargo-timings-cranelift-mold-and-3fgl)
-- [corrode — faster compile times](https://corrode.dev/blog/tips-for-faster-rust-compile-times/)
-- [Kunal Ganglani — sccache + mold](https://www.kunalganglani.com/blog/reduce-rust-compile-time)
+- [Clippy lints](https://rust-lang.github.io/rust-clippy/stable/index.html)
+- [Corgea — Rust best practices](https://corgea.com/learn/rust-security-best-practices)
+- [Reintech — Cargo workspaces](https://reintech.io/blog/cargo-workspace-best-practices-large-rust-projects)
+- [Leapcell — large projects](https://leapcell.medium.com/mastering-large-project-organization-in-rust-a21d62fb1e8e)
+- [DEV — compile times 2026](https://dev.to/eme_gug_0821b41b948be6516/taming-rust-compile-times-in-2026-a-practical-playbook-with-cargo-timings-cranelift-mold-and-3fgl)
+- [corrode — compile times](https://corrode.dev/blog/tips-for-faster-rust-compile-times/)
 - [State of Rust CI 2026](https://latchkey.dev/learn/reports/state-of-rust-ci-2026)
-- [1337skills — sccache, mold, nextest](https://1337skills.com/blog/2026-08-20-fast-build-toolchain-2026-sccache-mold-nextest/)
-- [OneUptime — profiling Rust](https://oneuptime.com/blog/post/2026-02-03-rust-profiling/view)
-- [Reintech — Rust performance guide 2026](https://reintech.io/blog/rust-performance-optimization-complete-guide-2026)
-- [rajpoot.dev — Rust performance 2026](https://blog.rajpoot.dev/posts/rust/rust-performance-2026/)
-- [Effective Rust — newtype pattern](https://lurklurk.org/effective-rust/newtype.html)
-- [Rust by Example — new types](https://doc.rust-lang.org/rust-by-example/generics/new%5Ftypes.html)
+- [OneUptime — profiling](https://oneuptime.com/blog/post/2026-02-03-rust-profiling/view)
+- [Reintech — performance 2026](https://reintech.io/blog/rust-performance-optimization-complete-guide-2026)
+- [Effective Rust — newtype](https://lurklurk.org/effective-rust/newtype.html)
 - [Salsa](https://docs.rs/crate/salsa/latest)
-- [rustc dev guide — Salsa](https://rustc-dev-guide.rust-lang.org/salsa.html)
 - [rstar](https://docs.rs/crate/rstar/latest)
 - [egui — accessibility](https://raw.githubusercontent.com/emilk/egui/main/docs/accessibility.md)
 - [egui Undoer](https://doc.servo.org/egui/util/undoer/struct.Undoer.html)
-- [egui issue — redo in Undoer](https://github.com/emilk/egui/issues/3447)
-- [Command pattern for undo/redo](https://www.resumelens.org/blog/design-patterns/command-pattern-for-implementing-undo-redo-functionality-in-ui-apps)

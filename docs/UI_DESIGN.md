@@ -1,333 +1,394 @@
 # LL Studio — UI & UX Design Spec
 
-Status: **v2, 2026-11-21, revised after review round 14** (a creative-tools UX designer with egui experience). **Top-priority reference for all UI work.** Companion to `ENGINEERING.md`.
-Tags: **[S]** sourced, **[D]** design decision, **[V]** verify, **[✓]** computed or checked.
+Status: **v3, 2026-11-21, revised after review round 15**: a UX heuristic evaluation with walkthroughs, and an egui 0.37 prototype where the theme, fonts, shortcuts, accessibility, toasts and thumbnails ran in egui_kittest. **Top-priority reference for all UI work.**
+Companions: `ENGINEERING.md` (rules, performance budgets), `ARCHITECTURE.md` (ViewModel, Intents/Edits, threads).
+All sizes are **egui points**.
 
-**All sizes are in egui points (logical px)**, never physical pixels.
+Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 
 ---
 
 ## 1. Lessons from other tools
 | Tool | Lesson |
 |---|---|
-| **LightBurn** | Powerful but **dense**: "packed with buttons, menus, and windows", a steep curve, a v2.1 complaint that the UI **eats the viewport**, and font-size complaints; error messages frustrate users [S]. → Keep the canvas sacred, use readable type, write plain-language errors |
-| **xTool Creative Space** | Easy to pick up but basic; users dislike removed features and paywalled gimmicks [S]. → Easy start *and* depth |
-| **Figma UI3** | Work at the centre; a selection **action header**; grouped controls; **Minimize UI** mode. Floating panels drew complaints [S]. → Docked panels, focus mode |
-| **Blender Properties** | A **single-column layout**, reflowing only when wide [S] |
-| **Rerun viewer (egui)** | A polished egui app via **RON design tokens** (dark/light, hot reload), Inter, an icon set, list items, notifications and a **command palette** [S]. → Copy the approach |
-| **Generative tools** (Firefly, Blueprint) | **Thumbnail presets first**, fine controls on demand; variations, seeds, version history [S] |
-| **HistoryPalette / Design Explorer** | **Thumbnail timelines** for skimming and reuse; iteration grids [S] |
-| **Parametric VR study** | **A single panel of sliders** was still the preferred control [S]. → Don't over-innovate parameter UI |
-| **Vector and laser tools** | **Hold Space to pan** is a universal convention (Figma, Illustrator, LightBurn) [D] |
+| **LightBurn** | Dense, "packed with buttons", a v2.1 complaint that the UI eats the viewport, font-size complaints, frustrating errors [S] → Keep the canvas sacred, use readable type, write plain-language errors |
+| **xTool Creative Space** | Easy but basic; feature removals resented [S] → Easy *and* deep |
+| **Figma UI3** | Work at the centre; selection action header; Minimize UI; floating panels criticised [S] |
+| **Blender** | Single-column properties [S] |
+| **Rerun (egui)** | RON design tokens, Inter, list items, command palette: proof that egui can be polished [S] |
+| **Generative tools** | Thumbnail presets first, variations, seeds, history [S] |
+| **Vector and laser tools** | Hold Space to pan [D] |
 
 ## 2. Principles
-1. **Canvas first.** Panels are docked, single-column and collapsible, with a **Focus mode (F)** that hides them all [S][D].
-2. **Never a blank canvas.**
-   - First run opens a template directly.
-   - "New piece" starts from a **gallery** of working, cuttable templates for your machine and sheet [S][D].
-3. **Progressive disclosure:** 3–6 key controls per section, "More" for the rest, and machine knobs under Advanced (Hick's law) [S].
-4. **Explore safely:** everything is undoable; Shuffle and Variations never lose work; locks keep chosen values [S][D].
-5. **Always-live preview:**
-   - immediate interactive LOD, exact validation in the background
-   - "checking…" in the status bar, never a blocking modal [D]
-6. **Problems are guidance:** on-canvas markers, one sentence of *why*, a **Fix** button, and severity by icon *and* colour [S][D].
-7. **Discoverable first, fast later:** labelled menus and buttons show their shortcut; **Ctrl K** command palette [S].
-8. **Calm and consistent:** one accent, one icon set, one spacing scale, motion ≤ 150 ms [S][D].
-9. **Speak maker, not engineer:**
-   - plain words with **glossary tooltips** for unavoidable terms (wall, gap, reveal, kerf, char)
-   - "DFM" never appears in the UI [D]
+1. **Canvas first**, with docked single-column panels and **Focus mode (F)**.
+2. **Never a blank canvas**: samples on Home; New piece starts from templates.
+3. **Progressive disclosure**: 3–6 key controls per section, "More", Advanced.
+4. **Explore safely**: undo everything; Shuffle and Variations never lose work; locks.
+5. **Always-live preview**: background checking; no blocking modals.
+6. **Problems are guidance**: on canvas, one-sentence why, **named fixes** ("Thicken bridge", "Remove petal"), never a generic "Fix". Hovering a fix previews its effect.
+7. **Discoverable first, fast later**: labelled buttons show their shortcuts; **Ctrl K** palette.
+8. **Calm and consistent**: one accent, one icon set, one spacing scale.
+9. **Speak maker**: plain words; glossary tooltips; no "DFM", "adapter", "NFP" or "sender" in the UI.
+10. **Hide what isn't built**: no "coming soon" teasers. Each form or feature declares a `since` milestone, and the shell reads it (§3.4).
+11. **The job doesn't end at the SVG**: the app guides you through LightBurn and the bench ("Cut it" panel, §4.6).
 
 ## 3. Information architecture
-### 3.1 Screens
+### 3.1 Screens and naming
 | Screen | Contents |
 |---|---|
-| **Home** | recent projects (thumbnails), "New piece", "Calibration", "Open…", and a "Restore unsaved work from 14:02?" banner after a crash |
-| **Project window** | three **workspaces** (top-bar tabs) over the same project. **Design** (form, pattern, layers or pieces, finish), **Build** (spacers, frame, jig, LEDs, printed parts, nesting onto sheets, cost), **Export** (files, adapters, acknowledgements). The 3D preview is a canvas *mode* in every workspace |
-| **Calibration hub** | each coupon (cut, inlay fit ladder, bend, print fit, diffuser) with its **status per material** (not done / done on date) and the values it set |
-| **Profiles** | machines, materials, sheets, printers, LEDs |
-| **Preferences** | units, theme, UI scale, reduced motion, autosave interval |
+| **Home** | New piece · Open… · **Recent** · **Samples** (7-layer mandala, inlay coaster, ornament; hideable) · **Your setup** (machine, laser software, sheet, [Edit]) · **Calibration** status ([Open hub]) · Help · Profiles · Preferences |
+| **Project window** | workspaces **Design · Make · Export** (top-bar tabs) |
+| **Calibration hub** | coupons (cut, inlay fit ladder, bend, print fit, diffuser) with status per material and the values each set |
+| **Profiles** · **Preferences** · **Help** | (§9) |
 
-### 3.2 Project window layout (default at ≥ 1440 pt wide)
-```
-┌──────────────────────────────────────────────────────────────────────────────┐
-│ ◉ LL Studio  Lotus Mandala ▾   [Design] Build  Export    ↶ ↷  Ctrl K  ◐  ⚙  │ top bar 40 pt
-├───────────────┬───────────────────────────────────────────┬──────────────────┤
-│ DESIGN        │                                           │ LAYERS     7     │
-│ ▸ Form        │                                           │ ▣ 7 Front   ⚠1  │
-│ ▸ Outline     │                                           │ ▣ 6 Detail      │
-│ ▾ Pattern     │              CANVAS                       │ ▣ 5 Band C      │
-│   Family  ▾   │   2D stack | 3D | Flat/Wrapped | Assembled│ ▣ …             │
-│   Folds  12 ◂▸│                                           ├──────────────────┤
-│   Bands   5 ◂▸│                                           │ INSPECTOR        │
-│   ▸ More…     │                         ┌──────────────┐  │ Layer 7 · Front  │
-│ ▸ Layers      │                         │2D 3D ⇕explode│  │ wall 2.0 mm  ⓘ   │
-│ ▸ Finish      │                         └──────────────┘  │ ⚠ thin neck (1)  │
-│ [⟳ Shuffle R] │                                           │ [Fix]  [Go to]   │
-│ ▫▫▫▫▫ history │                                           │                  │
-├───────────────┴───────────────────────────────────────────┴──────────────────┤
-│ ✓ 0  ⚠ 1 · 20 W diode · 12″ birch × 3 sheets · ~1 h 48 m · ~$14 · checking…  │ status 28 pt
-└──────────────────────────────────────────────────────────────────────────────┘
-```
-(The glyphs are placeholders; the real UI uses Phosphor icons, §6.)
+**Naming pass (round 15, one name per concept):**
 
-- **Left panel (300 pt):** the workspace's sections in **form-specific order** (§3.3); single column.
-- **Centre:** the canvas, with a floating mini-toolbar (view mode, exploded slider, layer peek, zoom to fit).
-- **Right panel (280 pt):**
-  - the **form's list** (Layers / Pieces / Pocket & Inserts / Copies)
-  - the **Inspector** for the selection, with an **action header** (re-roll, lock, delete) [S]
-- **Status bar:** health chips (open the issue drawer) · machine · sheets · time · cost.
-  - Uncalibrated estimates show **"~"**.
-  - "checking…" shows while background validation runs.
-- **Breakpoints (logical width from `ctx.screen_rect()`):**
+| Use | Instead of |
+|---|---|
+| Make | Build |
+| Laser software | sender / adapter |
+| Assembly: Glued / Spaced / Backlit (each with a thumbnail and a one-line trade-off) | construction |
+| Bend zones | flexure zones |
+| Top & bottom rings | rings |
+| Paint & stain | finish |
+| thin bridge | neck (in copy) |
+| Penrose kite & dart / Penrose rhombs | P2 / P3 |
+| "Arranging pieces… 62%" | NFP progress |
+| Notes to check | acknowledgements |
+
+### 3.2 Project window (≥ 1440 pt)
+```
+┌ ◉ Lotus Mandala ▾   [Design] Make  Export            ↶ ↷  Ctrl K  ◐  ⚙ ───────────────┐
+│ DESIGN          │                                              │ LAYERS            7   │
+│ ▸ Form & assembly│                                             │ ▣ 7 Front      ⚠ 1   │
+│ ▸ Outline       │                                              │ ▣ 6 Detail           │
+│ ▾ Pattern       │                  CANVAS                      │ ▣ …                  │
+│   Source  Generated ▾  (Sound wave · Star map · Text from M2p)   ├──────────────────────┤
+│   Family  ▾     │                                              │ INSPECTOR             │
+│   Folds  12 ◂▸  │                            ┌──────────────┐  │ Layer 7 · Front      │
+│   ▸ More…       │                            │2D  ⇕ explode │  │ wall 2.0 mm ⓘ        │
+│ ▸ Layers        │                            └──────────────┘  │ ⚠ thin bridge        │
+│ ▸ Paint & stain │                                              │ [Thicken bridge][Go] │
+│ [⟳ Shuffle  R]  ▫▫▫▫▫ history                                  │                      │
+├─────────────────┴──────────────────────────────────────────────┴──────────────────────┤
+│ ✕ 0 · ⚠ 1 · 20 W diode ▾ · 12″ birch ▾ · 3 sheets · ~1 h 48 m · checking…              │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+```
+(The glyphs are placeholders for Phosphor icons.)
+
+- **Status bar:** `✕ errors · ⚠ notes`.
+  - "~" values have the tooltip "Estimate: calibrate to firm up".
+  - Cost/margin is **hidden by default** (Preference: "Show cost & margin").
+  - The **machine and sheet chips open a Job setup popover**: machine; stock per layer group with **calibration state** ("Birch ✓ 3 Nov · Walnut ○ [Calibrate]"); laser software.
+- **Breakpoints:** logical width from `ctx.content_rect()` (egui 0.37; `screen_rect` is gone [✓]).
 
   | Width | Behaviour |
   |---|---|
-  | ≥ 1440 pt | full layout |
-  | < 1100 pt | the right panel collapses to an icon rail (click to overlay) |
-  | < 900 pt | both panels collapse to rails |
+  | < 1100 pt | the right panel becomes an icon rail |
+  | < 900 pt | both panels become rails |
 
-  Must be usable at **1280×720 @150% (≈ 853×480 pt)** and **1920×1080 @175%**: these are test configurations [✓ arithmetic].
-- **Docking:** fixed panels in v1 (resizable, collapsible, "Reset layout"). `egui_tiles` only if users ask [S][D].
+  Test configurations: **1280×720 @150%** and **1920×1080 @175%**.
+- **Docking:** fixed, resizable, collapsible panels with "Reset layout".
 
-### 3.3 Form-specific sections (each form contract in PLAN §5.0 declares these)
-| Form | Left sections (Design) | Right list | Canvas modes |
+### 3.3 Form-specific sections
+**Personalised is a pattern source, not a form** (round 15): *Pattern → Source: Generated / Sound wave / Star map / Text*, available in every form (M2p).
+
+| Form | Design sections | Right list | Canvas modes |
 |---|---|---|---|
-| **Shadow box / layered** | Form & construction · Outline · Pattern · Layers · Finish | Layers | 2D stack · 3D · exploded |
-| **Ornament / single layer** | Form · Outline & hang loop · Pattern · Text (M2p) | Copies | 2D · sheet nest |
-| **Lamp shade** | Shade (cylinder / cone / prism, dimensions, socket) · Pattern · Flexure zones · Rings · Finish | Panels & rings | **Flat / Wrapped** (default Wrapped) · **Shadow projection** |
-| **Inlay** | Outline · Pattern · **Species & fit** (two stock profiles, clearance from the coupon, mirrored-insert note) · Finish | **Pocket board / Inserts** | **Assembled / Cut parts** |
-| **Tile set** | Tile source (Penrose / hat / Truchet …) · Count & spares · Markings · Tray | **Pieces** (shape, count, spares) | Set · Sheets (NFP progress) |
-| **Personalised** | **Source** first: **audio** (waveform + trim handles), **star map** (date, time, IANA zone picker, lat/long with a format hint), **text**, **CSV** (column mapper, row table with per-row validation, e.g. "Row 7: name too long") · then pattern / rim / finish | Copies (with a "Copy 3/16" stepper) | 2D · 3D |
+| **Shadow box** | Form & assembly · Outline · Pattern · Layers · Paint & stain | Layers | 2D stack · exploded · (3D from M2c) |
+| **Ornament** | Form · Outline & hang loop · Pattern · Text | Copies | 2D · sheet layout |
+| **Lamp shade** | **Shape** (cylinder / cone / prism with a **labelled dimension diagram**: top Ø, bottom Ø, height) · **Light** (LED bulb E26/E27 by locale, puck, strip; "LED only for wood shades") · Pattern · **Bend zones** (inline "uses estimate · [Cut bend test 8 min]") · Top & bottom rings · Paint & stain | Panels & rings | **Flat** (default in M2f) · **simple 2D wrap preview** (CPU projection, M2f) · Wrapped 3D + **Shadow** (M2c) |
+| **Inlay** | Outline · Pattern · **Woods & fit** (two stocks with inline **"+ Add wood"**; clearance with inline "estimated 0.10 mm · [Cut fit ladder 6 min]") · Paint & stain | Pocket board / Inserts | **Assembled / Cut parts**; inserts show a **"MIRRORED, flip after cut"** badge on their thumbnails |
+| **Tile set** | Tiles (Penrose kite & dart / rhombs / hat / Truchet …) · Count & spares ("spares count toward tray size") · Markings · **Tray** (in Design, next to the count) | Pieces (shape, count, spares) | Set · Sheets ("Arranging pieces… 62%") |
 
-- **Construction changes the design** (glued vs spaced changes the rules; backlit removes the backer). So it is chosen in the **New-piece flow**, editable in **Design → Form & construction**, and detailed (spacers, frame, LEDs, printed parts) in **Build** [D].
+- **Assembly** is chosen in New piece and editable in Form & assembly; its details (spacers, frame, LEDs, printed parts) live in **Make**.
+- **Changing machine or stock mid-project** re-runs the checks and shows a summary toast ("Kerf changed: 3 notes resolved, 1 new"); it never silently alters the geometry.
+
+### 3.4 Per-milestone UI scope
+| Milestone | Forms | Canvas modes | Workspaces / extras |
+|---|---|---|---|
+| M2a | Shadow box (glued, spaced), Ornament | 2D stack, exploded (2D offset), sheet layout | Make: spacers, jig, layout · Export: LightBurn, K40 Whisperer · Calibration: cut coupon · Home, recovery, palette |
+| M2b | — | + backlit through-light | + Islamic, Voronoi, Truchet · Make: frame, cost, offcuts · Export: XCS, LaserGRBL, Glowforge · Assembly: Backlit |
+| M2f | + Inlay, Lamp shade, Tile set | Flat + simple 2D wrap | + inlay fit and bend coupons |
+| M2p | — | — | Pattern source: Sound wave, Star map, Text; CSV batch |
+| M2c | — | + 3D, Wrapped 3D, Shadow, PNG mock-up | + D shortcut |
+| M4 | — | — | Make: Printed parts · Export: Bambu 3MF · Calibration: print fit |
+| M5 | — | — | Make: Lights · Export: WLED |
 
 ## 4. Key flows
-1. **First run (< 60 s, every step skippable):**
-   - laser, sender, air assist
-   - sheet preset + measured size/thickness (with a "no calipers? use nominal" option)
-   - optional printer
-   - then it **opens a template on the canvas immediately**
-   - **No coupon prompt here** [D]
-2. **New piece:** choose a **form** → choose **construction** (where relevant) → **template gallery** (pre-rendered thumbnails, filterable) → "Use" opens Design [S][D].
+1. **First run** (one question per screen, each with a **"Why we ask"** line, every step skippable):
+   - Laser ("20 W diode"), Laser software ("LightBurn")
+   - Air assist
+   - **Laser mode `$32=1`?** ("Without it, lace over-burns at corners. [How to check]")
+   - Sheet (preset + measured size; "no calipers? use nominal")
+   - Printer (optional)
+   - → opens the **"Sample: 7-layer spaced mandala — edit me"** on the canvas
+2. **New piece** (one dialog, breadcrumb *1 Form › 2 Assembly › 3 Start from*):
+   - only shipped forms are shown
+   - Assembly options each have a thumbnail and a trade-off ("Spaced: depth & shadows · needs spacers, cut for you")
+   - **template cards** show name · ~time · sheets · "fits 12″ ✓"
+   - [Blank recipe] / [Use ▸]
 3. **Explore:**
-   - the primary controls
-   - **Shuffle (R)**, followed by a **"Shuffled · Undo" toast**
-   - **Variations (V)**: a 3×3 grid **filled progressively at low detail**, highlighting which parameters differ; click to adopt
-   - **history strip** (thumbnails; star to keep; **cap 100**, starred entries saved with the project, the rest session-only)
-   - per-band re-roll in the Inspector [S][D]
+   - primary controls
+   - **Shuffle (R)** with a **"Shuffled · Undo"** toast
+   - **Variations (V)**: a 3×3 grid filled progressively at low detail, highlighting which parameters differ
+   - history strip (cap 100; starred entries saved)
+   - per-band re-roll; locks on hover
 4. **Fix:**
-   - the status chip opens the **issue drawer** (grouped by layer or piece)
-   - clicking an issue zooms to it with a highlight
-   - **Fix** applies the suggested change (undoable)
-   - **Export blocked by a hard error** says why and links to the drawer [D]
-5. **Build:**
-   - construction details; sheets nested per finish group with utilisation %
-   - printed parts and filament
-   - live **cost** (cost of goods + optional sale price → margin) [D]
-6. **Export:**
-   - one dialog: sheet thumbnails in cut order, file names, adapter
-   - advisory issues to **acknowledge** (remembered per issue, so only new ones ask)
-   - time, filament and cost
-   - **"Your cut settings are estimates. Cut the 5-minute calibration coupon first?"** appears on the **first** export for an uncalibrated machine and material [D]
-7. **Long work:**
-   - export validation (≈ 20 s), NFP nesting and variations show **progress, an ETA and Cancel**
-   - **editing during a run** marks the results stale and restarts the job; old results stay visible, dimmed [D]
-8. **Calibration:**
-   - the hub lists every coupon
-   - each guided page has a printable coupon and a results form, with **no-calipers paths** ("which slot fits snugly?", "which strip bent without cracking?")
-   - results write back with a before/after summary [D]
-9. **Safety nets:**
-   - autosave every ~60 s and on idle (ENGINEERING §6.4)
-   - an **unsaved-changes prompt** on close
-   - **import errors** explained ("This audio file couldn't be decoded. Try MP3, M4A, WAV or OGG.", "CSV row 12 has 3 columns, expected 2") [D]
+   - the `⚠` chip opens the issue drawer
+   - clicking an issue zooms to it
+   - the named fix shows a **hover preview**, then applies (undoable)
+   - a blocked export explains why and links to the drawer
+5. **Make:** assembly details, sheets per finish group with utilisation, printed parts (M4), lights (M5), cost (opt-in).
+6. **Export** (grouped outputs, each group shown only when relevant):
+
+```
+┌ Export · Coaster ──────────────────────────────────────────────────────────┐
+│ ⚠ Walnut isn't calibrated: estimates may be off.  [Cut fit test] [Skip ✓ remember] │
+│ ⚠ 1 note to check: thin bridge on sheet 2 (ok to cut?)   [OK] [Go to]       │
+│ LASER → LightBurn ▾                                                         │
+│   1 ▢ Birch 3 mm · pocket board · ~14 m                                     │
+│   2 ▢ Walnut 3 mm · inserts · MIRRORED, flip after cut · ~9 m               │
+│   Files: coaster_1_birch.svg, coaster_2_walnut.svg   Folder: … [▾]          │
+│ ☑ Assembly & glue-up sheet (PDF)   ☐ Mock-up PNG (M2c)                      │
+│ ☐ 3D printer: Bambu 3MF (M4, if printed parts)   ☐ Lights: WLED (M5, if LEDs) │
+│ Total ~23 m · 2 sheets                                                      │
+├─────────────────────────────────────────────────────────────────────────────┤
+│ CUT IT                                                                      │
+│ 1 In LightBurn, load template "LL 20 W diode" (once)       [Show file]      │
+│ 2 Load birch → open file 1 → Start                                          │
+│ 3 Load walnut → open file 2 → flip inserts face-down to fit                 │
+│                                  [Cancel]  [Export & open folder]           │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+   - The coupon detour **returns to Export** with the new values applied and a diff ("kerf 0.20 → 0.17; 2 notes resolved"). **"Skip, cut anyway"** is one click and remembered.
+   - An optional **"Open in LightBurn"** button uses the path from Preferences; the assembly PDF opens automatically.
+7. **Long work** (export checks, arranging pieces, variations): progress, ETA, Cancel. Editing during a run marks the results stale and restarts the job.
+8. **Calibration:** hub → guided coupon → results form with **no-calipers paths** → write-back with a before/after summary.
+9. **Recovery and safety:**
+   - **On launch after a crash, a Recovery dialog** lists each project: **Restore / Open last save / Discard**
+   - discarded snapshots move to a Recovery folder (kept 7 days)
+   - the title bar shows **"Restored from autosave 14:02"** until the next save
+   - an unsaved-changes prompt on close
+10. **Getting files in:** drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` in 0.37 [✓]) with a hover overlay ("Drop audio to make a sound wave"), routed by extension:
+
+    | Extension | Goes to |
+    |---|---|
+    | `.svg` | silhouette |
+    | `.m4a .mp3 .wav .ogg .opus` | Sound wave |
+    | `.csv` | batch |
+    | `.llproj` | open |
+
+    - Phone hint: "iPhone: Share → Save to Files / AirDrop".
+    - File dialogs use `rfd` off the UI thread.
 
 ## 5. Controls and widgets
 - **Numbers:**
-  - `DragValue` with units (mm/in): drag to scrub, double-click to type
-  - **slider + value** for bounded aesthetic parameters
-  - **soft range** = slider span; **hard range** = the fabrication clamp, shown with a tooltip naming the reason ("limited by your 2.0 mm minimum wall") [D]
-- **Changed-from-default:**
-  - a dot beside the label, with section headers showing a dot if any child changed
-  - **reset via right-click → "Reset to default"** or Ctrl+click (not a plain click on a 6 pt dot) [D]
-- **Locks:** the padlock **appears on hover** and stays visible only when locked. Shuffle and Variations respect locks [D].
-- **Enums:** segmented buttons for 2–4 options; a dropdown with thumbnails for families, recipes and templates.
+  - `DragValue` with units; a slider for bounded aesthetic parameters
+  - hard clamps show a tooltip with the reason
+  - **number locale** (decimal comma) per Preferences
+- **Changed-from-default dot**: right-click → Reset, or Ctrl+click.
+- **Locks**: shown on hover, visible when locked.
 - **Thumbnails:**
-  - built-in templates use **pre-rendered PNGs shipped with the app**; user and history thumbnails render on workers and are cached by key
-  - grids use **virtualised `ScrollArea::show_rows`**, so off-screen thumbnails are never built [D]
-- **Pickers:** catalogue swatches (Bambu filament colours, wood species) before a free colour picker.
-- **List rows:** 32 pt thumbnail, number + name, eye, solo, issue badge, drag to reorder where the recipe allows.
-- **Glossary tooltips:** an ⓘ beside jargon, with one-line definitions from `GLOSSARY.md`.
-- **Feedback:**
-  - toasts for completions and undoable actions ("Shuffled · Undo")
-  - inline progress on the triggering button
-  - no modal spinners; stale previews dimmed slightly
-- **Undo/redo:** the project-level command model (ENGINEERING §6.5); drags coalesce on release.
-- **Command palette (Ctrl K):** fuzzy search over every action and setting, showing shortcuts [S].
-- **Shortcuts:** single-key shortcuts are **ignored while a text field or DragValue has keyboard focus** (`ctx.wants_keyboard_input()`) [D].
+  - built-in templates are pre-rendered PNGs
+  - user and history thumbnails render on workers
+  - grids use **`ScrollArea::show_rows`** with a constant row height and a column count computed from available width [✓]
+  - `TextureHandle` cache by key, **re-rendered when `pixels_per_point` changes** (moving between monitors)
+- **Toasts:**
+  - **our own**, on `egui::Area`, about 150 lines
+  - egui-notify hard-codes emoji glyphs and colours and has no action button [✓]
+  - each toast: icon + text + optional action ("Undo"); stays 4 s, 8 s if it has an action; at most 3 stacked
+- **Command palette:** our own, on **`egui::Modal`** (present in 0.37 [✓]) with `nucleo-matcher`. Restores the previous focus on close.
+- **Undo/redo:** the model ring of roots (ADR-0005); drags coalesce per gesture.
+- **Widget state table** (every custom widget implements every state):
+
+  | State | Visual |
+  |---|---|
+  | default | `widgets.inactive` |
+  | hover | `widgets.hovered` |
+  | pressed | `widgets.active` |
+  | **focused** | **custom cyan ring painted when `response.has_focus()`** (egui maps focus to `active` [✓]) |
+  | disabled | `text.disabled`, no hover |
+  | invalid | error border + message under the field |
+  | locked | padlock + accent tint |
+  | changed | dot |
+  | stale | 60% opacity |
+
+- **Focus rules:**
+  - Esc closes, in order: palette → modal → drawer → selection
+  - focus returns to the opener after a modal
+  - Tab order follows the visual order; Tab enters the canvas (§7)
+- **Shortcuts:**
+  - **single-key shortcuts are gated on `ctx.text_edit_focused()`**, not `egui_wants_keyboard_input()`: the latter is true for any focused widget, and Space would click a focused button [✓]
+  - **Space-pan**: the canvas takes focus on pointer enter (or calls `surrender_focus` on the previously focused widget), then hold-Space + drag pans
+  - modifier shortcuts go through `consume_shortcut` and work everywhere [✓]
 
   | Shortcut | Action |
   |---|---|
   | Ctrl Z / Ctrl Shift Z | undo / redo |
-  | **R** | shuffle |
+  | R | shuffle |
   | V | variations |
-  | **Space (hold) + drag** | pan |
+  | Space+drag | pan |
   | wheel | zoom |
-  | 1–9 | solo layer |
+  | 1–9 | solo layer 1–9 (beyond 9 layers, use the list or Alt+↑/↓) |
   | 0 | show all |
-  | **D** | 2D/3D |
+  | D | 2D/3D (from M2c) |
   | E | exploded view |
   | F | focus mode |
   | Ctrl E | export |
   | Ctrl K | palette |
   | ? | shortcut sheet |
 
-  **Tab is reserved for keyboard navigation** [D].
+  Tab is reserved for keyboard navigation.
 
-## 6. Visual design system (design tokens)
-- **Tokens:** `ll-app/assets/theme/{dark,light}.ron`, loaded at start and **hot-reloaded in debug** (the `notify` crate re-applies `egui::Style`) [S].
-  - One `apply_theme(ctx, &Tokens)` function.
-  - Widgets never hard-code colours or sizes.
-- **Dark theme (default)**, with WCAG contrast measured [✓]:
+## 6. Visual design system
+- **Tokens:**
+  - `assets/theme/{dark,light}.ron`
+  - **hot reload in debug with `notify` 8, watching the directory** (editors save by rename) [✓]
+  - `apply_theme` writes **both** dark and light styles (`all_styles_mut` / `style_mut_of(Theme)`); following the OS uses `ctx.set_theme(ThemePreference::System)` [✓]
+  - It compiles against 0.37 field names [✓]:
+    - `visuals.selection`
+    - `widgets.{noninteractive,inactive,hovered,active,open}.{bg_fill,weak_bg_fill,bg_stroke,fg_stroke,corner_radius,expansion}`
+    - `window_corner_radius` (CornerRadius), `menu_corner_radius`
+    - `spacing.{item_spacing,interact_size,button_padding,window_margin}`
+    - named text styles
+- **Dark theme** (WCAG contrast measured on panel #1D1F23) [✓]:
 
-  | Token | Hex | Contrast on panel #1D1F23 | Note |
+  | Token | Hex | Contrast | Maps to |
   |---|---|---|---|
-  | bg.app | #16171A | — | not pure black [S] |
-  | bg.panel | #1D1F23 | — | |
-  | bg.raised | #25282D | — | depth via lighter surfaces, not shadows [S] |
-  | bg.canvas | #111214 | — | canvas sits deeper, so the artwork pops |
-  | text.primary | #E8EAED | 13.7 | |
-  | text.secondary | #A6ABB3 | 7.2 | |
-  | **text.hint** (placeholders, hints) | #8A9099 | 5.1 (4.6 on raised) | new |
-  | text.disabled | #6B7079 | 3.3 | only for truly disabled controls |
-  | **field.border** | #6B7079 | 3.3 | ≥ 3:1 for input outlines (border.subtle #2E3137 is dividers only) |
-  | **accent** (selection, focus, primary) | **#3EC1D3 cyan** | 7.7 | cool, so it is distinct from wood tones and from amber |
-  | warning | #E8B931 | 9.0 | amber is warnings only; always with an icon |
-  | **error** | **#FF6B6F** | 6.0 (5.3 on raised) | was #F2555A, which failed on raised |
+  | bg.app / panel / raised / canvas | #16171A / #1D1F23 / #25282D / #111214 | — | panel_fill, window_fill, faint_bg_color |
+  | **field.bg** | #141518 | — | **`extreme_bg_color`** (text-field background) |
+  | text.primary / secondary | #E8EAED / #A6ABB3 | 13.7 / 7.2 | fg strokes |
+  | **text.hint** | #8A9099 | 5.1 | **hint text** (painted by our widgets) |
+  | text.disabled | #6B7079 | 3.3 | disabled only |
+  | field.border | #6B7079 | 3.3 | input outlines (≥ 3:1) |
+  | **accent** | #3EC1D3 cyan | 7.7 | selection, focus ring, primary button |
+  | warning | #E8B931 | 9.0 | always with ⚠ (accent vs warning differ by hue; luminance contrast 1.17) |
+  | error | #FF6B6F | 6.0 / 5.3 raised | |
   | ok | #3FB97F | 6.7 | |
-  | info | text.secondary + ⓘ icon | 7.2 | neutral, so it doesn't compete with the accent |
+  | info | text.secondary + ⓘ | 7.2 | |
 
-  - Accent and warning differ by **hue** (cyan vs amber). Their luminance contrast is only 1.17, so warnings *always* carry the ⚠ icon [✓].
-- **Light theme** (its own darker semantic set, not inverted) [✓]:
+- **Light theme** (its own darker set) [✓]:
 
-  | Token | Value | Contrast on #FFFFFF / panel #F6F7F9 |
+  | Token | Value | Contrast on white |
   |---|---|---|
-  | bg | #FFFFFF | — |
-  | panel | #F6F7F9 | — |
-  | canvas | #ECEEF1 | — |
-  | text | #1B1D21 | 16.9 |
-  | text.secondary | #4E545C | 7.7 / 7.1 |
-  | hint | #646A73 | 5.5 / 5.1 |
-  | **accent** | **#0E7C8C** | 4.9 / 4.6 |
-  | warning | #8A6100 | 5.5 / 5.2 |
-  | error | #C62828 | 5.6 / 5.2 |
-  | ok | #1E7A4C | 5.3 / 5.0 |
-  | field.border | #8C929B | 3.1 / 2.9 |
+  | bg / panel / canvas | #FFFFFF / #F6F7F9 / #ECEEF1 | — |
+  | field.bg | #FFFFFF | — |
+  | text / secondary / hint | #1B1D21 / #4E545C / #646A73 | 16.9 / 7.7 / 5.5 |
+  | accent | #0E7C8C | 4.9 |
+  | warning | #8A6100 | 5.5 |
+  | error | #C62828 | 5.6 |
+  | ok | #1E7A4C | 5.3 |
+  | field.border | #8C929B | 3.1 |
 
-  - The theme follows the OS setting by default, with a toggle in the top bar.
 - **Typography:**
-  - **Inter (OFL), base 14 pt**; scale **12** (caption, minimum) / **14** (body) / **16** (section) / **20** (title) / **26** (empty-state headline)
-  - line heights on a 4 pt rhythm
-  - egui renders without hinting or ClearType, so 13 pt reads soft; hence 14 [S][D]
-  - **Tabular figures:** egui does no OpenType feature selection, so we ship an **Inter subset with `tnum` frozen in** (pyftfeatfreeze at build time) [V: confirm Inter's OFL has no Reserved Font Name issue for a modified subset]
-- **Font fallback chain:** Inter → Phosphor (icons) → Noto Sans Symbols → Noto Sans CJK subset (for non-Latin customer names in personalised pieces) [D].
-- **Icons:** **Phosphor** via `egui-phosphor` (regular weight; 16 pt in rows, 20 pt in toolbars) [S]. **No emoji anywhere**: egui's emoji fallback is partial and monochrome [D]. [V: egui-phosphor release for egui 0.37]
-- **Spacing (4/8):**
-  - 4 inside components, 8 between, 12 panel padding, 16 section gaps, 24 dialog margins
-  - controls 24 pt high (28 primary)
-  - radius 6 (controls) / 8 (panels)
-  - 1 pt borders [S]
+  - **Inter Variable (OFL), base 14 pt**, weights chosen via the `wght` axis (variable fonts are supported in 0.37 [✓])
+  - scale 12 / 14 / 16 / 20 / 26; minimum 12
+  - egui 0.37 **does hint** (`font_hinting = true`) and shapes text with harfrust; 14 pt is chosen for readability at 100–125% scaling, not because hinting is missing [✓]
+  - OpenType features still can't be selected, so we ship an **Inter subset with `tnum` frozen** (pyftfeatfreeze) [✓ need] [V: Inter OFL has no Reserved Font Name]
+- **Fonts and fallback:** `families[Proportional] = [Inter, Phosphor]`. **Phosphor goes after Inter**, otherwise it blanks a–z [✓].
+  - **Phosphor is vendored** (`Phosphor.ttf` + codepoint constants, MIT), because egui-phosphor 0.14 pins egui 0.36 [✓].
+  - **CJK and other scripts** for customer names on screen use eframe's default **`system_fonts`** OS fallback [✓].
+  - For **cutting** non-Latin text (M2p), the user picks an installed or bundled outline font; the app warns when glyphs are missing.
+- **Icons:** Phosphor regular, 16 pt in rows, 20 pt in toolbars. **No emoji anywhere**; kittest enforces this by panicking on missing glyphs [✓].
+- **Spacing:** 4 / 8 / 12 / 16 / 24; controls 24 pt high (28 primary); radius 6/8; 1 pt borders.
 - **Canvas:**
-  - `bg.canvas`, a faint sheet outline, an optional 10 mm grid
-  - layers drawn with finish colours; where all layers share one wood, a **depth-tint luminance ramp** plus layer numbers (colour-blind safe: it steps luminance, not hue)
+  - `bg.canvas`, sheet outline, optional grid
+  - layers in finish colours, or a **depth-tint luminance ramp** plus numbers when they share one wood
+  - a **layer-colour legend** linking to the LightBurn colour meanings (00 engrave · 01 score · 02 cut · 03 release)
   - selection = cyan outline; issues = icon pins
-- **Shadows in the 2D preview:** egui's `epaint::Shadow` only blurs rectangles. So the stack shadow uses **2–3 offset copies of each layer at decreasing alpha** (cheap and convincing). In 3D mode, soft shadows come from the wgpu pass. **No background blur or glass effects** (egui can't do them) [S][D].
-- **Motion:**
-  - `animate_bool`-style transitions of 100–150 ms for collapse, toasts and hover
-  - a **Reduced motion** preference (egui doesn't read the OS setting), defaulting from Windows `SPI_GETCLIENTAREAANIMATION` where available [V]
+  - **2D stack shadows** = 2–3 offset copies at decreasing alpha (`epaint::Shadow` is rectangles only); no blur or glass
+- **Motion:** 100–150 ms `animate_bool`; a **Reduced motion** preference, defaulting from Windows `SPI_GETCLIENTAREAANIMATION` (windows crate) [V].
 
 ## 7. Accessibility
-- **AccessKit is on by default in eframe on native platforms.** Built-in widgets expose roles and names; **custom widgets set `WidgetInfo`** [S].
-- **The canvas is exposed semantically, not as geometry:**
-  - layers, bands, pieces, issues and the selection are AccessKit nodes with names ("Layer 7 Front, 1 warning")
-  - **keyboard model:** Tab into the canvas → arrows cycle bands/pieces/issues → Enter opens the Inspector → Delete removes a motif → Esc returns [D]
-- **Focus:** everything reachable by Tab, with a visible **cyan focus ring** [D].
-- **Never colour alone:** an icon with every severity; numbers with layer colours [S].
-- **UI scale:** Ctrl = / Ctrl − sets `zoom_factor` (persisted) on top of OS DPI; **minimum 12 pt text** [D].
-- **Tests:** `egui_kittest` queries by AccessKit role and name on every OS; screenshot tests run on Linux only [S].
+- AccessKit is on by default in eframe. Custom widgets set `widget_info` (`WidgetType` is now `accesskit::Role` [✓]).
+- **Canvas children:** a made-up id with `accesskit_node_builder` attaches to the window root. The working pattern [✓ tree ListItem → container → Canvas]:
+
+  ```rust
+  ui.scope_builder(UiBuilder::new().accessibility_parent(canvas_resp.id), |ui| {
+      let r = ui.interact(item_rect, item_id, Sense::click());
+      r.widget_info(|| WidgetInfo::labeled(Role::ListItem, true, "Layer 7 Front, 1 note"));
+  });
+  ```
+
+  - Layers, bands, pieces and issues become focusable.
+  - **Keyboard model:** Tab into the canvas → arrows cycle items → Enter opens the Inspector → Delete removes a motif → Esc leaves.
+- **Never colour alone** (icons + numbers); a custom **cyan focus ring**; `zoom_factor` UI scale (Ctrl = / Ctrl −); minimum 12 pt text.
+- **IME:** test Microsoft Pinyin/Japanese in the customer-name and CSV fields, including candidate-window placement [V].
+- **Tests:** kittest AccessKit queries; kittest also **panics on unnamed widgets**, so every interactive widget needs a name [✓].
 
 ## 8. UI performance
 - **Reactive repaint:**
-  - egui repaints on input
-  - the coordinator calls `request_repaint()` when updates arrive, and `request_repaint_after` drives animations only
-  - idle CPU ≈ 0
-  - event-driven requests for streamed updates (tiny `request_repaint_after` delays can still cap the frame rate)
-  - `repaint_causes` in debug to catch accidental continuous repaints [S]
-- **Nothing heavy per frame:**
-  - canvas meshes as `Shape::Mesh(Arc<Mesh>)`, switching to a wgpu paint callback with persistent buffers above ~100k vertices (ENGINEERING §7.2)
-  - thumbnails are cached textures
-  - static text layouts are cached
-  - the shadow look uses cached geometry copies, not live tessellated shapes [S]
-- **Budget:** UI work < 4 ms per frame; puffin scopes around panels; investigate anything over 1–2 ms [S].
-- **3D:** rendered offscreen, shown as one native texture (PLAN §9.1).
+  - the coordinator calls `request_repaint()` after sending (ARCHITECTURE §5)
+  - animations use `request_repaint_after`
+  - `repaint_causes` in debug builds [S][✓]
+- **Canvas:** the wgpu paint callback with persistent buffers. Pan and zoom happen via the uniform, with overlays in `egui::Scene`/`set_transform_layer` [✓] (ADR-0002).
+- **Caching:** thumbnails as cached textures; static galleys; shadow copies cached.
+- Budgets and profiling: ENGINEERING §7.
 
-## 9. Content and copy
-- **Voice:** friendly, short and specific. What happened, why, what to do.
-  - ✗ "Min-width violation A_k"
-  - ✓ "The bridge under the left petal is 1.4 mm after cutting; your material needs 2.0 mm. [Thicken] [Remove petal]"
-- **Hobbyist tone:** encourage, don't scold ("Almost there: 1 thing to check before cutting").
-- **Units:** the user's unit everywhere; 1 decimal for mm, 2 for inches, 0 for counts; "~" on uncalibrated estimates.
-- **Empty states:** one headline + one primary action ("Start from a template"); no illustrations.
-- **Names:** trademark-safe ("isohedral tessellation", "region fills"); presets credit their traditions (PLAN §14).
+## 9. Help, preferences, states
+- **Learning:**
+  - Home samples
+  - dismissible first-run **coach marks** (Shuffle, notes chip, Export)
+  - **Help menu**: Docs, Glossary, **"Your first cut" guide**, shortcuts, "Report a problem" (`--diag` bundle)
+- **Preferences:**
+  - Units, **number locale**, currency; theme, UI scale, reduced motion
+  - Default machine and sheet; project folder; export folder and **filename pattern**
+  - **LightBurn and Bambu Studio paths**
+  - "Show advanced controls", "Show cost & margin", tips on/off
+  - Autosave interval, **recovery retention** (7 days)
+  - Renderer fallback (auto / OpenGL)
+- **Empty and error states** (each with a headline + one action):
 
-## 10. Implementation notes (egui)
+  | State | Copy / action |
+  |---|---|
+  | no recent projects | "Start from a sample" |
+  | no profiles | → first-run setup |
+  | audio decode failed | "Try MP3, M4A, WAV or OGG" |
+  | audio too short or silent | |
+  | CSV errors | per row, with line numbers |
+  | GPU unavailable for 3D | "3D preview needs a newer graphics driver; 2D still works" |
+  | sheets don't fit | "needs 4 sheets, you have 3" → [Add sheet] |
+  | piece larger than bed | → [Resize to fit] |
+  | long job cancelled | |
+  | project from a newer version | opens read-only |
+  | geometry changed after an engine update | (ADR-0006) |
+
+## 10. Implementation notes (egui 0.37)
 - **Structure:**
-  - `ll-app/src/ui/` has one module per panel (`top_bar`, `home`, `design_panel`, `form_sections/{shadow_box,lamp_shade,inlay,tile_set,personalised,ornament}`, `right_list`, `inspector`, `canvas/`, `status_bar`, `issue_drawer`, `export_dialog`, `calibration`, `palette`)
-  - plus `ui/widgets/` (`param_row`, `lockable_drag_value`, `thumb_grid`, `issue_chip`, `list_row`, `glossary_tip`)
-  - plus `ui/theme.rs`
+  - `ll-app/src/ui/`: `home`, `recovery`, `new_piece`, `top_bar`, `design/{form_sections…}`, `make`, `export`, `right_list`, `inspector`, `canvas/{mod,a11y,overlays}`, `status_bar`, `job_setup`, `issue_drawer`, `calibration`, `palette`, `toasts`, `dropzone`
+  - plus `widgets/` (param_row, lockable_drag_value, thumb_grid, issue_chip, list_row, glossary_tip, focus_ring)
+  - plus `theme.rs`, `fonts.rs`
 - **Pattern:**
-  - panels read an immutable **`ViewModel`** snapshot and return **`Vec<Command>`**; they never mutate the project
-  - the coordinator applies commands (undo, scheduling)
-  - this makes the UI testable with `egui_kittest` and keeps the model egui-free [S][D]
-- **Form sections come from the form contract:** each form registers its section list and right-list provider, so new forms don't touch the shell [D].
-- **Persistence:** eframe persistence stores layout and preferences only; the project file holds the design.
-- **Node graph:** only for the M3b SDF graph (`egui-snarl`) [S].
+  - panels read the immutable **ViewModel** (ARCHITECTURE §12) and return **`Vec<Edit>` / `Vec<Intent>`**
+  - the coordinator applies them; the UI never mutates the model
+- **Form registry:** each form registers `since`, its section list, its right-list provider and its canvas modes. New forms don't touch the shell.
+- **API notes [✓]:**
+  - `ctx.content_rect()`/`viewport_rect()` replace `screen_rect`
+  - use `style_of(Theme)` / `all_styles_mut`
+  - `egui::Modal` exists
+  - `load_texture_cached` exists
+  - bare `egui` has no default fonts (tests must install fonts)
+- **Plots:** `egui_plot` 0.38 for the waveform trim view and the cost breakdown, themed from tokens.
+- **Persistence:** eframe persistence for layout and preferences only.
 
 ## Sources
 - [xTool — XCS vs LightBurn](https://www.xtool.com/blogs/buyer-guide/xtool-creative-space-vs-lightburn)
 - [LightBurn forum — 2.1 UI encroachment](https://forum.lightburnsoftware.com/t/2-1-00-ui-encroachment-on-viewport/189891)
 - [LightBurn forum — font size and tabs](https://forum.lightburnsoftware.com/t/a-few-minor-complaints-font-size-and-option-tabs/33690)
 - [Trustpilot — LightBurn](https://uk.trustpilot.com/review/lightburnsoftware.com?page=2)
-- [craftetch — XCS vs LightBurn](https://craftetch.com/?p=3574)
 - [MakeUseOf — xTool M1 review](https://www.makeuseof.com/xtool-m1-review/)
-- [xTool community thread](https://projects.xtool.com/discussion/1946)
 - [Figma — UI3 approach](https://www.figma.com/blog/our-approach-to-designing-ui3/)
-- [Figma — navigating UI3](https://help.figma.com/hc/articles/23954856027159)
-- [Figma forum — UI3 feedback](https://forum.figma.com/share-your-feedback-26/ui3-feedback-3058/index8.html)
 - [Blender — properties editor design](https://projects.blender.org/blender/blender/issues/54951)
-- [Blender — HIG layouts](https://developer.blender.org/docs/features/interface/human_interface_guidelines/layouts/)
-- [UX Planet — properties panel](https://uxplanet.org/how-to-design-properties-panel-4d562cc47da3)
 - [re_ui](https://docs.rs/re_ui)
-- [rerun_ui_kit](https://docs.rs/rerun_ui_kit/latest/rerun_ui_kit/)
-- [egui_charts tokens](https://docs.rs/egui-charts/latest/egui_charts/)
 - [Adobe — generative AI experiences](https://adobe.design/ideas/designing-for-generative-ai-experiences)
 - [HistoryPalette](https://arxiv.org/html/2501.04163v2)
-- [CMU thesis — parameterized design](https://csd.cmu.edu/sites/default/files/phd-thesis/CMU-CS-20-104.pdf)
-- [Blueprint](https://blueprint.page/)
-- [Parametric VR interfaces](https://www.researchgate.net/publication/385107006_Hey_Building_Novel_Interfaces_for_Parametric_Design_Manipulations_in_Virtual_Reality)
 - [Laws of UX (UK DfE)](https://accessibility.education.gov.uk/profession-guidance/interaction-design/laws-of-ux)
-- [LogRocket — Hick's law](https://blog.logrocket.com/ux-design/using-hicks-law-help-users-make-decisions)
-- [UX Mag — cognitive load vs discoverability](https://uxmag.com/articles/balancing-cognitive-load-and-discoverability)
 - [Jakob Nielsen — cognitive load](https://jakobnielsenphd.substack.com/p/cognitive-load)
 - [Apple HIG — dark mode](https://developer.apple.com/design/human-interface-guidelines/dark-mode.md)
 - [Toptal — dark UI](https://www.toptal.com/designers/ui/dark-ui-design)
-- [LogRocket — dark mode](https://blog.logrocket.com/ux-design/dark-mode-ui-design-best-practices-and-examples/)
-- [Zight — dark mode](https://zight.com/blog/dark-mode-best-practices/)
-- [designsystems.com — grids](https://www.designsystems.com/space-grids-and-layouts/)
 - [spec.fm — 8-pt grid](https://spec.fm/specifics/8-pt-grid)
-- [Atlassian — spacing](https://atlassian.design/foundations/spacing)
-- [Material — metrics](https://m1.material.io:443/layout/metrics-keylines.html)
 - [egui — accessibility](https://raw.githubusercontent.com/emilk/egui/main/docs/accessibility.md)
 - [egui — request_repaint_after discussion](https://github.com/emilk/egui/discussions/4501)
-- [egui performance](https://app.studyraid.com/en/read/105424/4737053/performance-considerations-and-optimization)
 - [egui_tiles](https://github.com/rerun-io/egui_tiles)
-- [egui Undoer](https://doc.servo.org/egui/util/undoer/struct.Undoer.html)

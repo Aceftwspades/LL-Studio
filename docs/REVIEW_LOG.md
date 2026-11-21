@@ -437,3 +437,56 @@ Reviewers:
 | 268 | maj | UX | Light theme contrast fails | **Adopted.** Separate darker set, all measured (UI §6) |
 | 269 | maj | UX | Gallery thumbnail performance | **Adopted.** Pre-rendered PNGs, virtualised grids |
 | 270 | min | both | text.hint token, field borders ≥ 3:1, error on raised, 14 pt base / 12 min, tnum via frozen Inter subset, no emoji + fallback chain, reset via right-click, glossary tooltips, per-issue acks, depth-tint ramp, egui shadow/blur limits, reduced motion, test strategy (small goldens, proptest seeds, nightly profile, Linux-only fuzz/screenshots), CI split, WASM executor trait, i_overlay buffer reuse, migrations, undo, feature matrix, supply chain, size limits, fixture ownership | **Adopted.** |
+
+## Round 15 — in-depth reviews of the engineering plan and the UI plan
+Reviewers:
+- **AR**: architecture prototypes (pipeline, cache, threads, model/undo, run as Rust sketches)
+- **TL**: tooling skeleton (lints, clippy config, deny, CI and release workflows, built and run)
+- **XD**: cross-document consistency (PLAN vs ENGINEERING vs UI_DESIGN)
+- **UX**: heuristic evaluation and task walkthroughs (first run, inlay coaster, lamp shade, recovery)
+- **EG**: egui 0.37 prototype (theme, fonts, shortcuts, AccessKit, toasts, thumbnails, in egui_kittest)
+
+Outcome: **M1 was not ready to start**. Resolved by the new `ARCHITECTURE.md`, `M0_TASKS.md`, `GLOSSARY.md`, `adr/0001–0006`, ENGINEERING v3, UI_DESIGN v3 and PLAN v3.17.
+
+| # | Sev | From | Finding | Disposition |
+|---|---|---|---|---|
+| 271 | crit | XD | PLAN M1 row named crates that no longer exist (ll-geom, ll-dfm, ll-profiles) | **Adopted.** M1 rewritten against ARCHITECTURE §1 (PLAN §12) |
+| 272 | crit | AR | Nobody owned the pipeline runtime (stage graph, cache, coordinator, undo, autosave) | **Adopted.** New `ll-engine` crate (ADR-0001, ADR-0004) |
+| 273 | crit | XD | Caching text contradicted between PLAN §11 and ENGINEERING (hash of whole serialisation vs per-stage keys) | **Adopted.** Merkle stage keys in ARCHITECTURE §7; PLAN points there |
+| 274 | maj | AR | Re-hashing upstream geometry on every key is O(geometry) per slider tick | **Adopted.** Key = keyed_hash(stage key, ENGINE_VERSION ‖ upstream *keys* ‖ quantised params) |
+| 275 | maj | AR | Single-flight dedup inside rayon tasks can deadlock the pool | **Adopted.** Dedup in the coordinator only; two pools (ADR-0004) |
+| 276 | maj | AR | Panics in workers silently lose results | **Adopted.** `catch_unwind` per spawn + supervisor (ARCHITECTURE §5) |
+| 277 | maj | AR | Update channel semantics undefined (stale previews overwrite fresh ones) | **Adopted.** Tagged updates: state topics keep the newest rev, events are FIFO |
+| 278 | maj | AR | Undo design copied whole projects | **Adopted.** Immutable `Arc<Project>` with structural sharing, ring of 200 roots, gesture coalescing (ADR-0005) |
+| 279 | maj | AR | `ll-mesh` depended on wgpu, blocking `ll-print` and headless tests | **Adopted.** `ll-mesh` is wgpu-free (PLAN §9.1/9.2) |
+| 280 | maj | AR | BOM placement created a crate cycle | **Adopted.** BOM in `ll-io`, reading estimate structs from `ll-model` |
+| 281 | maj | AR | Issue severities: "hard warning" undefined; no Info level; ids unstable across edits | **Adopted.** Hard/Advisory/Info mapping + stable `IssueId` (ARCHITECTURE §3; PLAN §6.3) |
+| 282 | maj | AR | Canvas as `Shape::Mesh` is copied every frame | **Adopted.** wgpu `CallbackTrait` with persistent buffers; coarse mesh on glow (ADR-0002; PLAN §9.0) |
+| 283 | maj | AR | Project file format unspecified (derived data, migrations, newer versions) | **Adopted.** `.llproj` zip of RON + sources + derived cache; read-only for newer versions (ADR-0006) |
+| 284 | maj | TL | Several lint names and clippy config keys in ENGINEERING v2 did not exist | **Adopted.** Verified lints table + generated `clippy.toml` (ENGINEERING §3) |
+| 285 | maj | TL | Benches "as gates" on shared CI runners are noise | **Adopted.** Gates = gungraun instruction counts (base vs head, same job); budgets = criterion on the reference machine (ENGINEERING §7.1; PLAN §3.1a/§6.3/§14) |
+| 286 | maj | TL | deny.toml failed on private workspace crates and wildcard paths | **Adopted.** `private = { ignore = true }`, `allow-wildcard-paths` |
+| 287 | maj | TL | No skeleton spec: M0 could not start without design decisions | **Adopted.** `M0_TASKS.md` (T1–T11, exit criteria, kept vs throwaway) |
+| 288 | maj | TL | Windows release lacked signing, PDBs and line-ending policy | **Adopted.** Release pipeline + `.gitattributes` LF (ENGINEERING §12) |
+| 289 | min | TL | Fuzz in the main workspace forces nightly | **Adopted.** Separate fuzz workspace with pinned nightly; arrangement fuzz target in M1 |
+| 290 | min | XD | Determinism and budget text duplicated in PLAN §6.1/§6.3 and drifting | **Adopted.** PLAN points to ENGINEERING §7/§8 |
+| 291 | min | XD | Seed derivation differed between PLAN §3.2 and ENGINEERING | **Adopted.** `derive_key` formula in ARCHITECTURE §3 only |
+| 292 | maj | UX | UI showed features of every milestone at once | **Adopted.** Per-milestone scope table + `since` per form (UI §3.4) |
+| 293 | maj | UX | The job "ends at the SVG"; no help cutting in LightBurn | **Adopted.** "Cut it" panel in Export (UI §4.6) |
+| 294 | maj | UX | No crash recovery flow | **Adopted.** Recovery dialog, 7-day retention, title-bar note (UI §4.9) |
+| 295 | maj | UX | Personalised as a form duplicated every form | **Adopted.** Pattern source in every form (UI §3.3) |
+| 296 | maj | UX | Lamp shade defaulted to a 3D view that ships later | **Adopted.** Flat + CPU 2D wrap in M2f; Wrapped 3D in M2c (UI §3.3; PLAN §5.0) |
+| 297 | maj | UX | Calibration detours lost context | **Adopted.** Inline coupon prompts; return to Export with a diff; remembered skip |
+| 298 | maj | UX | Jargon and inconsistent names (Build, adapter, flexure, P2/P3…) | **Adopted.** Naming pass (UI §3.1) + `GLOSSARY.md` |
+| 299 | min | UX | Generic "Fix" buttons; no preview | **Adopted.** Named fixes with hover preview |
+| 300 | min | UX | Missing preferences, empty/error states and learning layer | **Adopted.** UI §9 |
+| 301 | min | UX | Cost shown by default; layer shortcuts stop at 9; LightBurn colour meanings hidden | **Adopted.** Cost opt-in; Alt+↑/↓; canvas legend |
+| 302 | maj | EG | `egui_wants_keyboard_input()` is true for any focused widget: Space clicked buttons | **Adopted.** Gate on `text_edit_focused()`; canvas takes focus for Space-pan |
+| 303 | maj | EG | `screen_rect`, `style_mut` theme calls are gone/incomplete in 0.37 | **Adopted.** `content_rect`, `style_of`/`set_theme`; theme writes both styles |
+| 304 | maj | EG | egui-phosphor 0.14 pins egui 0.36 | **Adopted.** Vendor Phosphor after Inter in the family list |
+| 305 | maj | EG | Canvas items invisible to screen readers | **Adopted.** `accessibility_parent` + `interact` pattern, verified in kittest (UI §7) |
+| 306 | min | EG | "egui doesn't hint fonts" was wrong | **Adopted.** Corrected; 14 pt kept for readability |
+| 307 | min | EG | egui-notify lacks actions and uses emoji | **Adopted.** Own toast on `egui::Area`; palette on `egui::Modal` + nucleo-matcher |
+| 308 | min | EG | Focus shown as `active` style only | **Adopted.** Custom focus ring; widget state table |
+| 309 | min | EG | Dropped files, DPI changes, IME, missing theme mappings (`extreme_bg_color`, hint) unspecified | **Adopted.** UI §4.10, §5, §6, §7 |
+| 310 | min | EG | Perf budget lines duplicated in UI_DESIGN | **Adopted.** Moved to ENGINEERING §7 |
