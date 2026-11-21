@@ -1,6 +1,6 @@
 # LL Studio — UI & UX Design Spec
 
-Status: **v4, 2026-11-21, revised after review round 16** (UX walkthroughs of six tasks, cross-document audit). v3 (round 15) added the per-milestone scope, the "Cut it" panel, recovery, the naming pass and the egui 0.37 prototype facts. **Top-priority reference for all UI work.** **Owner priority: the GUI is very important; layered patterns come first; accuracy over speed.**
+Status: **v4.1, 2026-11-21, frozen after review round 17**. Round 17 added the control map (§10.1), the guided test cut, results-to-profile mapping, M2a Make and Export layouts, per-sheet LightBurn settings, band/lock/history behaviour, undoable checks, egui focus mechanics, shortcut fixes, the GPU setting, solid-wood grain and safety. v4 (round 16) covered the UX walkthroughs and the cross-document audit. v3 (round 15) added the per-milestone scope, the "Cut it" panel, recovery, the naming pass and the egui 0.37 prototype facts. **Top-priority reference for all UI work.** **Owner priority: the GUI is very important; layered patterns come first; accuracy over speed.**
 Companions: `ENGINEERING.md` (rules, performance budgets), `ARCHITECTURE.md` (ViewModel §12, Intents/Edits §6, threads §5), `GLOSSARY.md` (terms and UI words).
 All sizes are **egui points**. *Italic text inside wireframes is an annotation, not UI copy.*
 
@@ -66,13 +66,13 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 ```
 ┌ ◉ Lotus Mandala ▾   [Design] Make  Export                   ↶ ↷   ⌕ Ctrl K   ?   ⚙ ─────────────┐
 │ DESIGN               │                                             │ LAYERS              7    │
-│ ▸ Form & assembly    │                                             │ ▣ 7 Front        ⚠ 1     │
+│ ▸ Piece type & assembly│                                             │ ▣ 7 Front        ⚠ 1     │
 │ ▸ Outline            │                                             │ ▣ 6 Detail               │
 │ ▾ Pattern            │                CANVAS                       │ ▣ …                      │
 │   Source  Generated ▾│                                             ├──────────────────────────┤
 │   Family  Mandala ▾  │                                             │ INSPECTOR                │
 │   Folds  12 ◂▸       │        ┌───────────────────────────────┐    │ Layer 7 · Front          │
-│   ▸ More…            │        │ [2D stack|Exploded]  ⊡ fit  ±  │    │ wall 2.0 mm ⓘ            │
+│   ▸ More…            │        │ [2D stack|Exploded]  ⊡ fit  ±  │    │ min width 2.0 mm ⓘ       │
 │ ▸ Layer count & spacing│      └───────────────────────────────┘    │ ⚠ thin bridge 0.8 mm     │
 │ ▸ Paint & stain      │                                             │ [Thicken bridge] [Go to] │
 │ [⟳ Shuffle R] [⊞ Variations V]   ▫▫▫▫▫ history                     │                          │
@@ -91,6 +91,10 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
   - Export project without personal data… (from M2p)
   - Show in folder
   - Close project Ctrl W (returns to Home)
+- **Title and closing:**
+  - The window title is "● Lotus Mandala — LL Studio"; ● means unsaved (`rev ≠ saved_rev`).
+  - Ctrl S on an Untitled project opens Save as… with "Lotus Mandala.llproj" in the project folder.
+  - Closing the window with unsaved work is intercepted (`viewport().close_requested()` + `ViewportCommand::CancelClose`) and shows the §3.9 prompt.
 - **Top-bar icons, each with a tooltip:**
   - ↶/↷: undo/redo
   - ⌕: palette
@@ -128,13 +132,13 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 
 | Form (since) | Design sections | Right list | Canvas modes |
 |---|---|---|---|
-| **Shadow box** (M2a) | Form & assembly · Outline · Pattern · Layer count & spacing · Paint & stain | Layers | 2D stack · Exploded · (3D from M2c) |
-| **Ornament** (M2a) | Form · Outline & hang loop · Pattern · Text (from M2p) | Copies | Piece · Sheet layout |
+| **Shadow box** (M2a) | Piece type & assembly · Outline · Pattern · Layer count & spacing · Paint & stain | Layers | 2D stack · Exploded · Sheet layout (in Make) · (3D from M2c) |
+| **Ornament** (M2a) | Piece type · Outline & hang loop · Pattern · Text (from M2p) | Copies | Piece · Sheet layout |
 | **Inlay** (M2f) | Outline · Pattern · **Woods & fit**: "Pocket board: Basswood ▾ ⇄ Inserts: Walnut ▾ · Backer ☐", clearance "0.10 mm (estimated) · [Fit ladder 6 min]" · Paint & stain | Pocket board · Inserts | **Assembled · Cut parts**; inserts carry a **"MIRRORED, flip after cut"** badge |
 | **Lamp shade** (M2f) | **Shape** (cylinder / cone / prism; labelled dimension diagram: top Ø, bottom Ø, height; **Panels 3 ◂▸ (auto: fewest that fit your sheet)**; Seam: overlap tab / finger joint) · **Bulb & fitting** (Mount: **Pendant / Table (harp)** / LED puck / LED strip ring; Fitting **E26** (E27 in Advanced); Bulb **A19 LED / G25 globe LED / custom Ø×L**; max W; live line "**Bulb to shade 52 mm ✓ (min 40)**"; fixed note "LED bulbs only for wood shades") · Pattern · **Bend zones** ("uses estimate · [Bend test 8 min]") · Top & bottom rings · Paint & stain | Panels & rings | **Flat** (default) · **Wrap preview** (simple CPU 2D projection) · Wrapped 3D + Shadow (M2c) |
 | **Tile set** (M3a) | Tiles: "Penrose kite & dart ▾ · Edge 40 mm · Count 40 (≈ 25 kites + 15 darts; the tiling sets the ratio)" · Use: **Wall art** (shared cut edges ☑, back board) / Puzzle (spares, tray, solution card) · Markings | Pieces (shape, count, spares) | Set · Sheets ("Arranging pieces… 62%") |
 
-- **Assembly** is chosen in New piece for forms that have one (Shadow box), and is editable in Form & assembly. Its details (spacers, frame, jig, LEDs, printed parts) live in **Make**.
+- **Assembly** is chosen in New piece for forms that have one (Shadow box), and is editable in Piece type & assembly. Its details (spacers, frame, jig, LEDs, printed parts) live in **Make**.
 - **Changing laser or wood mid-project** re-runs the checks and shows a summary toast ("Kerf changed: 3 notes resolved, 1 new"). It never silently alters the geometry.
 
 ### 3.4 Per-milestone UI scope
@@ -142,8 +146,8 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 
 | Milestone | Forms | Canvas modes | Workspaces / extras |
 |---|---|---|---|
-| **M2a** (0.2.0, first GUI) | Shadow box (glued, spaced), Ornament | 2D stack, exploded (2D offset), sheet layout | **Design:** families mandala, Seed/Flower of Life, vortex · **Make:** spacer kit, jig + rotational key, glue-dot map, labels in hidden zones, micro-tabs, sheet layout · **Export:** LightBurn, K40 Whisperer; assembly sheet (HTML); "Cut it" · **Calibration:** cut test (mini), results form + write-back · **Shell:** Home (samples: mandala, ornament), first run, Your first cut, recovery, palette, preferences |
-| M2b (0.3.0) | — | + backlit through-light | + Islamic, Voronoi, Truchet; **silhouettes** (SVG import, `.svg` drop route) · Make: frame, cost (opt-in), offcuts, jig fallback · Export: XCS, LaserGRBL, Glowforge · Assembly: Backlit · Calibration: full cut test |
+| **M2a** (0.2.0, first GUI) | Shadow box (glued, spaced), Ornament | 2D stack, exploded (2D offset), sheet layout | **Design:** families mandala, Seed/Flower of Life, vortex · **Make:** spacer kit, jig + rotational key, glue-dot map, labels in hidden zones, micro-tabs, sheet layout · **Export:** LightBurn, K40 Whisperer; assembly sheet (HTML); "Cut it" · **Calibration:** test cut (mini, guided §3.6a), results form + write-back · **Make:** registration pins + outline fence, glue-zone engrave, grain-aligned nesting, Paint & stain (paint groups) · **Shell:** Home (samples: mandala, ornament), first run, Your first cut, recovery, palette, preferences (cost, currency and Bambu path hidden until their `since`) |
+| M2b (0.3.0) | — | + backlit through-light | + Islamic, Voronoi, Truchet; **silhouettes** (SVG import, `.svg` drop route) · Make: frame, cost (opt-in), offcuts, jig fallback · Export: XCS, LaserGRBL, Glowforge · K40 built-in profile · Preferences: cost & currency · Assembly: Backlit · Calibration: full test cut |
 | M2f (0.4.0) | + Inlay, Lamp shade | Assembled/Cut parts; Flat + Wrap preview | Calibration: inlay fit ladder, bend test · samples + inlay coaster, lamp shade |
 | M2p (1.1) | — | — | Pattern source: Sound wave, Star map, Text (audio drop routes); Ornament Text; CSV batch (`.csv` drop); export without personal data |
 | M2c (1.2) | — | + 3D, Wrapped 3D, Shadow, PNG mock-up | + D shortcut; Export: Mock-up PNG |
@@ -165,70 +169,110 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 │  [thumb] Snowflake ornament · Mon     [thumb] Ornament set (16 on one sheet)   │
 │                                                                               │
 │  PENDING TEST CUTS                    YOUR SETUP                               │
-│  Fit ladder (birch–walnut) cut?       20 W diode · LightBurn · Birch 3 mm      │
-│  [Enter results]                      12″ (298.5 mm) · Calibrated 3 Nov [Edit] │
+│  Walnut 3.1 mm test cut saved 3 Nov   A20 Pro 20 W · LightBurn · Ply 3 mm 12″  │
+│  [Enter results]                      + 4 hardwood boards · [Edit]             │
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
+- **Your first cut** (state in `ShellState.first_cut`, ARCHITECTURE §12.1):
+  - ① is done when `calibration` holds Tested ✓ for the first-run wood.
+  - ② opens the "Ornament set" sample as an Untitled copy and is done on its first successful export.
+  - ③ opens the 7-layer sample as Untitled.
+  - [×] dismisses the card; it can be brought back from Help.
 - **Empty states:** no recents → "Start from a sample"; no profiles → first run.
 - **Dropping a file on Home** opens New piece with the matching source pre-selected, per its drop route (§4.10).
+### 3.6 Calibration hub, test cut, results form
+- **Hub:** one row per (laser, wood): status ("Tested ✓ 3 Nov" / "Estimated ~"), the values it set (kerf per cut type and axis, passes × speed, minimum bridge along/across the grain), and [Start test cut] / [Enter results].
 
-### 3.6 Calibration hub and results form
-- **Hub:** one row per (laser, wood): status ("Tested ✓ 3 Nov" / "Estimated ~"), the values it set, and [Cut test] / [Enter results].
-- **Results form** (one row per measurement, each with a "no calipers?" path):
-
+**3.6a Test cut (guided; step ① of Your first cut, and from the hub, Job setup or Export):**
 ```
-┌ Test cut results · Birch 3 mm · 20 W diode ──────────────────────────────────┐
-│ 1 Check square (measure on the TOP face)   [10.03] mm ⓘ                        │
-│   No calipers? Which slot does the test peg slide into?  ○A ○B ●C ○D           │
-│ 2 Cut through at   [6] mm/s × [2] passes   ☐ some spots didn't cut through     │
-│ 3 Thinnest bridge that survived            ○0.6 ●0.8 ○1.0 ○1.2 mm              │
-│ 4 Smallest hole that dropped out           ○1.5 ●2.0 ○2.5 mm                   │
-│ ─────────────────────────────────────────────────────────────────────────────  │
-│ Before → after:  kerf 0.20 → 0.17 mm · min bridge 1.0 → 0.8 mm                  │
-│                               [Cancel]   [Save to Birch 3 mm · 20 W diode]     │
-└───────────────────────────────────────────────────────────────────────────────┘
+┌ Test cut · Walnut 3.1 mm · A20 Pro 20 W ──────────── ~8 min · 2 pieces 80×60 mm ┐
+│ Wood  Walnut ▾   (one test per wood; your other woods stay "~ estimated")          │
+│ Before you start: laser mode $32=1 ✓ · LightBurn kerf offset 0 · focus set ·        │
+│   air assist on (you switch it by hand) · board flat or pinned · glasses on ·       │
+│   exhaust on · stay with the laser                                                  │
+│ 1 Place piece A with the grain running left ↔ right, piece B turned 90°            │
+│ 2 [Save test file]  then in LightBurn: open it → Start                              │
+│                                  [Later]   [I've cut it → Enter results]            │
+└─────────────────────────────────────────────────────────────────────────────────────┘
 ```
-- **Pending:** a test cut that was started but has no results stays pending and appears on Home. The app may be closed in between.
+- **[Save test file]** emits `Intent::StartTestCut` and makes the test pending (Home), so the app may be closed in between.
+- **Why two pieces:** piece B, turned 90°, separates the laser's X/Y difference from the grain (PLAN §6.1).
 
+**Results form** (one row per measurement; each has a "no calipers?" path):
+```
+┌ Test cut results · Walnut 3.1 mm · A20 Pro 20 W ───────────────────────────────┐
+│ 1 Square part (outside jaws)       A [9.88]  B [9.86] mm                         │
+│   Square hole, top edge (inside jaws, just below the surface)   A [10.24] B [10.27] │
+│   Square hole, from the back       A [10.12] B [10.14] mm                        │
+│   No calipers? Kerf comb gap: bottom [1.32] mm · top [1.44] mm (feeler set)      │
+│ 2 Cut through at   [4] mm/s × [2] passes   ☐ some spots didn't cut through       │
+│ 3 Thinnest bridge that survived  Along grain ○0.6 ●0.8 ○1.0 · Across ○0.8 ●1.0 ○1.2 mm │
+│ 4 Thinnest wall that survived    Along grain ○1.5 ●2.0 ○2.5 · Across ○2.0 ●2.5 ○3.0 mm │
+│ 5 Smallest hole that dropped out  ○1.5 ●2.0 ○2.5 mm Ø                            │
+│ 6 Heat patch  ● both fine  ○ order A scorched  ○ order B scorched                │
+│ ──────────────────────────────────────────────────────────────────────────────  │
+│ Before → after:  kerf 0.24 / 0.12 → 0.25 / 0.13 mm (X), 0.27 / 0.14 (Y) ·          │
+│                  min bridge across grain 1.2 → 1.0 mm                             │
+│                               [Cancel]   [Save to Walnut 3.1 mm · A20 Pro]         │
+└───────────────────────────────────────────────────────────────────────────────────┘
+```
+- **Mapping to the profile** (PLAN §6.1, §6.3), with A and B the two board orientations:
+
+  | Measurement | Formula |
+  |---|---|
+  | square part | k_b = 10 − P_b |
+  | hole from the back | k_b = H_b − 10 (the two k_b readings must agree within 0.04 mm, otherwise "Measure again") |
+  | hole top edge | k_t = H_t − 10 |
+  | kerf comb | k_b = G_b/11; k_t = G_t − 10·G_b/11 |
+  | X/Y kerf | from A vs B |
+  | hole Ø | holeMin = π·Ø²/4 |
+  | bridge/wall rows | w, g and the grain factor a = across/along |
+  | heat patch | rho_max |
+  | cut-through | passes × speed for both cut types (inner, release) |
+
+- The write-back emits `Intent::SaveTestResults`.
 ### 3.7 Job setup popover (from the laser and sheet chips)
-- **Laser** ▾ (with a "Laser software: LightBurn" line).
-- **Wood per layer** (for layered forms):
-  - "Layers 1–6: Birch ▾ · Layer 7: Walnut ▾"
-  - each with its calibration state: "Birch ✓ 3 Nov · Walnut ~ [Test cut]"
-  - and the sheet size: "12″ (298.5 × 298.5 mm, measured)"
+- **Laser:** "A20 Pro 20 W ▾", with a "Laser software: LightBurn" line.
+- **Wood per layer** (layered forms):
+  - "Layers 1–6: Ply 3 mm ▾ · Layer 7: Walnut ▾", each with its calibration state: "Ply ✓ 3 Nov · Walnut ~ [Test cut]";
+  - an ⓘ for sensitiser woods;
+  - "Warnings off · [Turn on]" if an untested-wood warning was skipped.
+- **This board:**
+  - "12″ (298.5 × 298.5 mm, measured) · 3.12 mm [Measure]";
+  - for solid wood: "Grain runs ○ left ↔ right ○ up ↕ down";
+  - for boards: the measured width.
 - [Edit profiles…]
-
 ### 3.8 Issue drawer
 - **Opens from:** the ⚠/✕ chip or the Inspector.
 - **Rows:**
   - grouped as errors first, then notes to check, then info;
   - each row: icon · layer · one-sentence why · [named fix] · [Go to] · (notes) [Cut as is];
-  - "Cut as is" is recorded per note (`IssueId`) and **survives undo** (ARCHITECTURE §3).
-- **Footer:** "2 notes to check before export".
-
+  - "Cut as is" emits `Intent::Ack` and shows the toast "Marked as checked. [Undo check]".
+- **Last group:** "**Checked (cut as is)**", e.g. "thin bridge, layer 6 · [Undo check]" (`Intent::Unack`).
+- **Ctrl Z never changes checks:** acks survive undo (ARCHITECTURE §3), and Undo check is the only way back.
+- **Footer:** "2 notes to check before export · Checking 12/40".
 ### 3.9 Prompts
-- **Unsaved changes:** "Save changes to Lotus Mandala?" [Save] [Don't save] [Cancel].
+- **Unsaved changes:** "Save changes to Lotus Mandala?" [Save] [Don't save] [Cancel], shown on Close project, on Open while dirty, and on closing the window.
 - **Delete layer:** none. The action is undoable and shows a toast with Undo.
 
 ## 4. Key flows
 ### 4.1 First run
 One question per screen, each with a **"Why we ask"** line, every step skippable.
-1. **Laser** ("20 W diode").
+1. **Laser** ("Atomstack A20 Pro 20 W").
 2. **Laser software** ("LightBurn").
-3. **Air assist**.
+3. **Air assist:** "○ None ○ Yes, I switch it on by hand ○ Yes, the laser switches it" (`air_assist_control`).
 4. **GRBL lasers only: "Laser mode `$32=1`?"** ("Without it, lace over-burns at corners. [How to check]").
-5. **Sheet:** "12″×12″ plywood ▾ · Wood Birch ▾ · Width 298.5 mm · Height 298.5 mm (a ruler is fine) · Thickness 3.0 mm (no calipers? keep 3.0 and we'll mark it as estimated)".
+5. **Board:** "12″×12″ ▾ · Material ○ Plywood ○ Solid wood · Wood Birch ply ▾ / Basswood, mahogany, cherry, walnut, oak, padauk, purpleheart · Grain runs ○ left ↔ right ○ up ↕ down (solid wood) · Width/Height (a ruler is fine) · Thickness 3.0 mm (no calipers? keep 3.0 and we'll mark it as estimated)".
 6. **Printer** (optional, from M4).
 
 → It ends on Home with the **Your first cut** card:
-1. **Test cut** (~8 min). It calibrates kerf and bridges.
-2. **Ornament sample** (1 sheet, ~12 min).
+1. **Test cut** (§3.6a).
+2. **Ornament sample**.
 3. **7-layer mandala**.
 
 A three-sheet, two-hour job is never the first thing an uncalibrated user cuts.
-
 ### 4.2 New piece
-One dialog with a breadcrumb: *1 Form › 2 Assembly › 3 Start from*.
+One dialog with a breadcrumb: *1 Piece type › 2 Assembly › 3 Start from*.
 - Only shipped forms are shown.
 - **The Assembly step is skipped for forms without one** (Ornament, Inlay, Lamp shade, Tile set).
 - Assembly options each have a thumbnail and a trade-off ("Spaced: depth & shadows · needs spacers, cut for you").
@@ -236,12 +280,18 @@ One dialog with a breadcrumb: *1 Form › 2 Assembly › 3 Start from*.
 - [Blank recipe] / [Use ▸].
 
 ### 4.3 Explore
-- primary controls
-- **Shuffle (R)** with a **"Shuffled · Undo"** toast
-- **Variations (V)**: a 3×3 grid replaces the canvas. It fills progressively at coarse detail, highlighting which parameters differ; pick with click/Enter, leave with Esc
-- **History strip** = shuffle and variation results only (cap 100; starred entries are saved in the project). **Undo covers every edit**
-- per-band re-roll; locks on hover **or focus**
-
+- **Bands live in the Inspector:** selecting a layer lists its bands, e.g. "Band 3 · Petals ◂▸ · [⟳ Re-roll band] · 🔒". Each parameter row also has a 🔒, shown on hover or focus and always visible when locked.
+- **Shuffle (R)** (`Edit::Shuffle`) replaces every unlocked seed and shows a "Shuffled · Undo" toast.
+- **Variations (V):**
+  - a 3×3 grid replaces the canvas;
+  - it varies the **unlocked parameters of the open Pattern section** (folds, band motifs) plus their seeds;
+  - it fills progressively at coarse detail;
+  - each cell's tooltip names the changed values ("Folds 12→10 · Band 2 motif");
+  - pick with click/Enter (`Edit::PickVariation`), leave with Esc.
+- **History strip:**
+  - shuffle and variation results only (cap 100; starred entries are saved in the project);
+  - clicking a thumb **restores it** (`Edit::RestoreHistory`, undoable), and the hover/focus star emits `Intent::Star`;
+  - **undo covers every edit**.
 ### 4.4 Fix
 - The `⚠` chip opens the issue drawer.
 - Clicking an issue zooms to it.
@@ -249,58 +299,65 @@ One dialog with a breadcrumb: *1 Form › 2 Assembly › 3 Start from*.
 - A blocked export explains why and links to the drawer.
 
 ### 4.5 Make
-Assembly details, sheets per paint group with utilisation, printed parts (M4), lights (M5), and cost (opt-in).
+Layout: the left panel holds the Make options, the **canvas shows the sheet layout** with sheet tabs A/B/C and grain arrows on solid stock, and the right panel lists the sheets.
 
 ```
 ┌ MAKE ─────────────────────────────────────────────────────────────────────────┐
 │ ASSEMBLY  Spaced · gap 6 mm ▾       SPACERS  Wood kit · 24 pcs · 1 sheet ▾        │
-│ JIG  Outline ring + rotational key ☑   LABELS  in hidden zones ☑   TABS  ☐       │
-│ GLUE  Dot map ☑ (glued only)                                                     │
+│ ALIGNMENT  Registration pins ☑ (3 mm dowel) · Outline fence: L-fences ▾           │
+│ LABELS  in hidden areas ☑   TABS  ☐   GLUE  Dot map + glue-zone engrave ☑ (glued) │
+│ GRAIN  Parts aligned ✓ (solid wood)                                               │
 │ SHEETS (in cut order)                                                           │
-│  A  Walnut · Layer 7 Front           ~22 m · 71% used                            │
-│  B  Birch · Layers 5–6               ~31 m · 64% used                            │
-│  C  Birch · Layers 1–4 + spacers     ~55 m · 78% used                            │
+│  A  Walnut 3.1 mm · Layer 7 Front     ~22 m · 71% used                           │
+│  B  Ply 3 mm · Layers 5–6              ~31 m · 64% used                           │
+│  C  Ply 3 mm · Layers 1–4 + spacers    ~55 m · 78% used                           │
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
-
+Every control emits `Edit::SetMake` (ARCHITECTURE §3).
 ### 4.6 Export (a workspace tab; Ctrl E switches to it)
-Output groups are each shown only when relevant (`since` + form).
+- **Layout:** full width inside a ScrollArea; no canvas.
+- Output groups are shown only when relevant (`since` + form).
 
+**M2a example (7-layer spaced mandala):**
 ```
-┌ EXPORT · Coaster ───────────────────────────────────────────────────────────────┐
-│ ⚠ Walnut 3 mm isn't tested on this laser, and the birch–walnut fit is estimated.     │
-│   [Test cut walnut 8 min] [Fit ladder 6 min] [Cut anyway]  ☐ Don't ask again for walnut on this laser │
-│ ⚠ 1 note to check: thin bridge on sheet B   [Cut as is] [Go to]                     │
-│ LASER → LightBurn  (from your laser profile) ▾                                       │
-│   A ▢ Birch 3 mm · pocket board · ~14 m                                              │
-│   B ▢ Walnut 3 mm · inserts · MIRRORED, flip after cut · ~9 m                        │
-│   Files: 01_coaster_pocket_sheetA_birch.svg, 02_coaster_inserts_sheetB_walnut.svg    │
-│   Folder: Documents\LL Studio\Coaster ▾                                              │
-│ ☑ Assembly sheet (opens in browser)   ☐ Mock-up PNG (M2c)                            │
-│ ☐ 3D printer: Bambu 3MF (M4)   ☐ Lights: WLED (M5)                                   │
-│ Total ~23 m · 2 sheets                                                               │
-├─────────────────────────────────────────────────────────────────────────────────────┤
-│ CUT IT                                                                               │
-│ 0 Before you start: LightBurn kerf offset 0 · air assist on · stay with the laser    │
-│ 1 In LightBurn, load the "LL 20 W diode" template once   [Show file]                 │
-│   No template yet? [Make one in 2 minutes]                                           │
-│ 2 Load birch → open file 01 → Start          (front sheet first: most likely to fail) │
-│ 3 Load walnut → open file 02 → flip inserts face-down to fit                         │
-│                                         [Export]   [Export & open folder]            │
-└─────────────────────────────────────────────────────────────────────────────────────┘
+┌ EXPORT · Lotus Mandala ─────────────────────────────────────────────────────────┐
+│ ⚠ 1 note to check: thin bridge, layer 6   [Cut as is] [Go to]                     │
+│ LASER → LightBurn  (from your laser profile) ▾                                     │
+│   A ▢ Walnut 3.1 mm · Layer 7 Front · ~22 m                                        │
+│   B ▢ Ply 3 mm · Layers 5–6 · ~31 m                                                │
+│   C ▢ Ply 3 mm · Layers 1–4 + spacer kit · ~55 m                                   │
+│   Files: 01_lotus_L7of7-FRONT_sheetA_walnut.svg …   Folder: Documents\LL Studio ▾  │
+│ ☑ Assembly sheet (opens in browser)                                                │
+│ Total ~1 h 48 m · 3 sheets                                                         │
+├────────────────────────────────────────────────────────────────────────────────────┤
+│ CUT IT                                                                             │
+│ 0 Before you start: LightBurn kerf offset 0 · air assist on (by hand) · glasses on │
+│   · exhaust on · extinguisher within reach · honeycomb or metal tray · stay with   │
+│   the laser · Walnut dust and smoke can cause allergic reactions                   │
+│ 1 In LightBurn, load the "LL A20 Pro" template once   [Show file]                   │
+│   No template yet? [Make one in 2 minutes]                                          │
+│ 2 Load walnut (grain left ↔ right) → open file 01 → in Cuts/Layers set              │
+│   02 Cut: 4 mm/s × 2 · 03 Release: 4 mm/s × 3 (from your walnut test, 3 Nov) → Start │
+│ 3 Load ply → open file 02 → 02 Cut: 8 mm/s × 2 · 03 Release: 8 mm/s × 3 → Start      │
+│ 4 Load ply → open file 03 → same settings → Start                                   │
+│                                       [Export]   [Export & open folder]             │
+└────────────────────────────────────────────────────────────────────────────────────┘
 ```
-- **Laser software target:**
-  - it defaults to the laser profile's `target_software`;
-  - changing it asks "Use for this project only / Make it my default for 20 W diode".
-- **Test-cut detour:**
-  - It **returns to Export** with the new values applied and a diff ("kerf 0.20 → 0.17; 2 notes resolved").
-  - "Don't ask again" applies per (wood, laser) and can be reversed in Job setup.
-- **Step 0 grows with the job:** woods flagged as sensitisers (padauk, purpleheart) add "Padauk and purpleheart dust and smoke can cause allergic reactions. Vent the laser outdoors or use an enclosure with an exhaust."; lasers whose air assist is switched by hand keep "air assist on" (PLAN §2).
+- **Glued pieces** add a row: "Outline fence: cut from sheet C's offcut".
+- **K40 Whisperer selected:** "ⓘ K40 Whisperer orders cuts itself: heat spreading and extra release passes are lost."
+- **Per-sheet settings:** each sheet step lists the speed × passes per LightBurn layer from that wood's calibration. **Estimated values show "~" with [Test cut {wood}]**. The SVG carries no speeds, so this line is how the right settings reach LightBurn.
+- **M2f example (inlay coaster), shown here only as an illustration:**
+  - **untested-wood banner:** "⚠ Walnut 3 mm isn't tested on this laser, and the basswood–walnut fit is estimated. [Test cut walnut 8 min] [Fit ladder 6 min] [Use estimates]  ☐ Don't ask again for walnut on this laser";
+  - **sheets:** "A Basswood 3 mm · pocket board" and "B Walnut 3 mm · inserts · MIRRORED, flip after cut";
+  - **cut steps:** "Load basswood → open file 01".
+- **The untested-wood banner:**
+  - it doesn't block export; [Use estimates] is not "Cut as is", because nothing is acknowledged;
+  - "Don't ask again" is stored per (wood, laser) as `skip_untested_warning` and can be reversed in Job setup.
+- **Laser software target:** it defaults to the laser profile's `target_software`. Changing it asks "Use for this project only / Make it my default for A20 Pro" (`Edit::SetLaserSoftware`, plus a profile write for the default).
+- **Test-cut detour:** it **returns to Export** with the new values applied and a diff ("kerf 0.22 → 0.17; 2 notes resolved").
 - **File names** follow the PLAN §7.2 pattern (Preferences → filename pattern), numbered in cut order.
-- **After export:**
-  - the assembly sheet opens in the browser;
-  - an optional **"Open in LightBurn"** button uses the path from Preferences.
-
+- **After export:** the assembly sheet opens in the browser, and an optional **"Open in LightBurn"** button uses the path from Preferences.
+- **Safety step 0:** always shown; it lists the sensitiser woods actually in the job.
 ### 4.7 Long work
 Export checks, arranging pieces and variations show progress, an ETA and Cancel in the status bar. Editing during a run marks the results stale and restarts the job.
 
@@ -367,7 +424,8 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   - each toast: icon + text + optional action ("Undo")
   - it stays 4 s, or 8 s with an action, and **pauses while hovered or focused**; at most 3 stacked
   - Ctrl Z always works regardless of the toast
-  - toasts are announced through an AccessKit live region [V: `Live` exposed in egui 0.37]
+  - toasts are announced through an AccessKit live region: `ctx.accesskit_node_builder(id, |n| n.set_live(accesskit::Live::Polite))` on an `Area` with `accessibility_parent` [✓ source, round 17]
+  - while a toast is shown, F6 includes the toast stack, so its action is reachable by keyboard
 - **Command palette:** our own, on **`egui::Modal`** (present in 0.37 [✓]) with `nucleo-matcher`. It restores the previous focus on close.
 - **Undo/redo:** the model ring of roots (ADR-0005); drags coalesce per gesture; a typed value commits on lost focus as its own step.
 - **Widget state table** (every custom widget implements every state):
@@ -387,11 +445,19 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
 - **Focus rules:**
   - Esc closes, in order: palette → modal → overlay rail panel → drawer → Variations → selection
   - focus returns to the opener after a modal
-  - **F6 / Shift F6 cycle regions** (left panel → canvas → right panel → status bar). **Tab moves within a region.** egui's Tab order follows creation order, and side panels are created before the central panel, so whole-window visual Tab order isn't possible [✓ constraint]
+  - **Regions:** F6 / Shift F6 cycle regions (left panel → canvas → right panel → status bar → toasts).
+    - Each frame, a `RegionRegistry` records each region's first and last focusable widget ids.
+    - F6 calls `request_focus(first)`.
+    - Tab on a region's last id, or Shift Tab on its first, is consumed and wraps within the region.
+    - Without this, egui's Tab order follows creation order across panels [✓ constraint].
+  - **egui's built-in keys are taken over where they conflict** [✓ source, egui 0.37 `memory`/`context`]:
+    - arrows normally move focus spatially and Esc clears focus before the app sees it, so the canvas and its children call `memory.set_focus_lock_filter(id, EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: true, tab: false })`;
+    - Esc handlers restore focus explicitly with `request_focus(opener)`;
+    - **focus never moves on hover**, so a half-typed field isn't committed by moving the mouse.
 - **Shortcuts:**
   - **single-key shortcuts are gated on `ctx.text_edit_focused()`** [✓]
-  - **Space-pan**: the canvas takes focus on pointer enter (or calls `surrender_focus` on the previously focused widget), then hold Space + drag pans
-  - **egui's built-in keyboard zoom is turned off** (`ctx.options_mut(|o| o.zoom_with_keyboard = false)`), so Ctrl +/− zoom the **canvas**
+  - **Space-pan**: at frame start, if the pointer is over the canvas and no text edit is focused, `consume_key(Modifiers::NONE, Key::Space)` and start the pan. Space and Enter would otherwise click the focused button [✓ source]
+  - **egui's built-in keyboard zoom is turned off** (`ctx.options_mut(|o| o.zoom_with_keyboard = false)` [✓]), so Ctrl = / Ctrl + / Ctrl − zoom the **canvas**. **UI scale uses Ctrl Alt**, and is consumed before the zoom shortcuts, because `consume_shortcut` matches logically and ignores extra Shift/Alt [✓ source]
   - modifier shortcuts go through `consume_shortcut` and work everywhere [✓]
   - **each form registers its own shortcut map**: 1–9 solo layers in layered forms and select list items elsewhere
 
@@ -402,9 +468,9 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   | R | shuffle |
   | V | variations |
   | Space+drag · wheel | pan · zoom |
-  | Ctrl + / Ctrl − / Ctrl 0 | zoom canvas / fit sheet |
+  | Ctrl = or Ctrl + or numpad + / Ctrl − or numpad − / Ctrl 0 | zoom canvas / fit sheet |
   | arrows (canvas focused, nothing selected) | pan |
-  | Ctrl Shift + / Ctrl Shift − | UI scale |
+  | Ctrl Alt = / Ctrl Alt − / Ctrl Alt 0 | UI scale up / down / reset (also in Preferences and the palette) |
   | 1–9 · 0 | solo layer / list item · show all (beyond 9: list or Alt+↑/↓) |
   | D | 2D/3D (from M2c) |
   | E | exploded view |
@@ -437,7 +503,7 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   | text.primary / secondary | #E8EAED / #A6ABB3 | 13.7 / 7.2 | fg strokes |
   | text.hint | #8A9099 | 5.1 | hint text (painted by our widgets) |
   | text.disabled | #6B7079 | 3.3 | disabled only |
-  | field.border | #6B7079 | 3.3 | input outlines (≥ 3:1) |
+  | field.border | **#767B85** | 3.9 panel / **3.5 raised** / 4.3 field | input outlines (≥ 3:1 everywhere; #6B7079 was 2.97 on raised popovers) |
   | **accent** | #3EC1D3 cyan | 7.7 | focus ring, primary button fill, links |
   | **text.on_accent** | #111214 | **8.7** on accent | primary button text (white on accent would be 2.2) |
   | **selection.bg** | #295861 (accent 35% over panel) | text.primary on it **6.5** | `visuals.selection.bg_fill` |
@@ -452,7 +518,7 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   |---|---|---|
   | bg / panel / canvas | #FFFFFF / #F6F7F9 / #ECEEF1 | — |
   | field.bg | #FFFFFF | — |
-  | text / secondary | #1B1D21 / #4E545C | 16.9 / 15.7 / 14.5 · 7.7 / 7.1 / 6.6 |
+  | text / secondary | #1B1D21 / #4E545C | 16.9 / 15.7 / 14.5 · 7.6 / 7.1 / 6.6 |
   | text.hint | **#5A6069** | 6.3 / 5.9 / 5.5 |
   | accent (text on accent: #FFFFFF, 6.2) | **#0A6B79** | 6.2 / 5.8 / 5.3 |
   | warning | **#7A6000** | 6.0 / 5.6 / 5.2 |
@@ -461,7 +527,9 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   | field.border | **#7D838C** | 3.8 / 3.6 / 3.3 |
 
 - **On the canvas** (wood colours vary, so tokens alone can't guarantee contrast):
-  - **selection and focus rings** are a 2 pt cyan ring inside a 1 pt #111214 outer ring: 11.7:1 on birch #E3C9A0 and 8.7:1 cyan on dark;
+  - **selection and focus rings** are a 2 pt cyan ring inside a 1 pt #111214 outer ring. **Rule: at least one ring is ≥ 3:1 on every built-in wood colour**, tested on all of them: birch #E3C9A0 dark 11.7; walnut dark 2.0 / cyan 4.4; padauk dark 3.4 / cyan 2.5;
+  - a **2 pt panel-coloured gap** separates a focus ring from a cyan primary button (otherwise 1:1);
+  - **grain arrows** on solid-wood sheets (Make) use the same dual-ring style;
   - **issue pins** sit on a #111214 disc (warning 10.2:1, error 6.8:1), so they read on any wood.
 - **Typography:**
   - **Inter Variable (OFL), base 14 pt**, weights chosen via the `wght` axis (variable fonts are supported in 0.37 [✓])
@@ -514,12 +582,18 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   - dismissible first-run **coach marks** (Shuffle, notes chip, Export)
   - **Help menu (?)**: Docs, Glossary, "Your first cut" guide, Make a LightBurn template, Keyboard shortcuts (F1), Report a problem (`--diag` bundle), About (versions, engine fingerprint, licences)
 - **Preferences:**
-  - Units, **number locale**, currency; theme (System/Dark/Light), UI scale, reduced motion
+  - Units, **number locale**, currency (from M2b); theme (System/Dark/Light), UI scale, reduced motion
   - Default laser and sheet; project folder; export folder and **filename pattern**
-  - **LightBurn and Bambu Studio paths**
-  - "Show advanced controls", "Show cost & margin", tips on/off
-  - **Autosave every 1 min**, recovery retention (7 days), geometry cache size
-  - Renderer fallback (auto / OpenGL); **GPU: Auto / Power saving (integrated) / High performance (discrete)** for hybrid-graphics laptops such as the owner's (REFERENCE_MACHINE.md)
+  - **LightBurn path**; Bambu Studio path (from M4)
+  - "Show advanced controls", "Show cost & margin" (from M2b), tips on/off
+  - **Autosave every 1 min**, recovery retention (7 days), **memory cache** (1.5 GB; 768 MB–4 GB) and **disk geometry cache** (512 MB) (ARCHITECTURE §8, §10)
+  - **Renderer:** wgpu / Compatibility (OpenGL).
+  - **Graphics card:** "○ Automatic (Windows decides) ○ Power saving: Intel UHD 630 ○ High performance: NVIDIA RTX 2070 · Takes effect after restart [Restart now]".
+    - Names are filled from `enumerate_adapters`.
+    - Automatic maps to `PowerPreference::None`; the explicit choices use a `native_adapter_selector` by device type. egui-wgpu's own default is HighPerformance, which would wake the discrete GPU on every launch [✓ source].
+    - The default is Automatic.
+    - A warning is logged if `WGPU_POWER_PREF` is set.
+    - About and `--diag` show the adapter actually chosen.
 - **Empty and error states** (each with a headline + one action):
 
   | State | Copy / action |
@@ -550,6 +624,8 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   - pending widget values live in the UI's `pending` map (ARCHITECTURE §6)
 - **Form registry:** each form registers `since`, its section list, its right-list provider, its canvas modes and its shortcut map. New forms don't touch the shell.
 - **API notes [✓]:**
+  - side panels are `egui::Panel::{left, right}` in 0.37 (`SidePanel` is gone); `Panel::show_switched` fits the rail ↔ panel switch; the rail overlay is an `Area` with `Order::Foreground` constrained to the central rect
+  - the eframe entry point is `fn ui(&mut self, ui, frame)`
   - `ctx.content_rect()`/`viewport_rect()` replace `screen_rect`
   - use `style_of(Theme)` / `all_styles_mut`
   - `egui::Modal` exists
@@ -557,7 +633,38 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   - bare `egui` has no default fonts (tests must install fonts)
 - **Plots:** `egui_plot` 0.38 [V: egui 0.37 compatibility] for the waveform trim view and the cost breakdown, themed from tokens.
 - **Persistence:** eframe persistence for layout and preferences only.
-- **Developer acceptance:** every screen in §3.5–§3.9 and §4 has a kittest test that opens it, finds every interactive widget by name, and runs at the three test configurations (§3.2).
+- **Developer acceptance:**
+  - every screen in §3.5–§3.9 and §4 has a kittest test that opens it, finds every interactive widget by name, and runs at the three test configurations (§3.2);
+  - a test asserts every widget in the control map (§10.1) emits what the map says.
+
+### 10.1 Control map (M2a)
+Every interactive control reads a ViewModel or ShellState field and emits an Edit, an Intent or a shell intent (ARCHITECTURE §3, §12, §12.1). A control not in this table needs a row before it's built.
+
+| Screen | Control | Reads | Emits |
+|---|---|---|---|
+| Home | New piece / Open / recent row / sample | `ShellState.recents`, samples | shell `NewPiece`, `Intent::Open(path)`, shell `OpenSample` (Untitled copy) |
+| Home | Your first cut ①②③, × | `ShellState.first_cut` | shell `StartTestCut`, `OpenSample`, `DismissFirstCut` |
+| Home | pending test cut [Enter results] | `ShellState.pending_tests` | opens §3.6 results |
+| First run | each step | `ShellState.profiles` | shell `SaveProfile` (machine, stock with grain, air-assist control) |
+| Test cut | wood ▾, [Save test file], [I've cut it] | `calibration` | `Intent::StartTestCut` (writes the file via IO) |
+| Results form | all rows, [Save to …] | `calibration` | `Intent::SaveTestResults` |
+| Project menu | New / Open / Save / Save as / Close / Show in folder | `path`, `saved_rev` | shell `NewPiece`, `Intent::{Open, Save, SaveAs, Close}`, shell `ShowInFolder` |
+| Top bar | undo / redo / palette / ? / ⚙ | `rev` | `Undo`, `Redo` (coordinator), shell palette/help/prefs |
+| Design | every parameter row | `document.project.piece`, `pending` | `Edit::SetParam` (gesture-coalesced) |
+| Design | Family ▾ / Source ▾ | piece | `Edit::SetFamily`, `Edit::SetParam(source)` |
+| Design | 🔒 on a row or band | `piece.locks` | `Edit::SetLock` |
+| Design | Shuffle / Variations / history thumb / ☆ | `variations`, `history_thumbs` | `Edit::Shuffle`, `Intent::RequestVariations`, `Edit::PickVariation`, `Edit::RestoreHistory`, `Intent::Star` |
+| Right list | layer row / add / remove / drag | `layers`, `items` | `Selection` (UI-local), `Edit::{AddLayer, RemoveLayer, MoveLayer}` |
+| Inspector | band row, [Re-roll band], named fix, [Go to] | `selection`, `issues`, `fix_preview` | `Edit::RerollBand`, `Intent::PreviewFix` (hover/focus), `Edit::ApplyFix`, UI-local zoom |
+| Issue drawer | [Cut as is] / [Undo check] | `issues`, `document.acks` | `Intent::Ack`, `Intent::Unack` |
+| Canvas toolbar | mode / fit / zoom | UI-local view state | `Intent::ViewChange` (no model change) |
+| Status bar | laser / board chips, [Cancel] | `estimates`, `jobs` | opens Job setup, `Intent::Cancel(scope)` |
+| Job setup | laser ▾, wood per layer ▾, board thickness, grain, [Turn on] warnings | `document.project.setup`, `calibration` | `Edit::{SetMachine, SetStock, SetGrainAxis}`, shell `SaveProfile` (measured thickness), `Intent::SetWarningSkip` |
+| Make | assembly, spacers, pins, fence, labels, tabs, glue | `piece.make`, `sheets` | `Edit::SetAssembly`, `Edit::SetMake` |
+| Export | laser software ▾, [Test cut …], [Use estimates], ☐ don't ask, groups, folder, [Export] | `export_plan`, `calibration` | `Edit::SetLaserSoftware`, `Intent::StartTestCut`, `Intent::SetWarningSkip`, `Intent::Export(ExportOptions)` |
+| Recovery | Restore / Open save / Discard / Start without restoring | `ShellState.recovery` | shell `Restore`, `OpenSaved`, `Discard`, `SkipRecovery` |
+| Toast | action ([Undo], [Undo check], [Retry]) | `toasts` | `Undo`, `Intent::Unack`, `Intent::Cancel`/retry |
+| Preferences | each field | `ShellState.prefs`, `gpu` | shell `SetPreference` |
 
 ## Sources
 - [xTool — XCS vs LightBurn](https://www.xtool.com/blogs/buyer-guide/xtool-creative-space-vs-lightburn)

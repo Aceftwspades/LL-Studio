@@ -1,5 +1,5 @@
 # ADR-0006: .llproj = zip of RON model + sources; geometry cache outside the file
-- **Status:** accepted, 2026-11-21; amended round 16.
+- **Status:** accepted, 2026-11-21; amended rounds 16 and 17.
 - **Decision:**
   - **Inside the zip:**
     - `project.ron` and `history.ron`: migrated, with versioned envelopes and a migration chain tested against fixtures;
@@ -9,5 +9,9 @@
   - **Outside the zip:** derived geometry lives in the per-user cache directory, keyed by project id and build id, written on explicit save, capped and discarded on any build mismatch. Export never uses persisted geometry.
   - **Autosave** writes only the model to a recovery sidecar.
   - **Writes** are atomic, with Windows rename retries.
-  - **Compatibility:** before 1.0 an app opens the current and previous minor's formats; from 1.0, all older formats; newer formats open read-only.
+  - **Compatibility** (project and profile files):
+    - **Before 1.0:** formats ≥ `MIN_READABLE_FORMAT` (the first format of the previous minor) open. Format bumps happen only in MINOR releases.
+    - **From 1.0:** every format written by 0.4.0 or later opens within the same MAJOR.
+    - **Newer formats:** they open read-only if they parse, with **export blocked**.
+  - **Multiple windows:** recovery sidecars carry a heartbeat lock, so a second window never treats a live autosave as a crash.
 - **Consequences:** human-diffable, small, fast-saving projects; derived data never blocks opening a file; every cut piece can be traced to its app, format and engine.

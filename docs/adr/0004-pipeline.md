@@ -1,5 +1,5 @@
 # ADR-0004: Hand-written stage graph, Merkle keys, coordinator-owned cache (no salsa)
-- **Status:** accepted, 2026-11-21; amended round 16.
+- **Status:** accepted, 2026-11-21; amended rounds 16 and 17.
 - **Context:**
   - salsa is self-described as experimental; our graph is small and fixed.
   - Round-15 prototypes showed three failures: single-flight inside rayon deadlocks, a panic in `spawn` aborts the process, and quick_cache sharding drops large entries.
@@ -15,4 +15,12 @@
     - per-scope cancel tokens;
     - `(rev, lod)` ordering of updates;
     - `catch_unwind` in every spawn and around every coordinator message, with rollback to the last committed document and a safe mode after repeated panics.
+- **Round 17 amendments:**
+  - The export gate takes the complete Full-LOD issue set from every producing stage, plus a new whole-layer validation stage (S10b); each `IssueCode` declares its producer.
+  - Spaced hidden areas H_i are computed non-recursively with viewing-angle erosion.
+  - Stage keys are derived from each stage's `Inputs` struct, and the property test checks every stage.
+  - Cancellation is per key against a demand set; scope tokens remain only for user cancels.
+  - Issues are aggregated per (layer, rev) and deduped.
+  - One inbound channel; ≤ 1 ms per coordinator message; tile hashing in workers; a drop thread frees evicted entries.
+  - A panic clears the cache and rolls back to the last rev'd root.
 - **Consequences:** more explicit code, but deterministic and testable. No locks on the cache.

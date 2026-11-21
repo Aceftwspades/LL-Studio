@@ -1,9 +1,12 @@
 # M0 — Spikes and repo skeleton: task list
 
-Status: **v2, 2026-11-21**, revised after review round 16.
-- **Ordering:** T5 now runs before T3.
-- **New tasks:** bend and inlay-fit test cuts (T8b, T8c); project hygiene and the changelog (T12).
-- **Fixes:** skeleton gaps fixed; exit criteria made measurable; the blockers for M1 named.
+Status: **v3, 2026-11-21, frozen after review round 17.**
+- **Order:** T12 now runs second, so the changelog gates exist from the first real PR.
+- **Test cuts redesigned for accuracy:** kerf measured with a part + hole pair and a kerf comb, per operation class, per machine axis and grain; bend and inlay ladders widened.
+- **Version source:** `version` added to the workspace.
+- **Readable names:** the CLI test-cut command is renamed.
+
+v2 (round 16) put T5 before T3 and added T8b, T8c and T12.
 
 Each task has exit criteria and is marked as either **kept** (production code) or **throwaway** (spike).
 
@@ -21,12 +24,13 @@ LL-Studio/
   cliff.toml            # git-cliff: commit list appended to release notes (never rewrites CHANGELOG.md)
   .config/nextest.toml  # profiles: default, ci (slow-timeout, retries 0), nightly, acceptance
   .gitattributes        # * text=auto eol=lf ; fixtures/** -text
-  justfile              # every CI command, runnable locally (fmt, lint, test, deny, bench-gate, corpus-hash, fuzz, changelog-check, release)
-  xtask/                # cargo xtask: gen-clippy-toml, corpus-hash, check-stage-versions, changelog-check, pr-title-check, release
+  justfile              # every CI command, runnable locally (fmt, lint, clippy-toml-check, lint-canary, test, deny, about, machete, bench-gate, corpus-hash, fuzz, pr-title-check, changelog-check, check-stage-versions, release, tag)
+  xtask/                # cargo xtask: gen-clippy-toml [--check], lint-canary, corpus-hash, check-stage-versions, changelog-check, pr-title-check, release, tag (M1 adds invalidation-report)
+  xtask/lint-canary/    # fixture crate using every banned path once (ENGINEERING §3)
   crates/ll-model ll-core ll-gen ll-mesh ll-export ll-engine ll-io ll-cli   # ll-app + ll-render added in M2a (offscreen 3D in M2c); ll-print in M4
   fuzz/                 # separate workspace (excluded), own Cargo.lock, own rust-toolchain.toml (pinned nightly date)
   fixtures/             # each subfolder has a README (source, owner, how to regenerate); files < 1 MB
-  CHANGELOG.md  CONTRIBUTING.md  LICENSE-MIT  LICENSE-APACHE  README.md
+  CHANGELOG.md  CONTRIBUTING.md (T12)  ·  LICENSE-MIT  LICENSE-APACHE  README.md (already committed)
   docs/  docs/acceptance/LOG.md (template: date · app version · engine · profile · piece · result · photo)
   .github/pull_request_template.md   # checklist from ENGINEERING §12, including the changelog box
   .github/workflows/{ci.yml,nightly.yml,release.yml}
@@ -41,6 +45,7 @@ members = ["crates/*", "xtask"]
 exclude = ["fuzz"]
 [workspace.package]
 edition = "2024"
+version = "0.0.0"        # the only version source; members use version.workspace = true; About/--version read CARGO_PKG_VERSION; only `just release` changes it
 rust-version = "1.97"
 publish = false
 license = "MIT OR Apache-2.0"
@@ -73,28 +78,30 @@ Profiles are as in ENGINEERING §7.3.
 
 | Workflow | Jobs |
 |---|---|
-| `ci.yml` (PR) | `lint` (ubuntu: fmt, clippy with the IO bans, deny, about, machete) · `pr` (PR-title Conventional Commits check + `changelog-check` + `check-stage-versions`) · `test` matrix ubuntu+windows (nextest `--profile ci --locked`, then corpus hash → upload `hashes-<os>.json`, retention 7 days) · `compare` (diff both JSONs) · `perf` (ubuntu: apt valgrind, gungraun base vs head with limits, ENGINEERING §7.1) |
-| `nightly.yml` | fuzz (pinned nightly date) · proptest nightly profile · `cargo hack --each-feature` (ubuntu) · acceptance tier (reduced) · cargo-mutants on `ll-core` · gungraun vs last release tag (no build artifacts; the owner declined nightly builds) |
-| `release.yml` (annotated tag `vX.Y.Z`) | Windows `dist` build → sign **only if the signing secret is present** → zip with the cargo-about licence bundle + SHA-256 → PDB as a private artifact → release notes from `CHANGELOG.md` + git-cliff commit list |
+| `ci.yml` (PR) | `lint` (ubuntu: fmt, clippy with the IO bans, `gen-clippy-toml --check`, `lint-canary`, deny, about, machete) · `pr` (`pr-title-check` + `changelog-check` + `check-stage-versions`) · `test` matrix ubuntu+windows (nextest `--profile ci --locked`, then corpus hash → upload `hashes-<os>.json`, retention 7 days) · `compare` (diff both JSONs) · `perf` (ubuntu: apt valgrind, gungraun base vs head with limits, ENGINEERING §7.1).<br>**Trigger:** `pull_request` types `opened, synchronize, reopened, edited, labeled, unlabeled`; `pr` and `perf` check out with `fetch-depth: 0`; labels reach the xtask via `toJSON(github.event.pull_request.labels.*.name)`.<br>**Required checks:** lint, pr, test (both OSes), compare, perf. The squash-merge default message is the PR title |
+| `nightly.yml` | fuzz (pinned nightly date) · proptest nightly profile · `cargo hack --each-feature` (ubuntu) · acceptance tier (reduced) · cargo-mutants on `ll-core` · gungraun vs last release tag (skipped until a tag exists; no build artifacts, since the owner declined nightly builds) |
+| `release.yml` (annotated tag `v*`; `-alpha`/`-beta` → GitHub pre-release) | Windows `dist` build → sign **only if the signing secret is present** → zip with the cargo-about licence bundle + SHA-256 → PDB as a private artifact → release notes from `CHANGELOG.md` + git-cliff commit list |
 
 Tools are installed prebuilt (taiki-e/install-action), with Swatinem/rust-cache. T1 ships **one placeholder gungraun bench and one trivial corpus case**, so `perf` and `compare` run from day one.
 
-## Tasks (in order)
+## Tasks (in order: T1, T12, T2, T5, T3, T4, T6, T7, T8b, T8c, T8, T9, T10)
+(T11 was retired in round 16; numbers are kept so REVIEW_LOG references stay valid.)
+
 | # | Task | Kept? | Exit criteria |
 |---|---|---|---|
-| T1 | Repo skeleton as above; empty crates with doc comments; commit the existing docs (ADRs 0001–0007, GLOSSARY) | kept | every `ci.yml` job passes on Linux and Windows, including perf and compare with their placeholders; the `dist` profile produces an exe plus a PDB (resolves ENGINEERING §7.3 [V]) |
-| T2 | `ll-model` v0: `Um`/`Mm` (exact decimal parse, round half away from zero at 1 µm), ids/`ElementPath`, `canon` encoding + RNG with test vectors, `Issue` types, minimal machine/material/stock structs with `format` fields | kept | unit + property tests for unit conversions; canon/RNG test vectors committed; serde round-trip |
+| T1 | Repo skeleton as above; empty crates with doc comments; the existing docs stay | kept | every `ci.yml` job passes on Linux and Windows (the `pr` job's xtasks ship as **stubs that exit 0 and print "stub (T12)"**, replaced by T12 next), including perf and compare with their placeholders; the lint canary passes; the `dist` profile produces an exe plus a PDB (resolves ENGINEERING §7.3 [V]); `lru` version chosen and pinned; MPL-2.0 exceptions pass `cargo deny check` |
+| T2 | `ll-model` v0: `Um`/`Mm` (exact decimal parse, round half away from zero at 1 µm), ids/`ElementPath`, `canon` per ARCHITECTURE §3 (stable enum tags), RNG (`below`, `range_f64`, Fisher–Yates), `format.rs`, `Issue` types, minimal machine/material/stock structs | kept | unit + property tests for unit conversions; **RNG vectors match Vigna's reference C outputs** (seeds 0 and 0x0123456789ABCDEF, first 8 each); canon test vectors committed, including an enum-reorder test that leaves the encoding unchanged; serde round-trip |
 | T5 | **LightBurn import spike, run first, with hand-written SVG fixtures**: size, colours → layers, groups, file order with all optimisation off, SVG `A` vs cubic vs polyline; save the template "LL 20 W diode" | fixtures kept as the T5 set | per option: imported bounding box within ±0.01 mm, layers 00–03 with the right colours, part count, order kept, whether arcs survive as arcs; results in `docs/spikes/M0-lightburn.md`; **ADR-0007 decided**; template saved and committed; owner's LightBurn version recorded |
-| T3 | Integer SVG writer + contract linter in **`ll-export`** (mm viewBox, path-only, exact colours, closed cut paths, LF, integer-derived coordinates, curve form per ADR-0007) | kept | linter rejects each banned construct (tests); writer output passes the linter; the T5 fixtures regenerate byte-identically on Linux and Windows |
-| T4 | `ll-cli spike sheet` (3-part test sheet using colours 00–03) and `ll-cli coupon mini` (kerf, width/gap, bridge, reveal, 10 mm check square, serpentine, heat patch) | CLI kept; coupon geometry **throwaway** (replaced by `ll-gen` in M1–M2) | in LightBurn: bounding box within ±0.01 mm of intended, layers 00–03 present with the right colours, part count matches, order kept with optimisation off |
+| T3 | Integer SVG writer + contract linter in **`ll-export`** (mm viewBox, path-only, exact colours, closed cut paths, LF, integer-derived coordinates, curve form per ADR-0007) | kept | linter rejects each banned construct (tests); the writer's output for the T5 geometry passes the linter and imports into LightBurn with the same bounding box, layers and order as the T5 fixtures; byte-identical across Linux and Windows |
+| T4 | `ll-cli spike sheet` (3-part test sheet using colours 00–03) and **`ll-cli test-cut mini`**: per operation class (inner and release), a **10.00 mm square part + 10.00 mm square hole** and a **kerf comb** (a 50 × 20 mm window with 10 strips 5 mm wide); width/gap and **bridge ladders along and across the grain**; reveal; serpentine; heat patch; peg slots A–D | CLI kept; coupon geometry **throwaway** (replaced by `ll-gen` in M1–M2) | in LightBurn: bounding box within ±0.01 mm of intended, layers 00–03 present with the right colours, part count matches, order kept with optimisation off |
 | T6 | Record LightBurn palette 05–28 | — | table added to **RESEARCH §4** (replacing the [V] row for layers 05–28) |
-| T7 | Cut the mini coupon on the owner's 20 W diode (workshop session) | — | **recorded per field, each with a photo and a LOG.md entry:** kerf_top and kerf_bottom (calipers on the 10 mm check square, both faces, 0° and 90°), through-cut speed × passes (serpentine), minimum bridge, w, g, holeMin, char_halo estimate; **instance values** in `fixtures/profiles/owner-20w-instance.ron` (the owner's live copy goes to the user profile directory); **also record the exact Atomstack model, bed size, controller/firmware and how air assist is switched**; the built-in 20 W **class seed** in `ll-export/assets/profiles/` is updated only for values that generalise, with a note |
-| T8b | **Bend coupon** (throwaway CLI geometry): kerf-bend panels at 3–4 rib/slot pitches on 3 mm ply (workshop session) | — | minimum radius without cracking per pitch, char embrittlement noted; go/no-go and parameters in `docs/spikes/M0-bend.md` (de-risks lamp shades) |
-| T8c | **Inlay fit coupon** (throwaway CLI geometry): mirrored insert/pocket ladder at 0.00–0.20 mm clearance in 0.025 steps, any two of the owner's woods, **suggested walnut inserts in basswood** (largest density and colour difference, so it also tests per-species kerf) (workshop session) | — | tightest hand-press fit, seam checked with a **0.10 mm feeler gauge at 4 points**; result in `docs/spikes/M0-inlay.md` (de-risks inlay) |
+| T7 | Cut the mini test cut on the owner's A20 Pro, **twice: board grain along X, then turned 90° (grain along Y)**, on **3 mm ply and on each wood used in T8b/T8c** (workshop session) | — | **recorded per field, each with a photo and a LOG.md entry:**<br>• **kerf per op class:** part P_b with outside jaws, hole H_t with inside-jaw blades ≤ 0.5 mm below the top face, hole H_b from the back. k_b = 10 − P_b = H_b − 10 (agreement ≤ 0.04 mm), k_t = H_t − 10. Measure with light force after brushing off the char<br>• **kerf comb cross-check (no-calipers path):** G_b = 11·k_b at the bottom, G_t = 10·k_b + k_t at the top, read with a feeler set<br>• **machine axes:** kerf_x/kerf_y separated from grain by the two board orientations<br>• **cutting:** through-cut speed × passes (serpentine); minimum bridge and wall along and across the grain (→ grain factor a); holeMin; char_halo<br>• **machine details:** exact model (A20 Pro V1/V2), measured bed size, controller firmware, how air assist is switched<br>**Where the values go:**<br>• **instance values:** `fixtures/profiles/owner-20w-instance.ron`; the owner's live copy goes to the user profile directory<br>• **class seed:** updated only for values that generalise, with a note |
+| T8b | **Bend test** (throwaway CLI geometry): kerf-bend panels at 3–4 pitches with **link widths 1.0 / 1.5 / 2.0 mm**, on 3 mm ply (buy one 12″ sheet if none is on hand), basswood and walnut (cherry if possible), slots **parallel and perpendicular to the grain**; plus laser-cut **radius formers R 25 / 35 / 50 / 75 / 100 / 150 mm** (no calipers needed) (workshop session) | — | per stock × orientation × link width: smallest former radius passed after **10 bend cycles and a 24 h hold** with no cracks; char embrittlement noted; go/no-go per species in `docs/spikes/M0-bend.md` (decides whether solid-wood flexures are offered) |
+| T8c | **Inlay fit ladder** (throwaway CLI geometry): mirrored, flipped inserts and pockets with **per-side gap c from −0.10 to +0.15 mm in 0.025 steps, each step cut twice**; inserts and pockets on the **same pass count** (no release extra pass); **suggested walnut inserts in basswood**, after T7's kerf pair on both woods (workshop session) | — | first step where **both copies hand-press** and a **0.10 mm feeler enters no more than 1 mm at all 4 points** under light finger force; insert vs ground thickness noted; result in `docs/spikes/M0-inlay.md` |
 | T8 | (optional) coated-engrave acrylic coupon | — | go/no-go for M5 edge-lit on diode recorded |
 | T9 | **i_overlay verification + spike tests**: confirm the published version, the integer boolean API, the integer outline/offset API with per-radius arc options and per-edge provenance; determinism run twice | kept (as tests) | **ADR-0003 updated** with exact version, crate paths, signatures and lockfile entries; if there's no integer offset, the pre-decided fallback (own integer per-face inset) is scheduled in M1; tests pass on Linux and Windows with identical hashes |
 | T10 | Bench scaffolding: one criterion budget bench + one gungraun gate bench (version confirmed and pinned with `=`, runner pinned to match); `docs/REFERENCE_MACHINE.md` with the owner's PC (CPU, RAM, GPU, OS, display scaling) | kept | perf job runs the real bench; reference machine recorded |
-| T12 | **Project hygiene + changelog**: LICENSE files, README, CONTRIBUTING, PR template, `CHANGELOG.md` seeded per ENGINEERING §11.1, `cliff.toml`, xtasks `changelog-check`, `pr-title-check`, `check-stage-versions`, `release`; `docs/acceptance/LOG.md` template | kept | a PR without a changelog entry fails CI; a test PR that bumps a fake `STAGE_VERSION` without a Cut output line fails; `just release 0.0.1-alpha.1` dry-run produces the release section |
+| T12 | **Project hygiene + changelog** (runs right after T1): update README (status, links); CONTRIBUTING (with the release checklist); PR template; `CHANGELOG.md` exactly as in ENGINEERING §11.1; `cliff.toml`; the real xtasks `changelog-check`, `pr-title-check`, `check-stage-versions`, `release`, `tag`; `docs/acceptance/LOG.md` template | kept | stubs replaced; xtask unit tests cover every changelog rule (including the `geometry` scope) and `check-stage-versions`. **Demo PRs:**<br>• no entry → fails<br>• fake `STAGE_VERSION` bump without a Cut output line → fails<br>• golden changed without a bump → fails<br>• `no-changelog` label → passes only the missing-entry rule<br>`just release 0.0.1-alpha.1 --dry-run` prints the release section and version line |
 
 **Workshop session (one visit, owner):**
 1. T4 test sheet
@@ -103,13 +110,13 @@ Tools are installed prebuilt (taiki-e/install-action), with Swatinem/rust-cache.
 4. T8c inlay ladder
 5. optionally T8
 
-Bring calipers, a 0.10 mm feeler gauge, and the camera.
+Bring calipers (with inside-jaw blades), a **feeler set 0.02–1.00 mm**, a straightedge, and the camera. **Safety:** laser glasses rated OD5+ for 445–455 nm, exhaust or open window, extinguisher within reach, honeycomb or metal tray.
 
 **Owner inputs:**
-- PC specs (T10): **still needed**; collected with the PowerShell command in PLAN §15
+- PC specs (T10): **partly recorded** (CPU and GPU in `docs/REFERENCE_MACHINE.md`); RAM, Windows version and display scale are still needed, collected with the PowerShell command in REFERENCE_MACHINE.md
 - LightBurn: **latest release**; T5 records the exact version number
 - Laser: **Atomstack A20 Pro with air assist** (PLAN §2); T7 records V1/V2, the measured bed size, controller firmware and how air assist is switched
-- Woods: **solid hardwood** mahogany, cherry, walnut, oak, padauk, purpleheart, basswood (PLAN §10); the inlay pair varies per piece; T7/T8c measure board thickness with calipers
+- Stock: the default **12″×12″ 3 mm ply**, plus the owner's **solid hardwood** boards (mahogany, cherry, walnut, oak, padauk, purpleheart, basswood; PLAN §10). The inlay pair varies per piece; T7/T8c measure board thickness and width
 
 **M0 is done when** T1–T7, T8b, T8c, T9, T10 and T12 are done, and **no [V] that M1 depends on is open**:
 - ENGINEERING §7.3 (PDB, T1)
@@ -117,4 +124,7 @@ Bring calipers, a 0.10 mm feeler gauge, and the camera.
 - ADR-0003 i_overlay API (T9)
 - gungraun version (T10)
 - the `lru` crate choice (T1)
-- PLAN §12's M1 row as reconfirmed by review round 17
+- PLAN §12's M1 row (confirmed by review round 17)
+- ADR-0007 (T5)
+- measured kerf per op class and axis (T7)
+- reference machine RAM, OS and display (T10)

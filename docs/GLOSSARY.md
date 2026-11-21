@@ -1,12 +1,16 @@
 # Glossary (names in code match these)
 
-Status: v2, 2026-11-21 (round 16: "UI word" column added). Code uses the **term**; the interface uses the **UI word** (UI_DESIGN §3.1).
+Status: v3, 2026-11-21, frozen after round 17. Round 16 added the "UI word" column. Code uses the **term**; the interface uses the **UI word** (UI_DESIGN §3.1).
 
 | Term (code) | UI word | Meaning |
 |---|---|---|
 | **w / w_e** | minimum width | minimum solid width; effective after kerf (`w + kerf_eff`) |
 | **g / g_e** | minimum gap | minimum gap; effective (`max(g − kerf_eff, kerf_eff)`) |
 | **kerf_top / kerf_bottom / kerf_eff** | kerf | cut width at the top and bottom faces (diode taper); the value used for a given check |
+| **op class (inner / release)** | cut type | holes vs final outlines; stored separately because extra release passes widen the kerf |
+| **kerf_x / kerf_y** | — | kerf along each machine axis (a diode spot is rectangular) |
+| **kerf comb** | kerf comb | test-cut strips in a window whose end gap gives kerf without calipers |
+| **grain factor a** | — | how much wider a bridge across the grain must be than one along it (ply: 1) |
 | **char_halo** | scorch | darkened band either side of a cut on the front face |
 | **reveal** | reveal | visible ledge of a layer around the layer in front of it |
 | **V_i / U_i** | — | visible region of layer i / union of all layers in front of i |
@@ -27,11 +31,18 @@ Status: v2, 2026-11-21 (round 16: "UI word" column added). Code uses the **term*
 | **ack** | **Cut as is** | acknowledging a note to check; survives undo |
 | **FixAction** | named fix (e.g. "Thicken bridge") | a one-click Edit that resolves an issue; previewed on hover or focus |
 | **re-roll / Shuffle** | **Re-roll band / Shuffle** | replace one scope's seed (band, element) / the whole piece's |
-| **sheet / stock** | sheet / wood | a physical board / its profile |
+| **sheet / stock** | sheet / wood | a physical board / its profile; stock kind is sheet (ply) or board (solid wood, width and grain axis required) |
+| **finish plan** (`FinishPlan`) | Paint & stain | per-layer paint or stain choices of a piece |
 | **paint group** (`PaintGroup`) | paint group | layers sharing one paint or stain; with the stock it forms the nest key |
 | **release cut** | — | the final outline cut (colour 03), after all holes |
 | **coupon** | **test cut** | a calibration test piece whose measurements update profiles |
-| **form** | piece type | shadow box, ornament, lamp shade, inlay, tile set |
+| **fit ladder** | Fit ladder | inlay test cut: insert/pocket pairs at stepped gaps |
+| **registration pins** | registration pins | dowel holes in hidden areas that line up layers |
+| **H_i** | hidden area | part of layer i covered by the layers in front, eroded for viewing angle in spaced mode |
+| **JobSetup** | Job setup | the laser, wood per layer and board for this project |
+| **FirstCutProgress** | Your first cut | the guided first-run sequence: test cut → ornament → mandala |
+| **ShellState** | — | app state outside a project: Home, recents, preferences, recovery |
+| **form** | **piece type** (used in UI: "Piece type & assembly") | shadow box, ornament, lamp shade, inlay, tile set |
 | **assembly** | assembly | spaced, glued or backlit construction |
 | **source** | pattern source | where a pattern comes from: generated, sound wave, star map, text |
 | **adapter / target_software** | laser software | the per-program export variant (LightBurn, XCS, …) |

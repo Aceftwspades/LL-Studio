@@ -585,3 +585,93 @@ Note: section references in rounds ≤ 15 point to superseded document versions.
 - **PC specs:** still open. This session has no access to the owner's computer, so PLAN §15 gives a PowerShell command to collect them.
 - **Follow-up:** the laser is an **Atomstack A20 Pro** (bed size measured at T7, since listings conflict); **all woods are solid hardwood**. PC specs are still unavailable: no computer is attached to this session.
 - **PC specs (partial):** i7-9750H laptop with Intel UHD 630 + RTX 2070 (hybrid graphics), recorded in `REFERENCE_MACHINE.md`. Consequences: laptop budget-measurement protocol, a GPU preference setting, and the UHD 630 as the integrated-GPU preview target. RAM, OS and display are still to record.
+
+## Round 17 — final review before the freeze
+Reviewers:
+- **AR**: Rust architecture verification (stage table, cache, cancellation, formats, encoding, IO bans; clippy behaviour checked against its docs)
+- **UX**: UI buildability for M2a (four walkthroughs; egui 0.37 claims checked against the egui, egui-wgpu and accesskit sources; contrast recomputed)
+- **FB**: fabrication accuracy (kerf measurement, solid hardwood, inlay, lamp shades, stacks, test cuts, safety)
+- **CD**: cross-document consistency and process readiness (50 findings; drafted the initial CHANGELOG.md)
+
+Owner context: Atomstack A20 Pro, solid hardwood boards (mahogany, cherry, walnut, oak, padauk, purpleheart, basswood), i7-9750H with UHD 630 + RTX 2070. **The default stock stays 12"×12" 3 mm ply** (the owner's earlier statement), with hardwood boards as extra stock. A UX suggestion to make hardwood the default was not adopted.
+
+| # | Sev | From | Finding | Disposition |
+|---|---|---|---|---|
+| 376 | crit | AR | Export gate read only background issues; construction, connectivity, nest and profile errors could pass | **Adopted.** Complete Full-LOD issue set from all producers + S10b ValidateLayer + linter on final bytes; `IssueCode::producer()` test (ARCH §3, §4) |
+| 377 | crit | UX | No control map or shell state; ~40% of M2a widgets unbacked | **Adopted.** Full Edit/Intent lists, `MakeOptions`, locks, `ShellState` (ARCH §3, §12.1); control map (UI §10.1) |
+| 378 | crit | UX | The guided test cut had no screen; first-cut steps undefined | **Adopted.** UI §3.6a; card rules in §3.5 |
+| 379 | crit | FB | Check square can't give kerf_top with calipers | **Adopted.** Part + hole pair, kerf comb, feeler set (PLAN §6.1; M0 T4/T7; UI §3.6) |
+| 380 | maj | AR | Spaced hidden area not eroded for viewing angle; recursion unsafe | **Adopted.** Non-recursive H_i in S5; labels and pins read H_i |
+| 381 | maj | AR | Key-completeness test too weak | **Adopted.** Keys derived from each stage's `Inputs`; per-stage property test |
+| 382 | maj | AR | Scope-wide cancellation starved other layers | **Adopted.** Per-key tokens + demand set |
+| 383 | maj | AR/CD | Newer formats "always open"; 1.0 promise undefined; PATCH format bumps | **Adopted.** Parse-or-message, export blocked; MIN_READABLE_FORMAT; bumps only in MINOR; 0.4.0+ formats open within a MAJOR (ARCH §10, ADR-0006, ENG §12) |
+| 384 | maj | AR | Issues topic overwritten between quick and tile results; duplicate IDs | **Adopted.** IssueSet per (layer, rev), dedup, completeness |
+| 385 | maj | AR | Canonical encoding underspecified (enum ordinals) | **Adopted.** Stable u16 tags, framing rules, CANON_VERSION |
+| 386 | maj | AR | `std::fs::*` can't be globbed in clippy; Path/OpenOptions/env gaps | **Adopted.** Enumerated lists, `allow-invalid`, lint canary, HashMap never exempted |
+| 387 | maj | AR | Coordinator responsiveness unspecified | **Adopted.** One inbound channel, ≤ 1 ms per message, tile hashing in workers, drop thread |
+| 388 | maj | AR/CD | T1 needed T12's xtasks | **Adopted.** Stubs in T1; T12 runs second |
+| 389 | maj | FB | Kerf not separated by op class | **Adopted.** Kerf per (material, inner/release); inlay inserts on the inner pass count |
+| 390 | maj | FB | Diode X/Y kerf confused with grain | **Adopted.** Board cut twice turned 90°; kerf_x/kerf_y; per-direction offset above 0.03 mm |
+| 391 | maj | FB | Neck rule had no grain term | **Adopted.** w_req(θ) with grain factor a |
+| 392 | maj | FB | Solid-wood seasonal movement unmodelled | **Adopted.** Shared grain axis advisory, movement warning, glue band, acclimation text, 0.4 mm solid-wood clearance |
+| 393 | maj | FB | One jig ring can't register a 21 mm stack | **Adopted.** Registration pins primary + stacked/L fences |
+| 394 | maj | FB | Pre-seal defeats glue | **Adopted.** Glue-zone engrave on non-front layers; scuff fallback |
+| 395 | maj | FB | Lace-only bending claim wrong for 3 mm | **Adopted.** R ≥ t/(2·ε_allow); never across grain; prisms default for solid wood |
+| 396 | maj | FB | Development radius undefined | **Adopted.** Inner radius from ring, mid-surface development; seam gap ≤ 0.5 mm acceptance |
+| 397 | maj | FB | Flexures validated only on ply; formula's t ambiguous | **Adopted.** T8b on ply + basswood + walnut, both grain orientations, formers; t = min(link, sheet); dense species hard-warned |
+| 398 | maj | FB | Inlay formula single kerf; ladder range too narrow | **Adopted.** Per-species k; ladder −0.10…+0.15 twice each; feeler ≤ 1 mm; corner floor 0.3 mm |
+| 399 | maj | FB | No per-species kerf/char/speed seeds | **Adopted.** Density-class seed table (PLAN §10) |
+| 400 | maj | FB | Safety incomplete (more sensitisers, glasses, extinguisher; rho_max gate never fired) | **Adopted.** Sensitiser flags on walnut/mahogany/oak too; step 0 always lists glasses/vent/extinguisher/tray; uncalibrated dense lace needs acknowledgement |
+| 401 | maj | UX | Results form couldn't fill the profile; no grain rows | **Adopted.** Six rows + mapping table (UI §3.6) |
+| 402 | maj | UX | No M2a Export/Make layout | **Adopted.** UI §4.5, §4.6 |
+| 403 | maj | UX | No per-sheet LightBurn settings | **Adopted.** Speed × passes per LightBurn layer in every Cut it step |
+| 404 | maj | UX | Shuffle/locks/bands/history undefined | **Adopted.** UI §4.3 |
+| 405 | maj | UX | "Cut as is" not reversible | **Adopted.** `Unack`, Checked group, Undo-check toast |
+| 406 | maj | UX | Ctrl + vs Ctrl Shift + collide | **Adopted.** UI scale on Ctrl Alt, consumed first |
+| 407 | maj | UX | egui arrow/Esc/Space handling breaks the canvas model | **Adopted.** Focus-lock filter, Space consumed over canvas, RegionRegistry, no focus on hover |
+| 408 | maj | UX | GPU default wakes the RTX | **Adopted.** Automatic = PowerPreference::None; explicit adapter choice; restart note |
+| 409 | maj | UX/CD | Grain direction absent; ply/hardwood descriptions inconsistent | **Adopted.** Grain in first run, Job setup, nesting, Make; ply default + hardwood boards (PLAN §2, §10) |
+| 410 | maj | UX | Second window could discard a live autosave | **Adopted.** Heartbeat locks; open-elsewhere prompt |
+| 411 | maj | CD | Leftover v1 labels; tile sources in M2f; BOM in ll-io; formats "freeze" | **Adopted.** |
+| 412 | maj | CD | Changelog job name, revert/scope rules, geometry-crate and profile triggers | **Adopted.** ENG §11.1 |
+| 413 | maj | CD | `just release` committed to protected main; no version source | **Adopted.** Release PR + `just tag`; `[workspace.package] version` |
+| 414 | maj | CD | Seeded changelog entry failed its own audience test | **Adopted.** Initial CHANGELOG.md text in ENG §11.1 |
+| 415 | min | AR | check-stage-versions false positives | **Adopted.** Existing goldens only; fingerprinted crate bumps excuse |
+| 416 | min | AR | Fingerprint inputs and build id staleness | **Adopted.** Runtime fingerprint, GEOMETRY_CRATES list, .git/HEAD, no persisted cache for dirty/debug builds |
+| 417 | min | AR | Invalidation example wrong; serial chain cost | **Adopted.** Corrected; chain latency budget after M1 |
+| 418 | min | AR | Panic rollback details | **Adopted.** Clear cache, roll back to last rev'd root, EditAck failed |
+| 419 | min | AR | PreviewFix untagged | **Adopted.** base_rev, "approximate", resolved only after Full |
+| 420 | min | AR | RNG vectors from own code; sampling unspecified | **Adopted.** Vigna reference vectors; below/range/shuffle fixed |
+| 421 | min | AR | S10/S15 key rows | **Adopted.** |
+| 422 | min | AR | Version data in SVG bytes would break goldens | **Adopted.** Only in exports.ron and the assembly sheet |
+| 423 | min | AR | T3 exit circular | **Adopted.** |
+| 424 | min | AR | Finalize could move construction features | **Adopted.** `exact` features only snapped |
+| 425 | min | FB | One-sided sealing cups lace; hold-down unquantified; lamp clearance scope; front-kerf double count; inlay glue-up | **Adopted.** PLAN §5.0, §6.1, §7.4 |
+| 426 | min | FB | Solid boards are narrow | **Adopted.** Board stock kind with required width |
+| 427 | min | UX | Save/close details | **Adopted.** Title marker, Untitled save, close interception |
+| 428 | min | UX/CD | Wording ("Form", "cut test", "Cut anyway", wall) | **Adopted.** Piece type, test cut, Use estimates, min width |
+| 429 | min | UX/CD | `since` mismatches | **Adopted.** UI §3.4, §9 |
+| 430 | min | UX | field.border on raised, light-theme gaps, wood ring contrast, focus on cyan | **Adopted.** #767B85; ring rule on all woods; 2 pt gap |
+| 431 | min | UX | egui 0.37 facts (Panel, fn ui, live regions) | **Adopted.** UI §5, §10 |
+| 432 | min | UX | Sensitiser and air-assist hard-coded | **Adopted.** `{Wood}` copy; `air_assist_control` |
+| 433 | min | CD | Remaining reference, number, glossary, CI-trigger, justfile and task-numbering fixes (#1–6, 11–12, 15–16, 18–22, 24–32, 35–36, 38, 41–44, 46–50) | **Adopted.** In place |
+
+### Freeze record
+The plan freezes at these document versions. Implementation (M0) starts from them, and later changes go through ADRs or GitHub issues:
+
+| Document | Version |
+|---|---|
+| PLAN.md | v3.19 |
+| ARCHITECTURE.md | v3 |
+| ENGINEERING.md | v5 |
+| UI_DESIGN.md | v4.1 |
+| M0_TASKS.md | v3 |
+| GLOSSARY.md | v3 |
+| ADRs | 0001–0006 accepted; 0007 proposed (decided by T5) |
+| REFERENCE_MACHINE.md | partial; completed in T10 |
+
+Still open (tracked in M0, not blocking the freeze):
+- the i_overlay version and integer API (T9)
+- the SVG curve policy (T5, ADR-0007)
+- measured kerf (T7)
+- reference-machine RAM, OS and display (T10)

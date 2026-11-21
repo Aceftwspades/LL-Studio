@@ -2,7 +2,7 @@
 
 A layered geometric pattern generator for laser cutting. It makes mandalas, sacred geometry, vortices, Islamic stars, Voronoi lace, Truchet, fractals, shader-style shapes and moiré, optionally clipped into silhouettes, plus backlit and edge-lit LED pieces with WLED export. Output is LightBurn-ready SVG (with adapters for other laser software) that cuts and assembles correctly on diode and CO₂ lasers, on any sheet size.
 
-**Status:** planning (review round 16 applied; round 17 is the last full review before the plan freezes and M0 starts, see `docs/M0_TASKS.md`). A detailed `CHANGELOG.md` starts with the first code commit. Repo: `aceftwspades/LL-Studio` (crates use the `ll-` prefix).
+**Status:** planning complete. The documents froze after review round 17 (versions in `docs/REVIEW_LOG.md`); next is M0, the repo skeleton and spikes (`docs/M0_TASKS.md`). A detailed `CHANGELOG.md` starts with the first code commit. Repo: `aceftwspades/LL-Studio` (crates use the `ll-` prefix).
 
 Docs:
 - [`docs/PLAN.md`](docs/PLAN.md): what we build and in which milestones

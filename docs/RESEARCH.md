@@ -170,7 +170,7 @@ are user-editable and should be calibrated with a test-coupon generator [V].
 4. Every cut path closed (`Z`). No duplicate or overlapping segments.
 5. Group per operation with `<g id="cut">` and so on. Grouping is for humans, since LightBurn keys on colour.
 6. Engraved text converted to outlines (paths), never `<text>`.
-7. Optional future target: native `.lbrn2`, which carries power and speed per layer. Not for v1, since the format is unofficial.
+7. Optional future target: native `.lbrn2`, which carries power and speed per layer. Not before M10 (PLAN §7.1, §12), since the format is unofficial.
 
 ---
 

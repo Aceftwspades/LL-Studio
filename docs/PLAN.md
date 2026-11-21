@@ -1,6 +1,18 @@
-# LL Studio — Plan v3.18
+# LL Studio — Plan v3.19
 
-Status: **v3.18** (round 16). **Owner decisions:**
+Status: **v3.19, frozen after review round 17** (the last full review). Changes go through ADRs or GitHub issues from here on.
+
+**Round 17:**
+- **Fabrication accuracy:**
+  - kerf measured with a part + hole pair and a kerf comb, per op class and machine axis;
+  - grain-aware neck rule;
+  - solid-wood movement, registration pins and glue over sealer;
+  - lamp-shade bending limits, development radius and solid-wood flexure tests;
+  - inlay offsets per species;
+  - per-species kerf seeds and wider safety coverage.
+- **Consistency:** M2b labels, tile sources in M3a, BOM in `ll-export`, the format compatibility wording, and ply as the default stock alongside the owner's hardwoods.
+
+**v3.18** (round 16). **Owner decisions:**
 - **Layered patterns and the GUI come first**, and **accuracy matters more than speed**. The milestone order is kept: M1 core → M2a layered mandalas + GUI.
 - **Tile sets are no longer a priority** (leaning wall art; moved to M3a).
 - **Lamp shades: pendant and table, E26, plus LED puck/strip.**
@@ -13,7 +25,7 @@ Status: **v3.18** (round 16). **Owner decisions:**
 - acceptance criteria made measurable by one person;
 - open questions marked with what they block.
 
-**v3.17** (round 15): cross-document consistency pass. Architecture, the pipeline runtime, caching, determinism and performance budgets now live in `ARCHITECTURE.md` and `ENGINEERING.md`; this plan points to them instead of repeating them. M1 rewritten against the real crate graph. **v3.16**: owner priorities applied. New milestone **M2f (inlay, lamp shades, tile sets)** right after v1, with NFP nesting, the lamp-shade generator and Penrose/hat tile sources pulled forward. M2p (sound waves, star maps) follows. Built on v3.15.1 (reviewed through round 13).
+**v3.17** (round 15): cross-document consistency pass. Architecture, the pipeline runtime, caching, determinism and performance budgets now live in `ARCHITECTURE.md` and `ENGINEERING.md`; this plan points to them instead of repeating them. M1 rewritten against the real crate graph. **v3.16**: owner priorities applied. New milestone **M2f (inlay, lamp shades, tile sets)** right after M2b (then called v1), with NFP nesting, the lamp-shade generator and Penrose/hat tile sources pulled forward. M2p (sound waves, star maps) follows. Built on v3.15.1 (reviewed through round 13).
 
 **Implementation references (top priority):** `ARCHITECTURE.md` (crate graph, stages, threads, cache, project file; decisions in `adr/`), `M0_TASKS.md`, `GLOSSARY.md`, `ENGINEERING.md` (code quality, architecture, performance, testing, CI) and `UI_DESIGN.md` (layout, flows, controls, design tokens, accessibility, UI performance). Where this plan and those documents differ on *how* to build, they win; on *what* to build, this plan wins.
 
@@ -30,7 +42,7 @@ A desktop app plus CLI, written in Rust and Windows-first, that generates
 - traditional crafts (kumiko, folk paper cuts, jali), phyllotaxis, packings, op-art warps, field patterns (Chladni, escape-time bands)
 - **single-layer ornaments** and **personalised pieces** (batch names/dates, sound waves, star maps), **inlay and lamp shades** (owner priorities after the layered core), later tile sets
 
-Output is laser-software-ready SVG (LightBurn first, with adapters for other senders, §7.1) that cuts and assembles correctly on a
+Output is laser-software-ready SVG (LightBurn first, with adapters for other laser software, §7.1) that cuts and assembles correctly on a
 **laser** (any supported diode or CO₂ profile; the default is a **20 W** diode in 3 mm wood; acrylic for edge-lit), with frame or rim,
 spacers, nesting, cut-time estimate and assembly sheet. A **3D preview** shows the finished, assembled piece with basic LED light. **3D-printed parts** are an optional second fabrication route: spacers, frames, jigs, LED tracks, bases, diffusers, and even the layers themselves, as Bambu-ready 3MF (§9.2).
 
@@ -44,7 +56,7 @@ existing layered generators "need cleanup".
 
 ## 2. Primary user, machines and stock (profile-driven since v3.4)
 - **User:** the **owner is the first user**: a hobbyist maker on Windows with no sales yet, for whom accuracy matters more than speed. Small sellers come later. LightBurn is the primary laser software; others are handled by adapters.
-- **Owner's own setup (the defaults only; everything is adjustable):** an **Atomstack A20 Pro (20 W optical blue diode) with air assist** (owner, round 16; retailers list a **400 × 400 mm** bed, the A20 Pro V2 400 × 365, and one auto-generated listing says 300 × 200, so the bed is **measured at M0 T7** [V]; controller is Atomstack's **LaserBox ESP32**, reported as a rebranded MKS DLC32 running GRBL-based firmware, so the `$32` laser-mode check applies; **air assist is switched by hand** on most units, because the stock firmware ignores M7/M8 without the AIC1 add-on [S]), running the **latest LightBurn**, cutting **12"×12" nominal sheets of 3 mm ply** (commonly 298.5–305 mm actual, so measured; seed 298.5).
+- **Owner's own setup (the defaults only; everything is adjustable):** an **Atomstack A20 Pro (20 W optical blue diode) with air assist** (owner, round 16; retailers list a **400 × 400 mm** bed, the A20 Pro V2 400 × 365, and one auto-generated listing says 300 × 200, so the bed is **measured at M0 T7** [V]; controller is Atomstack's **LaserBox ESP32**, reported as a rebranded MKS DLC32 running GRBL-based firmware, so the `$32` laser-mode check applies; **air assist is switched by hand** on most units, because the stock firmware ignores M7/M8 without the AIC1 add-on [S]), running the **latest LightBurn**. The built-in **default stock is 12"×12" nominal 3 mm ply** (commonly 298.5–305 mm actual, so measured; seed 298.5). The owner's own boards are **solid hardwoods** (§10): entered as stock profiles with measured size, thickness and grain axis, and used for species work, inlay and layered pieces. Solid 3 mm boards are often only 75–150 mm wide, so the **"board" stock preset requires a measured width**, and the default piece size follows it.
 - **Everything is a profile** (§2.1), so the app works for any common laser, bed, sheet and LED hardware.
 - **Diode realities that drive the design** (the default machine class):
   - 1–3 passes
@@ -68,7 +80,7 @@ There are seven profile kinds (machine, material, stock, LED hardware, LED contr
   bed_w×h, unreachable margins, enclosure: open | enclosed | passthrough,
   controller: grbl | ruida | trocen | xtool | glowforge | m2nano | galvo,
   target_software: lightburn | xcs | lasergrbl | glowforge | k40whisperer,
-  air_assist: none | weak | strong, lens_focal (CO₂: 1.5/2/2.5/4"), bed_type: honeycomb | pins | blade,
+  air_assist: none | weak | strong, air_assist_control: manual | gcode, lens_focal (CO₂: 1.5/2/2.5/4"), bed_type: honeycomb | pins | blade,
   motion: max_speed, accel, corner model, per-shape overhead, segment-rate floor (GRBL only),
   measured: through-cut speed × passes on 3 mm ply (from the coupon serpentine; the real key, watts are only a seed) }
 ```
@@ -110,7 +122,7 @@ Starting values come from RESEARCH §13, all provisional until the coupon replac
 
 All seeds are flagged "uncalibrated" in the UI and on the assembly sheet.
 
-**Stock profile** `{nominal label, measured w×h (required), measured thickness (default for new sheets), **sheet instances [{sheet_id, measured thickness}]** (each physical sheet; the nest output records the sheet_id of every part, so per-sheet fits such as printed comb slots know each layer's real thickness; frozen in M1), grain axis, price, margin (default 3–5 mm, per stock and machine), shape polygon (offcuts may have holes)}`:
+**Stock profile** `{nominal label, measured w×h (required), measured thickness (default for new sheets), **sheet instances [{sheet_id, measured thickness}]** (each physical sheet; the nest output records the sheet_id of every part, so per-sheet fits such as printed comb slots know each layer's real thickness; part of the M1 schema, versioned), **kind: sheet | board (solid wood; width required)**, **grain axis** (solid wood; parts keep their grain alignment in nesting, rotation 0/180° only), **tangential movement coefficient** (solid wood, %/%MC), price, margin (default 3–5 mm, per stock and machine), shape polygon (offcuts may have holes)}`:
 
 | Preset | Size |
 |---|---|
@@ -124,7 +136,7 @@ All seeds are flagged "uncalibrated" in the UI and on the assembly sheet.
 | custom | |
 | **saved offcut** | |
 
-- **Default piece size:** outline ≤ **min(bed cut area, stock) − 2·margin − jig allowance**, with jig allowance = 2 × (0.2 mm clearance + 8 mm ring width) ≈ **16.4 mm** (glued mode only). On 12" stock the default glued outline is **≤ 260 mm**, which leaves room for the jig (§6.5). **In M2a, glued pieces are limited to this size**; larger glued pieces need the jig fallback (M2b). Accessories get a **HARD fit check**.
+- **Default piece size:** outline ≤ **min(bed cut area, stock) − 2·margin − jig allowance**, with jig allowance = 2 × (clearance + 8 mm fence width) ≈ **16.4 mm** on ply (0.2 mm clearance) and **16.8 mm** on solid wood (0.4 mm clearance) (glued mode only). On 12" stock the default glued outline is **≤ 260 mm**, which leaves room for the jig (§6.5). **In M2a, glued pieces are limited to this size**; larger glued pieces need the jig fallback (M2b). Accessories get a **HARD fit check**.
 - **Sheet larger than the bed:**
   - open frame: overhang allowed
   - enclosed / Glowforge: usable area = cut area, and the sheet is trimmed
@@ -132,7 +144,7 @@ All seeds are flagged "uncalibrated" in the UI and on the assembly sheet.
 - **Multiple stocks per job:** per-layer stock assignment (e.g. walnut front, birch body), one nest per stock and paint group.
 - **Offcut tracking:** after export, the remaining sheet polygon is saved as a reusable stock item and offered first to spacer and jig nests.
 
-**Onboarding (first run).** M2a offers only the M2a built-ins (10/20 W diode, one CO₂) and the LightBurn sender (K40 Whisperer is selectable only by duplicating the CO₂ built-in as a K40 profile; a K40 built-in ships in M2b); the lists grow with M2b. The questions (same order and words as UI_DESIGN §4.1):
+**Onboarding (first run).** M2a offers only the M2a built-ins (10/20 W diode, one CO₂) and LightBurn as the only laser software (K40 Whisperer is selectable only by duplicating the CO₂ built-in as a K40 profile; a K40 built-in ships in M2b); the lists grow with M2b. The questions (same order and words as UI_DESIGN §4.1):
 1. **Laser** (machine family/model; sets bed, controller and laser software)
 2. **Laser software**
 3. **Air assist** yes/no
@@ -142,11 +154,11 @@ All seeds are flagged "uncalibrated" in the UI and on the assembly sheet.
 
 The calibration coupon is no longer an onboarding question. It is offered as the first step of "Your first cut" and before the first export on an uncalibrated machine and material (UI_DESIGN §4). Estimates show "~" until calibrated.
 
-Everything else is under Advanced. **Owner path:** 20 W diode, LightBurn on GRBL, air yes, `$32` checked, birch 298.5² × measured 3 mm.
+Everything else is under Advanced. **Owner path:** A20 Pro 20 W diode, LightBurn on GRBL, air assist switched by hand, `$32` checked, 12"×12" 3 mm ply (birch preset) 298.5² × measured thickness; hardwood boards added as extra stock (§10).
 
 **LED hardware profile** (§5.3): strips and panels with electrical and geometric data.
 
-The app UI is a profile picker for each kind, plus "measured thickness" and "my coupon results" fields.
+The app UI is a profile picker for each kind, plus "measured thickness" and "my test-cut results" fields.
 
 ## 3. Core model
 ```
@@ -281,9 +293,9 @@ fundamental domain first.
 | **Mandala / rosette** | M2a | band composer, motif library, proportion rules |
 | **Seed / Flower / Fruit of Life, Metatron** | M2a | arrangement of equal circles on a triangular lattice with symbolic incidence; layers = generations (7→19→37) or alternating solid lens petals; **minimum circle radius derived from the smallest-face inradius** (≈ 12 mm at w = 2); bounding circle offset so no circle is tangent to it |
 | **Vortex / tunnel** | M2a | **one frame-ring per layer** (polygon, circle or rounded square) with transform progression; optional Star-Illusion style |
-| **Islamic star** | v1 | Hankin/Kaplan on 4.4.4.4, 6.6.6, 3.6.3.6, 4.8.8, **4.6.12, 3.12.12** with rosette transform (8/10/12-fold); θ snapped to each tiling's classic value (unlockable); star centred; optional double-line strap with a scored centreline |
-| **Voronoi lace** | v1 | 2–4 Lloyd iterations; **rounded cell insets** (rc = 30–50% of inradius); wall scaled with cell size; density gradient to focal point; n-fold mirrored-seed "Voronoi mandala" |
-| **Truchet** | v1 | square/hex tiles, 2-colour fill, corner bridges |
+| **Islamic star** | M2b | Hankin/Kaplan on 4.4.4.4, 6.6.6, 3.6.3.6, 4.8.8, **4.6.12, 3.12.12** with rosette transform (8/10/12-fold); θ snapped to each tiling's classic value (unlockable); star centred; optional double-line strap with a scored centreline |
+| **Voronoi lace** | M2b | 2–4 Lloyd iterations; **rounded cell insets** (rc = 30–50% of inradius); wall scaled with cell size; density gradient to focal point; n-fold mirrored-seed "Voronoi mandala" |
+| **Truchet** | M2b | square/hex tiles, 2-colour fill, corner bridges |
 | **Guilloché / rose / Lissajous / sine bands** | M3a | crossing curve families as bands (replaces "waves"). Defaults: rational R/r whose symmetry matches the band's n, 12–36 strands, band width 2–2.5 mm. **Face filter mandatory**; warn on crossing angles < 20° |
 | **Moiré stacks** | M3a | beat period P = p₁p₂/\|p₁−p₂\| (pitch offset) or p/(2·sin(θ/2)) (rotation). Defaults: pitch 4.5–6 mm, Δp ≈ 5% (P ≈ 100 mm) or θ = 3–5°; **spacer gap 6–10 mm** so parallax ≈ half a pitch; unsupported bar span ≤ 60–80 mm, otherwise ties, or use spiral/radial forms |
 | **Fractals** | M3a | iteration per layer, capped by feature size, node count and time. Per family: Sierpinski carpet depth 4 at 300 mm (depth 5 fails); (Apollonian lives in the dot-field family); Koch spikes rounded; **Hilbert/Gosper default to engrave** (a cut channel turns the sheet into one long noodle), or slot with bridges |
@@ -301,8 +313,8 @@ fundamental domain first.
 | **Wave interference, Chladni** | M3b (field nodes in the SDF graph) | Chladni ships as **"nodal band = material"** (cutting nodal bands would island every cell) |
 | **Escape-time fractals** | M3b | **continuous potential G = log\|z_n\|/2ⁿ**: its equipotentials are smooth nested bands (no islands); **external rays as spokes**; Milnor distance estimate for the near-set cap; **Julia only for connected c**. Newton basins are on the **idea list** (fractal boundaries everywhere) |
 | Hyperbolic tilings (Poincaré disk {p,q}) | M8 | truncate by **tile-graph depth** (not radius) and fill partial tiles solid; ≈ 3–4 rings at 260 mm with constant walls; diameters are straight lines (the arc/biarc code handles infinite radius); symbolic incidence from the reflection group |
-| **Tile sources: Penrose (P2 kite/dart, P3 rhombs) and aperiodic hat/spectre** | **M2f** | substitution/inflation rules; tiles as parts; optional matching-rule engravings (arcs) so the set only assembles aperiodically |
-| Isohedral tessellations ("Escher-style"; UI name avoids the trademark), quasicrystal multigrids (generalising the M2f Penrose source) | M8 | needs **wallpaper groups p1, p2, pg, pgg, p3, p31m, p4g, cm** beyond §3.4's five; thin necks (legs) caught by the hole-opening rule (§6.3) |
+| **Tile sources: Penrose (P2 kite/dart, P3 rhombs) and aperiodic hat/spectre** | **M3a** (with tile sets) | substitution/inflation rules; tiles as parts; optional matching-rule engravings (arcs) so the set only assembles aperiodically |
+| Isohedral tessellations ("Escher-style"; UI name avoids the trademark), quasicrystal multigrids (generalising the M3a Penrose source) | M8 | needs **wallpaper groups p1, p2, pg, pgg, p3, p31m, p4g, cm** beyond §3.4's five; thin necks (legs) caught by the hole-opening rule (§6.3) |
 | Organic growth (space colonization/leaf veins, DLA, differential growth) | M8 | Murray/pipe taper clamped at w_e (blunt tips); kill radius ≥ w_max + g_e; **closed venation (loops) by default** (rim-rooted trees are cantilever piles); differential-growth loops need spokes |
 | Mazes and labyrinths (perfect, circular, Cretan/Chartres) | M8 | **max cantilever length** via the neck rule (long dead-end walls broken during generation); no loops unless walls stay connected; alternative "passages = material, walls = slots with bridges every ≤ L"; walls + floor form = glued only |
 | Gothic tracery / rose windows | **M8** (moved from M3) | own Inglis–Kaplan ring grammar; tangent foils are degenerate vertices (symbolic incidence); cusps become nubs of radius wall/2; acute spandrels → acute-corner rule |
@@ -351,9 +363,12 @@ Moved to the **idea list** (round 12; not scheduled): sliceform/stacked-slice sc
   - **Per-copy text** (personalisation, M2p) and optional back-face engrave with **mirrored two-sided alignment**.
   - **Exempt** from the layer-aesthetic gates (visible-area-per-layer, front-density rules).
 - **Inlay (M2f) = glued + 2-colour/species + fit features:**
-  - **Insert offset +kerf/2 − c/2, pocket offset −kerf/2 + c/2**, with c from a fit-ladder coupon per material pair.
+  - **Offsets per species** (the insert is flipped, so its taper mates): **insert offset = +k_ins/2 − c/2**, **pocket offset = −k_pkt/2 + c/2**. Here k = (kerf_top + kerf_bottom)/2 of that species **for the op class it is cut with**, and c = per-side gap from the fit ladder, stored per (wood pair, laser).
+  - **Inserts and pockets use the same pass count:** inserts go on a dedicated layer whose passes equal the inner op, with no release extra pass, so both edges see the same kerf.
   - Diode taper: the **insert is cut mirrored and flipped** so the tapers mate. Otherwise the visible seam opens by ≈ (kerf_top − kerf_bottom)/2.
-  - Convex and concave corners need r ≥ kerf/2 + c. No common-line cutting.
+  - Corners need r ≥ kerf_top/2 + c, with a practical floor of 0.3 mm. No common-line cutting.
+  - **Thickness:** ADVISORY if an insert board is thinner than the ground board (the whole ground would have to be sanded down).
+  - **Glue:** wipe oily species (padauk) with acetone before gluing, or use CA/epoxy. Seal pale woods first and sand padauk last.
   - **The inserts are parts, not waste**: the drop-out fill and op-02 "waste" semantics don't apply to tagged insert parts.
   - Two stock profiles, an optional backer sheet, char edges shown in preview (read as a dark outline), and a glue-up + sanding guide on the assembly sheet.
 - **Tile sets (M3a; purpose still open, owner leaning toward wall art):**
@@ -362,19 +377,24 @@ Moved to the **idea list** (round 12; not scheduled): sliceform/stacked-slice sc
   - **Puzzle variant (option):** separate tiles with spares, **no-fit-polygon nesting**, an optional laser tray, a printed solution card and a **"not a toy / 14+" label**.
 - **Flexure / lamp shades (M2f):**
   - Its own rule set: links below w_e are allowed inside the flexure zone, and density warnings there are replaced by one heat note.
-  - **Seed formula:** twist per link φ ≈ τ_allow·L_link/(G·k·t); rows N = θ/φ; pitch ≤ R·φ. Then fitted with a **bend coupon** (grain parallel and perpendicular; 3 mm ply ≈ R 25–50 mm at best).
+  - **Seed formula** (torsion links): twist per link φ ≈ τ_allow·L_link/(G·k·t), where **t = min(link width, sheet thickness)** (the thinner section dimension) and k comes from the a/b torsion table. Rows N = θ/φ; pitch ≤ R·φ. Seeds: G ≈ 0.7 GPa, τ_allow ≈ 3 MPa [V]. Then fitted with the **bend test** (M0 T8b: link widths 1.0/1.5/2.0 mm, grain parallel and perpendicular, radius formers; 3 mm ply ≈ R 25–50 mm at best).
+  - **Stock for flexures:** ply is the default. A solid species is offered for flexures only after its bend test passes. **Oak, padauk and purpleheart flexures get a hard warning** (an Advisory needing explicit acknowledgement) until a test passes. Char halos take ≈ 25% of a 1 mm link, so links < 1.5 mm are warned on a diode.
   - Unbent-length calculation and a seam joint.
   - **Lamp-shade generator:**
-    - shapes: **cylinder** (flat development = rectangle, width = 2πr + seam overlap), **cone/frustum** (development = annular sector: slant s = √(h² + (r₂−r₁)²), R₂ = r₂·s/(r₂−r₁), R₁ = R₂ − s, sector angle = 2π·r₂/R₂), and **polygonal prisms** (scored or flexure folds at the edges)
-    - the pattern is mapped into the developed panel with **conformal-ish correction** on cones, so motifs stay round once bent; flexure bands are placed where the bend needs them (cylinders of r ≥ ~100 mm often bend with the lace alone, subject to a check against the bend coupon)
+    - **reference radius:** r is the **inner radius set by the ring's outer diameter**; developments use the **mid-surface** (the neutral axis), r_mid = r_in + t_meas/2. Ring slots = measured thickness + fit clearance
+    - shapes:
+      - **cylinder:** flat development = rectangle, length L = 2π·r_mid + seam overlap;
+      - **cone/frustum:** development = annular sector with slant s = √(h² + (r₂−r₁)²), R₂ = r₂·s/(r₂−r₁), R₁ = R₂ − s, sector angle = 2π·r₂/R₂, computed with mid-surface radii r + (t/2)/cos α, where α is the cone half-angle;
+      - **polygonal prisms:** scored or flexure folds at the edges; **the default for solid hardwood**
+    - the pattern is mapped into the developed panel with **conformal-ish correction** on cones, so motifs stay round once bent; flexure bands are placed where the bend needs them. **Bending with the lace alone is allowed only if R ≥ t/(2·ε_allow)**, with ε_allow seeded at 0.5% for ply and for solid wood with the grain running around the curve (R ≥ 300 mm at 3 mm), and **never across the grain**. Otherwise flexure bands are mandatory, or a prism is used
     - **panels:** count chosen automatically as the fewest that fit the sheet (a 200/120 × 200 mm frustum develops to a ≈ 589 mm chord, far wider than a 12" sheet), editable; **seam:** overlap tab or finger joint
     - **mounts (owner, round 16):** **pendant (E26 cord kit)** and **table lamp (E26 with harp/fitter)**, plus **LED puck or LED-strip ring** (low voltage). E27 stays available as a profile option
     - **top/bottom rings** (laser, with tabs or slots) and a fitting plate for the chosen mount (printed in M4, laser before that)
     - **bulb profile** (A19/A60, G25 globe, custom Ø×L) with max wattage, used for clearance
     - **safety (round 16):**
       - **wood shades are LED-only** (E26 LED bulbs ≤ the profile's max W);
-      - **HARD:** minimum clearance from the bulb envelope to any wood (default 40 mm, per bulb profile);
-      - **ADVISORY:** ventilation open area below the threshold near the bulb;
+      - **HARD:** minimum clearance from the **bulb's glass or diffuser envelope** to any wood: default 40 mm, per bulb profile (A19 → shade inner Ø ≥ 140 mm). The fitting plate is clamped by the socket's shade ring, ≥ 10 mm from the bulb base and not touching it;
+      - **ADVISORY:** ventilation: open top Ø ≥ bulb Ø + 20 mm, and ≥ 20% open area in the upper third;
       - the assembly sheet carries "LED bulbs only, ≤ N W; don't leave unattended at first use; a lamp for sale needs certified electrical parts (UL-listed cord kit/socket)";
       - incandescent and halogen are not offered
     - preview: **flat panels by default plus a simple CPU 2D wrap preview in M2f**; wrapped 3D shade plus **shadow projection** onto a wall/ceiling plane in M2c (UI_DESIGN §3.3)
@@ -464,7 +484,7 @@ Each profile records:
 - rail resistance `ohm_m`, measured or from copper weight
 - data notes: WS2815/WS2813 backup line (WS2815 BI to GND on the first pixel)
 
-An **LED controller profile** (ESP32 / ESP32-S3 / ESP8266 board) records GPIO outputs, segment limit and level-shifter presence. It is part of the M1-frozen schema as a stub; its data comes in M5. Large matrices (e.g. > 500 px) are split across **2 GPIO outputs** to keep the frame rate up.
+An **LED controller profile** (ESP32 / ESP32-S3 / ESP8266 board) records GPIO outputs, segment limit and level-shifter presence. It is part of the M1 schema (versioned, ARCHITECTURE §10) as a stub; its data comes in M5. Large matrices (e.g. > 500 px) are split across **2 GPIO outputs** to keep the frame rate up.
 
 **Built-in strips** (every number overridable; [V] where sources conflict):
 
@@ -538,22 +558,25 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
 
 ## 6. Geometry and DFM engine
 ### 6.1 Numerics and determinism
-- **Coordinates:** i_overlay integer API (**pinned `=9.2.0`**; upgrades regenerate goldens), **i32 µm, range ±2³⁰ (±1.07 km)**.
+- **Coordinates:** i_overlay integer API (**pinned with `=`; version confirmed in M0 T9, ADR-0003**; upgrades regenerate goldens), **i32 µm, range ±2³⁰ (±1.07 km)**.
 - **Arithmetic:** all own area, cross and distance² maths in **i64** (i128 for products of products).
 - **Round joins:** `ArcOptions.max_step = 2·acos(1 − tol/r)`, computed per radius (i_overlay steps by angle; its default of 45° gives octagonal caps). The clipper2 fallback is *not* drop-in, because its outputs differ, so goldens are per engine.
-- **Floating point and determinism:** the rules (libm-only transcendental maths via clippy `disallowed-methods`, own arc flattening, raw `rand_core` u64s, no hash-ordered collections, Windows-vs-Linux SVG hash CI) are in **ENGINEERING §8**; spade's exact predicates are fine.
+- **Floating point and determinism:** the rules (libm-only transcendental maths via clippy `disallowed-methods`, own arc flattening, our own SplitMix64 + Xoshiro256** RNG (ARCHITECTURE §3), no hash-ordered collections, Windows-vs-Linux SVG hash CI) are in **ENGINEERING §8**; spade's exact predicates are fine.
 - **Faces and kerf:** the top face is the laser side. Per preset: `kerf_top`, `kerf_bottom`, `char_halo`, and a "front = laser side / honeycomb side" option.
   - Width and reveal checks on the **front** layer use `kerf_top + 2·char_halo`.
   - Glue contact and fit features use `kerf_bottom`.
-  - Thresholds: `w_e = w + kerf_eff`, `g_e = max(g − kerf_eff, kerf_eff)`. **`kerf_eff` = kerf_top + 2·char_halo on the front layer, kerf_top on other visible faces, kerf_bottom for glue and fit features.**
+  - Thresholds: `w_e = w + kerf_eff`, `g_e = max(g − kerf_eff, kerf_eff)`. **`kerf_eff` = kerf_top + 2·char_halo on the front layer, kerf_top on other visible faces, kerf_bottom for glue and fit features.** If "front = honeycomb side" is chosen, all layers are mirrored and the front uses kerf_bottom plus the bottom-face char.
+  - **Kerf is stored per (material, op class: inner | release)**, since extra release passes widen the kerf, **and per machine axis** (kerf_x / kerf_y): a diode's rectangular spot makes X and Y kerf differ [S: LightBurn forum, anecdotal]. If |kerf_x − kerf_y| > 0.03 mm, fit and inlay features are offset per edge direction (Minkowski sum with an axis-aligned rectangle of half-widths kerf_x/2, kerf_y/2); otherwise checks use the larger of the two.
   - **ε_s = 10 µm** (snap grid cell), **ε_c = 20 µm** (cluster diameter). ISR drift is asserted per segment (≤ 2 grid cells) in debug builds and the degenerate corpus.
   - **Clean runs before construction.** Construction features (key notch, micro-tabs, labels, jig) are **validated, not cleaned**: their generators must emit valid geometry, and a violation is a hard error at that feature.
-  - **Kerf offset = 0 downstream (every adapter).** The app compensates kerf itself, so the export contract and assembly sheet state that LightBurn/XCS/Glowforge kerf offset must be **0**. The coupon includes a **10.00 mm check square**:
-    - compensated with `kerf_top`, **measured on the top (laser) face**, at 0° and 90° to the grain
-    - tolerance ±0.08 mm; a diode's tapered kerf makes the bottom face about 0.12 mm larger, so calipers on the wrong face mislead
-    - **double compensation** shows as an error ≥ 0.15 mm and is reported as such
+  - **Kerf offset = 0 downstream (every adapter).** The app compensates kerf itself, so the export contract and assembly sheet state that LightBurn/XCS/Glowforge kerf offset must be **0**. The test cut measures kerf with a **10.00 mm square part + 10.00 mm square hole** per op class (M0 T7):
+    - **why both:** caliper outside jaws always touch a part's widest section, which is the bottom face. So the part gives kerf_bottom, P_b = 10 − k_b. The hole gives kerf_top from inside-jaw blades ≤ 0.5 mm below the top face, H_t = 10 + k_t, and kerf_bottom again from the back, H_b = 10 + k_b. The two kerf_bottom readings must agree within 0.04 mm
+    - **no-calipers path:** a **kerf comb** (10 strips 5 mm wide in a 50 mm window). The end gap at the bottom face is G_b = 11·k_b, and at the top face G_t = 10·k_b + k_t, read with a feeler set
+    - the board is cut twice, turned 90° between cuts, to separate machine axis from grain
+    - with the seeds 0.22/0.12, the diode taper makes the bottom face ≈ 0.10 mm wider than the top
+    - **double compensation** is reported only when the part is **oversize** by ≥ 0.15 mm; undersize means the real kerf is larger than the seed, so the kerf is updated instead
 - **Export simplification and arcs:** i_overlay outputs polylines, so arcs are lost after the inset. Export therefore **refits biarcs and arcs** to final contours (0.02 mm tolerance; source-arc provenance used as a hint), writes SVG `A` or cubics (whichever M0 shows LightBurn imports best), and falls back to polylines simplified at 0.03–0.05 mm. The result is fewer nodes and less GRBL stutter.
-- **Inset margin:** the inset targets `wall = w_e (+ kerf_top + 2·char_halo on the front layer) + m_num`, with `m_num = 2·ε_s + ε_c + flattening sagitta + max(fit tolerance 0.02, fallback simplify tolerance)`.
+- **Inset margin:** the inset targets `wall = w_e + m_num`, where `w_e` already uses the layer role's `kerf_eff` (no second front-kerf term), with `m_num = 2·ε_s + ε_c + flattening sagitta + max(fit tolerance 0.02, fallback simplify tolerance)`.
   - The fallback simplify tolerance is capped at **0.03 mm**, so m_num ≈ **0.08 mm**.
   - Snapping, clustering, refitting and simplifying then cannot break the guarantee.
 - **Order:** generate → node (§3.1a) → compose (§3.1) → (clean in suspect zones) → construction → refit/simplify → snap → **validate the written geometry** → write. δ = 0.05 mm emptiness tolerance.
@@ -595,7 +618,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
 | Width / gap elsewhere | `classify()` only in **suspect zones** (rim/silhouette clip band, motif booleans, iso-field regions, `clean()`-touched areas, construction features, imports), tiled with halo t, run in parallel; validator arc tolerance from δ (≈ 30 µm) |
 | Reveal | interactive: **analytic per operator** where one applies. Export: **full tiled boolean check** of V_i = M_i \ ⋃_{j>i} M_j for every layer (the role-based composer has no analytic form, so no sampling) |
 | Connectivity | face-only layers: graph connectivity of the arrangement to the rim; layers with boolean steps: exactly one i_overlay shape (outer CCW + holes) |
-| Neck strength | necks from `classify()`; width ≥ w·max(1, k·L/L0)^p, with k, p and L0 stored per material entry (seeds k = 1, p = 1, L0 = 10 mm), and k and p fitted on the coupon |
+| Neck strength | necks from `classify()`; **w_req(θ) = w·(1 + (a−1)·sin²θ)·max(1, k·L/L0)^p**, where θ is the angle between the neck axis and the grain. a is the grain factor: ply a = 1; seed 1.5 for light and medium species, 1.8 for oak, padauk and purpleheart; fitted from the along/across bridge ladders. k, p and L0 are per material (seeds k = 1, p = 1, L0 = 10 mm) and fitted on the test cut. The grain angle comes from the stock grain axis and the piece's grain alignment (nesting keeps it) |
 | **Density / heat** | **energy density** Σ P·L/v (× passes) per 20 mm window on a 1 mm grid → summed-area table, in J/cm². Warn above the material×machine **`rho_max`**, fitted from the coupon two-order heat patch, so it scales across diode and CO₂ automatically. **Wall-at-risk:** walls ≤ w_e + 0.5 mm inside hotspots above `rho_max`, one warning per region. **CO₂ extras:** flame-up risk on slivers and drop-outs, and honeycomb flashback on the back face, both advising pins/blade bed and strong air |
 | Glue coverage | §6.5 |
 | Cut time | §7.3 model × passes; per sheet and per layer vs budget |
@@ -610,11 +633,17 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
 - **Glueable zone:** `G_i = erode(M_i ∩ M_{i+1}, squeeze 1.75 mm)`. The erosion keeps glue away from every hole edge of both layers; round 4's visibility mask was a no-op and is dropped.
 - **Rule** (advisory): area(G_i) ≥ **8–10%** of area(M_{i+1}), **and every point of M_{i+1} lies within R = 35 mm of G_i** (coverage radius, which prevents lift and rattle).
 - The assembly sheet prints a **glue-dot map**. Recommended: CA/PVA dots or film adhesive. Clamp with a flat caul plus weight, never point clamps.
-- **Alignment** (identical outer outlines can't locate one another):
-  - an auto-exported **outline jig ring** (outline + 0.2 mm, 8 mm ring, cut from scrap or reusing the sheet's own drop-out hole) with a key notch
+- **Glue needs bare wood:** lace is pre-sealed (§7.4), but PVA bonds only to the sealer film. So every non-front layer gets an **op-00 low-power engrave of its glueable zone G_i** on the top face before its cuts, which removes the sealer under the hidden glue dots. The assembly sheet also says to scuff glue zones with 180 grit if the engrave was skipped [S: woodworking forums].
+- **Solid-wood movement:** solid boards move ≈ 0.18–0.33% across the grain per 1% moisture change, so a 260 mm oak layer moves ≈ 3 mm over an indoor season [S].
+  - **ADVISORY:** in glued mode on solid stock, all layers must share one grain axis.
+  - **Warning:** when the layers' movement coefficients differ by > 0.08 %/%MC.
+  - **Glue dots** are concentrated in a band ≤ 60 mm wide across the grain centre line.
+  - **Assembly sheet:** "Acclimate boards ≥ 7 days in the room; cut all layers in one session; glue up the same day."
+- **Alignment** (identical outer outlines can't locate one another; a single 3 mm ring can't register a 21 mm stack):
+  - **registration pins (primary):** 2 holes for 3.0 mm dowel or brass rod in the hidden areas of every layer except the front, sized from the peg-fit test cut
+  - **outline fence:** either ceil((N−1)·t/t_sheet) stacked rings glued to a base board, or 2 L-fences of the same height (outline + 0.2 mm on ply, + 0.4 mm on solid wood, 8 mm wide)
   - a **hidden rotational key** (notch or pin) in back layers
-  - optional centre dowel (diameter from the coupon peg fit)
-- **Jig fallback (M2b):** the jig must pass the accessory fit check. When outline + jig ring exceeds the stock (e.g. a 290 mm glued piece on 12" sheets), the ring becomes **segmented** (4 arcs with dowel joints, nested anywhere) or **corner locators** (2 L-blocks + the rotational key).
+- **Jig fallback (M2b):** the jig must pass the accessory fit check. When outline + fence exceeds the stock (e.g. a 290 mm glued piece on 12" sheets), the ring becomes **segmented** (4 arcs with dowel joints, nested anywhere) or **corner locators** (2 L-blocks + the rotational key).
 
 ## 7. Output and production
 ### 7.1 Export contract (LightBurn is the reference adapter; round 4: release cuts split out)
@@ -648,7 +677,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
   - no transforms, `<use>`, clip, `<text>` or CSS
   - `fill="none"` and an exact stroke colour
   - cut paths closed
-- **Hidden region and labels:** `Hidden_i` as in §6.4. Labels never go on the front layer or on glow layers.
+- **Hidden region and labels:** the hidden area H_i (ARCHITECTURE §4 S5; same definition as §6.4). Labels never go on the front layer or on glow layers.
 
 ### 7.2 Deliverables
 - **Sheet SVGs** (primary):
@@ -657,7 +686,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
   - **front layer nested centrally**, away from warped sheet edges
   - copies count; offcut filling
 - per-layer SVGs
-- **accessories:** spacer kit, back panel, doubled hanger plate, outline jig ring, **stacked-ring frame** (M2b), diffuser (backlit; laser only on CO₂ profiles, else buy/print per the §9.2 table), LED base (edge-lit)
+- **accessories:** spacer kit, back panel, doubled hanger plate, registration pins + outline fence, **stacked-ring frame** (M2b), diffuser (backlit; laser only on CO₂ profiles, else buy/print per the §9.2 table), LED base (edge-lit)
 - **overlay as PNG only**
 - assembly sheet (**HTML**, opens in the browser and prints to PDF; UI says "Assembly sheet (opens in browser)")
 - cardboard proof export
@@ -685,9 +714,11 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
 - Also reports the delta to LightBurn's own preview estimate, as a regression check.
 
 ### 7.4 Finishing defaults (lace)
-- **Pre-seal or stain before cutting** (shellac or spray lacquer), **no masking** on lace layers, on diode and CO₂ alike (pre-seal is the lace default; masking is for low-density layers); wipe off residue with alcohol or degreaser afterwards.
+- **Pre-seal or stain before cutting** (shellac or spray lacquer; **lacquer cured ≥ 24 h before cutting**, for fire safety), **no masking** on lace layers, on diode and CO₂ alike (pre-seal is the lace default; masking is for low-density layers); wipe off residue with alcohol or degreaser afterwards.
+- **Seal evenly:** in spaced mode, seal both faces equally, since one-sided sealing cups solid 3 mm lace. In glued mode, seal the front faces and finish the exposed back of the backer.
 - After cutting: **spray finish only**. Sanding char out of lace is impossible, so the design assumes dark edges.
 - Warn that water-based stain warps 3 mm sheet: weight it flat before cutting, since focus depends on flatness.
+- **Hold-down:** the board must lie within 0.5 mm of flat under a straightedge over each part. Pins or magnets go within 20 mm of every part outline, and focus is set at the part centre. Solid boards lift as stress is released during the hole cuts, so a **sacrificial release-depth check on the waste** is cut first.
 - **Fire guidance:**
   - never leave dense-lace jobs unattended
   - clear smouldering drop-outs between sheets
@@ -926,20 +957,20 @@ The table below shows the main built-in entries. The profile system (§2.1) gene
 | 3 mm MDF, CO₂ 40–60 W | 0.20 / 0.15 | 0.05 | 2.0 | 1.8 | 4 mm² | 2.0 | 1 | 7 |
 | 3 mm **cast** acrylic, CO₂ (cut parts / glow) | **V-kerf 0.20 / 0.10** | 0 | **2.0** (thin walls warp/fuse during slow flame-polish cuts) | 1.5 | 4 mm² | 2.0 | 1 | — |
 
-**Owner's hardwoods (round 16: all solid hardwood, no ply), A20 Pro 20 W diode, ≈ 3 mm (1/8″), thickness measured per board.** All values are **provisional seeds** until each species' own cut test; published 20 W data is thin. One maker table lists 3.175 mm walnut at 1 pass, 120 mm/min, 100% power with air; another reports dense woods such as cherry need 2–3 passes on a 20 W module [S]. Nothing sourced was found for oak, padauk or purpleheart at 3 mm, so they start conservative.
+**Owner's hardwoods (the owner's own boards are all solid hardwood; the built-in default stock stays 12"×12" 3 mm ply, §2), A20 Pro 20 W diode, ≈ 3 mm (1/8″), thickness and width measured per board.** All values are **provisional seeds**, flagged uncalibrated until each species' own test cut; published 20 W data is thin [S]. **Per-species kerf, char and speed seeds** keep `rho_max` (= 30·passes·P/v) and the time model from being off by 2–3× on dense woods. Seeds by density class [V]:
 
-| Species (stock profile) | Density class | Seed passes (+1 release) | Seed w / g | Notes |
-|---|---|---|---|---|
-| Basswood | light | 1–2 | 2.0 / 2.5 | pale, chars visibly; inlay ground |
-| Mahogany | medium | 2 | 2.0 / 2.5 | |
-| Cherry | medium-dense | 2–3 | 2.2 / 2.5 | darkens with age |
-| Walnut | medium-dense | 2 | 2.2 / 2.5 | dark insert or ground |
-| Oak (red/white) | dense, open grain | 3 | 2.5 / 2.8 | open pores; grain direction matters more (cut test at 0°/90°) |
-| Padauk | dense, oily | 3+ | 2.5 / 2.8 | **sensitiser** (dust/smoke ventilation note); colour bleed onto pale woods |
-| Purpleheart | very dense | 3+ | 2.5 / 2.8 | **sensitiser**; hard on a diode, may need slower speed; colour browns with UV |
+| Species (stock profile) | Density class | kerf top / bottom | char | Passes × speed (+1 release) | w / g | grain factor a | Notes |
+|---|---|---|---|---|---|---|---|
+| Basswood | light | 0.20 / 0.10 | 0.10 | 1–2 × 6 mm/s | 2.0 / 2.5 | 1.5 | pale, chars visibly; inlay ground |
+| Mahogany | medium | 0.24 / 0.12 | 0.15 | 2 × 4 mm/s | 2.0 / 2.5 | 1.5 | **sensitiser** |
+| Cherry | medium | 0.24 / 0.12 | 0.15 | 2 × 4 mm/s | 2.2 / 2.5 | 1.5 | darkens with age |
+| Walnut | medium | 0.24 / 0.12 | 0.15 | 2 × 4 mm/s | 2.2 / 2.5 | 1.5 | **sensitiser**; dark insert or ground |
+| Oak (red/white) | dense, open grain | 0.28 / 0.14 | 0.20 | 3–4 × 3 mm/s | 2.5 / 2.8 | 1.8 | **sensitiser**; open pores; moves most |
+| Padauk | dense, oily | 0.28 / 0.14 | 0.20 | 3–4 × 3 mm/s | 2.5 / 2.8 | 1.8 | **sensitiser**; colour bleed onto pale woods; oils weaken PVA |
+| Purpleheart | very dense | 0.28 / 0.14 | 0.20 | 3–4 × 3 mm/s | 2.5 / 2.8 | 1.8 | **sensitiser**; browns with UV |
 
-- **Solid boards differ from ply:** grain direction changes kerf and bridge strength, and there's no void risk but more warp. So the cut test measures width and bridges at 0° and 90° to the grain (already in the M0 mini coupon), and narrow bridges across the grain get a stricter neck rule (the `k, p, L0` constants per species).
-- **`sensitiser: true`** in the material profile (padauk, purpleheart) makes Export's "Cut it" step 0 add: "Padauk and purpleheart dust and smoke can cause allergic reactions. Vent the laser outdoors or use an enclosure with an exhaust." This is an advisory, not a block.
+- **Solid boards differ from ply:** grain direction changes bridge strength (the grain factor a in the §6.3 neck rule), boards move with humidity (§6.5) and warp more (§7.4 hold-down), and there's no void risk. The test cut measures bridges and walls along and across the grain, cut twice with the board turned 90° (M0 T7).
+- **`sensitiser: true`** (walnut, mahogany, oak, padauk, purpleheart [S: wood toxicity tables]) makes Export's "Cut it" step 0, Job setup and the assembly sheet show "{Wood} dust and smoke can cause allergic reactions. Vent the laser outdoors or use an enclosure with an exhaust." This is a note, not a block. **Every job** also shows: vent smoke outdoors (all woods and ply glue); wear laser glasses rated OD5+ for 445–455 nm; keep an extinguisher within reach; cut on a honeycomb or metal tray, never directly on a table.
 
 On CO₂:
 - heat checks scale automatically through energy density and `rho_max` (§6.3)
@@ -966,7 +997,7 @@ Each entry also stores speeds and powers per op (from the coupon). Machine accel
 
 ## 11. Rust architecture
 
-**ARCHITECTURE.md is the source of truth** for the crate graph (`ll-model`, `ll-core`, `ll-gen`, `ll-mesh`, `ll-print`, `ll-engine`, `ll-io`, `ll-render`, `ll-cli`, `ll-app`), module maps, the stage table, threads, the cache (Merkle stage keys, byte-weighted LRU), undo and the project file; the decisions are in `adr/0001–0006`. Rules (lints, errors vs issues, determinism, performance gates and budgets, testing, CI) are in ENGINEERING. Placement of later-milestone features not already in ARCHITECTURE §1 (data sources, importers) is decided when the milestone starts and recorded as an ADR.
+**ARCHITECTURE.md is the source of truth** for the crate graph (`ll-model`, `ll-core`, `ll-gen`, `ll-mesh`, `ll-export`, `ll-print`, `ll-engine`, `ll-io`, `ll-render`, `ll-cli`, `ll-app`), module maps, the stage table, threads, the cache (Merkle stage keys, byte-weighted LRU), undo and the project file; the decisions are in `adr/0001–0007`. Rules (lints, errors vs issues, determinism, performance gates and budgets, testing, CI) are in ENGINEERING. Placement of later-milestone features not already in ARCHITECTURE §1 (data sources, importers) is decided when the milestone starts and recorded as an ADR.
 
 - **Testing (summary; ENGINEERING §9):**
   - proptests per family × operator × preset over **curated preset ranges**, with extreme ranges tested as advisory
@@ -990,15 +1021,15 @@ Each entry also stores speeds and powers per op (from the coupon). Machine accel
 | M2a | **0.2.0** (first GUI) | §13.4 ornaments + one 7-layer spaced mandala |
 | M2b | **0.3.0** | §13.2 pieces (mandala, vortex, Islamic, Voronoi front) |
 | M2f | **0.4.0** | §13.5 inlay coaster + cylinder and frustum lamp shades |
-| — | **1.0.0** | declared when M2b and M2f are physically accepted; **file formats freeze** (ARCHITECTURE §10) |
+| — | **1.0.0** | declared when M2b and M2f are physically accepted; **the compatibility promise tightens** (ARCHITECTURE §10) |
 | M2p, M2c, M3a, M3b, M4, M5 | 1.1 → 1.6 | per §13 |
 
 | # | Milestone | Contents |
 |---|---|---|
 | **M0** | Spikes | CLI writes test sheet + mini coupon; LightBurn: size, colours 00–03 → layers, **file order kept with all optimisation off**, **SVG `A` vs cubic import**; palette 05–28 recorded; LightBurn template saved for the owner's diode (a CO₂ template is a documented example, unverified, since the owner has no CO₂); coupon cut on the owner's diode → preset numbers; **bend and inlay-fit coupons** (de-risk M2f); **coated-engrave acrylic coupon (optional, T8)** (frost brightness + falloff strip; decides whether M5 is viable on the diode); **i_overlay version and integer API confirmed** (T9, ADR-0003). Tasks: `M0_TASKS.md`. The WLED format is already verified against the owner's studio (§5.2) |
 | **M1** | Core (crate names per ARCHITECTURE §1) | **`ll-model`**: project model, all seven profile schemas (machine incl. `target_software`, material, stock; LED, LED-controller, printer and print-material as stubs with fixed fields), per-part **`fab`, `join` and filament** fields, print-material enum, issues, units, canonical encoding, RNG; **versioned (`format` per file kind) with migrations and fixtures; no compatibility freeze before 1.0** (ARCHITECTURE §10). **`ll-core`**: libm maths, i32 µm geometry, i_overlay wrapper (or the ADR-0003 integer inset fallback), **arrangement** (symbolic incidence + clustering + iterated snap rounding + face trace, degenerate corpus), face-inset with margin, composition pipeline (§3.1), **finalize** (refit per ADR-0007, simplify, snap), classify/clean, interactive and export validators. **`ll-gen`**: a **minimal test motif set** (2 band types + 2 motifs) so M1 doesn't depend on M2a. **`ll-mesh`**: i_triangle triangulation for the canvas (S14); no GPU. **`ll-export`**: SVG writer + linter, LightBurn adapter, built-in profiles. **`ll-engine`**: the full stage graph (ARCHITECTURE §4), keys with LOD, coordinator-owned cache, cancellation, document/undo, autosave trigger, export gate. **`ll-io`**: project file + migrations, recovery sidecar, user profiles. **Tooling** (on top of the M0 skeleton): gungraun gates (noding included: a 20k-cell Voronoi and a curved mandala arrangement with bands and motifs), criterion budgets, **arrangement fuzz target**, key-completeness test, corpus hash fixtures. **Exit:** 0.1.0, physical exit above |
-| **M2a** (0.2.0) | Layered mandalas + first GUI | **single-layer lace/ornaments** (§5.0: hang loops, outline presets, multi-copy nesting); **profiles, minimal:** built-ins for **20 W (default)** and 10 W diode; a CO₂ 50–60 W (Ruida) profile ships as a **documented example** (property-tested, not an acceptance gate, until someone can cut with it), editable stock (12"×12" default, measured size, margins, default 260 mm glued outline, accessory fit check), onboarding (scoped to these built-ins), **coupon results form + write-back**; **LightBurn adapter** (+ K40 Whisperer merge with its warning, golden-file test); glued pieces ≤ default size; band composer + motif library + proportion rules, Seed/Flower of Life, vortex, Dₙ symmetry (replicate curves); **corner-bridge and spoke placers**; spaced + glued sheet **with outline jig, rotational key and glue-dot map**; **spacer kit; Hershey labels in hidden zones; micro-tabs; §7.3 time model** (default constants until coupon calibration); **minimal assembly sheet** (stack order, glue-dot map, jig, cut order); release-cut export; heat-spread order; basic nesting; preview (triangulated, wgpu canvas); CLI + **basic GUI on the M1 engine** (coordinator, undo, autosave + recovery dialog; UI scope per UI_DESIGN §3.4) |
-| **M2b** (0.3.0) | Pattern Studio | **tilings for Islamic + Cairo**; Islamic star (round/rosette jali), Voronoi lace, Truchet (2-colour + corner bridges); region-tagged silhouettes; **stacked-ring frame**; **BOM** (laser + buy; in `ll-io`); backlit mode (recipe variants, **diffuser accessory, through-light set**); **remaining machine templates, XCS/LaserGRBL/Glowforge adapters, per-stock multi-nest, offcut tracking (offcut polygon becomes the stock outline on T1), jig fallback (segmented ring / corner locators)**; full nesting + BOM/cost; full assembly sheet; full coupon; **`fab=buy` as a BOM line** (e.g. bought opal diffuser); a **renderer spike** (offscreen wgpu target shown in egui); exe |
+| **M2a** (0.2.0) | Layered mandalas + first GUI | **single-layer lace/ornaments** (§5.0: hang loops, outline presets, multi-copy nesting); **profiles, minimal:** built-ins for **20 W (default)** and 10 W diode; a CO₂ 50–60 W (Ruida) profile ships as a **documented example** (property-tested, not an acceptance gate, until someone can cut with it), editable stock (12"×12" default, measured size, margins, default 260 mm glued outline, accessory fit check), onboarding (scoped to these built-ins), **test-cut results form + write-back**; **K40 Whisperer adapter** (merge-to-red with its warning, golden-file test; LightBurn adapter from M1); glued pieces ≤ default size; band composer + motif library + proportion rules, Seed/Flower of Life, vortex, Dₙ symmetry (replicate curves); **corner-bridge and spoke placers**; spaced + glued sheet **with registration pins, outline fence, rotational key, glue-dot map and glue-zone engrave**; paint groups (Paint & stain); grain-aware nesting for solid stock; **spacer kit; Hershey labels in hidden zones; micro-tabs; §7.3 time model** (default constants until coupon calibration); **minimal assembly sheet** (stack order, glue-dot map, jig, cut order); release-cut export; heat-spread order; basic nesting; preview (triangulated, wgpu canvas); CLI + **basic GUI on the M1 engine** (coordinator, undo, autosave + recovery dialog; UI scope per UI_DESIGN §3.4) |
+| **M2b** (0.3.0) | Pattern Studio | **tilings for Islamic + Cairo**; Islamic star (round/rosette jali), Voronoi lace, Truchet (2-colour + corner bridges); region-tagged silhouettes; **stacked-ring frame**; **BOM** (laser + buy; in `ll-export`); backlit mode (recipe variants, **diffuser accessory, through-light set**); **remaining machine templates, XCS/LaserGRBL/Glowforge adapters, per-stock multi-nest, offcut tracking (offcut polygon becomes the stock outline on T1), jig fallback (segmented ring / corner locators)**; full nesting + BOM/cost; full assembly sheet; full coupon; **`fab=buy` as a BOM line** (e.g. bought opal diffuser); a **renderer spike** (offscreen wgpu target shown in egui); exe |
 | **M2f** (0.4.0) | **Owner priority: inlay, lamp shades** (**depends on M2b**; **NFP not needed**) | **inlay**: positive/negative kerf-fit pairs, mirrored inserts for diode taper, two-species stock (per-stock multi-nest from M2b), pocket/insert wood choice, optional backer, inlay fit coupon (from the M0 ladder), glue-up guide; **flexure panels + lamp-shade generator** (cylinder, cone/frustum development, prisms; **auto panel count**, seam type; rings; **pendant and table E26 mounts + LED puck/strip ring**; bulb profiles with clearance HARD check; bend coupon from M0; flat + CPU 2D wrap preview) |
 | **M2p** (1.1) | Personalised (**depends on M2a-level single-layer output and M2b**; independent of M2c and the print route) | **sound waves** (M4A/AAC, Opus, MP3, WAV decode; envelope bands + baseline; radial/linear; optional QR); **star maps** (catalogue after licence check, IANA tz, precession, moon phase, holes by magnitude, lace rim); personalisation text (OFL outline fonts); privacy strip option; *batch variable-data CSV → N labelled copies (lower priority: owner isn't selling yet)* |
 | **M2c** (1.2) | 3D preview (**depends on M2b**: renderer spike, nest placement; adds wrapped lamp-shade view + **shadow projection** once M2f exists) | basic `ll-mesh` extrusion (shared caps, per-layer cached builds); `ll-render` offscreen HDR + 4× MSAA, AgX; PCSS shadow map; baked glued-stack AO; char walls + smoke halo; finish colours; **wood grain in sheet coordinates**; exploded view; per-layer solo; **cut-away**; PNG mock-ups (supersampled, tiled); CI screenshot smoke test on lavapipe (Linux; ENGINEERING §9) |
@@ -1039,7 +1070,7 @@ before 0.3.0 (M2b). **Correctness is never traded for a budget** (owner: accurac
    - within ±15% of LightBurn's estimate
 3. **Art (advisory before 1.0):** the owner plus two friends rank generated pieces blind against bought bestselling files (kept outside the repo for licence reasons); generated pieces chosen or rated equal at least 40% of the time; recorded in LOG.md.
 4. **Single-layer ornaments (M2a):** 16 unnamed 70 mm ornaments (4×4) nested on one 12" sheet on the 20 W diode, with zero knife fixes and no broken hang loops.
-5. **Forms (M2f):** inlay inserts press-fit by hand, and a **0.10 mm feeler gauge does not enter the seam at 4 points**; the flexure coupon radius is reached on 3 mm ply without cracking; a 200 mm cylinder lamp shade and a frustum shade (multi-panel) assemble from flat panels with motifs undistorted after bending, and the bulb-clearance check holds for the chosen E26 LED bulb. (Tile-set criteria move to M3a: wall-art panel assembles with common-line cuts; puzzle variant nests with NFP and every tile fits the solution card.)
+5. **Forms (M2f):** inlay inserts press-fit by hand, and a **0.10 mm feeler gauge does not enter the seam at 4 points**; the flexure test radius is reached on 3 mm ply (and on basswood if T8b passed it) without cracking; **lamp-shade seam gap ≤ 0.5 mm**; a 200 mm cylinder lamp shade and a frustum shade (multi-panel) assemble from flat panels with motifs undistorted after bending, and the bulb-clearance check holds for the chosen E26 LED bulb. (Tile-set criteria move to M3a: wall-art panel assembles with common-line cuts; puzzle variant nests with NFP and every tile fits the solution card.)
 6. **Personalised (M2p):**
    - a 10 s M4A voice memo renders a connected sound-wave stack (baseline ≥ min width)
    - star positions within 0.5° of reference positions **exported once from Stellarium into a committed fixture** (3 date/zone cases, one across a DST change), tested automatically
@@ -1070,7 +1101,7 @@ before 0.3.0 (M2b). **Correctness is never traded for a budget** (owner: accurac
 | Scope | M2a layered-mandala slice; algorithmic and light packs as separate releases; tile sets deferred to M3a |
 | LightBurn drift / order handling | scripted 10-minute import of the T5 fixture set per MINOR release |
 | Unverified numbers for CO₂, 5 W, 40 W, 60–70 W diode, Glowforge area, BTF widths | all marked provisional/[V]; coupon write-back per machine instance; onboarding asks for measured values |
-| Profile scope creep | schemas versioned from M1 and frozen at 1.0; M2a ships 2 diode built-ins plus a documented CO₂ example; the rest come in M2b |
+| Profile scope creep | schemas versioned from M1; from 1.0 every older format opens (ARCHITECTURE §10); M2a ships 2 diode built-ins plus a documented CO₂ example; the rest come in M2b |
 | Non-LightBurn software silently drops layers or double-kerfs | per-software adapters; kerf-offset-0 rule and 10 mm check square |
 | LED heat in closed boxes | heat-sized ABL, aluminium plate, W/cm² warning, `2d-gaps` dark pixels |
 | Bambu 3MF project format is undocumented and changes | template-based generation, a Bambu Studio verification spike per release, generic 3MF fallback |
@@ -1088,7 +1119,7 @@ before 0.3.0 (M2b). **Correctness is never traded for a budget** (owner: accurac
 | Algorithmic pack overload | split into M3a (reuse) / M3b (fields); tracery moved to M8; Newton fractals on the idea list; idea list for the rest |
 | Lamp-shade generator scope | cylinder + frustum first; prisms after; auto panel count |
 | **Lamp-shade fire and electrical safety** (wood near a bulb; a sold lamp needs certified electrical parts) | LED bulbs only for wood shades, max wattage per bulb profile; **HARD bulb-clearance check**; ventilation advisory; assembly-sheet warning; recommend UL-listed pendant/table kits rather than DIY wiring |
-| **Fire when cutting dense lace on an open-frame diode** | safety box in the "Cut it" panel and on the assembly sheet ("stay with the laser"); export blocked until `rho_max` is set (coupon or seed) |
+| **Fire when cutting dense lace on an open-frame diode** | safety box in the "Cut it" panel and on the assembly sheet ("stay with the laser"); a dense-lace job on an uncalibrated `rho_max` needs an explicit acknowledgement; every job's step 0 lists glasses, ventilation, extinguisher and tray |
 | **Physical unknowns behind the priority products** (diode char may embrittle flexures; kerf taper may defeat a hand-press inlay; ply thickness/void variance) | M0 bend coupon and inlay ladder (T8b/T8c) with go/no-go; mirrored inserts; veneer-thickness inserts as a fallback; measured thickness per sheet |
 | **Solo capacity / burnout** | milestones each end with a physical result; small PRs; no fixed dates |
 | **Planning without building** | **plan freezes after review round 17**; afterwards changes go through ADRs or GitHub issues |
@@ -1098,7 +1129,7 @@ before 0.3.0 (M2b). **Correctness is never traded for a budget** (owner: accurac
 | **Distribution** (SmartScreen / antivirus flags an unsigned exe) | portable zip with SHA-256 and instructions; signing from the first public release |
 
 ## 15. Open questions for the owner
-Answered: repo name (**LL Studio**, `aceftwspades/LL-Studio`, exists); machine (**20 W diode**, 12"×12" 3 mm ply); print defaults (PLA structure, PETG near LEDs, joined mechanically); priorities (round 16: **layered patterns + GUI first, accuracy over speed; then inlay and lamp shades; tile sets later**); lamp mounts (**pendant and table E26, LED puck/strip**).
+Answered: repo name (**LL Studio**, `aceftwspades/LL-Studio`, exists); machine (**Atomstack A20 Pro 20 W diode**; default stock 12"×12" 3 mm ply; own boards solid hardwood, §10); print defaults (PLA structure, PETG near LEDs, joined mechanically); priorities (round 16: **layered patterns + GUI first, accuracy over speed; then inlay and lamp shades; tile sets later**); lamp mounts (**pendant and table E26, LED puck/strip**).
 
 | # | Question | Needed by |
 |---|---|---|
