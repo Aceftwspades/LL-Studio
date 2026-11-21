@@ -85,6 +85,27 @@ jobs:
       - name: Linux and Windows hashes must match
         run: diff -u hashes-ubuntu-latest.json hashes-windows-latest.json
 
+  dist-windows:
+    # Release build check (ENGINEERING §7.3): the dist profile must produce a lean
+    # exe plus a PDB with symbols. Runs on main only (fat LTO is slow).
+    if: github.event_name == 'push'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --profile dist --locked -p ll-cli
+      - name: exe and PDB exist; exe runs
+        shell: pwsh
+        run: |
+          $exe = "target/dist/ll-cli.exe"; $pdb = "target/dist/ll_cli.pdb"
+          if (-not (Test-Path $exe)) { throw "missing $exe" }
+          if (-not (Test-Path $pdb)) { throw "missing $pdb" }
+          "{0}: {1:N0} bytes" -f $exe, (Get-Item $exe).Length
+          "{0}: {1:N0} bytes" -f $pdb, (Get-Item $pdb).Length
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { throw "ll-cli --version failed" }
+
   perf:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
