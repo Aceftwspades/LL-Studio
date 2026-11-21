@@ -583,3 +583,4 @@ Note: section references in rounds ≤ 15 point to superseded document versions.
 - **Woods:** mahogany, cherry, walnut, oak, padauk, purpleheart and basswood. The inlay pair varies, so fit is stored per (wood pair, laser). Species seed table added in PLAN §10. Padauk and purpleheart are flagged as sensitisers, with a ventilation note in Cut it.
 - **Nightly builds:** declined; removed from nightly CI.
 - **PC specs:** still open. This session has no access to the owner's computer, so PLAN §15 gives a PowerShell command to collect them.
+- **Follow-up:** the laser is an **Atomstack A20 Pro** (bed size measured at T7, since listings conflict); **all woods are solid hardwood**. PC specs are still unavailable: no computer is attached to this session.

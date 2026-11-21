@@ -44,7 +44,7 @@ existing layered generators "need cleanup".
 
 ## 2. Primary user, machines and stock (profile-driven since v3.4)
 - **User:** the **owner is the first user**: a hobbyist maker on Windows with no sales yet, for whom accuracy matters more than speed. Small sellers come later. LightBurn is the primary laser software; others are handled by adapters.
-- **Owner's own setup (the defaults only; everything is adjustable):** an **Atomstack 20 W blue diode with air assist** (exact model confirmed in M0 T7; Atomstack's 20 W S20 Pro / A20 Pro / X20 Pro are listed at a **400 × 400 mm** bed, the A20 Pro V2 at 400 × 365 [V]; controller is Atomstack's **LaserBox ESP32**, reported as a rebranded MKS DLC32 running GRBL-based firmware, so the `$32` laser-mode check applies; **air assist is switched by hand** on most units, because the stock firmware ignores M7/M8 without the AIC1 add-on [S]), running the **latest LightBurn**, cutting **12"×12" nominal sheets of 3 mm ply** (commonly 298.5–305 mm actual, so measured; seed 298.5).
+- **Owner's own setup (the defaults only; everything is adjustable):** an **Atomstack A20 Pro (20 W optical blue diode) with air assist** (owner, round 16; retailers list a **400 × 400 mm** bed, the A20 Pro V2 400 × 365, and one auto-generated listing says 300 × 200, so the bed is **measured at M0 T7** [V]; controller is Atomstack's **LaserBox ESP32**, reported as a rebranded MKS DLC32 running GRBL-based firmware, so the `$32` laser-mode check applies; **air assist is switched by hand** on most units, because the stock firmware ignores M7/M8 without the AIC1 add-on [S]), running the **latest LightBurn**, cutting **12"×12" nominal sheets of 3 mm ply** (commonly 298.5–305 mm actual, so measured; seed 298.5).
 - **Everything is a profile** (§2.1), so the app works for any common laser, bed, sheet and LED hardware.
 - **Diode realities that drive the design** (the default machine class):
   - 1–3 passes
@@ -926,7 +926,7 @@ The table below shows the main built-in entries. The profile system (§2.1) gene
 | 3 mm MDF, CO₂ 40–60 W | 0.20 / 0.15 | 0.05 | 2.0 | 1.8 | 4 mm² | 2.0 | 1 | 7 |
 | 3 mm **cast** acrylic, CO₂ (cut parts / glow) | **V-kerf 0.20 / 0.10** | 0 | **2.0** (thin walls warp/fuse during slow flame-polish cuts) | 1.5 | 4 mm² | 2.0 | 1 | — |
 
-**Owner's hardwoods (round 16), 20 W diode, solid ≈ 3 mm (1/8″).** All values are **provisional seeds** until each species' own cut test; published 20 W data is thin. One maker table lists 3.175 mm walnut at 1 pass, 120 mm/min, 100% power with air; another reports dense woods such as cherry need 2–3 passes on a 20 W module [S]. Nothing sourced was found for oak, padauk or purpleheart at 3 mm, so they start conservative.
+**Owner's hardwoods (round 16: all solid hardwood, no ply), A20 Pro 20 W diode, ≈ 3 mm (1/8″), thickness measured per board.** All values are **provisional seeds** until each species' own cut test; published 20 W data is thin. One maker table lists 3.175 mm walnut at 1 pass, 120 mm/min, 100% power with air; another reports dense woods such as cherry need 2–3 passes on a 20 W module [S]. Nothing sourced was found for oak, padauk or purpleheart at 3 mm, so they start conservative.
 
 | Species (stock profile) | Density class | Seed passes (+1 release) | Seed w / g | Notes |
 |---|---|---|---|---|
@@ -1104,8 +1104,8 @@ Answered: repo name (**LL Studio**, `aceftwspades/LL-Studio`, exists); machine (
 |---|---|---|
 | 1 | PC specs: CPU, RAM, GPU, Windows version, display scaling. Run in PowerShell and paste the result: `Get-CimInstance Win32_Processor \| Select Name; Get-CimInstance Win32_ComputerSystem \| Select @{n="RAM_GB";e={[math]::Round($_.TotalPhysicalMemory/1GB)}}; Get-CimInstance Win32_VideoController \| Select Name,DriverVersion; Get-CimInstance Win32_OperatingSystem \| Select Caption,Version` (and the "Scale" value from Settings → Display) | M0 T10 |
 | 2 | ~~LightBurn~~: **latest release**; exact number recorded at T5 | M0 T5 |
-| 3 | ~~Laser~~: **Atomstack 20 W with air assist**; exact model and bed size confirmed at T7 | M0 T7 |
-| 4 | ~~Inlay woods~~: **mahogany, cherry, walnut, oak, padauk, purpleheart, basswood** (pair varies). Still open: board thickness (1/8″ solid? ply?) and whether inserts are full-thickness or veneer | M0 T8c |
+| 3 | ~~Laser~~: **Atomstack A20 Pro with air assist**; V1 or V2 and the real bed size measured at T7 | M0 T7 |
+| 4 | ~~Inlay woods~~: **mahogany, cherry, walnut, oak, padauk, purpleheart, basswood** (pair varies). All are **solid hardwood** (round 16). Still open: measured board thickness, and full-thickness vs veneer inserts (T8c tests full thickness first) | M0 T8c |
 | 5 | Roughly how many hours a week you expect to spend testing and cutting (sizes the workshop sessions; no deadlines) | M0 |
 | 6 | ~~Nightly test builds~~: **no** (round 16) | — |
 | 7 | Spaced or glued: which do you build more? (Both are supported; this only sets the default.) | M2a |

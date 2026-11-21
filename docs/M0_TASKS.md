@@ -108,8 +108,8 @@ Bring calipers, a 0.10 mm feeler gauge, and the camera.
 **Owner inputs:**
 - PC specs (T10): **still needed**; collected with the PowerShell command in PLAN §15
 - LightBurn: **latest release**; T5 records the exact version number
-- Laser: **Atomstack 20 W with air assist** (PLAN §2); T7 confirms the exact model and bed size
-- Woods: mahogany, cherry, walnut, oak, padauk, purpleheart, basswood (PLAN §10); the inlay pair varies per piece
+- Laser: **Atomstack A20 Pro with air assist** (PLAN §2); T7 records V1/V2, the measured bed size, controller firmware and how air assist is switched
+- Woods: **solid hardwood** mahogany, cherry, walnut, oak, padauk, purpleheart, basswood (PLAN §10); the inlay pair varies per piece; T7/T8c measure board thickness with calipers
 
 **M0 is done when** T1–T7, T8b, T8c, T9, T10 and T12 are done, and **no [V] that M1 depends on is open**:
 - ENGINEERING §7.3 (PDB, T1)
