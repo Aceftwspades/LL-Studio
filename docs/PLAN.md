@@ -1102,7 +1102,7 @@ Answered: repo name (**LL Studio**, `aceftwspades/LL-Studio`, exists); machine (
 
 | # | Question | Needed by |
 |---|---|---|
-| 1 | PC specs: CPU, RAM, GPU, Windows version, display scaling. Run in PowerShell and paste the result: `Get-CimInstance Win32_Processor \| Select Name; Get-CimInstance Win32_ComputerSystem \| Select @{n="RAM_GB";e={[math]::Round($_.TotalPhysicalMemory/1GB)}}; Get-CimInstance Win32_VideoController \| Select Name,DriverVersion; Get-CimInstance Win32_OperatingSystem \| Select Caption,Version` (and the "Scale" value from Settings → Display) | M0 T10 |
+| 1 | ~~PC specs~~: **i7-9750H, Intel UHD 630 + RTX 2070** (REFERENCE_MACHINE.md). Still open: RAM, Windows version, display resolution and scale | M0 T10 |
 | 2 | ~~LightBurn~~: **latest release**; exact number recorded at T5 | M0 T5 |
 | 3 | ~~Laser~~: **Atomstack A20 Pro with air assist**; V1 or V2 and the real bed size measured at T7 | M0 T7 |
 | 4 | ~~Inlay woods~~: **mahogany, cherry, walnut, oak, padauk, purpleheart, basswood** (pair varies). All are **solid hardwood** (round 16). Still open: measured board thickness, and full-thickness vs veneer inserts (T8c tests full thickness first) | M0 T8c |

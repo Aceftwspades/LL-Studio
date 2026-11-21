@@ -11,6 +11,7 @@ Docs:
 - [`docs/M0_TASKS.md`](docs/M0_TASKS.md): repository skeleton and first tasks
 - [`docs/ENGINEERING.md`](docs/ENGINEERING.md): how we write the code (top priority)
 - [`docs/GLOSSARY.md`](docs/GLOSSARY.md): terms used in code and UI
+- [`docs/REFERENCE_MACHINE.md`](docs/REFERENCE_MACHINE.md): the owner's PC, where performance budgets are measured
 - [`docs/UI_DESIGN.md`](docs/UI_DESIGN.md): how the app looks and behaves (top priority)
 - [`docs/RESEARCH.md`](docs/RESEARCH.md): sourced research, Parts 1–8
 - [`docs/REVIEW_LOG.md`](docs/REVIEW_LOG.md): every review finding and its disposition

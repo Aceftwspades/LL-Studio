@@ -519,7 +519,7 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   - **LightBurn and Bambu Studio paths**
   - "Show advanced controls", "Show cost & margin", tips on/off
   - **Autosave every 1 min**, recovery retention (7 days), geometry cache size
-  - Renderer fallback (auto / OpenGL)
+  - Renderer fallback (auto / OpenGL); **GPU: Auto / Power saving (integrated) / High performance (discrete)** for hybrid-graphics laptops such as the owner's (REFERENCE_MACHINE.md)
 - **Empty and error states** (each with a headline + one action):
 
   | State | Copy / action |

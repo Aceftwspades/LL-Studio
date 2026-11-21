@@ -109,14 +109,14 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified in r
   - fails on > 10% instruction regression; **benches missing from the base are reported, not failed**
   - **nightly** also compares against the **last release tag's** baseline, so a series of 9% regressions can't slip through
   - baselines are invalidated on toolchain bumps
-- **Budgets (wall-clock, criterion 0.8)**, measured on the **reference machine** (`docs/REFERENCE_MACHINE.md`, the owner's PC, recorded in M0):
+- **Budgets (wall-clock, criterion 0.8)**, measured on the **reference machine** (`docs/REFERENCE_MACHINE.md`: the owner's i7-9750H laptop, on AC power in best-performance mode, median of 5 after warm-up; completed in M0):
 
   | Budget | Target |
   |---|---|
   | interactive validation | ≤ 300 ms per layer |
   | export validation | ≤ 3 s per layer and **≤ 20 s per 7-layer stack** |
   | 20k-cell Voronoi | ≤ 0.5 s per layer |
-  | preview | 30+ fps on an integrated GPU (coarse LOD allowed; PLAN §13.7), checked on the owner's PC |
+  | preview | 30+ fps on an integrated GPU (coarse LOD allowed; PLAN §13.7), checked on the owner's **Intel UHD 630**; full detail also checked on the RTX 2070 |
 
   Budgets are checked at milestone exit and in the release checklist, not per PR. A miss is logged as a performance bug; M2a policy per PLAN §12 [D].
 - **Profiling:** puffin scopes behind `profiling` (investigate spans over 1–2 ms); flamegraph/perf; DHAT/heaptrack; `cargo build --timings` [S].

@@ -584,3 +584,4 @@ Note: section references in rounds ≤ 15 point to superseded document versions.
 - **Nightly builds:** declined; removed from nightly CI.
 - **PC specs:** still open. This session has no access to the owner's computer, so PLAN §15 gives a PowerShell command to collect them.
 - **Follow-up:** the laser is an **Atomstack A20 Pro** (bed size measured at T7, since listings conflict); **all woods are solid hardwood**. PC specs are still unavailable: no computer is attached to this session.
+- **PC specs (partial):** i7-9750H laptop with Intel UHD 630 + RTX 2070 (hybrid graphics), recorded in `REFERENCE_MACHINE.md`. Consequences: laptop budget-measurement protocol, a GPU preference setting, and the UHD 630 as the integrated-GPU preview target. RAM, OS and display are still to record.
