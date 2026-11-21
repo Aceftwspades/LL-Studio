@@ -1,0 +1,18 @@
+# git-cliff: the commit list appended below the CHANGELOG section in GitHub
+# release notes. It never rewrites CHANGELOG.md (ENGINEERING §11.1).
+[changelog]
+header = ""
+body = """
+### Commits
+{% for commit in commits %}\
+- {{ commit.message | split(pat="\n") | first | trim }} ({{ commit.id | truncate(length=7, end="") }})
+{% endfor %}
+"""
+footer = ""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+tag_pattern = "v[0-9].*"
+sort_commits = "oldest"

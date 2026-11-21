@@ -1,0 +1,13 @@
+# Crates whose versions change cut geometry (ARCHITECTURE §10 "GEOMETRY_CRATES").
+# Read by ll-engine/build.rs (engine fingerprint) and by `cargo xtask changelog-check`
+# / `check-stage-versions` (Cargo.lock changes that need a "Cut output" line).
+i_overlay
+i_float
+i_shape
+i_tree
+i_triangle
+libm
+spade
+usvg
+kurbo
+rstar
