@@ -1,3 +1,7 @@
 target/
 *.layered.json.bak
 out/
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+xtask/lint-canary/target/

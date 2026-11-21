@@ -1,0 +1,13 @@
+[package]
+name = "ll-mesh"
+description = "LL Studio meshing: triangulation, extrusion and slab meshes as plain vertex/index data (pure, wgpu-free)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

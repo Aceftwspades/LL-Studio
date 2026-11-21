@@ -1,0 +1,20 @@
+[package]
+name = "ll-core"
+description = "LL Studio geometry core: integer geometry, arrangement, offsets, composition, clean, finalize and validators (pure)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+gungraun = "=0.20.0"
+
+[[bench]]
+name = "gate"
+harness = false
+
+[lints]
+workspace = true

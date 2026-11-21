@@ -1,0 +1,17 @@
+[package]
+name = "ll-cli"
+description = "LL Studio command-line interface."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ll-cli"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

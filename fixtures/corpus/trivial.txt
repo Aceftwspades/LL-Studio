@@ -1,0 +1,2 @@
+LL Studio determinism corpus placeholder case.
+Its hash must be identical on Linux and Windows.

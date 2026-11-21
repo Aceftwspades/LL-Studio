@@ -1,0 +1,3 @@
+//! LL Studio geometry core: integer geometry, arrangement, offsets, composition, clean, finalize and validators (pure).
+//!
+//! See `docs/ARCHITECTURE.md` §1 for this crate's responsibilities.

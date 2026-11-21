@@ -1,0 +1,13 @@
+[package]
+name = "ll-gen"
+description = "LL Studio generators: emitters, pattern families, composer, symmetry, construction features and nesting (pure)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

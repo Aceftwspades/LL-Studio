@@ -1,0 +1,13 @@
+[package]
+name = "ll-export"
+description = "LL Studio byte producers: SVG writer and linter, laser-software adapters, assembly sheet, BOM and built-in profiles (pure)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

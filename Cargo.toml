@@ -1,0 +1,63 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+exclude = ["fuzz", "xtask/lint-canary"]
+
+[workspace.package]
+version = "0.0.0" # the only version source; changed only by `just release`
+edition = "2024"
+rust-version = "1.97"
+publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/aceftwspades/LL-Studio"
+
+[workspace.dependencies]
+ll-model = { path = "crates/ll-model" }
+ll-core = { path = "crates/ll-core" }
+ll-gen = { path = "crates/ll-gen" }
+ll-mesh = { path = "crates/ll-mesh" }
+ll-export = { path = "crates/ll-export" }
+ll-engine = { path = "crates/ll-engine" }
+ll-io = { path = "crates/ll-io" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+float_cmp = "warn"
+needless_pass_by_value = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+
+[profile.dev]
+opt-level = 1
+panic = "unwind"
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 16
+panic = "unwind"
+
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"
+strip = "none"

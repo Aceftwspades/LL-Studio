@@ -1,0 +1,54 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about,git-cliff
+      - run: cargo build --profile dist --locked -p ll-cli
+      - name: Sign (only when the signing secret is present)
+        if: ${{ env.SIGNING_CONFIGURED == 'true' }}
+        env:
+          SIGNING_CONFIGURED: ${{ secrets.SIGNING_CONFIGURED }}
+        run: echo "signing step configured in the first public release (ENGINEERING §12)"
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/dist/ll-cli.exe dist/
+          cargo about generate about.hbs > dist/THIRD-PARTY-LICENSES.html
+          Copy-Item LICENSE-MIT, LICENSE-APACHE, CHANGELOG.md dist/
+          Compress-Archive -Path dist/* -DestinationPath "ll-studio-$v-windows-x64.zip"
+          (Get-FileHash "ll-studio-$v-windows-x64.zip" -Algorithm SHA256).Hash | Out-File "ll-studio-$v-windows-x64.zip.sha256"
+      - name: Keep symbols privately
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdb-${{ github.ref_name }}
+          path: target/dist/*.pdb
+          retention-days: 90
+      - name: Release notes
+        shell: bash
+        run: |
+          cargo xtask release-notes "${GITHUB_REF_NAME#v}" > notes.md
+          git cliff --latest --strip header >> notes.md || true
+      - uses: softprops/action-gh-release@v2
+        with:
+          body_path: notes.md
+          prerelease: ${{ contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') }}
+          files: |
+            ll-studio-*.zip
+            ll-studio-*.zip.sha256

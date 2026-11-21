@@ -1,0 +1,13 @@
+[package]
+name = "ll-engine"
+description = "LL Studio pipeline runtime: stage graph, keys, cache, coordinator, document and undo (threads, no filesystem, environment or clock)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

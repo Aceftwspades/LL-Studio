@@ -1,0 +1,3 @@
+//! LL Studio generators: emitters, pattern families, composer, symmetry, construction features and nesting (pure).
+//!
+//! See `docs/ARCHITECTURE.md` §1 for this crate's responsibilities.

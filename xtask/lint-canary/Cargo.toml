@@ -1,0 +1,9 @@
+# Fixture crate for `cargo xtask lint-canary`: references every banned path once.
+# It is its own workspace so the main workspace's `clippy -D warnings` never sees it.
+[package]
+name = "lint-canary"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
