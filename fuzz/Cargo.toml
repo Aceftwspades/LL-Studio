@@ -1,0 +1,23 @@
+# Separate workspace (excluded from the root) so fuzzing's nightly toolchain
+# never touches the main build (ENGINEERING §9). Run: `just fuzz parse_mm`.
+[package]
+name = "ll-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ll-model = { path = "../crates/ll-model" }
+
+[[bin]]
+name = "parse_mm"
+path = "fuzz_targets/parse_mm.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

@@ -1,0 +1,209 @@
+//! Design findings (ARCHITECTURE §3). UI words: error ✕ / note to check ⚠ / info ⓘ.
+
+use crate::canon::{Canon, CanonError, Encoder, derive};
+use crate::ids::{ElementPath, LayerId, PartId, StageId};
+use serde::{Deserialize, Serialize};
+
+/// How serious a finding is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Severity {
+    /// Blocks export (UI: error ✕).
+    Hard,
+    /// Needs "Cut as is" before export (UI: note to check ⚠).
+    Advisory,
+    /// Shown only (UI: info ⓘ).
+    Info,
+}
+
+/// What was found. Each code has a **stable tag** (never its declaration
+/// order), a default severity and the stage that produces it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum IssueCode {
+    /// A layer isn't one connected sheet.
+    NotConnected,
+    /// A cut path isn't closed.
+    OpenPath,
+    /// A wall is thinner than the minimum width.
+    ThinWall,
+    /// A bridge is thinner than its (grain-aware) neck rule.
+    ThinBridge,
+    /// A construction feature (tab, pin, label, jig) couldn't be built validly.
+    FeatureFailed,
+    /// The parts don't fit the available sheets.
+    SheetsDontFit,
+    /// The laser can't do an operation the design needs.
+    UnsupportedOperation,
+    /// The face filter turned a small hole solid.
+    FaceFilled,
+}
+
+impl IssueCode {
+    /// Every code, for exhaustive tests.
+    pub const ALL: [IssueCode; 8] = [
+        IssueCode::NotConnected,
+        IssueCode::OpenPath,
+        IssueCode::ThinWall,
+        IssueCode::ThinBridge,
+        IssueCode::FeatureFailed,
+        IssueCode::SheetsDontFit,
+        IssueCode::UnsupportedOperation,
+        IssueCode::FaceFilled,
+    ];
+
+    /// Stable canonical tag. **Never reuse or renumber a tag.**
+    pub const fn tag(self) -> u16 {
+        match self {
+            IssueCode::NotConnected => 1,
+            IssueCode::OpenPath => 2,
+            IssueCode::ThinWall => 3,
+            IssueCode::ThinBridge => 4,
+            IssueCode::FeatureFailed => 5,
+            IssueCode::SheetsDontFit => 6,
+            IssueCode::UnsupportedOperation => 7,
+            IssueCode::FaceFilled => 8,
+        }
+    }
+
+    /// Default severity (PLAN §6.3).
+    pub const fn severity(self) -> Severity {
+        match self {
+            IssueCode::NotConnected
+            | IssueCode::OpenPath
+            | IssueCode::FeatureFailed
+            | IssueCode::SheetsDontFit
+            | IssueCode::UnsupportedOperation => Severity::Hard,
+            IssueCode::ThinWall | IssueCode::ThinBridge => Severity::Advisory,
+            IssueCode::FaceFilled => Severity::Info,
+        }
+    }
+
+    /// The stage that produces this code; the export gate must include it.
+    pub const fn producer(self) -> StageId {
+        match self {
+            IssueCode::NotConnected | IssueCode::OpenPath => StageId::ValidateLayer,
+            IssueCode::ThinWall | IssueCode::ThinBridge => StageId::ValidateFull,
+            IssueCode::FeatureFailed => StageId::Construct,
+            IssueCode::SheetsDontFit => StageId::Nest,
+            IssueCode::UnsupportedOperation => StageId::ResolveProfiles,
+            IssueCode::FaceFilled => StageId::Clean,
+        }
+    }
+}
+
+impl Canon for IssueCode {
+    fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+        e.tag(self.tag());
+        Ok(())
+    }
+}
+
+/// What an issue is about.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Subject {
+    /// The layer, if any.
+    pub layer: Option<LayerId>,
+    /// The part, if any.
+    pub part: Option<PartId>,
+    /// The element.
+    pub path: ElementPath,
+}
+
+/// Stable identity of a finding: survives unrelated edits, changes when the
+/// problem changes. Acknowledgements are keyed by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct IssueId(pub [u8; 32]);
+
+impl IssueId {
+    /// `derive_key("ll-studio issue v1 canon1", canon(code tag, sorted subject
+    /// paths, location in 1 mm cells, value bucket))`.
+    pub fn derive(
+        code: IssueCode,
+        subjects: &[Subject],
+        location_um: Option<(i32, i32)>,
+        value_bucket: i64,
+    ) -> Result<IssueId, CanonError> {
+        let mut paths: Vec<ElementPath> = subjects.iter().map(|s| s.path.clone()).collect();
+        paths.sort();
+        let cell = location_um
+            .map(|(x, y)| (i64::from(x).div_euclid(1000), i64::from(y).div_euclid(1000)));
+        struct Key<'a>(IssueCode, &'a [ElementPath], Option<(i64, i64)>, i64);
+        impl Canon for Key<'_> {
+            fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+                e.field(&self.0)?;
+                e.field(self.1)?;
+                e.field(&self.2)?;
+                e.field(&self.3)
+            }
+        }
+        derive(
+            "ll-studio issue v1 canon1",
+            &Key(code, &paths, cell, value_bucket),
+        )
+        .map(IssueId)
+    }
+}
+
+/// One finding.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Issue {
+    /// Stable identity.
+    pub id: IssueId,
+    /// Severity (normally `code.severity()`).
+    pub severity: Severity,
+    /// What was found.
+    pub code: IssueCode,
+    /// What it is about.
+    pub subjects: Vec<Subject>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::PathSeg;
+    use std::collections::BTreeSet;
+
+    fn subj(layer: u32) -> Subject {
+        Subject {
+            layer: Some(LayerId::new(layer)),
+            part: None,
+            path: ElementPath::root().child(PathSeg::Layer(LayerId::new(layer))),
+        }
+    }
+
+    #[test]
+    fn tags_are_unique() {
+        let tags: BTreeSet<u16> = IssueCode::ALL.iter().map(|c| c.tag()).collect();
+        assert_eq!(tags.len(), IssueCode::ALL.len());
+    }
+
+    #[test]
+    fn id_is_stable_within_a_cell_and_changes_with_the_problem() {
+        let a =
+            IssueId::derive(IssueCode::ThinBridge, &[subj(7)], Some((10_100, 2_900)), 8).unwrap();
+        let same_cell =
+            IssueId::derive(IssueCode::ThinBridge, &[subj(7)], Some((10_900, 2_100)), 8).unwrap();
+        let moved =
+            IssueId::derive(IssueCode::ThinBridge, &[subj(7)], Some((11_100, 2_900)), 8).unwrap();
+        let other_value =
+            IssueId::derive(IssueCode::ThinBridge, &[subj(7)], Some((10_100, 2_900)), 9).unwrap();
+        assert_eq!(a, same_cell);
+        assert_ne!(a, moved);
+        assert_ne!(a, other_value);
+    }
+
+    #[test]
+    fn subject_order_does_not_matter() {
+        let ab = IssueId::derive(IssueCode::ThinWall, &[subj(1), subj(2)], None, 0).unwrap();
+        let ba = IssueId::derive(IssueCode::ThinWall, &[subj(2), subj(1)], None, 0).unwrap();
+        assert_eq!(ab, ba);
+    }
+
+    #[test]
+    fn negative_coordinates_use_floor_cells() {
+        let a = IssueId::derive(IssueCode::OpenPath, &[], Some((-1, 0)), 0).unwrap();
+        let b = IssueId::derive(IssueCode::OpenPath, &[], Some((-999, 0)), 0).unwrap();
+        let c = IssueId::derive(IssueCode::OpenPath, &[], Some((1, 0)), 0).unwrap();
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
+}

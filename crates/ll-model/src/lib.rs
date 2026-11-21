@@ -1,3 +1,13 @@
-//! LL Studio data model: project, profiles, issues, edits, units, ids, canonical encoding, RNG and format versions (pure).
+//! LL Studio data model: project, profiles, issues, edits, units, ids, canonical
+//! encoding, RNG and format versions (pure).
 //!
-//! See `docs/ARCHITECTURE.md` §1 for this crate's responsibilities.
+//! See `docs/ARCHITECTURE.md` §1 and §3. Nothing here touches files, the clock
+//! or the environment.
+
+pub mod canon;
+pub mod format;
+pub mod ids;
+pub mod issue;
+pub mod profiles;
+pub mod rng;
+pub mod units;

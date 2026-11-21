@@ -1,0 +1,5 @@
+# Pinned nightly for cargo-fuzz only; bumped deliberately (ENGINEERING §2).
+[toolchain]
+channel = "nightly-2026-11-01"
+components = ["rust-src"]
+profile = "minimal"
