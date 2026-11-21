@@ -1,25 +1,40 @@
 # Glossary (names in code match these)
 
-| Term | Meaning |
-|---|---|
-| **w / w_e** | minimum solid width; effective after kerf (`w + kerf_eff`) |
-| **g / g_e** | minimum gap; effective (`max(g − kerf_eff, kerf_eff)`) |
-| **kerf_top / kerf_bottom / kerf_eff** | cut width at the top and bottom faces (diode taper); the value used for a given check |
-| **char_halo** | darkened band either side of a cut on the front face |
-| **reveal** | visible ledge of a layer around the layer in front of it |
-| **V_i / U_i** | visible region of layer i / union of all layers in front of i |
-| **hidden region** | part of a layer covered by layers in front, adjusted for viewing angle (parallax) |
-| **face / face filter** | a cell of the planar arrangement / the rule deciding whether a face becomes a hole or stays solid |
-| **suspect zone** | an area changed by booleans or construction, so it gets full `classify()` checks |
-| **classify / clean** | thin-part analysis (island, neck, protrusion, cusp) / its repair pass |
-| **C0–C4** | composition steps (holes, motifs, cut-outs, iso windows, bands) |
-| **stage / checkpoint** | a pipeline step with a key / a stage whose output is cached |
-| **rev / ModelRev** | model revision number, used to drop stale results |
-| **Edit / Intent** | an undoable model change / a non-undoable request (export, cancel, view) |
-| **Issue (Hard/Advisory/Info)** | a design finding: blocks export / needs acknowledgement / informational |
-| **sheet / stock / finish group** | a physical board / its profile / layers sharing one paint or stain |
-| **release cut** | the final outline cut (colour 03), after all holes |
-| **coupon** | a calibration test piece whose measurements update profiles |
-| **form** | kind of piece: shadow box, ornament, lamp shade, inlay, tile set |
-| **assembly** | spaced, glued or backlit construction |
-| **source** | where a pattern comes from: generated, sound wave, star map, text |
+Status: v2, 2026-11-21 (round 16: "UI word" column added). Code uses the **term**; the interface uses the **UI word** (UI_DESIGN §3.1).
+
+| Term (code) | UI word | Meaning |
+|---|---|---|
+| **w / w_e** | minimum width | minimum solid width; effective after kerf (`w + kerf_eff`) |
+| **g / g_e** | minimum gap | minimum gap; effective (`max(g − kerf_eff, kerf_eff)`) |
+| **kerf_top / kerf_bottom / kerf_eff** | kerf | cut width at the top and bottom faces (diode taper); the value used for a given check |
+| **char_halo** | scorch | darkened band either side of a cut on the front face |
+| **reveal** | reveal | visible ledge of a layer around the layer in front of it |
+| **V_i / U_i** | — | visible region of layer i / union of all layers in front of i |
+| **hidden region** | hidden area | part of a layer covered by layers in front, adjusted for viewing angle (parallax) |
+| **neck** | thin bridge | a narrow strip of material joining two larger areas |
+| **face / face filter** | — | a cell of the planar arrangement / the rule deciding whether a face becomes a hole or stays solid |
+| **suspect zone** | — | an area changed by booleans or construction, so it gets full `classify()` checks |
+| **classify / clean** | — | thin-part analysis (island, neck, protrusion, cusp) / its repair pass, which runs **before** construction |
+| **construct** | — | adds rims, spokes, labels, jig and tabs; validated, never cleaned |
+| **finalize** | — | refit arcs, simplify and snap: produces the **written geometry** that is validated and exported |
+| **C0–C4** | — | composition steps (holes, motifs, cut-outs, iso windows, bands) |
+| **stage / pinned stage** | — | a pipeline step with a key / a stage whose current output is pinned in the cache |
+| **LOD (Coarse/Full)** | — | level of detail; Coarse while dragging, Full for checks and export |
+| **rev / ModelRev** | — | strictly increasing revision number of committed model roots, used to drop stale results |
+| **Edit / Intent** | — | an undoable model change / a non-undoable request (export, cancel, view, ack, preview) |
+| **Document** | project | the undoable project plus acknowledgements and history (not undoable) |
+| **Issue: Hard / Advisory / Info** | **error ✕ / note to check ⚠ / info ⓘ** | a design finding: blocks export / needs acknowledgement / informational |
+| **ack** | **Cut as is** | acknowledging a note to check; survives undo |
+| **FixAction** | named fix (e.g. "Thicken bridge") | a one-click Edit that resolves an issue; previewed on hover or focus |
+| **re-roll / Shuffle** | **Re-roll band / Shuffle** | replace one scope's seed (band, element) / the whole piece's |
+| **sheet / stock** | sheet / wood | a physical board / its profile |
+| **paint group** (`PaintGroup`) | paint group | layers sharing one paint or stain; with the stock it forms the nest key |
+| **release cut** | — | the final outline cut (colour 03), after all holes |
+| **coupon** | **test cut** | a calibration test piece whose measurements update profiles |
+| **form** | piece type | shadow box, ornament, lamp shade, inlay, tile set |
+| **assembly** | assembly | spaced, glued or backlit construction |
+| **source** | pattern source | where a pattern comes from: generated, sound wave, star map, text |
+| **adapter / target_software** | laser software | the per-program export variant (LightBurn, XCS, …) |
+| **flexure** | bend zone | kerf-bend pattern that lets ply bend (lamp shades) |
+| **engine fingerprint** | engine (About) | 8-hex identifier of the geometry engine (ARCHITECTURE §10) |
+| **format** | — | schema version number of a project or profile file |

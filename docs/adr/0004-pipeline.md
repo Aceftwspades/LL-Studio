@@ -1,5 +1,18 @@
-# ADR-0004: Hand-written stage graph, Merkle keys, coordinator dedup (no salsa)
-- **Status:** accepted.
-- **Context:** salsa is self-described as experimental; our graph is small and fixed. Round-15 prototypes showed that single-flight inside rayon deadlocks, that a panic in `spawn` aborts the process, and that quick_cache sharding drops large entries.
-- **Decision:** a static stage table (ARCHITECTURE §4); keys `keyed_hash(stage key, ENGINE_VERSION ‖ upstream keys ‖ quantised params)`; dedup and topological scheduling in the coordinator; non-blocking cache reads in workers; a Mutex LRU weighted by bytes with pinning; two pools; per-scope cancel tokens; `catch_unwind` in every spawn plus a coordinator supervisor.
-- **Consequences:** more explicit code, but deterministic and testable.
+# ADR-0004: Hand-written stage graph, Merkle keys, coordinator-owned cache (no salsa)
+- **Status:** accepted, 2026-11-21; amended round 16.
+- **Context:**
+  - salsa is self-described as experimental; our graph is small and fixed.
+  - Round-15 prototypes showed three failures: single-flight inside rayon deadlocks, a panic in `spawn` aborts the process, and quick_cache sharding drops large entries.
+  - Round 16 found three gaps: coarse results could be cached under full keys, validation keys left out thresholds, and invalidation was written by hand.
+- **Decision:**
+  - **Stages and keys:**
+    - a static stage table (ARCHITECTURE §4) in PLAN §6.1 order: clean before construct, then a finalize stage, and validation of the written geometry;
+    - keys `keyed_hash(stage key, canon(engine fingerprint, LOD, upstream keys, params))`;
+    - invalidation derived from the DAG, plus a key-completeness property test.
+  - **Cache:** one byte-weighted LRU with pinning, **owned by the coordinator thread**. Workers receive inputs as `Arc` and never touch the cache.
+  - **Runtime:**
+    - two pools built by the shell;
+    - per-scope cancel tokens;
+    - `(rev, lod)` ordering of updates;
+    - `catch_unwind` in every spawn and around every coordinator message, with rollback to the last committed document and a safe mode after repeated panics.
+- **Consequences:** more explicit code, but deterministic and testable. No locks on the cache.

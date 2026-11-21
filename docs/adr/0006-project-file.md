@@ -1,4 +1,13 @@
-# ADR-0006: .llproj = zip of RON model + sources + derived cache
-- **Status:** accepted.
-- **Decision:** `project.ron` (the only migrated part, with a versioned envelope and migration chain tested against fixtures); `sources/` holds imports verbatim; `cache/geometry.postcard` is derived, keyed by Merkle key + ENGINE_VERSION, and discarded on mismatch; `exports.ron` holds hashes of the last exported sheets so the app can warn when geometry has changed. Writes are atomic.
-- **Consequences:** human-diffable projects; derived data never blocks opening a file.
+# ADR-0006: .llproj = zip of RON model + sources; geometry cache outside the file
+- **Status:** accepted, 2026-11-21; amended round 16.
+- **Decision:**
+  - **Inside the zip:**
+    - `project.ron` and `history.ron`: migrated, with versioned envelopes and a migration chain tested against fixtures;
+    - `sources/`: imports verbatim;
+    - `thumbs/`: derived, small;
+    - `exports.ron`: per file, hash + app version + project format + engine fingerprint.
+  - **Outside the zip:** derived geometry lives in the per-user cache directory, keyed by project id and build id, written on explicit save, capped and discarded on any build mismatch. Export never uses persisted geometry.
+  - **Autosave** writes only the model to a recovery sidecar.
+  - **Writes** are atomic, with Windows rename retries.
+  - **Compatibility:** before 1.0 an app opens the current and previous minor's formats; from 1.0, all older formats; newer formats open read-only.
+- **Consequences:** human-diffable, small, fast-saving projects; derived data never blocks opening a file; every cut piece can be traced to its app, format and engine.

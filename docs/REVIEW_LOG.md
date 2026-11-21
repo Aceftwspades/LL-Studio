@@ -490,3 +490,89 @@ Outcome: **M1 was not ready to start**. Resolved by the new `ARCHITECTURE.md`, `
 | 308 | min | EG | Focus shown as `active` style only | **Adopted.** Custom focus ring; widget state table |
 | 309 | min | EG | Dropped files, DPI changes, IME, missing theme mappings (`extreme_bg_color`, hint) unspecified | **Adopted.** UI §4.10, §5, §6, §7 |
 | 310 | min | EG | Perf budget lines duplicated in UI_DESIGN | **Adopted.** Moved to ENGINEERING §7 |
+
+## Round 16 — in-depth review of the full document set (ARCHITECTURE v1, ENGINEERING v3, UI_DESIGN v3, PLAN v3.17, M0_TASKS v1)
+Reviewers:
+- **AR**: Rust architecture (implementability, determinism, tooling claims checked by web search)
+- **UX**: walkthroughs of six tasks (first cut, tile set, cone shade, inlay coaster, sound wave, crash recovery) + contrast recomputation
+- **SD**: scope and delivery (milestones, M0, acceptance, risks, process, changelog policy)
+- **CD**: cross-document consistency audit (46 findings)
+
+**Owner decisions (after the reviews):**
+- **Layered patterns and the GUI first; accuracy matters more than speed.** The milestone order is kept, so SD's "products first" re-slicing was declined.
+- **Tile sets deprioritised** (leaning wall art) and moved to M3a.
+- **Lamp shades: pendant + table E26, LED puck/strip.**
+- **One more full round (17) before the plan freezes.**
+- **A detailed changelog** once building starts (ENGINEERING §11.1).
+
+Result: ARCHITECTURE v2, ADR-0001–0006 amended + ADR-0007 (proposed), ENGINEERING v4, UI_DESIGN v4, PLAN v3.18, M0_TASKS v2, GLOSSARY v2.
+
+| # | Sev | From | Finding | Disposition |
+|---|---|---|---|---|
+| 311 | crit | AR | Clean ran after Construct, so it could erase tabs or thicken jig notches | **Adopted.** S4 Clean → S6 Construct (validated, never cleaned) (ARCH §4) |
+| 312 | crit | SD | Owner priorities wait behind four milestones; proposed products-first re-slice | **Declined by owner** (layered + GUI first, accuracy over speed). Kept: physical exit per milestone, SemVer mapping |
+| 313 | crit | SD | M1 is large with no usable output | **Partly adopted.** M1 keeps the full engine (accuracy) but gains a physical exit (0.1.0 CLI pieces) |
+| 314 | crit | UX | No file commands (Save, Open, Close, Preferences) | **Adopted.** Project menu + shortcuts (UI §3.2, §5) |
+| 315 | crit | UX | Most M2a screens had no layout | **Adopted.** Home, calibration results, Job setup, issue drawer, prompts, Make, recovery (UI §3.5–§3.9, §4) |
+| 316 | crit | UX | Export both a tab and a dialog | **Adopted.** Export is a tab; Ctrl E switches; target from the laser profile (UI §4.6) |
+| 317 | maj | AR | The SVG writer and adapters were in the IO crate the engine can't use | **Adopted.** New pure `ll-export` crate (ADR-0001) |
+| 318 | maj | AR | LOD not in cache keys; coarse stragglers could replace full results | **Adopted.** LOD in every key; updates ordered by (rev, lod); export/full validation accept Full only |
+| 319 | maj | AR | No refit/snap stage; written geometry never validated; export not gated on checks | **Adopted.** S7 Finalize; S13 Export gate (complete checks, zero errors, all notes acked) |
+| 320 | maj | AR | Full-validation key omitted thresholds | **Adopted.** S10 key includes S1 key, layer role, validator params, halo |
+| 321 | maj | AR/CD | Cache store contradicted itself (lists, API, per-pool split) | **Adopted.** One byte-weighted cache owned by the coordinator; workers never touch it; cached-stage list in one place |
+| 322 | maj | AR/CD | Cross-layer dependencies understated; hand-written invalidation incomplete | **Adopted.** Invalidation derived from the DAG + key-completeness property test; labels read U_i |
+| 323 | maj | AR/SD | ENGINE_VERSION blind to our own code; versions unreadable | **Adopted.** Engine fingerprint (crate versions + all STAGE_VERSIONs + RNG), build id on persisted data, CI check golden ↔ STAGE_VERSION; three version axes (ARCH §10) |
+| 324 | maj | AR | Autosave rewrote the whole geometry cache inside the zip | **Adopted.** Autosave writes the model only to a recovery sidecar; geometry cache outside the file; export never uses persisted geometry |
+| 325 | maj | AR | Acks and starred history were undoable | **Adopted.** `Document { project, acks, history }` (ADR-0005) |
+| 326 | maj | AR | Supervisor couldn't recover coordinator state; cache mutex poisoning; no clock | **Adopted.** Per-message `catch_unwind` with rollback, safe mode, no cache lock, `Tick` intents |
+| 327 | maj | AR | Rev semantics underspecified (undo, no-op edits) | **Adopted.** Strictly increasing rev on every committed root; `applied_edit_seq` echo |
+| 328 | maj | AR | i_overlay 9.x integer API not confirmed by search (8.0.0 seen) | **Adopted.** T9 confirms and records in ADR-0003; pre-decided integer-inset fallback |
+| 329 | maj | SD | Schemas frozen before any product used them | **Adopted.** Versioned from M1, frozen at 1.0; pre-1.0 opens current + previous minor |
+| 330 | maj | SD | Version labels weren't a version scheme | **Adopted.** SemVer table in PLAN §12; codenames never versions (ENGINEERING §12) |
+| 331 | maj | SD | Changelog undefined | **Adopted.** ENGINEERING §11.1: Keep a Changelog, "Cut output" first, release header with formats/engine, CI enforcement, M0 T12 |
+| 332 | maj | SD | T3 (SVG writer) ran before T5 (LightBurn import spike) | **Adopted.** T5 first with hand-written fixtures; ADR-0007 decided by it |
+| 333 | maj | SD/CD | Profile format JSON vs RON; T7 wrote instance values into built-ins | **Adopted.** RON everywhere; instance fixture + user profile dir; class seed only for general values |
+| 334 | maj | SD | Lamp-shade fire/electrical safety missing | **Adopted.** LED-only, bulb profiles, HARD clearance check, ventilation note, assembly-sheet warning (PLAN §5.0, §14) |
+| 335 | maj | SD | Physical unknowns (bend, inlay fit) pushed late | **Adopted.** T8b bend + T8c inlay ladder in M0 |
+| 336 | maj | SD | Process risks missing (capacity, planning paralysis, AI oracle, deps, signing) | **Adopted.** PLAN §14 rows; cargo-mutants + independent oracles (ENGINEERING §9); freeze after round 17 |
+| 337 | maj | SD | Open questions didn't block anything; blocking ones missing | **Adopted.** PLAN §15 table with "needed by" |
+| 338 | maj | SD/CD | Branching, cadence and signing unspecified/contradictory | **Adopted.** Trunk-based, squash, Conventional titles, annotated tags; sign only when the secret exists |
+| 339 | maj | SD | Acceptance not measurable by one person | **Adopted.** Criterion-by-milestone, A/B advisory pre-1.0, re-cuts driven by "Cut output", feeler gauge, Stellarium fixture, CO₂/K40 property-tested only pre-1.0 |
+| 340 | maj | UX | First cut was a 3-sheet uncalibrated job | **Adopted.** "Your first cut": test cut → ornament → mandala; Cut-it step 0 checklist; template guide |
+| 341 | maj | UX/CD | Several items ignored `since` (inlay sample, Text, printer step, drop routes, $32 for all) | **Adopted.** `since` on everything; $32 GRBL only |
+| 342 | maj | UX/CD | Scope table missing PLAN items and M3a/M3b | **Adopted.** UI §3.4 rewritten |
+| 343 | maj | UX/CD | Assembly sheet PDF vs HTML; file names differ | **Adopted.** HTML (opens in browser); one filename pattern |
+| 344 | maj | UX | Cone shade can't be cut from one 12″ sheet; no mount/bulb controls | **Adopted.** Auto panel count, seam, mounts, bulb profiles, live clearance |
+| 345 | maj | UX | Tile-set spec unusable | **Adopted** (for M3a). Edge, count with ratio, wall-art vs puzzle use |
+| 346 | maj | UX | Inlay calibration flow ambiguous | **Adopted.** Per-wood + pair banner, pocket/insert choice, backer, pending tests on Home |
+| 347 | maj | UX | Canvas, primary-button and light-theme contrast failures | **Adopted.** Dual-ring canvas outlines, pin discs, `text.on_accent`, selection bg, light tokens re-measured on panel and canvas |
+| 348 | maj | UX | Breakpoint test configs never showed the full layout; rails undefined | **Adopted.** Rail spec, 1536 pt config, minimum window |
+| 349 | maj | UX | ViewModel couldn't drive the screens | **Adopted.** ViewModel fields + `PreviewFix` + pending map (ARCH §6, §12) |
+| 350 | maj | UX | Sound-wave walkthrough failed | **Adopted** (for M2p). iPhone hint, section spec, errors, playback decision at M2p |
+| 351 | maj | UX | Recovery edge cases | **Adopted.** Untitled rows, crash-loop escape, worker-failure toast, safe-mode banner |
+| 352 | maj | UX | Visual Tab order infeasible in egui; hover-only affordances; toast timing | **Adopted.** F6 regions; focus shows previews/locks; toasts pause; live region [V] |
+| 353 | maj | UX | Ctrl +/− scaled the UI | **Adopted.** Built-in keyboard zoom off; canvas zoom/fit/pan keys; UI scale on Ctrl Shift |
+| 354 | min | AR | Two seed formulas; no length framing; `inst:N` | **Adopted.** One canonical length-prefixed encoding in ARCH §3; ordinal explained |
+| 355 | min | AR | No concrete RNG | **Adopted.** Own SplitMix64 + Xoshiro256** with vectors |
+| 356 | min | AR | `mul_add` and other hash types not banned | **Adopted.** ENGINEERING §3 |
+| 357 | min | AR | Substring purity grep weak | **Adopted.** clippy path bans on fs/env/process/net; `build.rs` exempt |
+| 358 | min | AR/CD | `resolver` under `[workspace.package]` | **Adopted.** |
+| 359 | min | AR/CD | MPL-2.0 and 0BSD not handled in deny | **Adopted.** Per-crate MPL exceptions; 0BSD allowed |
+| 360 | min | AR | gungraun gate underspecified | **Adopted.** Flags, missing-base rule, nightly vs last release; version pinned in T10 |
+| 361 | min | AR | Background priority mechanism | **Adopted.** Shell-injected `spawn_handler` (`thread-priority`) |
+| 362 | min | AR | Memory budget had no headroom | **Adopted.** S2 counted; default 1.5 GB ≈ 2× working set |
+| 363 | min | AR | Skeleton missing about.toml, .cargo/config.toml, fuzz toolchain | **Adopted.** M0 skeleton |
+| 364 | min | AR/SD | M0 exit criterion vacuous | **Adopted.** Named blocking [V]s |
+| 365 | min | AR | Windows atomic rename fragile | **Adopted.** Retries + kept temp + toast |
+| 366 | min | SD | Built-ins/adapters for untestable machines | **Adopted.** CO₂ as documented example pre-1.0 |
+| 367 | min | SD | Stale product framing (§1, §2) | **Adopted.** |
+| 368 | min | SD | General fire/unattended notice | **Adopted.** Cut-it step 0, assembly sheet, PLAN §14 |
+| 369 | min | UX | Wording vs GLOSSARY ("coupon", "finish group", severity words) | **Adopted.** GLOSSARY "UI word" column |
+| 370 | min | UX | Wireframe vs text mismatches | **Adopted.** Canvas mode control, Variations button, section rename, progress in status bar |
+| 371 | min | UX | First-run sheet fields | **Adopted.** |
+| 372 | min | UX | Two histories unclear | **Adopted.** Strip = shuffles/variations; undo = all edits |
+| 373 | min | UX | Shortcuts in non-layer forms; "?" layout-dependent | **Adopted.** Per-form maps; F1 |
+| 374 | min | UX | Units and locale formatting | **Adopted.** Units rule; `custom_formatter`/`custom_parser` |
+| 375 | min | CD | 46 cross-reference, naming, milestone and version inconsistencies (RESEARCH §16 → §4, ll-pattern, lavapipe, glow fallback text, Merkle wording, ll-mesh scope, crate list in M0, `stock_by_group`, ADR dates, versions table, nextest profile, orphaned files, onboarding order…) | **Adopted.** All fixed in place; orphaned files now created by M0 tasks |
+
+Note: section references in rounds ≤ 15 point to superseded document versions.
