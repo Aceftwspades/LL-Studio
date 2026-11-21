@@ -408,3 +408,32 @@ Verdicts: **M0, M1, M2b, M2p, M2c, M3a, M3b READY; M2a and M4 NOT READY** (one-l
 - New `docs/ENGINEERING.md`: principles, phased crate plan, lint policy, types/invariants, errors vs issues, pipeline caching and concurrency, performance measurement and budgets, build profiles, compile times, determinism rules, testing, logging, ADRs, CI and PR checklist, checked crate versions
 - New `docs/UI_DESIGN.md`: lessons from LightBurn/XCS/Figma/Blender/Rerun/generative tools, principles, three-workspace layout with wireframe, key flows, controls, design tokens (colour/type/icons/spacing), accessibility, UI performance, copy, egui structure
 - PLAN §11 now defers to the phased crate plan
+
+## Round 14 — two reviewers on ENGINEERING.md v1 and UI_DESIGN.md v1
+Reviewers:
+- **RE**: Rust engineer; verified configs on Rust 1.97, crates.io and the i_overlay source
+- **UX**: creative-tools UX designer
+
+| # | Sev | From | Finding | Disposition |
+|---|---|---|---|---|
+| 250 | crit | RE | Dependency direction broken (validators need profiles in a higher crate; no model crate; M2c mesher homeless) | **Adopted.** `ll-model` data crate; mesher in ll-render (ENG §2.2) |
+| 251 | crit | RE | Cache keys re-hash upstream geometry; f64 bits; versioning; unbounded LRU | **Adopted.** Merkle keys, quantised canonical hashing, STAGE_VERSION + test, byte-weighted LRU, single-flight (ENG §6.1) |
+| 252 | crit | RE | Worker panics and deadlocks; export starves interactive work | **Adopted.** catch_unwind per job, panic=unwind, periodic autosave, hook flushes only, try_recv, latest-wins, two pools, AtomicU64 cancel (ENG §6.2–6.4) |
+| 253 | crit | UX | Sizes in physical px fail under Windows scaling | **Adopted.** Points + logical breakpoints + test configs (UI §3.2) |
+| 254 | crit | UX | Accent amber = warning amber, invisible on wood | **Adopted.** Cyan accent #3EC1D3; amber warnings only; neutral info (UI §6) |
+| 255 | crit | UX | Shortcut conflicts (3, Tab, Space) | **Adopted.** R shuffle + undo toast, Space-drag pan, D 2D/3D, Tab for navigation, keys ignored in text fields |
+| 256 | crit | UX | Layout doesn't scale to lamp/inlay/tile/personalised | **Adopted.** Form-specific sections, right lists and canvas modes; construction in the New-piece flow (UI §3.3) |
+| 257 | maj | RE | Lint config fails CI (missing_docs roots, unwrap in tests, no per-crate overrides, clippy.toml replacement, incomplete trig list, powi) | **Adopted.** (ENG §3) |
+| 258 | maj | RE | Toolchain not pinned; lockfile | **Adopted.** rust-toolchain.toml, Cargo.lock + --locked (ENG §2.4) |
+| 259 | maj | RE | Perf gate: iai-callgrind renamed gungraun, Linux-only; instruction counts ≠ ms budgets; divan stale | **Adopted.** Gates vs budgets split; criterion (ENG §7.1); PLAN §11 aligned |
+| 260 | maj | RE | Determinism gaps (parallel float reductions, lockfile, seed derivation, SVG formatting, dependency trig) | **Adopted.** (ENG §8) |
+| 261 | maj | RE | Issue ids for acks, structured params, non_exhaustive misuse | **Adopted.** (ENG §4–5) |
+| 262 | maj | RE | Um pub field; i32 vs i64 | **Adopted.** Private fields; i32 storage, i64 maths |
+| 263 | maj | RE | egui canvas mesh copied per frame | **Adopted.** Arc<Mesh>, wgpu callback above 100k vertices |
+| 264 | maj | UX | Missing states (home, recovery, unsaved, import errors, progress/cancel, blocked export) | **Adopted.** (UI §3.1, §4) |
+| 265 | maj | UX | Coupon timing; calibration hub; no-calipers paths | **Adopted.** (UI §4); PLAN onboarding aligned |
+| 266 | maj | UX | Variations cost; locks clutter; history policy | **Adopted.** |
+| 267 | maj | UX | Canvas accessibility vague | **Adopted.** Semantic AccessKit nodes + keyboard model (UI §7) |
+| 268 | maj | UX | Light theme contrast fails | **Adopted.** Separate darker set, all measured (UI §6) |
+| 269 | maj | UX | Gallery thumbnail performance | **Adopted.** Pre-rendered PNGs, virtualised grids |
+| 270 | min | both | text.hint token, field borders ≥ 3:1, error on raised, 14 pt base / 12 min, tnum via frozen Inter subset, no emoji + fallback chain, reset via right-click, glossary tooltips, per-issue acks, depth-tint ramp, egui shadow/blur limits, reduced motion, test strategy (small goldens, proptest seeds, nightly profile, Linux-only fuzz/screenshots), CI split, WASM executor trait, i_overlay buffer reuse, migrations, undo, feature matrix, supply chain, size limits, fixture ownership | **Adopted.** |

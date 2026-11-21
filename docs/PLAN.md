@@ -124,7 +124,7 @@ All seeds are flagged "uncalibrated" in the UI and on the assembly sheet.
 2. Sending software
 3. Air assist yes/no
 4. Sheet preset + measured W×H×thickness
-5. "Have you cut the coupon?" (no → it is generated next; the results form writes back to the machine instance)
+5. ~~Coupon question~~: moved. The calibration coupon is offered **before the first export** for an uncalibrated machine and material, and from the Calibration hub (UI_DESIGN §4). Estimates show "~" until calibrated.
 6. GRBL only: **is laser mode on (`$32=1`)?** Without it, GRBL `M4` dynamic power behaves like `M3` and dwells at every vertex, over-burning lace. Also on the coupon pre-cut checklist (§10).
 7. From M4: an optional **3D printer** question (X2D built-in, usual colours as defaults).
 
@@ -932,7 +932,7 @@ Each entry also stores speeds and powers per op (from the coupon). Machine accel
 
 ## 11. Rust architecture
 
-> **Superseded detail:** the crate list below is the eventual target. **Start with the phased crate plan in ENGINEERING §2.2** (`ll-core`, `ll-gen`, `ll-io`, then `ll-render`, `ll-print`, plus the `ll-cli`/`ll-app` shells) and split only when a boundary proves itself (recorded as an ADR). Lints, errors, caching, concurrency, profiles, testing and CI follow ENGINEERING §3–§12.
+> **Superseded detail:** the crate list below is the eventual target. **Start with the phased crate plan in ENGINEERING §2.2** (**`ll-model`** (serde data types: project model, all profile schemas, issues, units), `ll-core`, `ll-gen`, `ll-io`, then `ll-render` (including the M2c extrusion mesher), `ll-print`, plus the `ll-cli`/`ll-app` shells) and split only when a boundary proves itself (recorded as an ADR). Lints, errors, caching, concurrency, profiles, testing and CI follow ENGINEERING §3–§12.
 ```
 crates/
   ll-geom     i32 polygons, i_overlay wrapper, libm-only math, arc flattening, half-edge arrangement + faces
@@ -957,7 +957,7 @@ crates/
   - proptests per family × operator × preset over **curated preset ranges**, with extreme ranges tested as advisory
   - golden tests (symmetric difference) plus `insta` SVG snapshots
   - Windows/Linux hash equality
-  - **criterion benches as gates:** a curved mandala arrangement (bands + motifs) at the default 260 mm, and a 20k-cell Voronoi at 400 mm as a **stress test**; interactive and export budgets per §6.3
+  - **performance: gungraun instruction-count regression gates (Linux CI)** on hot kernels, and **criterion wall-clock budget checks on a reference machine** (ENGINEERING §7.1), for a curved mandala arrangement at 260 mm and a 20k-cell Voronoi at 400 mm (stress)
   - `cargo-deny`, plus `cargo-about` for notices (tiny-skia BSD-3)
   - manual licence check for font data (Hershey attribution, OFL)
 - **Windows build:**
