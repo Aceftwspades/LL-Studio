@@ -131,7 +131,7 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified in r
 - **Memory:** budget table in ARCHITECTURE §8, measured in M1–M2.
 
 ### 7.2 Fast by default
-- **Allocation discipline:** reuse buffers; `SmallVec` 1.x (1.16.6); per-worker reuse of i_overlay buffers where its API allows [V: settled in T9 with the API]; bumpalo only for our own temporaries [D].
+- **Allocation discipline:** reuse buffers; `SmallVec` 1.x (1.16.6); per-worker reuse of i_overlay buffers via `outline_into` + `FlatContoursBuffer` [✓ T9]; bumpalo only for our own temporaries [D].
 - **Data layout:** contiguous `Vec<IntPoint>`, flat loops, structure-of-arrays where a pass touches one field [S].
 - **Spatial index:** rstar for nearest-neighbour and range queries; a grid + summed-area table for density [S].
 - **Algorithms first:** per-face inset (17× faster than a stroke union); suspect-zone tiling; tile content-hash reuse (ARCHITECTURE §4) [D].
@@ -330,7 +330,7 @@ After that, an ADR that changes user-visible behaviour gets its changelog line w
 | rfd | 0.18 [V] | MIT | native file dialogs, off the UI thread |
 | thread-priority | current [V] | MIT | background pool priority (in `ll-app`) |
 | notify | 8 | CC0/MIT-ish [V] | theme hot reload (watch the directory) [✓] |
-| i_overlay / i_triangle | **=9.2.0 [V: published version and integer API confirmed in T9]** / 0.51 [V] | MIT/Apache | integer API (ADR-0003) |
+| i_overlay / i_triangle | **=9.2.0** [✓ T9, ADR-0003] / 0.51 [V] | MIT/Apache | integer API (ADR-0003) |
 | rayon / libm | current | MIT/Apache | RNG is our own (ARCHITECTURE §3) |
 | wgpu | 30 (via egui-wgpu 0.37) | MIT/Apache | |
 | tiny-skia / usvg / spade | 0.12 / 0.50 / 2.15 | BSD-3 / MIT-Apache / MIT-Apache | |
