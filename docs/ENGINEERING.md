@@ -155,7 +155,7 @@ inherits = "release"
 lto = "fat"
 codegen-units = 1
 debug = "line-tables-only"       # keep symbols for crash reports; archive the PDB privately
-strip = "none"                   # MSVC writes symbols to the .pdb, not the exe; verify in M0 T1 that the PDB is produced and the exe stays lean [V: blocks the release job]
+strip = "none"                   # MSVC writes symbols to the .pdb, not the exe; checked on every push by ci.yml `dist-windows` [✓ M0]
 ```
 
 PGO is optional later; no `target-cpu=native`.
