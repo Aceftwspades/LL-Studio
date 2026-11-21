@@ -74,7 +74,7 @@ Profiles are as in ENGINEERING §7.3.
 | Workflow | Jobs |
 |---|---|
 | `ci.yml` (PR) | `lint` (ubuntu: fmt, clippy with the IO bans, deny, about, machete) · `pr` (PR-title Conventional Commits check + `changelog-check` + `check-stage-versions`) · `test` matrix ubuntu+windows (nextest `--profile ci --locked`, then corpus hash → upload `hashes-<os>.json`, retention 7 days) · `compare` (diff both JSONs) · `perf` (ubuntu: apt valgrind, gungraun base vs head with limits, ENGINEERING §7.1) |
-| `nightly.yml` | fuzz (pinned nightly date) · proptest nightly profile · `cargo hack --each-feature` (ubuntu) · acceptance tier (reduced) · cargo-mutants on `ll-core` · gungraun vs last release tag · unsigned Windows build artifact (7 days) |
+| `nightly.yml` | fuzz (pinned nightly date) · proptest nightly profile · `cargo hack --each-feature` (ubuntu) · acceptance tier (reduced) · cargo-mutants on `ll-core` · gungraun vs last release tag (no build artifacts; the owner declined nightly builds) |
 | `release.yml` (annotated tag `vX.Y.Z`) | Windows `dist` build → sign **only if the signing secret is present** → zip with the cargo-about licence bundle + SHA-256 → PDB as a private artifact → release notes from `CHANGELOG.md` + git-cliff commit list |
 
 Tools are installed prebuilt (taiki-e/install-action), with Swatinem/rust-cache. T1 ships **one placeholder gungraun bench and one trivial corpus case**, so `perf` and `compare` run from day one.
@@ -88,9 +88,9 @@ Tools are installed prebuilt (taiki-e/install-action), with Swatinem/rust-cache.
 | T3 | Integer SVG writer + contract linter in **`ll-export`** (mm viewBox, path-only, exact colours, closed cut paths, LF, integer-derived coordinates, curve form per ADR-0007) | kept | linter rejects each banned construct (tests); writer output passes the linter; the T5 fixtures regenerate byte-identically on Linux and Windows |
 | T4 | `ll-cli spike sheet` (3-part test sheet using colours 00–03) and `ll-cli coupon mini` (kerf, width/gap, bridge, reveal, 10 mm check square, serpentine, heat patch) | CLI kept; coupon geometry **throwaway** (replaced by `ll-gen` in M1–M2) | in LightBurn: bounding box within ±0.01 mm of intended, layers 00–03 present with the right colours, part count matches, order kept with optimisation off |
 | T6 | Record LightBurn palette 05–28 | — | table added to **RESEARCH §4** (replacing the [V] row for layers 05–28) |
-| T7 | Cut the mini coupon on the owner's 20 W diode (workshop session) | — | **recorded per field, each with a photo and a LOG.md entry:** kerf_top and kerf_bottom (calipers on the 10 mm check square, both faces, 0° and 90°), through-cut speed × passes (serpentine), minimum bridge, w, g, holeMin, char_halo estimate; **instance values** in `fixtures/profiles/owner-20w-instance.ron` (the owner's live copy goes to the user profile directory); the built-in 20 W **class seed** in `ll-export/assets/profiles/` is updated only for values that generalise, with a note |
+| T7 | Cut the mini coupon on the owner's 20 W diode (workshop session) | — | **recorded per field, each with a photo and a LOG.md entry:** kerf_top and kerf_bottom (calipers on the 10 mm check square, both faces, 0° and 90°), through-cut speed × passes (serpentine), minimum bridge, w, g, holeMin, char_halo estimate; **instance values** in `fixtures/profiles/owner-20w-instance.ron` (the owner's live copy goes to the user profile directory); **also record the exact Atomstack model, bed size, controller/firmware and how air assist is switched**; the built-in 20 W **class seed** in `ll-export/assets/profiles/` is updated only for values that generalise, with a note |
 | T8b | **Bend coupon** (throwaway CLI geometry): kerf-bend panels at 3–4 rib/slot pitches on 3 mm ply (workshop session) | — | minimum radius without cracking per pitch, char embrittlement noted; go/no-go and parameters in `docs/spikes/M0-bend.md` (de-risks lamp shades) |
-| T8c | **Inlay fit coupon** (throwaway CLI geometry): mirrored insert/pocket ladder at 0.00–0.20 mm clearance in 0.025 steps, owner's two woods (workshop session) | — | tightest hand-press fit, seam checked with a **0.10 mm feeler gauge at 4 points**; result in `docs/spikes/M0-inlay.md` (de-risks inlay) |
+| T8c | **Inlay fit coupon** (throwaway CLI geometry): mirrored insert/pocket ladder at 0.00–0.20 mm clearance in 0.025 steps, any two of the owner's woods, **suggested walnut inserts in basswood** (largest density and colour difference, so it also tests per-species kerf) (workshop session) | — | tightest hand-press fit, seam checked with a **0.10 mm feeler gauge at 4 points**; result in `docs/spikes/M0-inlay.md` (de-risks inlay) |
 | T8 | (optional) coated-engrave acrylic coupon | — | go/no-go for M5 edge-lit on diode recorded |
 | T9 | **i_overlay verification + spike tests**: confirm the published version, the integer boolean API, the integer outline/offset API with per-radius arc options and per-edge provenance; determinism run twice | kept (as tests) | **ADR-0003 updated** with exact version, crate paths, signatures and lockfile entries; if there's no integer offset, the pre-decided fallback (own integer per-face inset) is scheduled in M1; tests pass on Linux and Windows with identical hashes |
 | T10 | Bench scaffolding: one criterion budget bench + one gungraun gate bench (version confirmed and pinned with `=`, runner pinned to match); `docs/REFERENCE_MACHINE.md` with the owner's PC (CPU, RAM, GPU, OS, display scaling) | kept | perf job runs the real bench; reference machine recorded |
@@ -105,11 +105,11 @@ Tools are installed prebuilt (taiki-e/install-action), with Swatinem/rust-cache.
 
 Bring calipers, a 0.10 mm feeler gauge, and the camera.
 
-**Owner inputs needed during M0:**
-- PC specs (T10)
-- LightBurn version (T5)
-- exact diode model and air assist (T7)
-- the two inlay woods (T8c)
+**Owner inputs:**
+- PC specs (T10): **still needed**; collected with the PowerShell command in PLAN §15
+- LightBurn: **latest release**; T5 records the exact version number
+- Laser: **Atomstack 20 W with air assist** (PLAN §2); T7 confirms the exact model and bed size
+- Woods: mahogany, cherry, walnut, oak, padauk, purpleheart, basswood (PLAN §10); the inlay pair varies per piece
 
 **M0 is done when** T1–T7, T8b, T8c, T9, T10 and T12 are done, and **no [V] that M1 depends on is open**:
 - ENGINEERING §7.3 (PDB, T1)

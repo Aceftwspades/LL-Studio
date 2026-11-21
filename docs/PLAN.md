@@ -44,7 +44,7 @@ existing layered generators "need cleanup".
 
 ## 2. Primary user, machines and stock (profile-driven since v3.4)
 - **User:** the **owner is the first user**: a hobbyist maker on Windows with no sales yet, for whom accuracy matters more than speed. Small sellers come later. LightBurn is the primary laser software; others are handled by adapters.
-- **Owner's own setup (the defaults only; everything is adjustable):** a **20 W blue diode** cutting **12"×12" nominal sheets of 3 mm ply** (commonly 298.5–305 mm actual, so measured; seed 298.5).
+- **Owner's own setup (the defaults only; everything is adjustable):** an **Atomstack 20 W blue diode with air assist** (exact model confirmed in M0 T7; Atomstack's 20 W S20 Pro / A20 Pro / X20 Pro are listed at a **400 × 400 mm** bed, the A20 Pro V2 at 400 × 365 [V]; controller is Atomstack's **LaserBox ESP32**, reported as a rebranded MKS DLC32 running GRBL-based firmware, so the `$32` laser-mode check applies; **air assist is switched by hand** on most units, because the stock firmware ignores M7/M8 without the AIC1 add-on [S]), running the **latest LightBurn**, cutting **12"×12" nominal sheets of 3 mm ply** (commonly 298.5–305 mm actual, so measured; seed 298.5).
 - **Everything is a profile** (§2.1), so the app works for any common laser, bed, sheet and LED hardware.
 - **Diode realities that drive the design** (the default machine class):
   - 1–3 passes
@@ -378,7 +378,7 @@ Moved to the **idea list** (round 12; not scheduled): sliceform/stacked-slice sc
       - the assembly sheet carries "LED bulbs only, ≤ N W; don't leave unattended at first use; a lamp for sale needs certified electrical parts (UL-listed cord kit/socket)";
       - incandescent and halogen are not offered
     - preview: **flat panels by default plus a simple CPU 2D wrap preview in M2f**; wrapped 3D shade plus **shadow projection** onto a wall/ceiling plane in M2c (UI_DESIGN §3.3)
-- **Inlay materials (owner):** birch ply + a contrasting 3 mm species (e.g. walnut ply) or dyed/painted ply; the stock profiles per species carry their own kerf/char from the inlay fit coupon.
+- **Inlay materials (owner, round 16):** mahogany, cherry, walnut, oak, padauk, purpleheart and basswood on hand; the pair changes per piece, so **fit clearance is stored per (wood pair, laser)** and each species carries its own kerf/char from its cut test (§10). Good contrast pairs: walnut or purpleheart in basswood, basswood in walnut, padauk in walnut. **Padauk's red dust and oils are widely reported to bleed into pale woods** during sanding and finishing, so the glue-up guide says to seal pale woods first and sand padauk last [V].
 - **Tile-set extras:** finger-joint **tray/box generator** (laser; sized to the nested set + spares), engraved matching-rule marks, a printed solution/instruction card.
 
 ### 5.1 Edge-lit / hybrid rules (rewritten in round 5)
@@ -926,6 +926,21 @@ The table below shows the main built-in entries. The profile system (§2.1) gene
 | 3 mm MDF, CO₂ 40–60 W | 0.20 / 0.15 | 0.05 | 2.0 | 1.8 | 4 mm² | 2.0 | 1 | 7 |
 | 3 mm **cast** acrylic, CO₂ (cut parts / glow) | **V-kerf 0.20 / 0.10** | 0 | **2.0** (thin walls warp/fuse during slow flame-polish cuts) | 1.5 | 4 mm² | 2.0 | 1 | — |
 
+**Owner's hardwoods (round 16), 20 W diode, solid ≈ 3 mm (1/8″).** All values are **provisional seeds** until each species' own cut test; published 20 W data is thin. One maker table lists 3.175 mm walnut at 1 pass, 120 mm/min, 100% power with air; another reports dense woods such as cherry need 2–3 passes on a 20 W module [S]. Nothing sourced was found for oak, padauk or purpleheart at 3 mm, so they start conservative.
+
+| Species (stock profile) | Density class | Seed passes (+1 release) | Seed w / g | Notes |
+|---|---|---|---|---|
+| Basswood | light | 1–2 | 2.0 / 2.5 | pale, chars visibly; inlay ground |
+| Mahogany | medium | 2 | 2.0 / 2.5 | |
+| Cherry | medium-dense | 2–3 | 2.2 / 2.5 | darkens with age |
+| Walnut | medium-dense | 2 | 2.2 / 2.5 | dark insert or ground |
+| Oak (red/white) | dense, open grain | 3 | 2.5 / 2.8 | open pores; grain direction matters more (cut test at 0°/90°) |
+| Padauk | dense, oily | 3+ | 2.5 / 2.8 | **sensitiser** (dust/smoke ventilation note); colour bleed onto pale woods |
+| Purpleheart | very dense | 3+ | 2.5 / 2.8 | **sensitiser**; hard on a diode, may need slower speed; colour browns with UV |
+
+- **Solid boards differ from ply:** grain direction changes kerf and bridge strength, and there's no void risk but more warp. So the cut test measures width and bridges at 0° and 90° to the grain (already in the M0 mini coupon), and narrow bridges across the grain get a stricter neck rule (the `k, p, L0` constants per species).
+- **`sensitiser: true`** in the material profile (padauk, purpleheart) makes Export's "Cut it" step 0 add: "Padauk and purpleheart dust and smoke can cause allergic reactions. Vent the laser outdoors or use an enclosure with an exhaust." This is an advisory, not a block.
+
 On CO₂:
 - heat checks scale automatically through energy density and `rho_max` (§6.3)
 - release extra passes default to 0
@@ -1087,12 +1102,12 @@ Answered: repo name (**LL Studio**, `aceftwspades/LL-Studio`, exists); machine (
 
 | # | Question | Needed by |
 |---|---|---|
-| 1 | PC specs: CPU, RAM, GPU, Windows version, display scaling | M0 T10 |
-| 2 | LightBurn version and licence | M0 T5 |
-| 3 | Exact diode model and air assist | M0 T7 |
-| 4 | The two inlay woods (e.g. birch ply + walnut ply), and 3 mm into 3 mm or veneer inserts | M0 T8c |
+| 1 | PC specs: CPU, RAM, GPU, Windows version, display scaling. Run in PowerShell and paste the result: `Get-CimInstance Win32_Processor \| Select Name; Get-CimInstance Win32_ComputerSystem \| Select @{n="RAM_GB";e={[math]::Round($_.TotalPhysicalMemory/1GB)}}; Get-CimInstance Win32_VideoController \| Select Name,DriverVersion; Get-CimInstance Win32_OperatingSystem \| Select Caption,Version` (and the "Scale" value from Settings → Display) | M0 T10 |
+| 2 | ~~LightBurn~~: **latest release**; exact number recorded at T5 | M0 T5 |
+| 3 | ~~Laser~~: **Atomstack 20 W with air assist**; exact model and bed size confirmed at T7 | M0 T7 |
+| 4 | ~~Inlay woods~~: **mahogany, cherry, walnut, oak, padauk, purpleheart, basswood** (pair varies). Still open: board thickness (1/8″ solid? ply?) and whether inserts are full-thickness or veneer | M0 T8c |
 | 5 | Roughly how many hours a week you expect to spend testing and cutting (sizes the workshop sessions; no deadlines) | M0 |
-| 6 | Do you want a nightly test build to try between releases? | M0 T12 |
+| 6 | ~~Nightly test builds~~: **no** (round 16) | — |
 | 7 | Spaced or glued: which do you build more? (Both are supported; this only sets the default.) | M2a |
 | 8 | Which bulbs and kits you plan to use for shades (e.g. A19 LED 9 W, G25 globe; pendant cord kit brand) | M2f |
 | 9 | Tile sets: wall art, puzzles or coasters, once you've seen examples | M3a |

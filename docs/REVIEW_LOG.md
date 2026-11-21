@@ -576,3 +576,10 @@ Result: ARCHITECTURE v2, ADR-0001–0006 amended + ADR-0007 (proposed), ENGINEER
 | 375 | min | CD | 46 cross-reference, naming, milestone and version inconsistencies (RESEARCH §16 → §4, ll-pattern, lavapipe, glow fallback text, Merkle wording, ll-mesh scope, crate list in M0, `stock_by_group`, ADR dates, versions table, nextest profile, orphaned files, onboarding order…) | **Adopted.** All fixed in place; orphaned files now created by M0 tasks |
 
 Note: section references in rounds ≤ 15 point to superseded document versions.
+
+### Owner answers after round 16 (recorded in PLAN v3.18, M0_TASKS v2)
+- **Laser:** Atomstack 20 W diode with air assist. The exact model and bed size are confirmed at T7. The 20 W models are listed at 400 × 400 mm; the controller is the LaserBox ESP32 (MKS DLC32-based, GRBL-like); air assist is usually switched by hand.
+- **LightBurn:** latest release; the exact version is recorded at T5.
+- **Woods:** mahogany, cherry, walnut, oak, padauk, purpleheart and basswood. The inlay pair varies, so fit is stored per (wood pair, laser). Species seed table added in PLAN §10. Padauk and purpleheart are flagged as sensitisers, with a ventilation note in Cut it.
+- **Nightly builds:** declined; removed from nightly CI.
+- **PC specs:** still open. This session has no access to the owner's computer, so PLAN §15 gives a PowerShell command to collect them.

@@ -270,7 +270,7 @@ After that, an ADR that changes user-visible behaviour gets its changelog line w
   - **Signing:** **only when the signing secret is present**. Builds are unsigned until the first public release, then signed with Azure Trusted Signing or an OV certificate via `signtool`. Unsigned builds document "More info → Run anyway" and publish the zip's SHA-256.
   - **Packaging:** zip with the cargo-about licence bundle; PDB archived privately; release notes from `CHANGELOG.md` (§11.1).
   - **Cadence:** a release at each milestone exit plus patches as needed.
-  - **Nightly builds:** a nightly unsigned build artifact for the owner, kept 7 days [D].
+  - **Nightly builds:** none for the owner (declined, round 16); CI nightly runs tests only [D].
   - **LightBurn import re-check:** a scripted 10-minute import of the T5 fixture set, logged per MINOR release.
 - **Updates:** a quarterly manual (or Renovate) bump of the toolchain + lockfile; new dependencies need a PR note (why, licence, unsafe surface).
 - **PR checklist:**

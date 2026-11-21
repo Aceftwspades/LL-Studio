@@ -130,7 +130,7 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 |---|---|---|---|
 | **Shadow box** (M2a) | Form & assembly · Outline · Pattern · Layer count & spacing · Paint & stain | Layers | 2D stack · Exploded · (3D from M2c) |
 | **Ornament** (M2a) | Form · Outline & hang loop · Pattern · Text (from M2p) | Copies | Piece · Sheet layout |
-| **Inlay** (M2f) | Outline · Pattern · **Woods & fit**: "Pocket board: Birch ▾ ⇄ Inserts: Walnut ▾ · Backer ☐", clearance "0.10 mm (estimated) · [Fit ladder 6 min]" · Paint & stain | Pocket board · Inserts | **Assembled · Cut parts**; inserts carry a **"MIRRORED, flip after cut"** badge |
+| **Inlay** (M2f) | Outline · Pattern · **Woods & fit**: "Pocket board: Basswood ▾ ⇄ Inserts: Walnut ▾ · Backer ☐", clearance "0.10 mm (estimated) · [Fit ladder 6 min]" · Paint & stain | Pocket board · Inserts | **Assembled · Cut parts**; inserts carry a **"MIRRORED, flip after cut"** badge |
 | **Lamp shade** (M2f) | **Shape** (cylinder / cone / prism; labelled dimension diagram: top Ø, bottom Ø, height; **Panels 3 ◂▸ (auto: fewest that fit your sheet)**; Seam: overlap tab / finger joint) · **Bulb & fitting** (Mount: **Pendant / Table (harp)** / LED puck / LED strip ring; Fitting **E26** (E27 in Advanced); Bulb **A19 LED / G25 globe LED / custom Ø×L**; max W; live line "**Bulb to shade 52 mm ✓ (min 40)**"; fixed note "LED bulbs only for wood shades") · Pattern · **Bend zones** ("uses estimate · [Bend test 8 min]") · Top & bottom rings · Paint & stain | Panels & rings | **Flat** (default) · **Wrap preview** (simple CPU 2D projection) · Wrapped 3D + Shadow (M2c) |
 | **Tile set** (M3a) | Tiles: "Penrose kite & dart ▾ · Edge 40 mm · Count 40 (≈ 25 kites + 15 darts; the tiling sets the ratio)" · Use: **Wall art** (shared cut edges ☑, back board) / Puzzle (spares, tray, solution card) · Markings | Pieces (shape, count, spares) | Set · Sheets ("Arranging pieces… 62%") |
 
@@ -295,6 +295,7 @@ Output groups are each shown only when relevant (`since` + form).
 - **Test-cut detour:**
   - It **returns to Export** with the new values applied and a diff ("kerf 0.20 → 0.17; 2 notes resolved").
   - "Don't ask again" applies per (wood, laser) and can be reversed in Job setup.
+- **Step 0 grows with the job:** woods flagged as sensitisers (padauk, purpleheart) add "Padauk and purpleheart dust and smoke can cause allergic reactions. Vent the laser outdoors or use an enclosure with an exhaust."; lasers whose air assist is switched by hand keep "air assist on" (PLAN §2).
 - **File names** follow the PLAN §7.2 pattern (Preferences → filename pattern), numbered in cut order.
 - **After export:**
   - the assembly sheet opens in the browser;
