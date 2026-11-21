@@ -25,6 +25,12 @@ Status: partial, 2026-11-21 (round 16). Completed in M0 T10.
   - About and `--diag` report the adapter that was actually chosen.
 - **Memory:** the default cache budget (1.5 GB, ARCHITECTURE §8) is checked against the installed RAM once it's recorded.
 
+## Benchmarks (M0 T10)
+| Bench | Kind | What | Result |
+|---|---|---|---|
+| `ll-core/benches/gate.rs` `inset_lace_100` | gungraun gate (CI, > 10% fails) | integer inset of a 260 mm layer with 100 hexagonal holes | 3,308,955 instructions (Linux, valgrind; cloud container) |
+| `ll-core/benches/budget.rs` `inset_lace_2000_holes` | criterion budget | the same with 2,000 holes | 9.1 ms median on the **cloud container** (indicative only; re-measure on this machine at M1 exit) |
+
 ## Collecting the rest
 Run this in PowerShell and paste the output:
 

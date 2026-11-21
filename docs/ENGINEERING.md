@@ -112,7 +112,7 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified in r
 ## 7. Performance
 ### 7.1 Gates and budgets
 - **Regression gates (CI):**
-  - **gungraun** (Apache-2.0/MIT; renamed from iai-callgrind) on Linux with apt Valgrind. Version pinned with `=` in M0 T10 [V: docs.rs showed 0.19.4 in round 16, while round 15 recorded 0.20.0]. `gungraun-runner` is pinned to the same version
+  - **gungraun** (Apache-2.0/MIT; renamed from iai-callgrind) on Linux with apt Valgrind. **Pinned `=0.20.0`** (published on crates.io; library and runner installed and run in M0 T10) [✓]. `gungraun-runner` is pinned to the same version
   - **base and head in the same job:** check out the merge-base and run `--save-baseline=base`, then run head with `--baseline=base` and the limits flag (`--callgrind-limits='ir=10%'` or `GUNGRAUN_CALLGRIND_LIMITS`). Regression checks are opt-in, so the flag is required [✓ docs]
   - fails on > 10% instruction regression; **benches missing from the base are reported, not failed**
   - **nightly** also compares against the **last release tag's** baseline, so a series of 9% regressions can't slip through
@@ -339,7 +339,7 @@ After that, an ADR that changes user-visible behaviour gets its changelog line w
 | thiserror / anyhow | 2.0.21 / 1.0.104 | MIT/Apache | |
 | rstar / smallvec / bumpalo | 0.14 / **1.16.6** / 3.20 | MIT/Apache | |
 | lru | current [V] | MIT | unbounded LRU order under our byte-weighted, pinning wrapper, owned by the coordinator (ARCHITECTURE §7); entry-count capacity only, so weights are ours [✓ docs] |
-| criterion / gungraun | 0.8.2 / pinned in T10 [V] | MIT/Apache, Apache/MIT | |
+| criterion / gungraun | =0.8.2 (no default features: `cargo_bench_support` only) / =0.20.0 [✓ T10] | MIT/Apache, Apache/MIT | |
 | cargo-mutants | current | MIT | nightly mutation testing |
 | insta / proptest / blake3 | 1.49 / 1.12 / 1.8.7 | Apache / MIT-Apache / CC0-Apache | |
 | cargo-nextest / hack / deny / about / machete | 0.9.152 / 0.6.46 / 0.22 / 0.9.3 / 0.10.1 | MIT/Apache | |
