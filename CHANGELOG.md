@@ -26,6 +26,16 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - a serpentine to find the through-cut speed.
 
   This geometry is temporary and will be replaced in M1–M2.
+- `ll-cli test-cut bend [--out FILE]` writes a 175 × 212 mm bend test for lamp shades:
+  - six kerf-bend panels (link widths 1.0, 1.5 and 2.0 mm; top row slots vertical, bottom row horizontal, so one board tests both grain directions);
+  - six radius formers (R25–R150) to bend them over.
+
+  Record the smallest radius each panel survives after 10 bends and a 24-hour hold. This geometry is temporary and will be replaced in M2f.
+- `ll-cli test-cut inlay-pockets --kerf MM` and `ll-cli test-cut inlay-inserts --kerf MM` write the inlay fit ladder as two files, one per wood:
+  - 11 gap steps from −0.10 to +0.15 mm per side, each cut twice;
+  - marked with engraved bars and dots, on the board and on every insert.
+
+  `MM` is that wood's kerf from the test cut, (top + bottom) / 2. Cut the inserts on the same passes as the pockets and fit them face down. This geometry is temporary and will be replaced in M2f.
 - Every file the command line writes is checked against the LightBurn SVG contract first: mm units, paths only, exact layer colours, closed cut paths, and true arcs (ADR-0007). A file that fails is never written.
 
 [Unreleased]: https://github.com/aceftwspades/LL-Studio/commits/main

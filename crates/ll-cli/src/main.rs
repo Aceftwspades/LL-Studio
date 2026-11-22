@@ -3,6 +3,7 @@
 //! M0 commands write the LightBurn spike sheet and the mini test cut. Every
 //! file is checked by the contract linter before it is written (ARCHITECTURE §4).
 
+mod bendfit;
 mod out;
 mod shapes;
 mod testfiles;
@@ -17,6 +18,11 @@ ll-cli — LL Studio command line
 USAGE:
     ll-cli spike sheet [--out FILE]     3-part LightBurn test sheet on layers 00–03
     ll-cli test-cut mini [--out FILE]   mini calibration test cut (kerf, bridges, walls, holes, …)
+    ll-cli test-cut bend [--out FILE]   bend panels (link 1.0/1.5/2.0 mm, both directions) + radius formers
+    ll-cli test-cut inlay-pockets --kerf MM [--out FILE]
+    ll-cli test-cut inlay-inserts --kerf MM [--out FILE]
+                                        inlay fit ladder (gap −0.10 … +0.15 mm, each step twice);
+                                        MM = that wood's kerf from the test cut, (top + bottom) / 2
     ll-cli --version | --help
 
 In LightBurn: turn optimisation off and set kerf offset 0 on every layer.
@@ -48,6 +54,25 @@ fn out_path(args: &[String], default: &str) -> Result<String, String> {
     }
 }
 
+/// `--kerf MM [--out FILE]` → (kerf µm, path).
+fn kerf_and_path(args: &[String], default: &str) -> Result<(i32, String), String> {
+    let (kerf, rest) =
+        match args {
+            [flag, k, rest @ ..] if flag == "--kerf" => (k, rest),
+            _ => return Err(
+                "`--kerf MM` is required: this wood's kerf from the test cut, (top + bottom) / 2"
+                    .to_owned(),
+            ),
+        };
+    let um = ll_model::units::Um::parse_mm(kerf)
+        .map_err(|e| e.to_string())?
+        .get();
+    if !(1..=1_000).contains(&um) {
+        return Err(format!("kerf {kerf} mm is outside 0.001–1 mm"));
+    }
+    Ok((um, out_path(rest, default)?))
+}
+
 fn run(args: &[String]) -> ExitCode {
     let usage = |msg: &str| {
         out::err_line(&format!("{msg}; try --help"));
@@ -77,6 +102,62 @@ fn run(args: &[String]) -> ExitCode {
                         out::line("What to measure:");
                         for k in key {
                             out::line(&format!("  {} — {}", k.what, k.measure));
+                        }
+                    }
+                    code
+                }
+                Err(e) => usage(&e),
+            }
+        }
+        [a, b, rest @ ..] if a == "test-cut" && b == "bend" => {
+            match out_path(rest, "ll-test-cut-bend.svg") {
+                Ok(path) => {
+                    let code = write_checked(&bendfit::bend_test(), &path);
+                    if code == ExitCode::SUCCESS {
+                        out::line(
+                            "Top row: slots vertical. Bottom row: slots horizontal. Dots: 1 = 1.0, 2 = 1.5, 3 = 2.0 mm links.",
+                        );
+                        out::line(
+                            "Formers (dots 1–6): R25, R35, R50, R75, R100, R150 mm. Bend each panel over the formers,",
+                        );
+                        out::line(
+                            "10 times, then hold 24 h. Record the smallest radius with no cracks, per panel.",
+                        );
+                    }
+                    code
+                }
+                Err(e) => usage(&e),
+            }
+        }
+        [a, b, rest @ ..] if a == "test-cut" && (b == "inlay-pockets" || b == "inlay-inserts") => {
+            let pockets = b == "inlay-pockets";
+            let default = if pockets {
+                "ll-inlay-pockets.svg"
+            } else {
+                "ll-inlay-inserts.svg"
+            };
+            match kerf_and_path(rest, default) {
+                Ok((kerf, path)) => {
+                    let doc = if pockets {
+                        bendfit::inlay_pockets(kerf)
+                    } else {
+                        bendfit::inlay_inserts(kerf)
+                    };
+                    let code = write_checked(&doc, &path);
+                    if code == ExitCode::SUCCESS {
+                        let steps: Vec<String> = bendfit::ladder()
+                            .iter()
+                            .enumerate()
+                            .map(|(i, c)| format!("{}: {:+.3}", i + 1, f64::from(*c) / 1000.0))
+                            .collect();
+                        out::line(&format!(
+                            "Columns (dot marks) → gap per side in mm: {}",
+                            steps.join("  ")
+                        ));
+                        if !pockets {
+                            out::line(
+                                "Cut the inserts on the same passes as the pockets (no extra release pass), then flip them face down to fit.",
+                            );
                         }
                     }
                     code

@@ -515,6 +515,7 @@ dependencies = [
  "blake3",
  "ll-core",
  "ll-export",
+ "ll-model",
 ]
 
 [[package]]
