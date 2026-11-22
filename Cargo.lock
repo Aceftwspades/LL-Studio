@@ -529,6 +529,10 @@ version = "0.0.0"
 [[package]]
 name = "ll-export"
 version = "0.0.0"
+dependencies = [
+ "blake3",
+ "ll-core",
+]
 
 [[package]]
 name = "ll-gen"
