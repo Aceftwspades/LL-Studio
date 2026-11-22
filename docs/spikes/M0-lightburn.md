@@ -25,11 +25,11 @@ Pass: every size within ±0.01 mm of 50.000 / 40.000 × 30.000. **Arcs and cubic
 - **Each square 20.000 × 20.000:** correct.
 
 ## Template
-- Not saved yet. The "LL A20 Pro" template must set **00 = Fill**, 01 = score (Line), 02 = cut (Line), 03 = release cut (Line, +1 pass).
+- **Not needed** (owner, 2026-11-22): the owner sets up the LightBurn layers himself. The only requirements: layer 00 in Fill mode, optimisation off, kerf offset 0.
 
 ## Conclusions → ADR-0007
 1. Write curves as **SVG `A` arcs**.
 2. **Cubics** only for curves that aren't arcs.
 3. **Polylines** only as a fallback, and then **circumscribed**: the offset is chosen so the true shape stays within tolerance, never inscribed.
 4. **Order:** file order is the cut order.
-5. **Engrave:** fill comes from the template, not the SVG.
+5. **Engrave:** fill comes from the LightBurn layer mode (00 = Fill), not the SVG.

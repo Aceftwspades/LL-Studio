@@ -334,8 +334,7 @@ Every control emits `Edit::SetMake` (ARCHITECTURE §3).
 │ 0 Before you start: LightBurn kerf offset 0 · air assist on (by hand) · glasses on │
 │   · exhaust on · extinguisher within reach · honeycomb or metal tray · stay with   │
 │   the laser · Walnut dust and smoke can cause allergic reactions                   │
-│ 1 In LightBurn, load the "LL A20 Pro" template once   [Show file]                   │
-│   No template yet? [Make one in 2 minutes]                                          │
+│ 1 In LightBurn: layer 00 on Fill, optimisation off (once)                           │
 │ 2 Load walnut (grain left ↔ right) → open file 01 → in Cuts/Layers set              │
 │   02 Cut: 4 mm/s × 2 · 03 Release: 4 mm/s × 3 (from your walnut test, 3 Nov) → Start │
 │ 3 Load ply → open file 02 → 02 Cut: 8 mm/s × 2 · 03 Release: 8 mm/s × 3 → Start      │
@@ -580,7 +579,7 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
 - **Learning:**
   - Home samples and the **Your first cut** card
   - dismissible first-run **coach marks** (Shuffle, notes chip, Export)
-  - **Help menu (?)**: Docs, Glossary, "Your first cut" guide, Make a LightBurn template, Keyboard shortcuts (F1), Report a problem (`--diag` bundle), About (versions, engine fingerprint, licences)
+  - **Help menu (?)**: Docs, Glossary, "Your first cut" guide, Keyboard shortcuts (F1), Report a problem (`--diag` bundle), About (versions, engine fingerprint, licences)
 - **Preferences:**
   - Units, **number locale**, currency (from M2b); theme (System/Dark/Light), UI scale, reduced motion
   - Default laser and sheet; project folder; export folder and **filename pattern**

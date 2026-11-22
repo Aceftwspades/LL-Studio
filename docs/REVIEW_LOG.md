@@ -675,3 +675,6 @@ Still open (tracked in M0, not blocking the freeze):
 - the SVG curve policy (T5, ADR-0007)
 - measured kerf (T7)
 - reference-machine RAM, OS and display (T10)
+
+### Owner decision, 2026-11-22
+- **No LightBurn template:** the owner sets up LightBurn layers, cut and engrave settings himself. The template requirement is dropped from M0 T5, ADR-0007 and the "Cut it" panel. The app still shows per-sheet speed and passes from calibration as information, and reminds once that layer 00 needs Fill mode and optimisation must be off.
