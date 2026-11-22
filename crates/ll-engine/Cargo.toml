@@ -14,6 +14,7 @@ ll-model.workspace = true
 
 [dev-dependencies]
 proptest = "1.12.0"
+ron = "0.12.3"
 
 [lints]
 workspace = true

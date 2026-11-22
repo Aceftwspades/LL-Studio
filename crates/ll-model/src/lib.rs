@@ -5,9 +5,11 @@
 //! or the environment.
 
 pub mod canon;
+pub mod edit;
 pub mod format;
 pub mod ids;
 pub mod issue;
 pub mod profiles;
+pub mod project;
 pub mod rng;
 pub mod units;

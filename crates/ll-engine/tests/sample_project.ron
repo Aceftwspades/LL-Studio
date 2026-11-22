@@ -1,0 +1,18 @@
+(
+    format: 1,
+    name: "Lotus",
+    piece: (
+        form: ShadowBox,
+        assembly: Spaced(gap: 6000),
+        outline: Circle(diameter: 200000),
+        layers: [
+            (id: (0), role: Back, bands: [(id: (10), family: "mandala", params: {("folds"): Int(12)}, seed: 0)]),
+            (id: (1), role: Body, bands: [(id: (11), family: "mandala", params: {("folds"): Int(12)}, seed: 1)]),
+            (id: (2), role: Front, bands: [(id: (12), family: "mandala", params: {("folds"): Int(12)}, seed: 2)]),
+        ],
+        make: (pins: true, labels: true, glue_map: true),
+        locks: [],
+        next_id: 100,
+    ),
+    setup: (machine: "a20", stock_by_layer: {}, laser_software: LightBurn),
+)

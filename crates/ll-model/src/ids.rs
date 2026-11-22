@@ -51,6 +51,11 @@ id_type!(
     "S"
 );
 
+/// A committed model revision: strictly increasing, never reused, including
+/// for undo and redo (ARCHITECTURE §5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ModelRev(pub u64);
+
 /// One step of an [`ElementPath`].
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum PathSeg {
