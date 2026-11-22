@@ -13,6 +13,19 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Added
-- `ll-cli --version` and `ll-cli --help`. The command line tool exists, but has no drawing commands yet; the test sheet and test-cut commands come next (M0).
+- `ll-cli --version` and `ll-cli --help`.
+- `ll-cli spike sheet [--out FILE]` writes a 100 × 40 mm LightBurn test sheet: three small parts that use all four layers (00 engrave, 01 score, 02 cut, 03 release cut), to check that LightBurn maps the colours and keeps the file order.
+- `ll-cli test-cut mini [--out FILE]` writes the 120 × 95 mm mini calibration test cut and prints what to measure. Cut it twice, once with the grain left ↔ right and once turned 90°. It holds:
+  - two 10 mm kerf squares, one per cut type (holes and outlines), to measure with calipers;
+  - a kerf comb (ten 5 mm strips in a 50 mm window) for measuring kerf without calipers;
+  - a peg with slots A–D;
+  - holes Ø1.5–2.5 that must drop out;
+  - walls and bridges, both along and across the grain;
+  - a heat patch cut in two orders;
+  - reveal discs;
+  - a serpentine to find the through-cut speed.
+
+  This geometry is temporary and will be replaced in M1–M2.
+- Every file the command line writes is checked against the LightBurn SVG contract first: mm units, paths only, exact layer colours, closed cut paths, and true arcs (ADR-0007). A file that fails is never written.
 
 [Unreleased]: https://github.com/aceftwspades/LL-Studio/commits/main

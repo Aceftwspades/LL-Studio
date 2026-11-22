@@ -24,3 +24,8 @@ pub(crate) fn line(text: &str) -> ExitCode {
 pub(crate) fn err_line(text: &str) {
     let _ignored = writeln!(std::io::stderr().lock(), "{text}");
 }
+
+/// Writes a text file (UTF-8, as given).
+pub(crate) fn write_file(path: &str, text: &str) -> std::io::Result<()> {
+    std::fs::write(path, text)
+}

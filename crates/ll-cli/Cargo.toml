@@ -12,6 +12,11 @@ name = "ll-cli"
 path = "src/main.rs"
 
 [dependencies]
+ll-core.workspace = true
+ll-export.workspace = true
+
+[dev-dependencies]
+blake3 = "=1.8.7"
 
 [lints]
 workspace = true
