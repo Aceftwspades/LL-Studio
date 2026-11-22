@@ -1,6 +1,6 @@
 # Reference machine (owner's PC)
 
-Status: partial, 2026-11-21 (round 16). Completed in M0 T10.
+Status: complete, 2026-11-22 (owner-reported specs; M0 T10).
 
 **Performance budgets** (ENGINEERING §7.1) are measured on this machine. CI gates use instruction counts instead and don't depend on it.
 
@@ -8,9 +8,9 @@ Status: partial, 2026-11-21 (round 16). Completed in M0 T10.
 |---|---|
 | CPU | Intel Core i7-9750H @ 2.60 GHz (Coffee Lake, 6 cores / 12 threads, 45 W laptop part) |
 | GPU | **hybrid**: Intel UHD Graphics 630 (integrated) + NVIDIA GeForce RTX 2070 (laptop, discrete) |
-| RAM | _to record (T10)_ |
-| OS | _to record (T10)_ Windows edition and version |
-| Display | _to record (T10)_ resolution and Windows scale % |
+| RAM | 16 GB |
+| OS | Windows 11 |
+| Display | 1920 × 1080 at 100% scale (1920 × 1080 pt: the full three-column layout, UI_DESIGN §3.2) |
 | LightBurn | latest release; exact version recorded at T5 |
 | Laser | Atomstack A20 Pro, 20 W diode, air assist |
 
@@ -23,19 +23,10 @@ Status: partial, 2026-11-21 (round 16). Completed in M0 T10.
   - The RTX 2070 is a second test target for full detail.
   - Preferences get **GPU: Auto / Power saving (integrated) / High performance (discrete)**, mapped to wgpu's power preference (UI_DESIGN §9). The Windows per-app graphics setting can still override it.
   - About and `--diag` report the adapter that was actually chosen.
-- **Memory:** the default cache budget (1.5 GB, ARCHITECTURE §8) is checked against the installed RAM once it's recorded.
+- **Memory:** the default 1.5 GB cache is 9% of 16 GB, well under the 25%-of-RAM cap (ARCHITECTURE §8).
 
 ## Benchmarks (M0 T10)
 | Bench | Kind | What | Result |
 |---|---|---|---|
 | `ll-core/benches/gate.rs` `inset_lace_100` | gungraun gate (CI, > 10% fails) | integer inset of a 260 mm layer with 100 hexagonal holes | 3,308,955 instructions (Linux, valgrind; cloud container) |
 | `ll-core/benches/budget.rs` `inset_lace_2000_holes` | criterion budget | the same with 2,000 holes | 9.1 ms median on the **cloud container** (indicative only; re-measure on this machine at M1 exit) |
-
-## Collecting the rest
-Run this in PowerShell and paste the output:
-
-```
-Get-CimInstance Win32_ComputerSystem | Select @{n="RAM_GB";e={[math]::Round($_.TotalPhysicalMemory/1GB)}}; Get-CimInstance Win32_OperatingSystem | Select Caption,Version
-```
-
-Then add the display resolution and the "Scale" value from Settings → Display.
