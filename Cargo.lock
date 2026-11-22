@@ -534,6 +534,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "ll-model",
+ "proptest",
 ]
 
 [[package]]

@@ -23,4 +23,5 @@
   - Issues are aggregated per (layer, rev) and deduped.
   - One inbound channel; ≤ 1 ms per coordinator message; tile hashing in workers; a drop thread frees evicted entries.
   - A panic clears the cache and rolls back to the last rev'd root.
+- **M1 implementation note (2026-11-22):** the cache is two `BTreeMap`s (entries, recency) rather than a wrapper around the `lru` crate, which supports neither byte weights nor pinning. It is deterministic, has no dependency, and is O(log n) for a few hundred entries.
 - **Consequences:** more explicit code, but deterministic and testable. No locks on the cache.

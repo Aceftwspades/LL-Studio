@@ -338,7 +338,7 @@ After that, an ADR that changes user-visible behaviour gets its changelog line w
 | puffin / tracing | 0.20 / 0.1.44 | MIT/Apache, MIT | |
 | thiserror / anyhow | 2.0.21 / 1.0.104 | MIT/Apache | |
 | rstar / smallvec / bumpalo | 0.14 / **1.16.6** / 3.20 | MIT/Apache | |
-| lru | current [V] | MIT | unbounded LRU order under our byte-weighted, pinning wrapper, owned by the coordinator (ARCHITECTURE §7); entry-count capacity only, so weights are ours [✓ docs] |
+| ~~lru~~ | not used | — | the cache is two BTreeMaps in `ll-engine::cache` (ARCHITECTURE §7) [✓ M1] |
 | criterion / gungraun | =0.8.2 (no default features: `cargo_bench_support` only) / =0.20.0 [✓ T10] | MIT/Apache, Apache/MIT | |
 | cargo-mutants | current | MIT | nightly mutation testing |
 | insta / proptest / blake3 | 1.49 / 1.12 / 1.8.7 | Apache / MIT-Apache / CC0-Apache | |

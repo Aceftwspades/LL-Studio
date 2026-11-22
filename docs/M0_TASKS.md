@@ -89,7 +89,7 @@ Tools are installed prebuilt (taiki-e/install-action), with Swatinem/rust-cache.
 
 | # | Task | Kept? | Exit criteria |
 |---|---|---|---|
-| T1 | Repo skeleton as above; empty crates with doc comments; the existing docs stay | kept | every `ci.yml` job passes on Linux and Windows (the `pr` job's xtasks ship as **stubs that exit 0 and print "stub (T12)"**, replaced by T12 next), including perf and compare with their placeholders; the lint canary passes; the `dist` profile produces an exe plus a PDB (resolves ENGINEERING §7.3 [V]); `lru` version chosen and pinned; MPL-2.0 exceptions pass `cargo deny check` |
+| T1 | Repo skeleton as above; empty crates with doc comments; the existing docs stay | kept | every `ci.yml` job passes on Linux and Windows (the `pr` job's xtasks ship as **stubs that exit 0 and print "stub (T12)"**, replaced by T12 next), including perf and compare with their placeholders; the lint canary passes; the `dist` profile produces an exe plus a PDB (resolves ENGINEERING §7.3 [V]); `lru` choice (resolved in M1: no crate); MPL-2.0 exceptions pass `cargo deny check` |
 | T2 | `ll-model` v0: `Um`/`Mm` (exact decimal parse, round half away from zero at 1 µm), ids/`ElementPath`, `canon` per ARCHITECTURE §3 (stable enum tags), RNG (`below`, `range_f64`, Fisher–Yates), `format.rs`, `Issue` types, minimal machine/material/stock structs | kept | unit + property tests for unit conversions; **RNG vectors match Vigna's reference C outputs** (seeds 0 and 0x0123456789ABCDEF, first 8 each); canon test vectors committed, including an enum-reorder test that leaves the encoding unchanged; serde round-trip |
 | T5 | **LightBurn import spike, run first, with hand-written SVG fixtures**: size, colours → layers, groups, file order with all optimisation off, SVG `A` vs cubic vs polyline | fixtures kept as the T5 set | per option: imported bounding box within ±0.01 mm, layers 00–03 with the right colours, part count, order kept, whether arcs survive as arcs; results in `docs/spikes/M0-lightburn.md`; **ADR-0007 decided**; (no template: the owner sets up LightBurn layers himself, 2026-11-22); owner's LightBurn version recorded |
 | T3 | Integer SVG writer + contract linter in **`ll-export`** (mm viewBox, path-only, exact colours, closed cut paths, LF, integer-derived coordinates, curve form per ADR-0007) | kept | linter rejects each banned construct (tests); the writer's output for the T5 geometry passes the linter and imports into LightBurn with the same bounding box, layers and order as the T5 fixtures; byte-identical across Linux and Windows |
@@ -123,7 +123,7 @@ Bring calipers (with inside-jaw blades), a **feeler set 0.02–1.00 mm**, a stra
 - §12 deny exceptions (T1)
 - ADR-0003 i_overlay API (T9)
 - gungraun version (T10)
-- the `lru` crate choice (T1)
+- the `lru` crate choice (T1): resolved, no crate (ARCHITECTURE §7)
 - PLAN §12's M1 row (confirmed by review round 17)
 - ADR-0007 (T5)
 - measured kerf per op class and axis (T7)

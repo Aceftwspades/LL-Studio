@@ -267,7 +267,7 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
 
   - `STAGE_KEYS[stage] = blake3::derive_key("ll-studio/<stage>/v<STAGE_VERSION>", b"")` [✓ API].
   - The canon framing (§3) keeps keys unambiguous when the number of upstream keys varies.
-- **Store:** **one byte-weighted cache owned by the coordinator thread**. It is an unbounded `lru::LruCache<Key, Entry>`, plus a running byte total, plus `pinned: BTreeSet<Key>`, plus a pop-until-under-budget loop that skips pinned keys. Evicted entries go to the drop thread [D].
+- **Store:** **one byte-weighted cache owned by the coordinator thread** (`ll-engine::cache`): `BTreeMap<Key, Entry>` plus a `BTreeMap<tick, Key>` recency order, a running byte total, a pinned set, and an evict-to-budget loop that skips pinned keys. It is deterministic and has no hashing and no dependency. Evicted values are returned for the drop thread. (M1: chosen over wrapping the `lru` crate, which offers neither byte weights nor pinning; ADR-0004.)
   - `quick_cache`'s sharding silently refused large entries [✓], so it is not used.
   - **Weight** = bytes owned by the entry. An evicted entry still shared elsewhere frees nothing until those references drop, hence the 2× headroom (§8).
 - **Which stages are cached is defined only by the "Cache" column in §4:**
