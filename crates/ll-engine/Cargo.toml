@@ -6,8 +6,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
+build = "build.rs"
 
 [dependencies]
+blake3 = "=1.8.7"
+ll-model.workspace = true
 
 [lints]
 workspace = true

@@ -1,3 +1,8 @@
 //! LL Studio pipeline runtime: stage graph, keys, cache, coordinator, document and undo (threads, no filesystem, environment or clock).
 //!
-//! See `docs/ARCHITECTURE.md` §1 for this crate's responsibilities.
+//! See `docs/ARCHITECTURE.md` §4–§7. Time arrives as `Tick` messages; the engine
+//! never reads a clock, the filesystem or the environment.
+
+pub mod fingerprint;
+pub mod key;
+pub mod stages;

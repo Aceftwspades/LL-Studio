@@ -94,6 +94,12 @@ impl Encoder {
         self.buf.extend_from_slice(s.as_bytes());
         Ok(())
     }
+    /// A byte string: `u32` length ‖ bytes.
+    pub fn bytes(&mut self, b: &[u8]) -> Result<(), CanonError> {
+        self.u32(Self::len_u32(b.len())?);
+        self.buf.extend_from_slice(b);
+        Ok(())
+    }
     /// An enum tag (stable, chosen by the type, never its declaration ordinal).
     pub fn tag(&mut self, tag: u16) {
         self.u16(tag);
