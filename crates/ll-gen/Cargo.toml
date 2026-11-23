@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+libm = "=0.2.16"
+ll-core.workspace = true
 
 [lints]
 workspace = true

@@ -2,6 +2,8 @@
 //!
 //! See `docs/ARCHITECTURE.md` §1 for this crate's responsibilities.
 
+pub mod compose;
 pub mod flatten;
 pub mod geom;
 pub mod ops;
+pub mod validate;

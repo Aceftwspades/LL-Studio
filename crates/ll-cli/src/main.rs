@@ -4,6 +4,7 @@
 //! file is checked by the contract linter before it is written (ARCHITECTURE §4).
 
 mod bendfit;
+mod ornament;
 mod out;
 mod shapes;
 mod testfiles;
@@ -23,6 +24,10 @@ USAGE:
     ll-cli test-cut inlay-inserts --kerf MM [--out FILE]
                                         inlay fit ladder (gap −0.10 … +0.15 mm, each step twice);
                                         MM = that wood's kerf from the test cut, (top + bottom) / 2
+    ll-cli ornament [--diameter MM] [--petals N] [--kerf MM] [--min-width MM] [--min-gap MM]
+                    [--accept-notes] [--out FILE]
+                                        lace ornament (rim, petals, centre and hang hole), checked
+                                        and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
     ll-cli --version | --help
 
 In LightBurn: turn optimisation off and set kerf offset 0 on every layer.
@@ -165,6 +170,26 @@ fn run(args: &[String]) -> ExitCode {
                 Err(e) => usage(&e),
             }
         }
+        [a, rest @ ..] if a == "ornament" => match ornament::parse(rest) {
+            Ok((opts, path)) => match ornament::run(&opts) {
+                Ok(outcome) => {
+                    for line in &outcome.report {
+                        out::line(line);
+                    }
+                    match outcome.doc {
+                        Some(doc) => {
+                            write_checked(&doc, path.as_deref().unwrap_or("ll-ornament.svg"))
+                        }
+                        None => ExitCode::FAILURE,
+                    }
+                }
+                Err(e) => {
+                    out::err_line(&format!("internal error: {e}"));
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => usage(&e),
+        },
         [other, ..] => usage(&format!("unknown command `{other}`")),
     }
 }

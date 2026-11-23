@@ -36,6 +36,12 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - marked with engraved bars and dots, on the board and on every insert.
 
   `MM` is that wood's kerf from the test cut, (top + bottom) / 2. Cut the inserts on the same passes as the pockets and fit them face down. This geometry is temporary and will be replaced in M2f.
+- `ll-cli ornament` makes the first real piece: a lace ornament (default 70 mm, 12 petals; options `--diameter`, `--petals`, `--kerf`, `--min-width`, `--min-gap`, `--out`). It has a solid rim, petal holes, a centre hole and a hang hole. Before writing anything it checks the design:
+  - **error:** a piece would fall out (the ornament isn't one connected sheet); the file is never written;
+  - **note to check:** a wall thinner than the minimum width (default 2 mm) or a gap narrower than the minimum gap (default 2.5 mm), with the location in mm; the file is written only with `--accept-notes` (the command-line "Cut as is").
+
+  Hole tips narrower than the minimum gap are rounded automatically, because a diode burns sharp tips rather than cutting them. Holes too small to cut cleanly stay solid, and an info line says so. Kerf is compensated in the file (default 0.17 mm for 3 mm ply), so the cut piece matches the design; keep LightBurn's kerf offset at 0.
+  For now, curves are written as fine straight segments that never cut into the wood (within 0.01 mm). True arcs come with arc refitting later in M1.
 - Every file the command line writes is checked against the LightBurn SVG contract first: mm units, paths only, exact layer colours, closed cut paths, and true arcs (ADR-0007). A file that fails is never written.
 
 [Unreleased]: https://github.com/aceftwspades/LL-Studio/commits/main

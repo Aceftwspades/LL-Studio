@@ -560,6 +560,7 @@ dependencies = [
  "blake3",
  "ll-core",
  "ll-export",
+ "ll-gen",
  "ll-model",
 ]
 
@@ -572,6 +573,7 @@ dependencies = [
  "gungraun",
  "i_overlay",
  "libm",
+ "ll-model",
  "thiserror",
 ]
 
@@ -596,6 +598,10 @@ dependencies = [
 [[package]]
 name = "ll-gen"
 version = "0.0.0"
+dependencies = [
+ "libm",
+ "ll-core",
+]
 
 [[package]]
 name = "ll-io"

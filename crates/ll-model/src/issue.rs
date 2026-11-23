@@ -25,6 +25,8 @@ pub enum IssueCode {
     OpenPath,
     /// A wall is thinner than the minimum width.
     ThinWall,
+    /// A gap is narrower than the minimum gap.
+    NarrowGap,
     /// A bridge is thinner than its (grain-aware) neck rule.
     ThinBridge,
     /// A construction feature (tab, pin, label, jig) couldn't be built validly.
@@ -39,10 +41,11 @@ pub enum IssueCode {
 
 impl IssueCode {
     /// Every code, for exhaustive tests.
-    pub const ALL: [IssueCode; 8] = [
+    pub const ALL: [IssueCode; 9] = [
         IssueCode::NotConnected,
         IssueCode::OpenPath,
         IssueCode::ThinWall,
+        IssueCode::NarrowGap,
         IssueCode::ThinBridge,
         IssueCode::FeatureFailed,
         IssueCode::SheetsDontFit,
@@ -61,6 +64,7 @@ impl IssueCode {
             IssueCode::SheetsDontFit => 6,
             IssueCode::UnsupportedOperation => 7,
             IssueCode::FaceFilled => 8,
+            IssueCode::NarrowGap => 9,
         }
     }
 
@@ -72,7 +76,9 @@ impl IssueCode {
             | IssueCode::FeatureFailed
             | IssueCode::SheetsDontFit
             | IssueCode::UnsupportedOperation => Severity::Hard,
-            IssueCode::ThinWall | IssueCode::ThinBridge => Severity::Advisory,
+            IssueCode::ThinWall | IssueCode::ThinBridge | IssueCode::NarrowGap => {
+                Severity::Advisory
+            }
             IssueCode::FaceFilled => Severity::Info,
         }
     }
@@ -81,7 +87,9 @@ impl IssueCode {
     pub const fn producer(self) -> StageId {
         match self {
             IssueCode::NotConnected | IssueCode::OpenPath => StageId::ValidateLayer,
-            IssueCode::ThinWall | IssueCode::ThinBridge => StageId::ValidateFull,
+            IssueCode::ThinWall | IssueCode::ThinBridge | IssueCode::NarrowGap => {
+                StageId::ValidateFull
+            }
             IssueCode::FeatureFailed => StageId::Construct,
             IssueCode::SheetsDontFit => StageId::Nest,
             IssueCode::UnsupportedOperation => StageId::ResolveProfiles,
