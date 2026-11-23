@@ -571,6 +571,7 @@ dependencies = [
  "criterion",
  "gungraun",
  "i_overlay",
+ "libm",
 ]
 
 [[package]]
