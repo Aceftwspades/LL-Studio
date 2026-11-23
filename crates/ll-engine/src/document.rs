@@ -31,6 +31,10 @@ pub enum EditOutcome {
     NoOp,
     /// The edit didn't apply.
     Rejected(EditError),
+    /// Editing is paused after repeated internal errors (safe mode).
+    SafeMode,
+    /// An internal error interrupted it; the document is unchanged.
+    Failed,
 }
 
 /// The acknowledgement for one edit.
@@ -42,7 +46,9 @@ pub struct EditAck {
     pub outcome: EditOutcome,
 }
 
-/// The document and its undo history.
+/// The document and its undo history. Cloning is cheap (≤ 200 `Arc`s), which
+/// the coordinator uses to roll back after a panic.
+#[derive(Clone)]
 pub struct Timeline {
     doc: Document,
     rev: ModelRev,
