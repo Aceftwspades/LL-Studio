@@ -86,6 +86,9 @@ fn options() -> SimpleFileOptions {
         .compression_level(Some(6))
         .last_modified_time(zip::DateTime::default())
         .unix_permissions(0o644)
+        // zip records the writer's OS (DOS on Windows, Unix elsewhere) unless told:
+        // pin it so the bytes are identical everywhere (caught by the cross-OS test).
+        .system(zip::System::Unix)
 }
 
 fn ron_config() -> ron::ser::PrettyConfig {
