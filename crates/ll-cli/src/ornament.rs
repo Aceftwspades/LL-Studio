@@ -6,8 +6,8 @@
 //! (the command-line "Cut as is"), mirroring the export gate (ARCHITECTURE §4).
 
 use ll_core::compose::cut_holes;
+use ll_core::finalize::refit;
 use ll_core::flatten::area2;
-use ll_core::geom::Contour;
 use ll_core::ops::offset;
 use ll_core::validate::{Finding, connectivity, min_gap, min_width};
 use ll_export::svg::Op;
@@ -103,7 +103,8 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
     let written = offset(&composed.material, opts.kerf / 2, TOL).map_err(|e| e.to_string())?;
     let (mut cut, mut release) = (Vec::new(), Vec::new());
     for poly in written.iter().flatten() {
-        let Some(contour) = Contour::polygon(poly) else {
+        // Finalize: fit true arcs back onto the polyline (ADR-0007).
+        let Some(contour) = refit(poly, true, TOL) else {
             continue;
         };
         if area2(poly) < 0 {
@@ -199,6 +200,26 @@ mod tests {
     }
 
     #[test]
+    fn the_file_uses_true_arcs() {
+        let doc = run(&Options::default()).unwrap().doc.unwrap();
+        let segs: usize = doc
+            .paths
+            .iter()
+            .flat_map(|p| &p.contours)
+            .map(|c| c.segs.len())
+            .sum();
+        let arcs: usize = doc
+            .paths
+            .iter()
+            .flat_map(|p| &p.contours)
+            .flat_map(|c| &c.segs)
+            .filter(|s| matches!(s, ll_core::geom::Seg::Arc { .. }))
+            .count();
+        assert!(arcs * 2 > segs, "{arcs} arcs of {segs} segments");
+        assert!(segs < 400, "{segs} segments: refit should keep files small");
+    }
+
+    #[test]
     fn kerf_compensation_grows_material_by_half_the_kerf() {
         let a = run(&Options {
             kerf: 0,
@@ -215,13 +236,18 @@ mod tests {
         .doc
         .unwrap();
         let width = |d: &Document| {
-            let xs: Vec<i32> = d.paths[1].contours[0].vertices().map(|p| p.x).collect();
+            // Measure the true extent: flatten the arcs first.
+            let poly = ll_core::flatten::flatten(&d.paths[1].contours[0], 1);
+            let xs: Vec<i32> = poly.iter().map(|p| p.x).collect();
             xs.iter().max().unwrap() - xs.iter().min().unwrap()
         };
         let grow = width(&b) - width(&a);
+        // k = 200 µm grows the width by k. Each side's refitted arc may sit up to
+        // TOL + 1 µm from its polygon, so allow 2 × (TOL + 1) either way.
+        let budget = 2 * (TOL + 1);
         assert!(
-            (195..=205).contains(&grow),
-            "outline grew {grow} µm (expect k = 200: k/2 each side)"
+            (200 - budget..=200 + budget).contains(&grow),
+            "outline grew {grow} µm (expect 200 ± {budget})"
         );
     }
 

@@ -1,0 +1,284 @@
+//! Finalize (ARCHITECTURE §4, S7): turn polylines back into true arcs for the
+//! written file (ADR-0007: arcs first).
+//!
+//! Greedy circle fitting: from each point, grow a run while one circle fits
+//! every point in it. That means within `tol` of the circle, turning one way,
+//! sweeping under 170°, and at least 3 segments long. Each run becomes an SVG
+//! arc; everything else stays a line.
+//!
+//! - **Accuracy:** an arc is accepted only after re-checking it with its
+//!   **rounded** radius (what is actually written), so the written arc never
+//!   strays more than `tol` + 1 µm from the polyline's vertices.
+//! - **Material:** for a circumscribed polygon (material on the outside of the
+//!   bend) the fitted circle runs through the vertices, so material is kept;
+//!   for an inscribed one it is the true circle.
+//! - **Determinism:** IEEE `+ − × ÷ √` plus `libm::atan2`, all identical on
+//!   every platform.
+
+use crate::geom::{Contour, Point, Seg};
+
+/// Smallest run (in segments) worth turning into an arc.
+const MIN_SEGS: usize = 3;
+/// Largest sweep per arc, radians (keeps arcs well under 180°).
+const MAX_SWEEP: f64 = 170.0 * core::f64::consts::PI / 180.0;
+/// Radii above this (µm) are treated as straight (10 m).
+const MAX_RADIUS: f64 = 1.0e7;
+
+fn f(p: Point) -> (f64, f64) {
+    (f64::from(p.x), f64::from(p.y))
+}
+
+/// Circle through three points, if they aren't (nearly) collinear.
+fn circle3(a: Point, b: Point, c: Point) -> Option<(f64, f64, f64)> {
+    let ((ax, ay), (bx, by), (cx, cy)) = (f(a), f(b), f(c));
+    let d = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+    if d.abs() < 1e-6 {
+        return None;
+    }
+    let (a2, b2, c2) = (ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy);
+    let ux = (a2 * (by - cy) + b2 * (cy - ay) + c2 * (ay - by)) / d;
+    let uy = (a2 * (cx - bx) + b2 * (ax - cx) + c2 * (bx - ax)) / d;
+    let r = ((ax - ux) * (ax - ux) + (ay - uy) * (ay - uy)).sqrt();
+    (r < MAX_RADIUS).then_some((ux, uy, r))
+}
+
+/// Centre of the arc from `s` to `e` with radius `r` turning `clockwise`
+/// (small arc), as the writer and LightBurn will interpret it.
+fn arc_centre(s: Point, e: Point, r: f64, clockwise: bool) -> Option<(f64, f64)> {
+    let ((sx, sy), (ex, ey)) = (f(s), f(e));
+    let (dx, dy) = (ex - sx, ey - sy);
+    let chord = (dx * dx + dy * dy).sqrt();
+    if chord == 0.0 || chord > 2.0 * r {
+        return None;
+    }
+    let h = (r * r - chord * chord / 4.0).max(0.0).sqrt();
+    let (mx, my) = ((sx + ex) / 2.0, (sy + ey) / 2.0);
+    // With y down, a clockwise small arc has its centre to the right of s→e.
+    let (nx, ny) = (-dy / chord, dx / chord);
+    let sign = if clockwise { 1.0 } else { -1.0 };
+    Some((mx + sign * h * nx, my + sign * h * ny))
+}
+
+fn cross(o: Point, a: Point, b: Point) -> i64 {
+    let (ax, ay) = (
+        i64::from(a.x) - i64::from(o.x),
+        i64::from(a.y) - i64::from(o.y),
+    );
+    let (bx, by) = (
+        i64::from(b.x) - i64::from(a.x),
+        i64::from(b.y) - i64::from(a.y),
+    );
+    ax * by - ay * bx
+}
+
+/// Tries to make points[i..=j] one arc; returns the segment if it fits.
+fn try_arc(pts: &[Point], i: usize, j: usize, tol: f64) -> Option<Seg> {
+    let mid = (i + j) / 2;
+    let (cx, cy, r) = circle3(pts[i], pts[mid], pts[j])?;
+    // One turning direction throughout.
+    let turn = cross(pts[i], pts[i + 1], pts[i + 2]).signum();
+    if turn == 0 || (i..j - 1).any(|k| cross(pts[k], pts[k + 1], pts[k + 2]).signum() != turn) {
+        return None;
+    }
+    // Sweep from the angles between consecutive radius vectors.
+    let mut sweep = 0.0;
+    for k in i..j {
+        let ((ax, ay), (bx, by)) = (f(pts[k]), f(pts[k + 1]));
+        let (ux, uy, vx, vy) = (ax - cx, ay - cy, bx - cx, by - cy);
+        sweep += libm::atan2(ux * vy - uy * vx, ux * vx + uy * vy).abs();
+    }
+    if sweep > MAX_SWEEP {
+        return None;
+    }
+    let clockwise = turn > 0;
+    // r < 10 m, so the rounded value fits in i32.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "r < MAX_RADIUS (10 m in µm)"
+    )]
+    let radius = r.round_ties_even() as i32;
+    // Re-check against the arc as it will be written (rounded radius).
+    let (wx, wy) = arc_centre(pts[i], pts[j], f64::from(radius), clockwise)?;
+    let ok = pts[i..=j].iter().all(|&p| {
+        let (px, py) = f(p);
+        (((px - wx) * (px - wx) + (py - wy) * (py - wy)).sqrt() - f64::from(radius)).abs()
+            <= tol + 1.0
+    });
+    ok.then_some(Seg::Arc {
+        to: pts[j],
+        radius,
+        large: false,
+        clockwise,
+    })
+}
+
+/// Rebuilds a contour from a polyline, fitting arcs within `tol` µm. A closed
+/// polyline does not repeat its first point.
+pub fn refit(points: &[Point], closed: bool, tol: i32) -> Option<Contour> {
+    if points.len() < 2 {
+        return None;
+    }
+    let mut pts: Vec<Point> = points.to_vec();
+    if closed {
+        pts.push(points[0]);
+    }
+    let tol = f64::from(tol.max(1));
+    let mut segs = Vec::new();
+    let mut i = 0;
+    let last = pts.len() - 1;
+    while i < last {
+        let mut best: Option<(usize, Seg)> = None;
+        let mut j = i + MIN_SEGS;
+        while j <= last {
+            match try_arc(&pts, i, j, tol) {
+                Some(seg) => best = Some((j, seg)),
+                None if best.is_some() => break,
+                None => {}
+            }
+            j += 1;
+            if best.is_none() && j > i + MIN_SEGS {
+                break; // the shortest run didn't fit: emit a line
+            }
+        }
+        match best {
+            Some((j, seg)) => {
+                segs.push(seg);
+                i = j;
+            }
+            None => {
+                segs.push(Seg::Line { to: pts[i + 1] });
+                i += 1;
+            }
+        }
+    }
+    Some(Contour {
+        start: pts[0],
+        segs,
+        closed,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flatten::flatten;
+
+    fn circle(r: i32, clockwise: bool) -> Contour {
+        let arc = |to| Seg::Arc {
+            to,
+            radius: r,
+            large: false,
+            clockwise,
+        };
+        Contour {
+            start: Point::new(r, 0),
+            segs: vec![arc(Point::new(-r, 0)), arc(Point::new(r, 0))],
+            closed: true,
+        }
+    }
+
+    fn arcs(c: &Contour) -> usize {
+        c.segs
+            .iter()
+            .filter(|s| matches!(s, Seg::Arc { .. }))
+            .count()
+    }
+
+    #[test]
+    fn a_flattened_circle_becomes_a_few_arcs() {
+        for cw in [true, false] {
+            let poly = flatten(&circle(25_000, cw), 10);
+            let c = refit(&poly, true, 10).unwrap();
+            assert!(poly.len() > 50);
+            assert!(
+                c.segs.len() <= 4 && arcs(&c) == c.segs.len(),
+                "{} segments",
+                c.segs.len()
+            );
+            // Direction preserved.
+            assert!(
+                c.segs
+                    .iter()
+                    .all(|s| matches!(s, Seg::Arc { clockwise, .. } if *clockwise == cw))
+            );
+        }
+    }
+
+    #[test]
+    fn a_square_stays_four_lines() {
+        let sq = [
+            Point::new(0, 0),
+            Point::new(10_000, 0),
+            Point::new(10_000, 10_000),
+            Point::new(0, 10_000),
+        ];
+        let c = refit(&sq, true, 10).unwrap();
+        assert_eq!(c.segs.len(), 4);
+        assert_eq!(arcs(&c), 0);
+    }
+
+    #[test]
+    fn a_rounded_rectangle_gets_four_arcs_and_four_lines() {
+        let arc = |to| Seg::Arc {
+            to,
+            radius: 5_000,
+            large: false,
+            clockwise: true,
+        };
+        let line = |x, y| Seg::Line {
+            to: Point::new(x, y),
+        };
+        let rr = Contour {
+            start: Point::new(5_000, 0),
+            segs: vec![
+                line(35_000, 0),
+                arc(Point::new(40_000, 5_000)),
+                line(40_000, 25_000),
+                arc(Point::new(35_000, 30_000)),
+                line(5_000, 30_000),
+                arc(Point::new(0, 25_000)),
+                line(0, 5_000),
+                arc(Point::new(5_000, 0)),
+            ],
+            closed: true,
+        };
+        let c = refit(&flatten(&rr, 10), true, 10).unwrap();
+        assert_eq!(arcs(&c), 4, "{:?}", c.segs);
+        assert_eq!(c.segs.len(), 8);
+    }
+
+    #[test]
+    fn written_arcs_stay_within_tolerance_of_the_vertices() {
+        let poly = flatten(&circle(33_333, true), 7);
+        let c = refit(&poly, true, 7).unwrap();
+        // Every original vertex is within tol + 1 µm of the arc it was folded into.
+        let mut cur = c.start;
+        let mut k = 0;
+        for s in &c.segs {
+            if let Seg::Arc {
+                to,
+                radius,
+                clockwise,
+                ..
+            } = *s
+            {
+                let (wx, wy) = arc_centre(cur, to, f64::from(radius), clockwise).unwrap();
+                while k < poly.len() && poly[k] != to {
+                    let (px, py) = f(poly[k]);
+                    let d = (((px - wx) * (px - wx) + (py - wy) * (py - wy)).sqrt()
+                        - f64::from(radius))
+                    .abs();
+                    assert!(d <= 8.0, "vertex {k} is {d} µm off");
+                    k += 1;
+                }
+            }
+            cur = s.to();
+        }
+    }
+
+    #[test]
+    fn deterministic() {
+        let poly = flatten(&circle(12_345, false), 5);
+        assert_eq!(refit(&poly, true, 5), refit(&poly, true, 5));
+    }
+}
