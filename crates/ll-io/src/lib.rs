@@ -1,3 +1,7 @@
 //! LL Studio IO: project files and migrations, recovery, user cache and profiles, shell state and atomic writes.
 //!
-//! See `docs/ARCHITECTURE.md` §1 for this crate's responsibilities.
+//! The only library crate (besides the shells) that touches the filesystem
+//! (ARCHITECTURE §1). File access is confined to [`atomic`].
+
+pub mod atomic;
+pub mod project_file;
