@@ -572,6 +572,7 @@ dependencies = [
  "gungraun",
  "i_overlay",
  "libm",
+ "thiserror",
 ]
 
 [[package]]
