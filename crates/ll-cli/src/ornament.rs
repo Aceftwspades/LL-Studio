@@ -199,6 +199,20 @@ mod tests {
         assert!(lint(&svg).is_empty(), "{:?}", lint(&svg));
     }
 
+    /// The whole pipeline (generate → compose → check → kerf → refit → write)
+    /// must give the same bytes on every OS; CI asserts this on Windows too.
+    #[test]
+    fn output_bytes_are_fixed_across_platforms() {
+        let svg = write(&run(&Options::default()).unwrap().doc.unwrap());
+        assert_eq!(
+            blake3::hash(svg.as_bytes()).to_hex().to_string(),
+            EXPECTED_ORNAMENT
+        );
+    }
+
+    const EXPECTED_ORNAMENT: &str =
+        "100e980946401c1bfae04e144fdf602bd7e03d8690a195feaf758e7763a1e8e6";
+
     #[test]
     fn the_file_uses_true_arcs() {
         let doc = run(&Options::default()).unwrap().doc.unwrap();
