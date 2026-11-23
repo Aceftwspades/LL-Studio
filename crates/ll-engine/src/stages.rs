@@ -83,7 +83,7 @@ pub const STAGE_VERSION_COVER: u32 = 1;
 /// S6 Construct.
 pub const STAGE_VERSION_CONSTRUCT: u32 = 1;
 /// S7 Finalize.
-pub const STAGE_VERSION_FINALIZE: u32 = 1;
+pub const STAGE_VERSION_FINALIZE: u32 = 2;
 /// S8 Reveal.
 pub const STAGE_VERSION_REVEAL: u32 = 1;
 /// S9 ValidateQuick.

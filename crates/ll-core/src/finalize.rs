@@ -8,7 +8,9 @@
 //!
 //! - **Accuracy:** an arc is accepted only after re-checking it with its
 //!   **rounded** radius (what is actually written), so the written arc never
-//!   strays more than `tol` + 1 µm from the polyline's vertices.
+//!   strays more than `tol` + 1 µm from the polyline's vertices, nor more
+//!   than 2·`tol` + 1 µm from any of its edges (checked opposite each edge's
+//!   midpoint).
 //! - **Material:** for a circumscribed polygon (material on the outside of the
 //!   bend) the fitted circle runs through the vertices, so material is kept;
 //!   for an inscribed one it is the true circle.
@@ -104,7 +106,33 @@ fn try_arc(pts: &[Point], i: usize, j: usize, tol: f64) -> Option<Seg> {
         (((px - wx) * (px - wx) + (py - wy) * (py - wy)).sqrt() - f64::from(radius)).abs()
             <= tol + 1.0
     });
-    ok.then_some(Seg::Arc {
+    // And between them: over each edge, the written arc's point opposite the
+    // edge's midpoint must lie within 2·tol + 1 of the edge (a flattened arc's
+    // edges already sit up to tol inside its vertex circle). Without this, a
+    // run whose vertices bunch at its ends fits a small circle through every
+    // vertex that strays far in between.
+    let r = f64::from(radius);
+    let hugs = pts[i..=j].windows(2).all(|w| {
+        let ((ax, ay), (bx, by)) = (f(w[0]), f(w[1]));
+        let (mx, my) = ((ax + bx) / 2.0, (ay + by) / 2.0);
+        let (ux, uy) = (mx - wx, my - wy);
+        let len = (ux * ux + uy * uy).sqrt();
+        if len < 1.0 {
+            return false; // a half circle over one edge
+        }
+        let (px, py) = (wx + ux / len * r, wy + uy / len * r);
+        // Distance from (px, py) to the edge.
+        let (dx, dy) = (bx - ax, by - ay);
+        let l2 = dx * dx + dy * dy;
+        let t = if l2 == 0.0 {
+            0.0
+        } else {
+            (((px - ax) * dx + (py - ay) * dy) / l2).clamp(0.0, 1.0)
+        };
+        let (qx, qy) = (ax + t * dx, ay + t * dy);
+        ((px - qx) * (px - qx) + (py - qy) * (py - qy)).sqrt() <= 2.0 * tol + 1.0
+    });
+    (ok && hugs).then_some(Seg::Arc {
         to: pts[j],
         radius,
         large: false,
@@ -277,8 +305,113 @@ mod tests {
     }
 
     #[test]
+    fn an_arc_never_bulges_between_bunched_vertices() {
+        // Nearly straight, with the inner vertices bunched at the ends: all four
+        // lie within tol of a 1.25 mm circle that would bulge 0.18 mm between them.
+        let pts = [
+            Point::new(0, 0),
+            Point::new(10, -6),
+            Point::new(1_290, -6),
+            Point::new(1_300, 0),
+        ];
+        let c = refit(&pts, false, 10).unwrap();
+        assert_eq!(arcs(&c), 0, "{:?}", c.segs);
+        assert_eq!(c.segs.len(), 3);
+    }
+
+    #[test]
     fn deterministic() {
         let poly = flatten(&circle(12_345, false), 5);
         assert_eq!(refit(&poly, true, 5), refit(&poly, true, 5));
+    }
+
+    fn seg_dist(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let l2 = dx * dx + dy * dy;
+        let t = if l2 == 0.0 {
+            0.0
+        } else {
+            (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0)
+        };
+        let (qx, qy) = (a.0 + t * dx, a.1 + t * dy);
+        ((p.0 - qx) * (p.0 - qx) + (p.1 - qy) * (p.1 - qy)).sqrt()
+    }
+
+    /// The largest distance from any written arc (sampled) to the polyline.
+    fn worst_arc_distance(poly: &[Point], c: &Contour) -> f64 {
+        let mut worst: f64 = 0.0;
+        let mut cur = c.start;
+        for s in &c.segs {
+            if let Seg::Arc {
+                to,
+                radius,
+                clockwise,
+                ..
+            } = *s
+            {
+                let r = f64::from(radius);
+                let (cx, cy) = arc_centre(cur, to, r, clockwise).unwrap();
+                let (a0, a1) = (
+                    libm::atan2(f(cur).1 - cy, f(cur).0 - cx),
+                    libm::atan2(f(to).1 - cy, f(to).0 - cx),
+                );
+                let mut d = a1 - a0;
+                if d > core::f64::consts::PI {
+                    d -= 2.0 * core::f64::consts::PI;
+                } else if d < -core::f64::consts::PI {
+                    d += 2.0 * core::f64::consts::PI;
+                }
+                for k in 0..=32 {
+                    let a = a0 + d * f64::from(k) / 32.0;
+                    let p = (cx + r * libm::cos(a), cy + r * libm::sin(a));
+                    let near = (0..poly.len())
+                        .map(|i| seg_dist(p, f(poly[i]), f(poly[(i + 1) % poly.len()])))
+                        .fold(f64::MAX, f64::min);
+                    worst = worst.max(near);
+                }
+            }
+            cur = s.to();
+        }
+        worst
+    }
+
+    proptest::proptest! {
+        /// Written arcs hug the polyline everywhere, not just at its vertices:
+        /// within 2·tol + 1 µm (the bound in `try_arc`, checked opposite each
+        /// edge's midpoint) plus 1 µm for sampling between those points, on
+        /// flattened lenses after a kerf-like offset.
+        #[test]
+        fn written_arcs_hug_the_polyline(
+            chord in 2_000i32..40_000,
+            width_pct in 10i32..95,
+            tol in 5i32..20,
+            delta in -150i32..150,
+        ) {
+            let width = chord * width_pct / 100;
+            let s = f64::from(width) / 2.0;
+            let c2 = f64::from(chord) / 2.0;
+            #[expect(clippy::cast_possible_truncation, reason = "radius < 1 m")]
+            let radius = ((c2 * c2 + s * s) / (2.0 * s)).round() as i32;
+            let arc = |to| Seg::Arc { to, radius, large: false, clockwise: true };
+            let lens = Contour {
+                start: Point::new(0, 0),
+                segs: vec![arc(Point::new(chord, 0)), arc(Point::new(0, 0))],
+                closed: true,
+            };
+            let mut poly = flatten(&lens, tol);
+            if crate::flatten::area2(&poly) < 0 {
+                poly.reverse();
+            }
+            for shape in crate::ops::offset(&[vec![poly]], delta, tol).unwrap() {
+                for p in &shape {
+                    let c = refit(p, true, tol).unwrap();
+                    let worst = worst_arc_distance(p, &c);
+                    proptest::prop_assert!(
+                        worst <= 2.0 * f64::from(tol) + 2.0,
+                        "an arc strays {worst:.1} µm (tol {tol})"
+                    );
+                }
+            }
+        }
     }
 }

@@ -78,6 +78,34 @@ impl Contour {
         })
     }
 
+    /// The contour moved by (dx, dy) µm. Moves are exact: arcs keep their radius.
+    #[must_use]
+    pub fn translated(&self, dx: i32, dy: i32) -> Self {
+        let mv = |p: Point| Point::new(p.x + dx, p.y + dy);
+        Self {
+            start: mv(self.start),
+            segs: self
+                .segs
+                .iter()
+                .map(|s| match *s {
+                    Seg::Line { to } => Seg::Line { to: mv(to) },
+                    Seg::Arc {
+                        to,
+                        radius,
+                        large,
+                        clockwise,
+                    } => Seg::Arc {
+                        to: mv(to),
+                        radius,
+                        large,
+                        clockwise,
+                    },
+                })
+                .collect(),
+            closed: self.closed,
+        }
+    }
+
     /// Every vertex (start and segment ends).
     pub fn vertices(&self) -> impl Iterator<Item = Point> + '_ {
         std::iter::once(self.start).chain(self.segs.iter().map(|s| s.to()))
@@ -96,5 +124,8 @@ mod tests {
         assert_eq!(c.vertices().count(), 3);
         assert!(Contour::polygon(&[]).is_none());
         assert_eq!(Point::new(0, 0).dist2(Point::new(3, 4)), 25);
+        let moved = c.translated(5, -5);
+        assert_eq!(moved.start, Point::new(5, -5));
+        assert_eq!(moved.segs[1].to(), Point::new(15, 5));
     }
 }

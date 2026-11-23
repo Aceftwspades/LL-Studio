@@ -47,7 +47,7 @@ impl LaceSpec {
     }
 }
 
-fn round(v: f64) -> i32 {
+pub(crate) fn round(v: f64) -> i32 {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "ornament coordinates are far within i32"
@@ -56,7 +56,7 @@ fn round(v: f64) -> i32 {
     r
 }
 
-fn circle(cx: i32, cy: i32, d: i32, clockwise: bool) -> Contour {
+pub(crate) fn circle(cx: i32, cy: i32, d: i32, clockwise: bool) -> Contour {
     let r = d / 2;
     let arc = |to| Seg::Arc {
         to,
@@ -73,7 +73,7 @@ fn circle(cx: i32, cy: i32, d: i32, clockwise: bool) -> Contour {
 
 /// A lens (two equal arcs) from `a` to `b` with the given maximum width, as a
 /// counter-clockwise hole.
-fn lens(a: Point, b: Point, width: i32) -> Contour {
+pub(crate) fn lens(a: Point, b: Point, width: i32) -> Contour {
     let (dx, dy) = (f64::from(b.x - a.x), f64::from(b.y - a.y));
     let chord = (dx * dx + dy * dy).sqrt();
     let s = f64::from(width) / 2.0; // sagitta of each arc

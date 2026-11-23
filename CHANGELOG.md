@@ -12,6 +12,9 @@ How to read a release:
 Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_LOG.md) and is not repeated here.
 
 ## [Unreleased]
+### Cut output
+- **Arc fitting fix (finalize stage 1→2): regenerate any `ll-cli ornament` file made before this change, and don't cut the old one.** The arc fitter checked that each fitted arc passed through the polyline's points, but not what it did *between* them. Where points bunched at the ends of a stretch, it could fit a small arc that bulged outward. On the default ornament this left visible 1–1.5 mm bumps near the petal tips and many arcs 0.02–0.1 mm off. Each arc is now also checked against every edge it replaces: it must stay within 0.02 mm of the edge, or 2 × the 0.01 mm fitting tolerance. The ornament is now 412 segments with 143 arcs, up from 275; the extra segments are short straight lines where an arc wouldn't fit closely enough.
+
 ### Added
 - `ll-cli --version` and `ll-cli --help`.
 - `ll-cli spike sheet [--out FILE]` writes a 100 × 40 mm LightBurn test sheet: three small parts that use all four layers (00 engrave, 01 score, 02 cut, 03 release cut), to check that LightBurn maps the colours and keeps the file order.
@@ -41,7 +44,14 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - **note to check:** a wall thinner than the minimum width (default 2 mm) or a gap narrower than the minimum gap (default 2.5 mm), with the location in mm; the file is written only with `--accept-notes` (the command-line "Cut as is").
 
   Hole tips narrower than the minimum gap are rounded automatically, because a diode burns sharp tips rather than cutting them. Holes too small to cut cleanly stay solid, and an info line says so. Kerf is compensated in the file (default 0.17 mm for 3 mm ply), so the cut piece matches the design; keep LightBurn's kerf offset at 0.
-  Curves are written as true arcs, fitted within 0.01 mm. The default ornament has about 275 segments instead of 1,300 straight ones, so LightBurn and GRBL have far less to process.
+  Curves are written as true arcs, fitted within 0.01 mm of the points and 0.02 mm of every edge. The default ornament has about 410 segments (143 of them arcs) instead of 1,300 straight ones, so LightBurn and GRBL have far less to process.
+- `ll-cli stack` makes the first layered piece: a **2-layer spaced test stack** on one 255 × 143 mm sheet (default 120 mm; options `--diameter` 80–140, `--spacers-high` 1–4, `--thickness`, `--kerf`, `--min-width`, `--min-gap`, `--accept-notes`, `--out`). It is one of the two M1 exit pieces.
+  - **Back layer (left):** a lace disc with 12 petal holes and a centre hole, a 16 mm solid band at the edge, and blue scored circles marking where the spacers go.
+  - **Front layer (right):** a frame with a scalloped window, its 12 notches turned half a step against the back petals so both layers show.
+  - **Spacers:** 8 discs of 8 mm (4 stacks of 2: a 6 mm gap on 3 mm stock).
+  - **Hang hole:** in the band at the top of both layers, lined up.
+
+  Every part gets the same checks and kerf compensation as `ornament`. The spacers are also checked against the back layer's **hidden area**: they must sit under the front frame even when the piece is viewed 30° off-axis across the gap, and not over a hole. If one would show, you get a note to check with its position on the sheet; for example, 4 stacks of 6 mm spacers (a 24 mm gap) show. After writing the file it prints the assembly steps. 140 mm is the largest size that still fits a 12" sheet.
 - Every file the command line writes is checked against the LightBurn SVG contract first: mm units, paths only, exact layer colours, closed cut paths, and true arcs (ADR-0007). A file that fails is never written.
 
 [Unreleased]: https://github.com/aceftwspades/LL-Studio/commits/main

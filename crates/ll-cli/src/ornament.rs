@@ -5,35 +5,23 @@
 //! Errors block the file; notes to check block it unless `--accept-notes`
 //! (the command-line "Cut as is"), mirroring the export gate (ARCHITECTURE §4).
 
-use ll_core::compose::cut_holes;
-use ll_core::finalize::refit;
-use ll_core::flatten::area2;
-use ll_core::ops::offset;
-use ll_core::validate::{Finding, connectivity, min_gap, min_width};
+use crate::piece::{Rules, check, describe, describe_filled, emit, gate};
 use ll_export::svg::Op;
-use ll_export::svg::write::{Document, PathItem, mm};
+use ll_export::svg::write::{Document, PathItem};
 use ll_gen::lace::{LaceSpec, lace};
-use ll_model::issue::{IssueCode, Severity};
 
 /// Command options (µm).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Options {
     pub(crate) spec: LaceSpec,
-    pub(crate) kerf: i32,
-    pub(crate) min_width: i32,
-    pub(crate) min_gap: i32,
-    pub(crate) accept_notes: bool,
+    pub(crate) rules: Rules,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        // Seeds: 3 mm ply on a 20 W diode (PLAN §10): kerf (0.22 + 0.12) / 2, w 2.0, g 2.5.
         Self {
             spec: LaceSpec::ornament_70(),
-            kerf: 170,
-            min_width: 2_000,
-            min_gap: 2_500,
-            accept_notes: false,
+            rules: Rules::default(),
         }
     }
 }
@@ -46,73 +34,20 @@ pub(crate) struct Outcome {
     pub(crate) report: Vec<String>,
 }
 
-const TOL: i32 = 10; // flattening tolerance, µm
-
-fn describe(f: &Finding) -> String {
-    let what = match f.code {
-        IssueCode::NotConnected => {
-            "a piece would fall out (the ornament isn't one connected sheet)"
-        }
-        IssueCode::ThinWall => "a wall is thinner than the minimum width",
-        IssueCode::NarrowGap => "a gap is narrower than the minimum gap",
-        _ => "a problem was found",
-    };
-    let mark = match f.code.severity() {
-        Severity::Hard => "error",
-        Severity::Advisory => "note to check",
-        Severity::Info => "info",
-    };
-    format!("{mark}: {what} near ({}, {}) mm", mm(f.at.x), mm(f.at.y))
-}
-
 /// Runs generation, checks and kerf compensation.
 pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
     let margin = 5_000;
     let side = opts.spec.diameter + 2 * margin;
     let c = side / 2;
     let (outlines, holes) = lace(&opts.spec, c, c);
-    let composed = cut_holes(&outlines, &holes, TOL, opts.min_gap).map_err(|e| e.to_string())?;
-    let mut findings = connectivity(&composed.material);
-    findings.extend(min_width(&composed.material, opts.min_width, TOL).map_err(|e| e.to_string())?);
-    findings.extend(min_gap(&composed.material, opts.min_gap, TOL).map_err(|e| e.to_string())?);
-    let mut report: Vec<String> = findings.iter().map(describe).collect();
-    for p in &composed.filled {
-        report.push(format!(
-            "info: a hole near ({}, {}) mm is smaller than the minimum gap and stays solid",
-            mm(p.x),
-            mm(p.y)
-        ));
-    }
-    let hard = findings.iter().any(|f| f.code.severity() == Severity::Hard);
-    let notes = findings
-        .iter()
-        .filter(|f| f.code.severity() == Severity::Advisory)
-        .count();
-    if hard {
-        report.push("Not written: fix the errors above.".to_owned());
+    let checked = check(&outlines, &holes, &opts.rules)?;
+    let mut report: Vec<String> = checked.findings.iter().map(|f| describe(f, "")).collect();
+    report.extend(checked.filled.iter().map(|p| describe_filled(*p)));
+    if let Some(reason) = gate(&checked.findings, opts.rules.accept_notes) {
+        report.push(reason);
         return Ok(Outcome { doc: None, report });
     }
-    if notes > 0 && !opts.accept_notes {
-        report.push(format!(
-            "Not written: {notes} note(s) to check. Re-run with --accept-notes to cut as is."
-        ));
-        return Ok(Outcome { doc: None, report });
-    }
-    // Kerf compensation: the laser removes k/2 each side, so the written
-    // material is grown by k/2 and the cut piece matches the design.
-    let written = offset(&composed.material, opts.kerf / 2, TOL).map_err(|e| e.to_string())?;
-    let (mut cut, mut release) = (Vec::new(), Vec::new());
-    for poly in written.iter().flatten() {
-        // Finalize: fit true arcs back onto the polyline (ADR-0007).
-        let Some(contour) = refit(poly, true, TOL) else {
-            continue;
-        };
-        if area2(poly) < 0 {
-            cut.push(contour);
-        } else {
-            release.push(contour);
-        }
-    }
+    let (cut, release) = emit(&checked.material, opts.rules.kerf)?;
     let doc = Document {
         width_um: side,
         height_um: side,
@@ -138,29 +73,23 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
     let mut o = Options::default();
     let mut out = None;
     let mut i = 0;
-    let um = |v: Option<&String>, name: &str| -> Result<i32, String> {
-        let v = v.ok_or(format!("{name} needs a value in mm"))?;
-        ll_model::units::Um::parse_mm(v)
-            .map(ll_model::units::Um::get)
-            .map_err(|e| format!("{name}: {e}"))
-    };
     while i < args.len() {
         let name = args[i].as_str();
         let val = args.get(i + 1);
         match name {
-            "--diameter" => o.spec.diameter = um(val, name)?,
+            "--diameter" => o.spec.diameter = crate::piece::um(val, name)?,
             "--petals" => {
                 o.spec.petals = val
                     .and_then(|v| v.parse().ok())
                     .filter(|n| (3..=72).contains(n))
                     .ok_or("--petals needs a number from 3 to 72")?;
             }
-            "--kerf" => o.kerf = um(val, name)?,
-            "--min-width" => o.min_width = um(val, name)?,
-            "--min-gap" => o.min_gap = um(val, name)?,
+            "--kerf" => o.rules.kerf = crate::piece::um(val, name)?,
+            "--min-width" => o.rules.min_width = crate::piece::um(val, name)?,
+            "--min-gap" => o.rules.min_gap = crate::piece::um(val, name)?,
             "--out" => out = Some(val.ok_or("--out needs a file name")?.clone()),
             "--accept-notes" => {
-                o.accept_notes = true;
+                o.rules.accept_notes = true;
                 i += 1;
                 continue;
             }
@@ -211,7 +140,7 @@ mod tests {
     }
 
     const EXPECTED_ORNAMENT: &str =
-        "100e980946401c1bfae04e144fdf602bd7e03d8690a195feaf758e7763a1e8e6";
+        "4104d56512cc16aa38fc78090c0ce55f73505781210f07e6accb3204f928ee7c";
 
     #[test]
     fn the_file_uses_true_arcs() {
@@ -229,21 +158,29 @@ mod tests {
             .flat_map(|c| &c.segs)
             .filter(|s| matches!(s, ll_core::geom::Seg::Arc { .. }))
             .count();
-        assert!(arcs * 2 > segs, "{arcs} arcs of {segs} segments");
-        assert!(segs < 400, "{segs} segments: refit should keep files small");
+        // 143 arcs of 412 segments today: the lens flanks between the kerf
+        // offset's join points stay lines where an arc would bulge > 2·tol.
+        assert!(arcs * 3 > segs, "{arcs} arcs of {segs} segments");
+        assert!(segs < 450, "{segs} segments: refit should keep files small");
     }
 
     #[test]
     fn kerf_compensation_grows_material_by_half_the_kerf() {
         let a = run(&Options {
-            kerf: 0,
+            rules: Rules {
+                kerf: 0,
+                ..Rules::default()
+            },
             ..Options::default()
         })
         .unwrap()
         .doc
         .unwrap();
         let b = run(&Options {
-            kerf: 200,
+            rules: Rules {
+                kerf: 200,
+                ..Rules::default()
+            },
             ..Options::default()
         })
         .unwrap()
@@ -258,7 +195,7 @@ mod tests {
         let grow = width(&b) - width(&a);
         // k = 200 µm grows the width by k. Each side's refitted arc may sit up to
         // TOL + 1 µm from its polygon, so allow 2 × (TOL + 1) either way.
-        let budget = 2 * (TOL + 1);
+        let budget = 2 * (crate::piece::TOL + 1);
         assert!(
             (200 - budget..=200 + budget).contains(&grow),
             "outline grew {grow} µm (expect 200 ± {budget})"
@@ -285,7 +222,10 @@ mod tests {
         );
         assert!(
             run(&Options {
-                accept_notes: true,
+                rules: Rules {
+                    accept_notes: true,
+                    ..Rules::default()
+                },
                 ..crowded
             })
             .unwrap()
@@ -302,8 +242,10 @@ mod tests {
                 petals: 30,
                 ..LaceSpec::ornament_70()
             },
-            accept_notes: true,
-            ..Options::default()
+            rules: Rules {
+                accept_notes: true,
+                ..Rules::default()
+            },
         };
         let out = run(&broken).unwrap();
         assert!(out.doc.is_none());
@@ -322,7 +264,7 @@ mod tests {
             .collect();
         let (o, out) = parse(&args).unwrap();
         assert_eq!(
-            (o.spec.diameter, o.spec.petals, o.kerf, out),
+            (o.spec.diameter, o.spec.petals, o.rules.kerf, out),
             (100_000, 16, 150, None)
         );
         assert_eq!(o.spec.ring_radius, 20_000 * 100 / 70);

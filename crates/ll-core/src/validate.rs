@@ -12,7 +12,7 @@
 
 use crate::flatten::area2;
 use crate::geom::Point;
-use crate::ops::{Bool, OpError, Shape, boolean, offset};
+use crate::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
 use ll_model::issue::IssueCode;
 
 /// One finding, before it becomes an `Issue` with subjects and an id.
@@ -101,6 +101,44 @@ pub fn min_gap(material: &[Shape], g: i32, tol: i32) -> Result<Vec<Finding>, OpE
     ))
 }
 
+/// tan 30°, the design viewing angle (PLAN §6.4), in parts per million.
+pub const TAN_VIEW_PPM: i64 = 577_350;
+
+/// Smallest exposed area reported for a hidden feature, µm² (0.25 mm²):
+/// below this it is flattening noise, not a feature you can see.
+const HIDDEN_SLACK: i64 = 250_000;
+
+/// Advisory: hidden construction features (spacers, labels, pins) on a layer
+/// must sit inside its **hidden area** H = erode(cover, depth·tan θ) ∩ layer
+/// (ARCHITECTURE S5), where `cover` is the material of the layers in front and
+/// `depth` the distance to them, µm. One finding per feature that shows or
+/// hangs over a hole, at the feature.
+pub fn hidden(
+    features: &[Shape],
+    layer: &[Shape],
+    cover: &[Shape],
+    depth: i32,
+    tol: i32,
+) -> Result<Vec<Finding>, OpError> {
+    let erode = i32::try_from(i64::from(depth) * TAN_VIEW_PPM / 1_000_000)
+        .map_err(|_| OpError::OutOfRange)?;
+    let area = boolean(&offset(cover, -erode, tol)?, layer, Bool::Intersect)?;
+    let mut out = Vec::new();
+    for f in features {
+        let exposed = boolean(std::slice::from_ref(f), &area, Bool::Difference)?;
+        let a = total_area2(&exposed) / 2;
+        if a >= HIDDEN_SLACK {
+            out.push(Finding {
+                code: IssueCode::FeatureVisible,
+                at: centre(f),
+                area: a,
+            });
+        }
+    }
+    out.sort_by_key(|f| (f.at.y, f.at.x));
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,5 +202,41 @@ mod tests {
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].code, IssueCode::NarrowGap);
         assert!(min_gap(&slotted, 800, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn hidden_features_must_sit_under_the_eroded_cover() {
+        let layer = [rect(0, 0, 100_000, 100_000)];
+        // A 20 mm frame band at the left edge of the layer in front.
+        let cover = [rect(0, 0, 20_000, 100_000)];
+        let spacer = |x| rect(x, 40_000, 8_000, 8_000);
+        // Depth 6 mm erodes the band by 3.46 mm: 3.46–16.54 mm stays hidden.
+        let ok = hidden(&[spacer(6_000)], &layer, &cover, 6_000, 10).unwrap();
+        assert!(ok.is_empty(), "{ok:?}");
+        let shows = hidden(&[spacer(10_000)], &layer, &cover, 6_000, 10).unwrap();
+        assert_eq!(shows.len(), 1);
+        assert_eq!(shows[0].code, IssueCode::FeatureVisible);
+        // Flush against the band's inner edge is hidden face-on but not at 30°.
+        let flush = hidden(&[spacer(12_000)], &layer, &cover, 0, 10).unwrap();
+        assert!(flush.is_empty());
+        assert_eq!(
+            hidden(&[spacer(12_000)], &layer, &cover, 6_000, 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        // Over a hole in its own layer: nothing to glue to.
+        let holed = boolean(
+            &layer,
+            &[rect(4_000, 38_000, 6_000, 6_000)],
+            Bool::Difference,
+        )
+        .unwrap();
+        assert_eq!(
+            hidden(&[spacer(6_000)], &holed, &cover, 6_000, 10)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

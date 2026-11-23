@@ -37,11 +37,14 @@ pub enum IssueCode {
     UnsupportedOperation,
     /// The face filter turned a small hole solid.
     FaceFilled,
+    /// A hidden construction feature (spacer, label, pin) can be seen from the
+    /// front at the viewing angle, or doesn't sit fully on its layer.
+    FeatureVisible,
 }
 
 impl IssueCode {
     /// Every code, for exhaustive tests.
-    pub const ALL: [IssueCode; 9] = [
+    pub const ALL: [IssueCode; 10] = [
         IssueCode::NotConnected,
         IssueCode::OpenPath,
         IssueCode::ThinWall,
@@ -51,6 +54,7 @@ impl IssueCode {
         IssueCode::SheetsDontFit,
         IssueCode::UnsupportedOperation,
         IssueCode::FaceFilled,
+        IssueCode::FeatureVisible,
     ];
 
     /// Stable canonical tag. **Never reuse or renumber a tag.**
@@ -65,6 +69,7 @@ impl IssueCode {
             IssueCode::UnsupportedOperation => 7,
             IssueCode::FaceFilled => 8,
             IssueCode::NarrowGap => 9,
+            IssueCode::FeatureVisible => 10,
         }
     }
 
@@ -76,9 +81,10 @@ impl IssueCode {
             | IssueCode::FeatureFailed
             | IssueCode::SheetsDontFit
             | IssueCode::UnsupportedOperation => Severity::Hard,
-            IssueCode::ThinWall | IssueCode::ThinBridge | IssueCode::NarrowGap => {
-                Severity::Advisory
-            }
+            IssueCode::ThinWall
+            | IssueCode::ThinBridge
+            | IssueCode::NarrowGap
+            | IssueCode::FeatureVisible => Severity::Advisory,
             IssueCode::FaceFilled => Severity::Info,
         }
     }
@@ -90,7 +96,7 @@ impl IssueCode {
             IssueCode::ThinWall | IssueCode::ThinBridge | IssueCode::NarrowGap => {
                 StageId::ValidateFull
             }
-            IssueCode::FeatureFailed => StageId::Construct,
+            IssueCode::FeatureFailed | IssueCode::FeatureVisible => StageId::Construct,
             IssueCode::SheetsDontFit => StageId::Nest,
             IssueCode::UnsupportedOperation => StageId::ResolveProfiles,
             IssueCode::FaceFilled => StageId::Clean,

@@ -574,6 +574,7 @@ dependencies = [
  "i_overlay",
  "libm",
  "ll-model",
+ "proptest",
  "thiserror",
 ]
 

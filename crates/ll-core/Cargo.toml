@@ -18,6 +18,7 @@ thiserror = "2.0.21"
 criterion = { version = "=0.8.2", default-features = false, features = ["cargo_bench_support"] }
 blake3 = "=1.8.7"
 gungraun = "=0.20.0"
+proptest = "1.12.0"
 
 [[bench]]
 name = "gate"

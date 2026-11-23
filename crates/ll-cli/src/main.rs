@@ -6,7 +6,9 @@
 mod bendfit;
 mod ornament;
 mod out;
+mod piece;
 mod shapes;
+mod stack;
 mod testfiles;
 
 use ll_export::svg::lint::lint;
@@ -28,6 +30,11 @@ USAGE:
                     [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
+    ll-cli stack [--diameter MM] [--spacers-high N] [--thickness MM] [--kerf MM]
+                 [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
+                                        2-layer spaced test stack on one sheet: back lace layer,
+                                        front frame layer, spacers (checked hidden at 30°);
+                                        defaults: 120 mm, 2 spacers per gap, 3 mm ply
     ll-cli --version | --help
 
 In LightBurn: turn optimisation off and set kerf offset 0 on every layer.
@@ -179,6 +186,33 @@ fn run(args: &[String]) -> ExitCode {
                     match outcome.doc {
                         Some(doc) => {
                             write_checked(&doc, path.as_deref().unwrap_or("ll-ornament.svg"))
+                        }
+                        None => ExitCode::FAILURE,
+                    }
+                }
+                Err(e) => {
+                    out::err_line(&format!("internal error: {e}"));
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => usage(&e),
+        },
+        [a, rest @ ..] if a == "stack" => match stack::parse(rest) {
+            Ok((opts, path)) => match stack::run(&opts) {
+                Ok(outcome) => {
+                    for line in &outcome.report {
+                        out::line(line);
+                    }
+                    match outcome.doc {
+                        Some(doc) => {
+                            let code =
+                                write_checked(&doc, path.as_deref().unwrap_or("ll-stack.svg"));
+                            if code == ExitCode::SUCCESS {
+                                for line in &outcome.assembly {
+                                    out::line(line);
+                                }
+                            }
+                            code
                         }
                         None => ExitCode::FAILURE,
                     }
