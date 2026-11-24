@@ -27,6 +27,7 @@ use ll_model::ids::{ElementPath, LayerId, PathSeg, StageId};
 use ll_model::issue::{IssueCode, IssueId, Subject};
 use ll_model::profiles::{AxisKerf, MaterialProfile};
 use ll_model::project::{Assembly, Band, Outline, Piece};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Flattening tolerance at Full LOD, µm.
@@ -57,6 +58,9 @@ pub enum EvalError {
     /// The piece has no layers.
     #[error("the piece has no layers")]
     NoLayers,
+    /// A stage panicked (a bug; reported, never shown as a design issue).
+    #[error("a pipeline stage failed unexpectedly")]
+    Panicked,
 }
 
 /// S1 output: what the rest of the pipeline needs from the profiles, µm.
@@ -579,10 +583,92 @@ impl Evaluation {
     }
 }
 
-/// Runs stages through the cache.
+// Stage functions with one shape, so a job can carry any of them.
+fn s_profiles(i: &ProfilesIn, _: Lod) -> Result<Output, EvalError> {
+    Ok(Output::Setup(resolve_profiles(i)))
+}
+fn s_compose(i: &ComposeIn, lod: Lod) -> Result<Output, EvalError> {
+    compose(i, lod).map(Output::Layer)
+}
+fn s_cover(i: &CoverIn, lod: Lod) -> Result<Output, EvalError> {
+    cover(i, lod).map(Output::Cover)
+}
+fn s_construct(i: &ConstructIn, lod: Lod) -> Result<Output, EvalError> {
+    construct(i, lod).map(Output::Construct)
+}
+fn s_finalize(i: &FinalizeIn, _: Lod) -> Result<Output, EvalError> {
+    Ok(Output::Written(finalize(i)))
+}
+fn s_validate_layer(i: &ValidateLayerIn, _: Lod) -> Result<Output, EvalError> {
+    validate_layer(i).map(Output::Findings)
+}
+
+/// One stage computation whose inputs are all present, ready for a worker.
+/// It owns its inputs (upstream outputs as `Arc`s) and never touches the cache.
+pub struct Job {
+    /// The output's key.
+    pub key: StageKey,
+    /// Which stage.
+    pub stage: StageId,
+    work: Box<dyn FnOnce() -> Result<Output, EvalError> + Send>,
+}
+
+impl std::fmt::Debug for Job {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Job({:?} {})", self.stage, self.key)
+    }
+}
+
+/// A finished job, sent back to the coordinator.
+#[derive(Clone, Debug)]
+pub struct Done {
+    /// The output's key.
+    pub key: StageKey,
+    /// Which stage.
+    pub stage: StageId,
+    /// The output, or why there is none.
+    pub result: Result<Arc<Output>, EvalError>,
+}
+
+impl Job {
+    /// Runs the stage. A panic becomes `EvalError::Panicked` (ARCHITECTURE §5:
+    /// `catch_unwind` inside every job).
+    pub fn run(self) -> Done {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(self.work));
+        Done {
+            key: self.key,
+            stage: self.stage,
+            result: match r {
+                Ok(Ok(o)) => Ok(Arc::new(o)),
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err(EvalError::Panicked),
+            },
+        }
+    }
+}
+
+/// The result of one scheduling step.
+#[derive(Debug)]
+pub enum Step {
+    /// Everything is in: the evaluation.
+    Ready(Evaluation),
+    /// These stages are ready to run (others wait on them or on keys already
+    /// in flight). Empty when everything outstanding is already in flight.
+    Pending(Vec<Job>),
+}
+
+/// Schedules stages through the cache. The coordinator owns it: workers run
+/// [`Job`]s and their [`Done`]s come back through [`Evaluator::complete`].
 pub struct Evaluator {
     cache: Cache<Output>,
     computed: Vec<StageId>,
+}
+
+struct Walk<'a> {
+    lod: Lod,
+    in_flight: &'a BTreeSet<StageKey>,
+    jobs: Vec<Job>,
+    emitted: BTreeSet<StageKey>,
 }
 
 impl Evaluator {
@@ -599,35 +685,68 @@ impl Evaluator {
         self.cache.len()
     }
 
-    fn run<I: StageInputs>(
-        &mut self,
-        inputs: &I,
-        lod: Lod,
-        f: impl FnOnce(&I) -> Result<Output, EvalError>,
-    ) -> Result<Up, EvalError> {
-        let key = stage_key(inputs, lod)?;
-        if let Some(value) = self.cache.get(&key) {
-            return Ok(Up { key, value });
-        }
-        let value = Arc::new(f(inputs)?);
-        self.computed.push(I::STAGE);
-        // Evicted values are dropped here; the coordinator hands them to the drop thread.
-        drop(self.cache.insert(key, Arc::clone(&value), value.bytes()));
-        Ok(Up { key, value })
+    /// Drops every cached entry (after a coordinator panic; content-addressed,
+    /// so only time is lost).
+    pub fn clear(&mut self) {
+        drop(self.cache.clear());
     }
 
-    /// Evaluates `piece` at `lod`.
-    pub fn evaluate(
+    /// The cached output for `inputs`, or a job for it (once per key).
+    fn need<I: StageInputs + Send + 'static>(
+        &mut self,
+        w: &mut Walk<'_>,
+        inputs: I,
+        f: fn(&I, Lod) -> Result<Output, EvalError>,
+    ) -> Result<Option<Up>, EvalError> {
+        let key = stage_key(&inputs, w.lod)?;
+        if let Some(value) = self.cache.get(&key) {
+            return Ok(Some(Up { key, value }));
+        }
+        if !w.in_flight.contains(&key) && w.emitted.insert(key) {
+            let lod = w.lod;
+            w.jobs.push(Job {
+                key,
+                stage: I::STAGE,
+                work: Box::new(move || f(&inputs, lod)),
+            });
+        }
+        Ok(None)
+    }
+
+    /// Stores a finished job's output.
+    pub fn complete(&mut self, done: Done) -> Result<(), EvalError> {
+        let value = done.result?;
+        self.computed.push(done.stage);
+        // Evicted values are dropped here; the coordinator hands them to the drop thread.
+        drop(
+            self.cache
+                .insert(done.key, Arc::clone(&value), value.bytes()),
+        );
+        Ok(())
+    }
+
+    /// One scheduling step: walks the stage graph for `piece` at `lod`,
+    /// serving what the cache has and returning jobs for stages whose inputs
+    /// are all present. Keys in `in_flight` are not scheduled again.
+    pub fn step(
         &mut self,
         piece: &Piece,
         profiles: &ProfilesIn,
         lod: Lod,
-    ) -> Result<Evaluation, EvalError> {
-        self.computed.clear();
+        in_flight: &BTreeSet<StageKey>,
+    ) -> Result<Step, EvalError> {
         if piece.layers.is_empty() {
             return Err(EvalError::NoLayers);
         }
-        let setup = self.run(profiles, lod, |i| Ok(Output::Setup(resolve_profiles(i))))?;
+        let mut w = Walk {
+            lod,
+            in_flight,
+            jobs: Vec::new(),
+            emitted: BTreeSet::new(),
+        };
+        let Some(setup) = self.need(&mut w, *profiles, s_profiles)? else {
+            return Ok(Step::Pending(w.jobs));
+        };
         let s = setup.setup();
         let n = piece.layers.len();
 
@@ -638,7 +757,7 @@ impl Evaluator {
                 outline: piece.outline,
                 bands: layer.bands.clone(),
             };
-            geoms.push(self.run(&input, lod, |i| compose(i, lod).map(Output::Layer))?);
+            geoms.push(self.need(&mut w, input, s_compose)?);
         }
 
         // Front to back: S5(i) needs S7(j) for every j > i.
@@ -649,8 +768,8 @@ impl Evaluator {
         let mut written: Vec<Option<Up>> = vec![None; n];
         let mut constructs: Vec<Option<Up>> = vec![None; n];
         for i in (0..n).rev() {
-            let fronts = (i + 1..n)
-                .filter_map(|j| {
+            let fronts: Option<Vec<(Up, i32)>> = (i + 1..n)
+                .map(|j| {
                     let w = written[j].clone()?;
                     // d_ij: the gaps between plus the sheets in between (0 when glued).
                     let between = i32::try_from(j - i - 1).unwrap_or(0);
@@ -658,52 +777,80 @@ impl Evaluator {
                     Some((w, d))
                 })
                 .collect();
-            let cov = self.run(&CoverIn { fronts }, lod, |i| {
-                cover(i, lod).map(Output::Cover)
-            })?;
+            let Some(fronts) = fronts else {
+                break; // a layer in front is still being computed
+            };
+            let Some(cov) = self.need(&mut w, CoverIn { fronts }, s_cover)? else {
+                break;
+            };
+            let Some(geom) = geoms[i].clone() else {
+                break;
+            };
             let con_in = ConstructIn {
-                layer: geoms[i].clone(),
+                layer: geom.clone(),
                 cover: cov,
                 outline: piece.outline,
                 spacers: gap.is_some() && i + 1 < n,
             };
-            let con = self.run(&con_in, lod, |i| construct(i, lod).map(Output::Construct))?;
+            let Some(con) = self.need(&mut w, con_in, s_construct)? else {
+                break;
+            };
             let fin_in = FinalizeIn {
-                layer: geoms[i].clone(),
+                layer: geom,
                 construct: con.clone(),
             };
-            written[i] = Some(self.run(&fin_in, lod, |i| Ok(Output::Written(finalize(i))))?);
+            let Some(fin) = self.need(&mut w, fin_in, s_finalize)? else {
+                break;
+            };
+            written[i] = Some(fin);
             constructs[i] = Some(con);
+        }
+
+        let mut validated: Vec<Option<Up>> = vec![None; n];
+        if lod == Lod::Full {
+            for i in 0..n {
+                if let Some(wr) = written[i].clone() {
+                    let input = ValidateLayerIn {
+                        written: wr,
+                        setup: setup.clone(),
+                    };
+                    validated[i] = self.need(&mut w, input, s_validate_layer)?;
+                }
+            }
+        }
+        let missing = (0..n).any(|i| {
+            geoms[i].is_none()
+                || written[i].is_none()
+                || (lod == Lod::Full && validated[i].is_none())
+        });
+        if missing {
+            return Ok(Step::Pending(w.jobs));
         }
 
         let mut issues = Vec::new();
         let mut layers = Vec::with_capacity(n);
         let mut pins = Vec::new();
         for (index, layer) in piece.layers.iter().enumerate() {
-            let (Some(w), Some(con)) = (written[index].clone(), constructs[index].clone()) else {
+            let (Some(geom), Some(wr), Some(con)) = (
+                geoms[index].clone(),
+                written[index].clone(),
+                constructs[index].clone(),
+            ) else {
                 continue;
             };
             let mut findings: Vec<Finding> = con.construct().findings.clone();
-            for _ in &geoms[index].layer().failures {
+            for _ in &geom.layer().failures {
                 findings.push(Finding {
                     code: IssueCode::FeatureFailed,
                     at: Point::new(0, 0),
                     area: 0,
                 });
             }
-            if lod == Lod::Full {
-                let v = self.run(
-                    &ValidateLayerIn {
-                        written: w.clone(),
-                        setup: setup.clone(),
-                    },
-                    lod,
-                    |i| validate_layer(i).map(Output::Findings),
-                )?;
+            if let Some(v) = &validated[index] {
                 if let Output::Findings(f) = &*v.value {
                     findings.extend(f.iter().cloned());
                 }
-                pins.extend([geoms[index].key, w.key]);
+                pins.extend([geom.key, wr.key]);
             }
             for finding in findings {
                 issues.push(LayerIssue {
@@ -715,8 +862,8 @@ impl Evaluator {
             }
             layers.push(LayerResult {
                 id: layer.id,
-                geom: geoms[index].clone(),
-                written: w,
+                geom,
+                written: wr,
             });
         }
         if lod == Lod::Full {
@@ -724,13 +871,35 @@ impl Evaluator {
             drop(self.cache.set_pinned(pins));
         }
         drop(self.cache.evict_to_budget());
-        Ok(Evaluation {
+        Ok(Step::Ready(Evaluation {
             lod,
             setup: s,
             layers,
             issues,
             computed: std::mem::take(&mut self.computed),
-        })
+        }))
+    }
+
+    /// Evaluates `piece` at `lod` on this thread, running every job inline
+    /// (the CLI; tests). The coordinator uses [`Evaluator::step`] instead.
+    pub fn evaluate(
+        &mut self,
+        piece: &Piece,
+        profiles: &ProfilesIn,
+        lod: Lod,
+    ) -> Result<Evaluation, EvalError> {
+        self.computed.clear();
+        let none = BTreeSet::new();
+        loop {
+            match self.step(piece, profiles, lod, &none)? {
+                Step::Ready(e) => return Ok(e),
+                Step::Pending(jobs) => {
+                    for job in jobs {
+                        self.complete(job.run())?;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -825,6 +994,50 @@ pub(crate) mod tests {
             locks: BTreeSet::new(),
             next_id: 20,
         }
+    }
+
+    #[test]
+    fn independent_stages_are_handed_out_together_and_never_twice() {
+        let mut ev = Evaluator::new(64 << 20);
+        let p = stack_piece(6_000);
+        let none = BTreeSet::new();
+        let Step::Pending(jobs) = ev.step(&p, &profiles(), Lod::Full, &none).unwrap() else {
+            panic!("nothing is cached")
+        };
+        assert_eq!(jobs.len(), 1, "profiles first");
+        for j in jobs {
+            ev.complete(j.run()).unwrap();
+        }
+        let Step::Pending(jobs) = ev.step(&p, &profiles(), Lod::Full, &none).unwrap() else {
+            panic!("compose is next")
+        };
+        let stages: Vec<StageId> = jobs.iter().map(|j| j.stage).collect();
+        // Both layers compose at once, and the front layer's cover (nothing in
+        // front of it) is ready too.
+        assert_eq!(
+            stages,
+            vec![StageId::Compose, StageId::Compose, StageId::Cover]
+        );
+        // In flight: not handed out again.
+        let flying: BTreeSet<StageKey> = jobs.iter().map(|j| j.key).collect();
+        let Step::Pending(again) = ev.step(&p, &profiles(), Lod::Full, &flying).unwrap() else {
+            panic!("still waiting")
+        };
+        assert!(again.is_empty(), "{again:?}");
+    }
+
+    #[test]
+    fn a_panicking_job_reports_instead_of_unwinding() {
+        let job = Job {
+            key: StageKey([0; 32]),
+            stage: StageId::Compose,
+            work: Box::new(|| panic!("boom")),
+        };
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let done = job.run();
+        std::panic::set_hook(hook);
+        assert_eq!(done.result.unwrap_err(), EvalError::Panicked);
     }
 
     #[test]

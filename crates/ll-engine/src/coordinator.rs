@@ -8,14 +8,26 @@
 //!   while save keeps working.
 //! - **Clock:** the engine never reads a clock; `Tick(now_ms)` drives autosave.
 //!
-//! M1 v0: edits, undo/redo, acks, autosave and save. Stage scheduling arrives
-//! with the stages.
+//! - **Stages:** after every commit the coordinator steps the [`Evaluator`]:
+//!   cached stages are served, stages whose inputs are all present go out as
+//!   [`Job`]s for the worker pool, and their results come back as
+//!   [`Msg::Done`]. Workers never touch the cache. While a gesture is active
+//!   it evaluates at Coarse LOD; on gesture end (or any other commit), Full.
+//!   Results for an older rev still land in the cache (content-addressed);
+//!   only the current rev's evaluation is published.
+//! - **Export** runs on the latest Full evaluation of the current rev, through
+//!   the gate (ARCHITECTURE §4, S13).
 
 use crate::document::{EditAck, EditOutcome, GestureId, Timeline};
+use crate::export::{Blocked, export};
+use crate::key::{Lod, StageKey};
+use crate::pipeline::{Done, Evaluation, Evaluator, Job, ProfilesIn, Step};
+use ll_export::svg::write::Document as SvgDocument;
 use ll_model::edit::Edit;
 use ll_model::ids::ModelRev;
 use ll_model::issue::IssueId;
 use ll_model::project::Document;
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -62,6 +74,13 @@ pub enum Msg {
         /// Milliseconds on the shell's monotonic clock.
         now_ms: u64,
     },
+    /// The resolved profile inputs for the current job setup (the shell loads
+    /// profiles; the engine has no filesystem).
+    SetProfiles(ProfilesIn),
+    /// A worker finished a stage job.
+    Done(Done),
+    /// Export the current rev (the shell lints and writes the bytes).
+    Export,
     /// Test-only fault injection.
     #[cfg(test)]
     Panic,
@@ -97,6 +116,25 @@ pub enum Update {
     Toast(String),
     /// Safe mode switched on.
     SafeMode,
+    /// The current rev's evaluation at one LOD (state topic: keep the newest
+    /// `(rev, lod)`, Full over Coarse at equal rev).
+    Evaluated {
+        /// Its rev.
+        rev: ModelRev,
+        /// Its LOD.
+        lod: Lod,
+        /// Geometry and issues.
+        evaluation: Arc<Evaluation>,
+    },
+    /// Export finished: hand the document to the IO thread (lint, then write).
+    Exported {
+        /// The rev exported.
+        rev: ModelRev,
+        /// The sheet.
+        doc: SvgDocument,
+    },
+    /// Export refused, with the reasons (the "why" message).
+    ExportBlocked(Vec<Blocked>),
 }
 
 /// Wakes the UI after updates are sent (in the app: `egui::Context::request_repaint`).
@@ -114,7 +152,19 @@ pub struct Coordinator {
     autosave_every_ms: u64,
     panics: VecDeque<u64>,
     safe_mode: bool,
+    evaluator: Evaluator,
+    profiles: Option<ProfilesIn>,
+    in_flight: BTreeSet<StageKey>,
+    jobs: Vec<Job>,
+    dragging: Option<GestureId>,
+    /// The (rev, LOD) currently being evaluated.
+    want: Option<(ModelRev, Lod)>,
+    /// The newest published evaluation.
+    latest: Option<(ModelRev, Arc<Evaluation>)>,
 }
+
+/// Default cache budget for unpinned entries (ARCHITECTURE §8 targets).
+pub const CACHE_BUDGET: u64 = 512 << 20;
 
 impl Coordinator {
     /// Starts with a loaded document.
@@ -129,7 +179,66 @@ impl Coordinator {
             autosave_every_ms: AUTOSAVE_MS,
             panics: VecDeque::new(),
             safe_mode: false,
+            evaluator: Evaluator::new(CACHE_BUDGET),
+            profiles: None,
+            in_flight: BTreeSet::new(),
+            jobs: Vec::new(),
+            dragging: None,
+            want: None,
+            latest: None,
         }
+    }
+
+    /// Jobs to hand to the worker pool (taken after each message).
+    pub fn take_jobs(&mut self) -> Vec<Job> {
+        std::mem::take(&mut self.jobs)
+    }
+
+    /// Stage keys being computed right now.
+    pub fn in_flight(&self) -> usize {
+        self.in_flight.len()
+    }
+
+    /// Starts (or continues) evaluating the current rev.
+    fn schedule(&mut self) -> Vec<Update> {
+        let Some(profiles) = self.profiles else {
+            return Vec::new();
+        };
+        let rev = self.timeline.rev();
+        let lod = if self.dragging.is_some() {
+            Lod::Coarse
+        } else {
+            Lod::Full
+        };
+        self.want = Some((rev, lod));
+        let piece = Arc::clone(&self.timeline.document().project.piece);
+        match self.evaluator.step(&piece, &profiles, lod, &self.in_flight) {
+            Ok(Step::Ready(e)) => {
+                self.want = None;
+                let evaluation = Arc::new(e);
+                self.latest = Some((rev, Arc::clone(&evaluation)));
+                vec![Update::Evaluated {
+                    rev,
+                    lod,
+                    evaluation,
+                }]
+            }
+            Ok(Step::Pending(jobs)) => {
+                self.in_flight.extend(jobs.iter().map(|j| j.key));
+                self.jobs.extend(jobs);
+                Vec::new()
+            }
+            Err(e) => {
+                self.want = None;
+                vec![Update::Toast(format!("The checks couldn't run: {e}."))]
+            }
+        }
+    }
+
+    fn after_commit(&mut self, mut out: Vec<Update>) -> Vec<Update> {
+        out.push(self.committed());
+        out.extend(self.schedule());
+        out
     }
 
     /// The current rev.
@@ -161,27 +270,43 @@ impl Coordinator {
                 }
                 let ack = self.timeline.edit(seq, &edit, gesture);
                 let applied = matches!(ack.outcome, EditOutcome::Applied(_));
-                let mut out = vec![Update::EditAck(ack)];
-                if applied {
-                    out.push(self.committed());
-                }
-                out
+                self.dragging = gesture;
+                let out = vec![Update::EditAck(ack)];
+                if applied { self.after_commit(out) } else { out }
             }
             Msg::GestureEnd(g) => {
                 self.timeline.gesture_end(g);
+                if self.dragging == Some(g) {
+                    self.dragging = None;
+                    return self.schedule();
+                }
                 Vec::new()
             }
             Msg::Undo | Msg::Redo if self.safe_mode => Vec::new(),
-            Msg::Undo => self
-                .timeline
-                .undo()
-                .map(|_| vec![self.committed()])
-                .unwrap_or_default(),
-            Msg::Redo => self
-                .timeline
-                .redo()
-                .map(|_| vec![self.committed()])
-                .unwrap_or_default(),
+            Msg::Undo => match self.timeline.undo() {
+                Some(_) => self.after_commit(Vec::new()),
+                None => Vec::new(),
+            },
+            Msg::Redo => match self.timeline.redo() {
+                Some(_) => self.after_commit(Vec::new()),
+                None => Vec::new(),
+            },
+            Msg::SetProfiles(p) => {
+                self.profiles = Some(p);
+                self.schedule()
+            }
+            Msg::Done(done) => {
+                self.in_flight.remove(&done.key);
+                if let Err(e) = self.evaluator.complete(done) {
+                    self.want = None;
+                    return vec![Update::Toast(format!("The checks couldn't run: {e}."))];
+                }
+                match self.want {
+                    Some((rev, _)) if rev == self.timeline.rev() => self.schedule(),
+                    _ => Vec::new(),
+                }
+            }
+            Msg::Export => self.export(),
             Msg::Ack { issue, at } => {
                 self.timeline.ack(issue, at);
                 vec![self.committed()]
@@ -216,6 +341,27 @@ impl Coordinator {
         }
     }
 
+    fn export(&self) -> Vec<Update> {
+        let rev = self.timeline.rev();
+        let current = self
+            .latest
+            .as_ref()
+            .filter(|(r, e)| *r == rev && e.complete());
+        let Some((_, eval)) = current else {
+            return vec![Update::ExportBlocked(vec![Blocked::NotFull])];
+        };
+        let doc = self.timeline.document();
+        let acks: BTreeSet<_> = doc.acks.keys().copied().collect();
+        match export(&doc.project.piece, eval, &acks) {
+            Ok(Ok(sheet)) => vec![Update::Exported {
+                rev,
+                doc: sheet.doc,
+            }],
+            Ok(Err(why)) => vec![Update::ExportBlocked(why)],
+            Err(e) => vec![Update::Toast(format!("Export failed: {e}."))],
+        }
+    }
+
     /// Handles one message with panic recovery: rolls back, acks a failed edit,
     /// posts a toast, and enters safe mode after repeated panics.
     pub fn handle_guarded(&mut self, msg: Msg) -> Vec<Update> {
@@ -228,6 +374,11 @@ impl Coordinator {
             Ok(updates) => updates,
             Err(_) => {
                 self.timeline = snapshot;
+                // Content-addressed, so clearing only costs time (ARCHITECTURE §5).
+                self.evaluator.clear();
+                self.in_flight.clear();
+                self.jobs.clear();
+                self.want = None;
                 self.panics.push_back(self.now_ms);
                 while self
                     .panics
@@ -257,14 +408,20 @@ impl Coordinator {
 }
 
 /// The coordinator thread's loop: runs until the inbound channel closes.
+/// `spawn` hands a job to the worker pool; the worker runs it and sends
+/// `Msg::Done(job.run())` back to the inbox.
 pub fn run(
     mut coord: Coordinator,
     inbox: &Receiver<Msg>,
     outbox: &Sender<Update>,
     notify: &dyn Notify,
+    spawn: &dyn Fn(Job),
 ) {
     while let Ok(msg) = inbox.recv() {
         let updates = coord.handle_guarded(msg);
+        for job in coord.take_jobs() {
+            spawn(job);
+        }
         if updates.is_empty() {
             continue;
         }
@@ -430,8 +587,15 @@ mod tests {
         let (tx_out, rx_out) = std::sync::mpsc::channel();
         let count = Arc::new(AtomicUsize::new(0));
         let notifier = Count(Arc::clone(&count));
-        let handle =
-            std::thread::spawn(move || run(Coordinator::new(doc()), &rx_in, &tx_out, &notifier));
+        let handle = std::thread::spawn(move || {
+            run(
+                Coordinator::new(doc()),
+                &rx_in,
+                &tx_out,
+                &notifier,
+                &|_job| {},
+            );
+        });
         tx_in.send(folds(1, 16)).unwrap();
         tx_in.send(Msg::Undo).unwrap();
         drop(tx_in);
@@ -439,5 +603,208 @@ mod tests {
         let updates: Vec<Update> = rx_out.try_iter().collect();
         assert_eq!(updates.len(), 3, "{updates:?}");
         assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    // ---- Stage scheduling ----
+
+    use crate::export::Blocked;
+    use crate::pipeline::tests::{profiles, stack_piece};
+    use ll_model::project::JobSetup;
+    use ll_model::units::Um;
+
+    fn stack_doc(gap: i32) -> Document {
+        let mut d = doc();
+        let project = Project {
+            format: d.project.format,
+            name: "Stack".into(),
+            piece: Arc::new(stack_piece(gap)),
+            setup: Arc::new(JobSetup {
+                machine: "a20".into(),
+                stock_by_layer: BTreeMap::new(),
+                laser_software: d.project.setup.laser_software,
+            }),
+        };
+        d.project = Arc::new(project);
+        d
+    }
+
+    /// Runs jobs "on workers" (inline) and feeds results back until idle.
+    fn drain(c: &mut Coordinator, mut out: Vec<Update>) -> Vec<Update> {
+        loop {
+            let jobs = c.take_jobs();
+            if jobs.is_empty() {
+                return out;
+            }
+            for job in jobs {
+                out.extend(c.handle_guarded(Msg::Done(job.run())));
+            }
+        }
+    }
+
+    fn evaluations(out: &[Update]) -> Vec<(ModelRev, Lod, Arc<Evaluation>)> {
+        out.iter()
+            .filter_map(|u| match u {
+                Update::Evaluated {
+                    rev,
+                    lod,
+                    evaluation,
+                } => Some((*rev, *lod, Arc::clone(evaluation))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn band_width(seq: u64, mm: i32, gesture: Option<GestureId>) -> Msg {
+        Msg::Edit {
+            seq,
+            edit: Edit::SetParam {
+                layer: LayerId::new(2),
+                band: BandId::new(11),
+                key: ParamKey("band".into()),
+                value: ParamValue::Len(Um::new_checked(i64::from(mm) * 1000).unwrap()),
+            },
+            gesture,
+        }
+    }
+
+    #[test]
+    fn profiles_start_evaluation_through_jobs() {
+        let mut c = Coordinator::new(stack_doc(6_000));
+        let out = c.handle_guarded(Msg::SetProfiles(profiles()));
+        assert!(out.is_empty(), "nothing is cached yet: {out:?}");
+        assert!(c.in_flight() > 0);
+        let out = drain(&mut c, out);
+        let evs = evaluations(&out);
+        assert_eq!(evs.len(), 1);
+        let (rev, lod, e) = &evs[0];
+        assert_eq!((*rev, *lod), (c.rev(), Lod::Full));
+        assert!(e.issues.is_empty(), "{:?}", e.issues);
+        assert_eq!(c.in_flight(), 0);
+    }
+
+    #[test]
+    fn drags_evaluate_coarse_and_gesture_end_evaluates_full() {
+        let mut c = Coordinator::new(stack_doc(6_000));
+        {
+            let first = c.handle_guarded(Msg::SetProfiles(profiles()));
+            drain(&mut c, first)
+        };
+        let g = GestureId(7);
+        let first = c.handle_guarded(band_width(1, 17, Some(g)));
+        let out = drain(&mut c, first);
+        let evs = evaluations(&out);
+        assert_eq!(evs.last().map(|e| e.1), Some(Lod::Coarse));
+        let end = c.handle_guarded(Msg::GestureEnd(g));
+        let out = drain(&mut c, end);
+        let evs = evaluations(&out);
+        assert_eq!(evs.len(), 1);
+        assert_eq!((evs[0].0, evs[0].1), (c.rev(), Lod::Full));
+    }
+
+    #[test]
+    fn results_for_an_old_rev_are_cached_but_not_published() {
+        let mut c = Coordinator::new(stack_doc(6_000));
+        {
+            let first = c.handle_guarded(Msg::SetProfiles(profiles()));
+            drain(&mut c, first)
+        };
+        c.handle_guarded(band_width(1, 17, None));
+        let old_jobs = c.take_jobs();
+        assert!(!old_jobs.is_empty());
+        // A second edit lands before the first one's jobs finish.
+        let mut out = c.handle_guarded(band_width(2, 18, None));
+        for job in old_jobs {
+            out.extend(c.handle_guarded(Msg::Done(job.run())));
+        }
+        let out = drain(&mut c, out);
+        let evs = evaluations(&out);
+        assert!(!evs.is_empty());
+        assert!(
+            evs.iter().all(|e| e.0 == c.rev()),
+            "only the current rev is published"
+        );
+    }
+
+    #[test]
+    fn export_needs_a_full_evaluation_and_acks() {
+        let mut c = Coordinator::new(stack_doc(24_000));
+        assert!(matches!(
+            &c.handle_guarded(Msg::Export)[..],
+            [Update::ExportBlocked(why)] if why == &vec![Blocked::NotFull]
+        ));
+        let out = {
+            let first = c.handle_guarded(Msg::SetProfiles(profiles()));
+            drain(&mut c, first)
+        };
+        let (_, _, e) = evaluations(&out).pop().unwrap();
+        assert!(matches!(
+            &c.handle_guarded(Msg::Export)[..],
+            [Update::ExportBlocked(why)] if why == &vec![Blocked::Unacked(4)]
+        ));
+        for issue in &e.issues {
+            c.handle_guarded(Msg::Ack {
+                issue: issue.id,
+                at: "t".into(),
+            });
+        }
+        assert!(matches!(
+            &c.handle_guarded(Msg::Export)[..],
+            [Update::Exported { .. }]
+        ));
+    }
+
+    #[test]
+    fn a_coordinator_panic_clears_the_cache_and_scheduling_recovers() {
+        let mut c = Coordinator::new(stack_doc(6_000));
+        {
+            let first = c.handle_guarded(Msg::SetProfiles(profiles()));
+            drain(&mut c, first)
+        };
+        quiet_panics(|| {
+            c.handle_guarded(Msg::Panic);
+        });
+        assert_eq!(c.in_flight(), 0);
+        let out = {
+            let first = c.handle_guarded(band_width(1, 17, None));
+            drain(&mut c, first)
+        };
+        assert_eq!(evaluations(&out).len(), 1);
+    }
+
+    #[test]
+    fn worker_threads_run_jobs_and_the_ui_gets_an_evaluation() {
+        let (tx_in, rx_in) = std::sync::mpsc::channel::<Msg>();
+        let (tx_out, rx_out) = std::sync::mpsc::channel();
+        let notifier = Count(Arc::new(AtomicUsize::new(0)));
+        let workers = tx_in.clone();
+        // Detached: the spawn closure keeps a sender, so the loop runs until
+        // the test process ends.
+        std::thread::spawn(move || {
+            let spawn = move |job: Job| {
+                let tx = workers.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(Msg::Done(job.run()));
+                });
+            };
+            run(
+                Coordinator::new(stack_doc(6_000)),
+                &rx_in,
+                &tx_out,
+                &notifier,
+                &spawn,
+            );
+        });
+        tx_in.send(Msg::SetProfiles(profiles())).unwrap();
+        let deadline = std::time::Duration::from_secs(60);
+        let got = loop {
+            match rx_out.recv_timeout(deadline).unwrap() {
+                Update::Evaluated {
+                    lod, evaluation, ..
+                } => break (lod, evaluation),
+                _ => continue,
+            }
+        };
+        assert_eq!(got.0, Lod::Full);
+        assert_eq!(got.1.layers.len(), 2);
     }
 }
