@@ -21,16 +21,17 @@
 use crate::document::{EditAck, EditOutcome, GestureId, Timeline};
 use crate::export::{Blocked, export};
 use crate::key::{Lod, StageKey};
-use crate::pipeline::{Done, Evaluation, Evaluator, Job, ProfilesIn, Step};
+use crate::pipeline::{Done, EvalError, Evaluation, Evaluator, Job, ProfilesIn, Step};
 use ll_export::svg::write::Document as SvgDocument;
 use ll_model::edit::Edit;
 use ll_model::ids::ModelRev;
 use ll_model::issue::IssueId;
 use ll_model::project::Document;
-use std::collections::BTreeSet;
 use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
 /// Default autosave interval (Preference: "Autosave every 1 min").
@@ -154,7 +155,8 @@ pub struct Coordinator {
     safe_mode: bool,
     evaluator: Evaluator,
     profiles: Option<ProfilesIn>,
-    in_flight: BTreeSet<StageKey>,
+    /// In-flight keys and their cancel flags.
+    in_flight: BTreeMap<StageKey, Arc<AtomicBool>>,
     jobs: Vec<Job>,
     dragging: Option<GestureId>,
     /// The (rev, LOD) currently being evaluated.
@@ -181,7 +183,7 @@ impl Coordinator {
             safe_mode: false,
             evaluator: Evaluator::new(CACHE_BUDGET).with_meshes(),
             profiles: None,
-            in_flight: BTreeSet::new(),
+            in_flight: BTreeMap::new(),
             jobs: Vec::new(),
             dragging: None,
             want: None,
@@ -212,7 +214,16 @@ impl Coordinator {
         };
         self.want = Some((rev, lod));
         let piece = Arc::clone(&self.timeline.document().project.piece);
-        match self.evaluator.step(&piece, &profiles, lod, &self.in_flight) {
+        let flying: BTreeSet<StageKey> = self.in_flight.keys().copied().collect();
+        let step = self.evaluator.step(&piece, &profiles, lod, &flying);
+        // Cancel in-flight work the current rev no longer needs.
+        let demand = self.evaluator.demand();
+        for (key, token) in &self.in_flight {
+            if !demand.contains(key) {
+                token.store(true, Ordering::Relaxed);
+            }
+        }
+        match step {
             Ok(Step::Ready(e)) => {
                 self.want = None;
                 let evaluation = Arc::new(e);
@@ -224,7 +235,8 @@ impl Coordinator {
                 }]
             }
             Ok(Step::Pending(jobs)) => {
-                self.in_flight.extend(jobs.iter().map(|j| j.key));
+                self.in_flight
+                    .extend(jobs.iter().map(|j| (j.key, Arc::clone(&j.cancel))));
                 self.jobs.extend(jobs);
                 Vec::new()
             }
@@ -297,6 +309,13 @@ impl Coordinator {
             }
             Msg::Done(done) => {
                 self.in_flight.remove(&done.key);
+                if matches!(done.result, Err(EvalError::Cancelled)) {
+                    // Re-schedule in case the key is demanded again after all.
+                    return match self.want {
+                        Some((rev, _)) if rev == self.timeline.rev() => self.schedule(),
+                        _ => Vec::new(),
+                    };
+                }
                 if let Err(e) = self.evaluator.complete(done) {
                     self.want = None;
                     return vec![Update::Toast(format!("The checks couldn't run: {e}."))];
@@ -723,6 +742,43 @@ mod tests {
             evs.iter().all(|e| e.0 == c.rev()),
             "only the current rev is published"
         );
+    }
+
+    #[test]
+    fn a_newer_edit_cancels_jobs_it_no_longer_needs() {
+        let mut c = Coordinator::new(stack_doc(6_000));
+        let first = c.handle_guarded(Msg::SetProfiles(profiles()));
+        drain(&mut c, first);
+        c.handle_guarded(band_width(1, 17, None));
+        let old = c.take_jobs();
+        assert!(!old.is_empty());
+        // Undo returns to the evaluated design: every result is cached, so
+        // nothing that was scheduled for the edit is demanded any more.
+        let out = c.handle_guarded(Msg::Undo);
+        assert_eq!(evaluations(&out).len(), 1, "served from the cache");
+        assert!(old.iter().all(|j| j.cancel.load(Ordering::Relaxed)));
+        let mut out = Vec::new();
+        for job in old {
+            let done = job.run();
+            assert!(matches!(done.result, Err(EvalError::Cancelled)));
+            out.extend(c.handle_guarded(Msg::Done(done)));
+        }
+        assert!(out.is_empty(), "cancelled results publish nothing: {out:?}");
+        assert_eq!(c.in_flight(), 0);
+    }
+
+    #[test]
+    fn work_still_demanded_is_not_cancelled() {
+        let mut c = Coordinator::new(stack_doc(6_000));
+        c.handle_guarded(Msg::SetProfiles(profiles()));
+        let jobs = c.take_jobs();
+        // Ack changes nothing geometric; re-scheduling keeps the same demand.
+        c.handle_guarded(Msg::Ack {
+            issue: IssueId([2; 32]),
+            at: "t".into(),
+        });
+        c.handle_guarded(Msg::Tick { now_ms: 1 });
+        assert!(jobs.iter().all(|j| !j.cancel.load(Ordering::Relaxed)));
     }
 
     #[test]

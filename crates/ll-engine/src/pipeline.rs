@@ -30,6 +30,7 @@ use ll_model::profiles::{AxisKerf, MaterialProfile};
 use ll_model::project::{Assembly, Band, Outline, Piece};
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Flattening tolerance at Full LOD, µm.
 pub const TOL_FULL: i32 = 10;
@@ -62,6 +63,9 @@ pub enum EvalError {
     /// A stage panicked (a bug; reported, never shown as a design issue).
     #[error("a pipeline stage failed unexpectedly")]
     Panicked,
+    /// The job was cancelled before it started (a newer edit made it moot).
+    #[error("cancelled")]
+    Cancelled,
 }
 
 /// S1 output: what the rest of the pipeline needs from the profiles, µm.
@@ -643,6 +647,8 @@ pub struct Job {
     pub key: StageKey,
     /// Which stage.
     pub stage: StageId,
+    /// Set by the coordinator when the result is no longer demanded.
+    pub cancel: Arc<AtomicBool>,
     work: Box<dyn FnOnce() -> Result<Output, EvalError> + Send>,
 }
 
@@ -667,6 +673,14 @@ impl Job {
     /// Runs the stage. A panic becomes `EvalError::Panicked` (ARCHITECTURE §5:
     /// `catch_unwind` inside every job).
     pub fn run(self) -> Done {
+        // Cancellation granularity is one stage unit: checked before starting.
+        if self.cancel.load(Ordering::Relaxed) {
+            return Done {
+                key: self.key,
+                stage: self.stage,
+                result: Err(EvalError::Cancelled),
+            };
+        }
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(self.work));
         Done {
             key: self.key,
@@ -696,6 +710,7 @@ pub struct Evaluator {
     cache: Cache<Output>,
     computed: Vec<StageId>,
     meshes: bool,
+    demand: BTreeSet<StageKey>,
 }
 
 struct Walk<'a> {
@@ -703,6 +718,7 @@ struct Walk<'a> {
     in_flight: &'a BTreeSet<StageKey>,
     jobs: Vec<Job>,
     emitted: BTreeSet<StageKey>,
+    demand: BTreeSet<StageKey>,
 }
 
 impl Evaluator {
@@ -712,7 +728,16 @@ impl Evaluator {
             cache: Cache::new(budget),
             computed: Vec::new(),
             meshes: false,
+            demand: BTreeSet::new(),
         }
+    }
+
+    /// The **demand set** of the last step: every key the current piece needs
+    /// that the walk could compute. In-flight keys outside it can be
+    /// cancelled (ARCHITECTURE §5); keys behind a pending stage aren't known
+    /// yet, but nothing behind a pending stage can be in flight either.
+    pub fn demand(&self) -> &BTreeSet<StageKey> {
+        &self.demand
     }
 
     /// Also makes S14 canvas meshes for every layer (the app; the CLI doesn't need them).
@@ -741,6 +766,7 @@ impl Evaluator {
         f: fn(&I, Lod) -> Result<Output, EvalError>,
     ) -> Result<Option<Up>, EvalError> {
         let key = stage_key(&inputs, w.lod)?;
+        w.demand.insert(key);
         if let Some(value) = self.cache.get(&key) {
             return Ok(Some(Up { key, value }));
         }
@@ -749,6 +775,7 @@ impl Evaluator {
             w.jobs.push(Job {
                 key,
                 stage: I::STAGE,
+                cancel: Arc::new(AtomicBool::new(false)),
                 work: Box::new(move || f(&inputs, lod)),
             });
         }
@@ -785,9 +812,22 @@ impl Evaluator {
             in_flight,
             jobs: Vec::new(),
             emitted: BTreeSet::new(),
+            demand: BTreeSet::new(),
         };
-        let Some(setup) = self.need(&mut w, *profiles, s_profiles)? else {
-            return Ok(Step::Pending(w.jobs));
+        let step = self.walk(piece, profiles, lod, &mut w);
+        self.demand = std::mem::take(&mut w.demand);
+        step
+    }
+
+    fn walk(
+        &mut self,
+        piece: &Piece,
+        profiles: &ProfilesIn,
+        lod: Lod,
+        w: &mut Walk<'_>,
+    ) -> Result<Step, EvalError> {
+        let Some(setup) = self.need(w, *profiles, s_profiles)? else {
+            return Ok(Step::Pending(std::mem::take(&mut w.jobs)));
         };
         let s = setup.setup();
         let n = piece.layers.len();
@@ -799,7 +839,7 @@ impl Evaluator {
                 outline: piece.outline,
                 bands: layer.bands.clone(),
             };
-            geoms.push(self.need(&mut w, input, s_compose)?);
+            geoms.push(self.need(w, input, s_compose)?);
         }
 
         // Front to back: S5(i) needs S7(j) for every j > i.
@@ -822,7 +862,7 @@ impl Evaluator {
             let Some(fronts) = fronts else {
                 break; // a layer in front is still being computed
             };
-            let Some(cov) = self.need(&mut w, CoverIn { fronts }, s_cover)? else {
+            let Some(cov) = self.need(w, CoverIn { fronts }, s_cover)? else {
                 break;
             };
             let Some(geom) = geoms[i].clone() else {
@@ -834,14 +874,14 @@ impl Evaluator {
                 outline: piece.outline,
                 spacers: gap.is_some() && i + 1 < n,
             };
-            let Some(con) = self.need(&mut w, con_in, s_construct)? else {
+            let Some(con) = self.need(w, con_in, s_construct)? else {
                 break;
             };
             let fin_in = FinalizeIn {
                 layer: geom,
                 construct: con.clone(),
             };
-            let Some(fin) = self.need(&mut w, fin_in, s_finalize)? else {
+            let Some(fin) = self.need(w, fin_in, s_finalize)? else {
                 break;
             };
             written[i] = Some(fin);
@@ -856,7 +896,7 @@ impl Evaluator {
                         written: wr,
                         setup: setup.clone(),
                     };
-                    validated[i] = self.need(&mut w, input, s_validate_layer)?;
+                    validated[i] = self.need(w, input, s_validate_layer)?;
                 }
             }
         }
@@ -864,7 +904,7 @@ impl Evaluator {
         if self.meshes {
             for i in 0..n {
                 if let Some(wr) = written[i].clone() {
-                    meshes[i] = self.need(&mut w, Mesh2DIn { written: wr }, s_mesh)?;
+                    meshes[i] = self.need(w, Mesh2DIn { written: wr }, s_mesh)?;
                 }
             }
         }
@@ -875,7 +915,7 @@ impl Evaluator {
                 || (self.meshes && meshes[i].is_none())
         });
         if missing {
-            return Ok(Step::Pending(w.jobs));
+            return Ok(Step::Pending(std::mem::take(&mut w.jobs)));
         }
 
         let mut issues = Vec::new();
@@ -1086,6 +1126,7 @@ pub(crate) mod tests {
         let job = Job {
             key: StageKey([0; 32]),
             stage: StageId::Compose,
+            cancel: Arc::new(AtomicBool::new(false)),
             work: Box::new(|| panic!("boom")),
         };
         let hook = std::panic::take_hook();

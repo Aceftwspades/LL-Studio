@@ -41,7 +41,7 @@ Planned in ARCHITECTURE/ENGINEERING but not written yet. Each lands with the cod
 - [ ] **7-layer chain latency budget**: measure, then add to ENGINEERING §7.1.
 - [ ] **Coordinator ≤ 1 ms per message** (tracing span + debug assertion).
 - [ ] **IssueSet**: dedup by `IssueId` across tile halos; ordering by (rev, lod, completeness).
-- [ ] **Cancellation**: per-key tokens, demand set; cancelled results re-schedule waiters.
+- [x] **Cancellation**: per-key tokens, demand set; cancelled results re-schedule (checked before each stage starts; finer-grained checks inside long stages come with the arrangement).
 - [x] **Recovery sidecar** round trip and crash recovery (ll-io): stale-lock rule, live windows, clean close, discard + 7-day prune.
 - [~] **User profiles** load/save done; migration fixtures land with the first profile format bump.
 - [ ] **LightBurn adapter** golden file; K40 merge-to-red golden (M2a).
