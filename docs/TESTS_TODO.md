@@ -42,8 +42,8 @@ Planned in ARCHITECTURE/ENGINEERING but not written yet. Each lands with the cod
 - [ ] **Coordinator ≤ 1 ms per message** (tracing span + debug assertion).
 - [ ] **IssueSet**: dedup by `IssueId` across tile halos; ordering by (rev, lod, completeness).
 - [ ] **Cancellation**: per-key tokens, demand set; cancelled results re-schedule waiters.
-- [ ] **Recovery sidecar** round trip and crash recovery (ll-io).
-- [ ] **User profiles** load/save and migration fixtures (ll-io).
+- [x] **Recovery sidecar** round trip and crash recovery (ll-io): stale-lock rule, live windows, clean close, discard + 7-day prune.
+- [~] **User profiles** load/save done; migration fixtures land with the first profile format bump.
 - [ ] **LightBurn adapter** golden file; K40 merge-to-red golden (M2a).
 - [x] **Mesh2D triangulation** (ll-mesh, i_triangle): exact area, holes open, deterministic.
 - [ ] **Acceptance suite** (PLAN §13.1): 20 seeds × family × recipe × acceptance profiles pass all Hard and Advisory checks.

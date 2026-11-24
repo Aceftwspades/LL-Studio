@@ -5,4 +5,5 @@
 
 pub mod atomic;
 pub mod project_file;
+pub mod recovery;
 pub mod user_profiles;
