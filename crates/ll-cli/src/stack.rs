@@ -6,13 +6,17 @@
 //! eroded for a 30° view across the gap). The back layer gets scored circles
 //! where the spacers go.
 
-use crate::piece::{Rules, check, describe, describe_filled, emit, gate};
-use ll_core::flatten::{area2, flatten};
-use ll_core::geom::{Contour, Point};
-use ll_core::validate::{Finding, hidden};
-use ll_export::svg::Op;
-use ll_export::svg::write::{Document, PathItem, mm};
-use ll_gen::stack::{StackSpec, back, front, spacer};
+use crate::ornament::lace_band;
+use crate::piece::{Rules, make};
+use ll_export::svg::write::{Document, mm};
+use ll_gen::stack::StackSpec;
+use ll_model::ids::{BandId, LayerId};
+use ll_model::project::{
+    Assembly, Band, Form, Layer, LayerRole, MakeOptions, Outline, ParamKey, ParamValue, Piece,
+};
+use ll_model::units::Um;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Command options (µm).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,145 +55,81 @@ pub(crate) struct Outcome {
     pub(crate) assembly: Vec<String>,
 }
 
-const MARGIN: i32 = 5_000;
-const SPACER_PITCH_GAP: i32 = 4_000;
-
-fn positive(c: &Contour) -> Vec<ll_core::flatten::Polyline> {
-    let mut p = flatten(c, crate::piece::TOL);
-    if area2(&p) < 0 {
-        p.reverse();
-    }
-    vec![p]
+fn um(v: i32) -> Result<Um, String> {
+    Um::new_checked(i64::from(v)).map_err(|e| e.to_string())
 }
 
-/// Runs generation, checks, the hidden-spacer check and kerf compensation.
-pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
+/// The stack as a two-layer spaced piece: a lace back and a frame front.
+pub(crate) fn piece(opts: &Options) -> Result<Piece, String> {
     let s = &opts.spec;
-    let r = s.diameter / 2;
-    // Everything is designed centred on (0, 0), then placed on the sheet.
-    let (bo, bh) = back(s, 0, 0);
-    let (fo, fh) = front(s, 0, 0);
-    let disc = spacer(s, 0, 0);
-    // Sheet layout: back, front, then the spacer row underneath.
-    let count = 4 * opts.spacers_high;
-    let row = i32::try_from(count).unwrap_or(4) * (s.spacer + SPACER_PITCH_GAP) - SPACER_PITCH_GAP;
-    let width = (MARGIN * 3 + 2 * s.diameter).max(2 * MARGIN + row);
-    let height = MARGIN * 3 + s.diameter + s.spacer;
-    let back_at = (MARGIN + r, MARGIN + r);
-    let front_at = (2 * MARGIN + s.diameter + r, MARGIN + r);
-    let row_y = 2 * MARGIN + s.diameter + s.spacer / 2;
-    let first_spacer_at = (MARGIN + s.spacer / 2, row_y);
-
-    let parts = [
-        ("back layer", check(&bo, &bh, &opts.rules)?, back_at),
-        ("front layer", check(&fo, &fh, &opts.rules)?, front_at),
-        (
-            "spacer",
-            check(std::slice::from_ref(&disc), &[], &opts.rules)?,
-            first_spacer_at,
-        ),
-    ];
-    // Findings are reported where they are on the sheet.
-    let on_sheet = |mut f: Finding, (x, y): (i32, i32)| {
-        f.at = Point::new(f.at.x + x, f.at.y + y);
-        f
-    };
-    let mut report = Vec::new();
-    let mut findings = Vec::new();
-    for (name, c, at) in &parts {
-        for f in &c.findings {
-            let f = on_sheet(f.clone(), *at);
-            report.push(describe(&f, name));
-            findings.push(f);
-        }
-        report.extend(
-            c.filled
-                .iter()
-                .map(|p| describe_filled(Point::new(p.x + at.0, p.y + at.1))),
-        );
-    }
-    // Spacers must sit in the back layer's hidden area.
-    let offsets = s.spacer_offsets();
-    let placed: Vec<Contour> = offsets.iter().map(|o| spacer(s, o.x, o.y)).collect();
-    let features: Vec<_> = placed.iter().map(positive).collect();
-    let shows = hidden(
-        &features,
-        &parts[0].1.material,
-        &parts[1].1.material,
-        opts.gap(),
-        crate::piece::TOL,
-    )
-    .map_err(|e| e.to_string())?;
-    for f in shows {
-        let f = on_sheet(f, back_at);
-        report.push(describe(&f, "back layer"));
-        findings.push(f);
-    }
-    if let Some(reason) = gate(&findings, opts.rules.accept_notes) {
-        report.push(reason);
-        return Ok(Outcome {
-            doc: None,
-            report,
-            assembly: Vec::new(),
-        });
-    }
-
-    let (mut cut, mut release) = (Vec::new(), Vec::new());
-    let place = |cs: Vec<Contour>, (x, y): (i32, i32)| -> Vec<Contour> {
-        cs.iter().map(|c| c.translated(x, y)).collect()
-    };
-    let (sc, sr) = emit(&parts[2].1.material, opts.rules.kerf)?;
-    for i in 0..count {
-        let x =
-            MARGIN + s.spacer / 2 + i32::try_from(i).unwrap_or(0) * (s.spacer + SPACER_PITCH_GAP);
-        cut.extend(place(sc.clone(), (x, row_y)));
-        release.extend(place(sr.clone(), (x, row_y)));
-    }
-    for (part, at) in [(&parts[0].1, back_at), (&parts[1].1, front_at)] {
-        let (c, rl) = emit(&part.material, opts.rules.kerf)?;
-        cut.extend(place(c, at));
-        release.extend(place(rl, at));
-    }
-    // Spacer locators: scored on the back layer's top face, at design size.
-    let score = place(placed, back_at);
-
-    let doc = Document {
-        width_um: width,
-        height_um: height,
-        paths: vec![
-            PathItem {
-                op: Op::Score,
-                contours: score,
-            },
-            PathItem {
-                op: Op::Cut,
-                contours: cut,
-            },
-            PathItem {
-                op: Op::Release,
-                contours: release,
-            },
+    let frame = Arc::new(Band {
+        id: BandId::new(4),
+        family: "frame".to_owned(),
+        params: [
+            ("band", ParamValue::Len(um(s.band)?)),
+            ("hang_hole", ParamValue::Len(um(s.hang_hole)?)),
+            ("petals", ParamValue::Int(i64::from(s.petals))),
+        ]
+        .into_iter()
+        .map(|(k, v)| (ParamKey(k.to_owned()), v))
+        .collect::<BTreeMap<_, _>>(),
+        seed: 0,
+    });
+    Ok(Piece {
+        form: Form::ShadowBox,
+        assembly: Assembly::Spaced {
+            gap: um(opts.gap())?,
+        },
+        outline: Outline::Circle {
+            diameter: um(s.diameter)?,
+        },
+        layers: vec![
+            Arc::new(Layer {
+                id: LayerId::new(1),
+                role: LayerRole::Back,
+                bands: vec![lace_band(3, &s.back_lace())?],
+            }),
+            Arc::new(Layer {
+                id: LayerId::new(2),
+                role: LayerRole::Front,
+                bands: vec![frame],
+            }),
         ],
+        make: MakeOptions::default(),
+        locks: BTreeSet::new(),
+        next_id: 5,
+    })
+}
+
+/// Runs the stack through the engine: both layers, the hidden-spacer check,
+/// the gate, kerf and the sheet layout.
+pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
+    let names = |i: usize| if i == 0 { "back layer" } else { "front layer" };
+    let made = make(&piece(opts)?, &opts.rules, opts.thickness, names)?;
+    let l = &made.layout;
+    let assembly = if made.doc.is_some() {
+        vec![
+            format!(
+                "Sheet: {} × {} mm. Left: back layer (scored circles mark the spacers). Right: front layer.",
+                mm(l.width),
+                mm(l.height)
+            ),
+            format!(
+                "Spacers: {} discs = 4 stacks of {}, a {} mm gap.",
+                l.spacer_at.len(),
+                l.spacers_per_gap,
+                mm(opts.gap())
+            ),
+            "1. Glue each stack of spacers onto a scored circle on the back layer (scored face up).".to_owned(),
+            "2. Glue the front layer on top with the hang holes lined up at the top.".to_owned(),
+            "3. Seal both faces of each layer equally (one-sided sealing cups thin lace).".to_owned(),
+        ]
+    } else {
+        Vec::new()
     };
-    let assembly = vec![
-        format!(
-            "Sheet: {} × {} mm. Left: back layer (scored circles mark the spacers). Right: front layer.",
-            mm(width),
-            mm(height)
-        ),
-        format!(
-            "Spacers: {count} discs = 4 stacks of {}, a {} mm gap.",
-            opts.spacers_high,
-            mm(opts.gap())
-        ),
-        "1. Glue each stack of spacers onto a scored circle on the back layer (scored face up)."
-            .to_owned(),
-        "2. Glue the front layer on top with the hang holes lined up at the top.".to_owned(),
-        "3. Seal both faces of each layer equally (one-sided sealing cups thin lace).".to_owned(),
-    ];
     Ok(Outcome {
-        doc: Some(doc),
-        report,
+        doc: made.doc,
+        report: made.report,
         assembly,
     })
 }
@@ -311,7 +251,7 @@ mod tests {
     #[test]
     fn spacer_locators_sit_on_the_back_layer() {
         let doc = run(&Options::default()).unwrap().doc.unwrap();
-        let back_right = MARGIN + StackSpec::test_120().diameter;
+        let back_right = ll_engine::export::MARGIN + StackSpec::test_120().diameter;
         for c in &doc.paths[0].contours {
             assert!(c.vertices().all(|p| p.x < back_right));
         }

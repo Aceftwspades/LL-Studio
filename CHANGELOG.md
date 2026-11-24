@@ -54,4 +54,7 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   Every part gets the same checks and kerf compensation as `ornament`. The spacers are also checked against the back layer's **hidden area**: they must sit under the front frame even when the piece is viewed 30° off-axis across the gap, and not over a hole. If one would show, you get a note to check with its position on the sheet; for example, 4 stacks of 6 mm spacers (a 24 mm gap) show. After writing the file it prints the assembly steps. 140 mm is the largest size that still fits a 12" sheet.
 - Every file the command line writes is checked against the LightBurn SVG contract first: mm units, paths only, exact layer colours, closed cut paths, and true arcs (ADR-0007). A file that fails is never written.
 
+### Changed
+- `ll-cli ornament` and `ll-cli stack` now run through the same engine pipeline the app will use: profiles, then composition, cover, construction, finalize, checks, the export gate and the sheet layout, with results cached between steps. The files they write are unchanged, byte for byte, and a test checks that on Linux and Windows. Band problems are now reported in words (for example "the lace pattern: `petals`: 2 is outside 3–72").
+
 [Unreleased]: https://github.com/aceftwspades/LL-Studio/commits/main

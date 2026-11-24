@@ -1,20 +1,21 @@
-//! The per-part pipeline shared by the piece commands: compose with the hole
-//! rule, check, gate, then kerf-compensate and refit for writing.
+//! Runs a piece through the engine (evaluate at Full LOD, report, gate,
+//! export) for the piece commands. Findings are reported in sheet
+//! coordinates, so they match what LightBurn shows.
 //!
 //! Errors block the file; notes to check block it unless `--accept-notes`
-//! (the command-line "Cut as is"), mirroring the export gate (ARCHITECTURE §4).
+//! (the command-line "Cut as is"), which acknowledges every note.
 
-use ll_core::compose::cut_holes;
-use ll_core::finalize::refit;
-use ll_core::flatten::area2;
-use ll_core::geom::{Contour, Point};
-use ll_core::ops::{Shape, offset};
-use ll_core::validate::{Finding, connectivity, min_gap, min_width};
-use ll_export::svg::write::mm;
-use ll_model::issue::{IssueCode, Severity};
-
-/// Flattening tolerance, µm.
-pub(crate) const TOL: i32 = 10;
+use ll_core::geom::Point;
+use ll_core::validate::Finding;
+use ll_engine::export::{Layout, export, layout};
+use ll_engine::key::Lod;
+use ll_engine::pipeline::{Evaluator, ProfilesIn};
+use ll_export::svg::write::{Document, mm};
+use ll_model::issue::{IssueCode, IssueId, Severity};
+use ll_model::profiles::{AxisKerf, FaceKerf};
+use ll_model::project::Piece;
+use ll_model::units::Um;
+use std::collections::BTreeSet;
 
 /// Design rules for one run (µm).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,30 +38,30 @@ impl Default for Rules {
     }
 }
 
-/// A composed and checked part.
-pub(crate) struct Checked {
-    pub(crate) material: Vec<Shape>,
-    pub(crate) findings: Vec<Finding>,
-    /// Holes the hole rule left solid (a point on each).
-    pub(crate) filled: Vec<Point>,
+impl Rules {
+    /// Engine profile inputs: one kerf for every face, axis and op class.
+    pub(crate) fn profiles(&self, thickness: i32) -> Result<ProfilesIn, String> {
+        let k = Um::new_checked(i64::from(self.kerf)).map_err(|e| e.to_string())?;
+        let face = FaceKerf { top: k, bottom: k };
+        let axis = AxisKerf { x: face, y: face };
+        Ok(ProfilesIn {
+            inner: axis,
+            release: axis,
+            min_width: self.min_width,
+            min_gap: self.min_gap,
+            thickness,
+        })
+    }
 }
 
-/// Composes outline − holes and runs the connectivity, width and gap checks.
-pub(crate) fn check(
-    outlines: &[Contour],
-    holes: &[Contour],
-    rules: &Rules,
-) -> Result<Checked, String> {
-    let composed = cut_holes(outlines, holes, TOL, rules.min_gap).map_err(|e| e.to_string())?;
-    let m = &composed.material;
-    let mut findings = connectivity(m);
-    findings.extend(min_width(m, rules.min_width, TOL).map_err(|e| e.to_string())?);
-    findings.extend(min_gap(m, rules.min_gap, TOL).map_err(|e| e.to_string())?);
-    Ok(Checked {
-        material: composed.material,
-        findings,
-        filled: composed.filled,
-    })
+/// What a run produced.
+pub(crate) struct Made {
+    /// The document, if the gate let it through.
+    pub(crate) doc: Option<Document>,
+    /// Plain-language report lines.
+    pub(crate) report: Vec<String>,
+    /// Sheet layout.
+    pub(crate) layout: Layout,
 }
 
 /// One plain-language report line; `part` names the part ("" for a single part).
@@ -106,41 +107,72 @@ pub(crate) fn describe_filled(p: Point) -> String {
     )
 }
 
-/// The export gate: `Some(reason)` when the file must not be written.
-pub(crate) fn gate(findings: &[Finding], accept_notes: bool) -> Option<String> {
-    if findings.iter().any(|f| f.code.severity() == Severity::Hard) {
-        return Some("Not written: fix the errors above.".to_owned());
-    }
-    let notes = findings
-        .iter()
-        .filter(|f| f.code.severity() == Severity::Advisory)
-        .count();
-    if notes > 0 && !accept_notes {
-        return Some(format!(
-            "Not written: {notes} note(s) to check. Re-run with --accept-notes to cut as is."
-        ));
-    }
-    None
-}
-
-/// Kerf compensation and refit: the laser removes k/2 each side, so the
-/// written material is grown by k/2 and the cut part matches the design.
-/// Returns (inner cuts, release cuts).
-pub(crate) fn emit(material: &[Shape], kerf: i32) -> Result<(Vec<Contour>, Vec<Contour>), String> {
-    let written = offset(material, kerf / 2, TOL).map_err(|e| e.to_string())?;
-    let (mut cut, mut release) = (Vec::new(), Vec::new());
-    for poly in written.iter().flatten() {
-        // Finalize: fit true arcs back onto the polyline (ADR-0007).
-        let Some(contour) = refit(poly, true, TOL) else {
-            continue;
-        };
-        if area2(poly) < 0 {
-            cut.push(contour);
-        } else {
-            release.push(contour);
+/// Evaluates, reports and exports `piece`. `name(i)` names layer i in reports.
+pub(crate) fn make(
+    piece: &Piece,
+    rules: &Rules,
+    thickness: i32,
+    name: impl Fn(usize) -> &'static str,
+) -> Result<Made, String> {
+    let profiles = rules.profiles(thickness)?;
+    let eval = Evaluator::new(256 << 20)
+        .evaluate(piece, &profiles, Lod::Full)
+        .map_err(|e| e.to_string())?;
+    let layout = layout(piece, thickness).ok_or("only round outlines are supported for now")?;
+    let at = |i: usize, p: Point| {
+        let (x, y) = layout.layer_at.get(i).copied().unwrap_or((0, 0));
+        Point::new(p.x + x, p.y + y)
+    };
+    let mut report = Vec::new();
+    for (i, layer) in eval.layers.iter().enumerate() {
+        for failure in &layer.geom.layer().failures {
+            let on = if name(i).is_empty() {
+                String::new()
+            } else {
+                format!("{}: ", name(i))
+            };
+            report.push(format!("error: {on}{failure}"));
         }
+        for issue in eval.issues.iter().filter(|x| x.index == i) {
+            if issue.finding.code == IssueCode::FeatureFailed {
+                continue; // reported above, in words
+            }
+            let f = Finding {
+                at: at(i, issue.finding.at),
+                ..issue.finding.clone()
+            };
+            report.push(describe(&f, name(i)));
+        }
+        report.extend(
+            layer
+                .geom
+                .layer()
+                .filled
+                .iter()
+                .map(|&p| describe_filled(at(i, p))),
+        );
     }
-    Ok((cut, release))
+    let acks: BTreeSet<IssueId> = if rules.accept_notes {
+        eval.issues
+            .iter()
+            .filter(|i| i.finding.code.severity() == Severity::Advisory)
+            .map(|i| i.id)
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    let doc = match export(piece, &eval, &acks).map_err(|e| e.to_string())? {
+        Ok(sheet) => Some(sheet.doc),
+        Err(why) => {
+            report.extend(why.iter().map(ToString::to_string));
+            None
+        }
+    };
+    Ok(Made {
+        doc,
+        report,
+        layout,
+    })
 }
 
 /// Parses a length in mm to µm, for option `name`.

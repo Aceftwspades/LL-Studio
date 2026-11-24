@@ -1,0 +1,929 @@
+//! The stage pipeline, M1 v1 (ARCHITECTURE §4): synchronous evaluation of a
+//! piece through the cache. The coordinator and worker pools schedule the
+//! same stage functions later; the keys, inputs and outputs here are final.
+//!
+//! Implemented stages: S1 ResolveProfiles, S3 Compose (bands → holes → hole
+//! rule; S2 Arrange and S4 Clean arrive with the arrangement), S5 Cover, S6
+//! Construct (spacers), S7 Finalize, S10b ValidateLayer. S13 Export is
+//! [`crate::export`].
+//!
+//! - **One struct per stage:** each stage function takes its `*In` struct, and
+//!   its key is computed from that same struct, with upstream outputs written
+//!   as their keys ([`Up`]). A stage can't read anything its key omits.
+//! - **Order:** layer index grows toward the front. S5 of layer i reads S7 of
+//!   every layer in front, so layers are finalised front to back.
+//! - Geometry is designed centred on (0, 0); export places it on the sheet.
+
+use crate::cache::Cache;
+use crate::key::{Lod, StageInputs, StageKey, stage_key};
+use ll_core::compose::cut_holes;
+use ll_core::flatten::{area2, flatten};
+use ll_core::geom::{Contour, Point};
+use ll_core::ops::{Bool, OpError, Shape, boolean};
+use ll_core::validate::{Finding, connectivity, hidden_area, min_gap, min_width, outside};
+use ll_gen::family::holes;
+use ll_model::canon::{Canon, CanonError, Encoder};
+use ll_model::ids::{ElementPath, LayerId, PathSeg, StageId};
+use ll_model::issue::{IssueCode, IssueId, Subject};
+use ll_model::profiles::{AxisKerf, MaterialProfile};
+use ll_model::project::{Assembly, Band, Outline, Piece};
+use std::sync::Arc;
+
+/// Flattening tolerance at Full LOD, µm.
+pub const TOL_FULL: i32 = 10;
+/// Flattening tolerance at Coarse LOD (while dragging), µm.
+pub const TOL_COARSE: i32 = 50;
+
+/// Spacer disc diameter and inset from the outline's edge to its centre, µm
+/// (the stack's defaults; spacer kits become configurable in M2a).
+pub const SPACER: (i32, i32) = (8_000, 9_000);
+
+const fn tol(lod: Lod) -> i32 {
+    match lod {
+        Lod::Coarse => TOL_COARSE,
+        Lod::Full => TOL_FULL,
+    }
+}
+
+/// Why a piece couldn't be evaluated at all (design problems are issues, not errors).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EvalError {
+    /// Canonical encoding failed (a length or count out of range).
+    #[error(transparent)]
+    Canon(#[from] CanonError),
+    /// Geometry left the working range.
+    #[error(transparent)]
+    Geometry(#[from] OpError),
+    /// The piece has no layers.
+    #[error("the piece has no layers")]
+    NoLayers,
+}
+
+/// S1 output: what the rest of the pipeline needs from the profiles, µm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolvedSetup {
+    /// Kerf for inner cuts (mean of top/bottom and x/y).
+    pub kerf_inner: i32,
+    /// Kerf for release cuts.
+    pub kerf_release: i32,
+    /// Minimum solid width w.
+    pub min_width: i32,
+    /// Minimum gap g.
+    pub min_gap: i32,
+    /// Stock thickness (spacer counts, cover depths).
+    pub thickness: i32,
+}
+
+/// S1 inputs: the geometric fields of the material and stock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProfilesIn {
+    /// Kerf for inner cuts.
+    pub inner: AxisKerf,
+    /// Kerf for release cuts.
+    pub release: AxisKerf,
+    /// Minimum width.
+    pub min_width: i32,
+    /// Minimum gap.
+    pub min_gap: i32,
+    /// Measured stock thickness.
+    pub thickness: i32,
+}
+
+impl ProfilesIn {
+    /// From a material profile and the measured stock thickness (µm).
+    pub fn new(material: &MaterialProfile, thickness: i32) -> Self {
+        Self {
+            inner: material.kerf.inner,
+            release: material.kerf.release,
+            min_width: material.min_width.get(),
+            min_gap: material.min_gap.get(),
+            thickness,
+        }
+    }
+}
+
+fn canon_axis(k: &AxisKerf, e: &mut Encoder) -> Result<(), CanonError> {
+    for f in [k.x, k.y] {
+        e.field(&f.top)?;
+        e.field(&f.bottom)?;
+    }
+    Ok(())
+}
+
+impl Canon for ProfilesIn {
+    fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+        e.framed(|e| canon_axis(&self.inner, e))?;
+        e.framed(|e| canon_axis(&self.release, e))?;
+        e.field(&self.min_width)?;
+        e.field(&self.min_gap)?;
+        e.field(&self.thickness)
+    }
+}
+
+impl StageInputs for ProfilesIn {
+    const STAGE: StageId = StageId::ResolveProfiles;
+}
+
+fn mean_kerf(k: &AxisKerf) -> i32 {
+    let sum = i64::from(k.x.top.get())
+        + i64::from(k.x.bottom.get())
+        + i64::from(k.y.top.get())
+        + i64::from(k.y.bottom.get());
+    // The mean of four i32 values fits in i32.
+    i32::try_from(sum / 4).unwrap_or(i32::MAX)
+}
+
+fn resolve_profiles(i: &ProfilesIn) -> ResolvedSetup {
+    ResolvedSetup {
+        kerf_inner: mean_kerf(&i.inner),
+        kerf_release: mean_kerf(&i.release),
+        min_width: i.min_width,
+        min_gap: i.min_gap,
+        thickness: i.thickness,
+    }
+}
+
+/// S3 output: one layer's composed material.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayerGeom {
+    /// Material shapes (outer contour + holes each).
+    pub material: Vec<Shape>,
+    /// Holes the hole rule left solid (a point on each; Info).
+    pub filled: Vec<Point>,
+    /// Bands that couldn't be generated, in plain words (Hard).
+    pub failures: Vec<String>,
+}
+
+/// S5 output: H_i, the area hidden by the layers in front (not yet clipped to the layer).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CoverGeom {
+    /// Hidden area.
+    pub hidden: Vec<Shape>,
+}
+
+/// S6 output: construction features.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Construction {
+    /// Spacer centres (design coordinates); scored as locators on this layer.
+    pub spacers: Vec<Point>,
+    /// Feature findings (spacers that would show or sit over a hole).
+    pub findings: Vec<Finding>,
+}
+
+/// S7 output: M_i, the written geometry (before kerf, which is per op at export).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Written {
+    /// Material.
+    pub material: Vec<Shape>,
+    /// Score lines on the top face (spacer locators).
+    pub score: Vec<Contour>,
+}
+
+/// Every stage output, as the cache stores it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Output {
+    /// S1.
+    Setup(ResolvedSetup),
+    /// S3.
+    Layer(LayerGeom),
+    /// S5.
+    Cover(CoverGeom),
+    /// S6.
+    Construct(Construction),
+    /// S7.
+    Written(Written),
+    /// S10b.
+    Findings(Vec<Finding>),
+}
+
+fn shape_bytes(shapes: &[Shape]) -> u64 {
+    let points: usize = shapes.iter().flatten().map(Vec::len).sum();
+    u64::try_from(points * 8 + shapes.len() * 24).unwrap_or(u64::MAX)
+}
+
+impl Output {
+    /// Bytes owned, for the cache's byte budget (an estimate: points × 8).
+    pub fn bytes(&self) -> u64 {
+        64 + match self {
+            Output::Setup(_) => 0,
+            Output::Layer(l) => shape_bytes(&l.material),
+            Output::Cover(c) => shape_bytes(&c.hidden),
+            Output::Construct(c) => u64::try_from(c.spacers.len() * 8).unwrap_or(0),
+            Output::Written(w) => {
+                shape_bytes(&w.material)
+                    + u64::try_from(w.score.iter().map(|c| c.segs.len() * 32).sum::<usize>())
+                        .unwrap_or(0)
+            }
+            Output::Findings(f) => u64::try_from(f.len() * 32).unwrap_or(0),
+        }
+    }
+}
+
+/// An upstream output inside an `*In` struct: the stage reads the value, the
+/// key encodes only the upstream key.
+#[derive(Clone, Debug)]
+pub struct Up {
+    /// The upstream key.
+    pub key: StageKey,
+    /// The upstream value.
+    pub value: Arc<Output>,
+}
+
+impl Canon for Up {
+    fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+        e.field(&self.key)
+    }
+}
+
+impl Up {
+    fn setup(&self) -> ResolvedSetup {
+        match &*self.value {
+            Output::Setup(s) => *s,
+            _ => unreachable_output(),
+        }
+    }
+    /// The S3 output (panics on a wiring bug).
+    pub fn layer(&self) -> &LayerGeom {
+        match &*self.value {
+            Output::Layer(l) => l,
+            _ => unreachable_output(),
+        }
+    }
+    fn cover(&self) -> &CoverGeom {
+        match &*self.value {
+            Output::Cover(c) => c,
+            _ => unreachable_output(),
+        }
+    }
+    fn construct(&self) -> &Construction {
+        match &*self.value {
+            Output::Construct(c) => c,
+            _ => unreachable_output(),
+        }
+    }
+    /// The S7 output (panics on a wiring bug).
+    pub fn written(&self) -> &Written {
+        match &*self.value {
+            Output::Written(w) => w,
+            _ => unreachable_output(),
+        }
+    }
+}
+
+/// Upstream outputs are wired by this module only, so a wrong variant is a
+/// programming error in the wiring.
+#[expect(
+    clippy::panic,
+    reason = "stage wiring invariant; caught by the coordinator's catch_unwind"
+)]
+fn unreachable_output() -> ! {
+    panic!("stage wiring bug: upstream output of the wrong kind")
+}
+
+/// S3 inputs.
+pub struct ComposeIn {
+    /// S1.
+    pub setup: Up,
+    /// The piece outline.
+    pub outline: Outline,
+    /// This layer's bands, outermost first.
+    pub bands: Vec<Arc<Band>>,
+}
+
+impl Canon for ComposeIn {
+    fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+        e.field(&self.setup)?;
+        e.field(&self.outline)?;
+        e.u32(Encoder::len_u32(self.bands.len())?);
+        self.bands.iter().try_for_each(|b| e.field(&**b))
+    }
+}
+
+impl StageInputs for ComposeIn {
+    const STAGE: StageId = StageId::Compose;
+}
+
+fn outline_contour(outline: &Outline) -> Option<Contour> {
+    let Outline::Circle { diameter } = *outline else {
+        return None;
+    };
+    let r = diameter.get() / 2;
+    let arc = |to| ll_core::geom::Seg::Arc {
+        to,
+        radius: r,
+        large: false,
+        clockwise: true,
+    };
+    Some(Contour {
+        start: Point::new(r, 0),
+        segs: vec![arc(Point::new(-r, 0)), arc(Point::new(r, 0))],
+        closed: true,
+    })
+}
+
+fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
+    let setup = i.setup.setup();
+    let mut failures = Vec::new();
+    let Some(outline) = outline_contour(&i.outline) else {
+        return Ok(LayerGeom {
+            material: Vec::new(),
+            filled: Vec::new(),
+            failures: vec!["only round outlines are supported for now".to_owned()],
+        });
+    };
+    let mut all = Vec::new();
+    for b in &i.bands {
+        match holes(b, &i.outline) {
+            Ok(h) => all.extend(h),
+            Err(e) => failures.push(format!("the {} pattern: {e}", b.family)),
+        }
+    }
+    let c = cut_holes(&[outline], &all, tol(lod), setup.min_gap)?;
+    Ok(LayerGeom {
+        material: c.material,
+        filled: c.filled,
+        failures,
+    })
+}
+
+/// S5 inputs: S7 of every layer in front, each with its distance from this layer.
+pub struct CoverIn {
+    /// (S7 of layer j, d_ij in µm), front layers only.
+    pub fronts: Vec<(Up, i32)>,
+}
+
+impl Canon for CoverIn {
+    fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+        e.u32(Encoder::len_u32(self.fronts.len())?);
+        self.fronts.iter().try_for_each(|(u, d)| {
+            e.framed(|e| {
+                e.field(u)?;
+                e.field(d)
+            })
+        })
+    }
+}
+
+impl StageInputs for CoverIn {
+    const STAGE: StageId = StageId::Cover;
+}
+
+fn cover(i: &CoverIn, lod: Lod) -> Result<CoverGeom, EvalError> {
+    let covers: Vec<(&[Shape], i32)> = i
+        .fronts
+        .iter()
+        .map(|(u, d)| (u.written().material.as_slice(), *d))
+        .collect();
+    Ok(CoverGeom {
+        hidden: hidden_area(&covers, tol(lod))?,
+    })
+}
+
+/// S6 inputs.
+pub struct ConstructIn {
+    /// S3 of this layer.
+    pub layer: Up,
+    /// S5 of this layer.
+    pub cover: Up,
+    /// The outline (spacer placement).
+    pub outline: Outline,
+    /// Spacers go on this layer (spaced assembly, not the front).
+    pub spacers: bool,
+}
+
+impl Canon for ConstructIn {
+    fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+        e.field(&self.layer)?;
+        e.field(&self.cover)?;
+        e.field(&self.outline)?;
+        e.field(&self.spacers)?;
+        e.field(&SPACER.0)?;
+        e.field(&SPACER.1)
+    }
+}
+
+impl StageInputs for ConstructIn {
+    const STAGE: StageId = StageId::Construct;
+}
+
+/// Spacer centres for a round outline: 4 at 45°, 135°, 225° and 315° from the top.
+pub fn spacer_centres(outline: &Outline) -> Vec<Point> {
+    let Outline::Circle { diameter } = *outline else {
+        return Vec::new();
+    };
+    let r = f64::from(diameter.get() / 2 - SPACER.1) * core::f64::consts::FRAC_1_SQRT_2;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "within the outline, far inside i32"
+    )]
+    let r = r.round_ties_even() as i32;
+    vec![
+        Point::new(r, -r),
+        Point::new(r, r),
+        Point::new(-r, r),
+        Point::new(-r, -r),
+    ]
+}
+
+/// A spacer disc (clockwise) centred at `c`.
+pub fn spacer_disc(c: Point) -> Contour {
+    let r = SPACER.0 / 2;
+    let arc = |to| ll_core::geom::Seg::Arc {
+        to,
+        radius: r,
+        large: false,
+        clockwise: true,
+    };
+    Contour {
+        start: Point::new(c.x + r, c.y),
+        segs: vec![arc(Point::new(c.x - r, c.y)), arc(Point::new(c.x + r, c.y))],
+        closed: true,
+    }
+}
+
+fn construct(i: &ConstructIn, lod: Lod) -> Result<Construction, EvalError> {
+    if !i.spacers {
+        return Ok(Construction {
+            spacers: Vec::new(),
+            findings: Vec::new(),
+        });
+    }
+    let spacers = spacer_centres(&i.outline);
+    let features: Vec<Shape> = spacers
+        .iter()
+        .map(|&c| {
+            let mut p = flatten(&spacer_disc(c), tol(lod));
+            if area2(&p) < 0 {
+                p.reverse();
+            }
+            vec![p]
+        })
+        .collect();
+    let area = boolean(
+        &i.cover.cover().hidden,
+        &i.layer.layer().material,
+        Bool::Intersect,
+    )?;
+    Ok(Construction {
+        spacers,
+        findings: outside(&features, &area)?,
+    })
+}
+
+/// S7 inputs.
+pub struct FinalizeIn {
+    /// S3 of this layer.
+    pub layer: Up,
+    /// S6 of this layer.
+    pub construct: Up,
+}
+
+impl Canon for FinalizeIn {
+    fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+        e.field(&self.layer)?;
+        e.field(&self.construct)
+    }
+}
+
+impl StageInputs for FinalizeIn {
+    const STAGE: StageId = StageId::Finalize;
+}
+
+fn finalize(i: &FinalizeIn) -> Written {
+    // Arc refit happens on the kerf-offset polylines at export (ADR-0007), so
+    // M_i keeps the composed material; snapping arrives with the arrangement.
+    Written {
+        material: i.layer.layer().material.clone(),
+        score: i
+            .construct
+            .construct()
+            .spacers
+            .iter()
+            .map(|&c| spacer_disc(c))
+            .collect(),
+    }
+}
+
+/// S10b inputs.
+pub struct ValidateLayerIn {
+    /// S7 of this layer.
+    pub written: Up,
+    /// S1.
+    pub setup: Up,
+}
+
+impl Canon for ValidateLayerIn {
+    fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+        e.field(&self.written)?;
+        e.field(&self.setup)
+    }
+}
+
+impl StageInputs for ValidateLayerIn {
+    const STAGE: StageId = StageId::ValidateLayer;
+}
+
+fn validate_layer(i: &ValidateLayerIn) -> Result<Vec<Finding>, EvalError> {
+    let m = &i.written.written().material;
+    let s = i.setup.setup();
+    let mut f = connectivity(m);
+    f.extend(min_width(m, s.min_width, TOL_FULL)?);
+    f.extend(min_gap(m, s.min_gap, TOL_FULL)?);
+    Ok(f)
+}
+
+/// One issue on one layer, with its stable id (acks are keyed by it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayerIssue {
+    /// The layer.
+    pub layer: LayerId,
+    /// Index of the layer, back = 0.
+    pub index: usize,
+    /// What and where (design coordinates).
+    pub finding: Finding,
+    /// Stable id.
+    pub id: IssueId,
+}
+
+/// One layer's results.
+#[derive(Clone, Debug)]
+pub struct LayerResult {
+    /// The layer.
+    pub id: LayerId,
+    /// S3 (composition; holes left solid and band failures).
+    pub geom: Up,
+    /// S7 (written geometry).
+    pub written: Up,
+}
+
+/// A piece evaluated at one LOD.
+#[derive(Clone, Debug)]
+pub struct Evaluation {
+    /// The LOD it was evaluated at.
+    pub lod: Lod,
+    /// S1.
+    pub setup: ResolvedSetup,
+    /// Layers, back (0) to front.
+    pub layers: Vec<LayerResult>,
+    /// Every issue: S6 at any LOD, S10b at Full only. Band failures are Hard
+    /// `FeatureFailed` issues.
+    pub issues: Vec<LayerIssue>,
+    /// Stages actually computed (not served from the cache), for tests and tracing.
+    pub computed: Vec<StageId>,
+}
+
+impl Evaluation {
+    /// The complete Full-LOD issue set is in (an export precondition).
+    pub fn complete(&self) -> bool {
+        self.lod == Lod::Full
+    }
+}
+
+/// Runs stages through the cache.
+pub struct Evaluator {
+    cache: Cache<Output>,
+    computed: Vec<StageId>,
+}
+
+impl Evaluator {
+    /// An evaluator with a cache of `budget` bytes for unpinned entries.
+    pub fn new(budget: u64) -> Self {
+        Self {
+            cache: Cache::new(budget),
+            computed: Vec::new(),
+        }
+    }
+
+    /// Cached entries (tests and the memory panel).
+    pub fn cached(&self) -> usize {
+        self.cache.len()
+    }
+
+    fn run<I: StageInputs>(
+        &mut self,
+        inputs: &I,
+        lod: Lod,
+        f: impl FnOnce(&I) -> Result<Output, EvalError>,
+    ) -> Result<Up, EvalError> {
+        let key = stage_key(inputs, lod)?;
+        if let Some(value) = self.cache.get(&key) {
+            return Ok(Up { key, value });
+        }
+        let value = Arc::new(f(inputs)?);
+        self.computed.push(I::STAGE);
+        // Evicted values are dropped here; the coordinator hands them to the drop thread.
+        drop(self.cache.insert(key, Arc::clone(&value), value.bytes()));
+        Ok(Up { key, value })
+    }
+
+    /// Evaluates `piece` at `lod`.
+    pub fn evaluate(
+        &mut self,
+        piece: &Piece,
+        profiles: &ProfilesIn,
+        lod: Lod,
+    ) -> Result<Evaluation, EvalError> {
+        self.computed.clear();
+        if piece.layers.is_empty() {
+            return Err(EvalError::NoLayers);
+        }
+        let setup = self.run(profiles, lod, |i| Ok(Output::Setup(resolve_profiles(i))))?;
+        let s = setup.setup();
+        let n = piece.layers.len();
+
+        let mut geoms = Vec::with_capacity(n);
+        for layer in &piece.layers {
+            let input = ComposeIn {
+                setup: setup.clone(),
+                outline: piece.outline,
+                bands: layer.bands.clone(),
+            };
+            geoms.push(self.run(&input, lod, |i| compose(i, lod).map(Output::Layer))?);
+        }
+
+        // Front to back: S5(i) needs S7(j) for every j > i.
+        let gap = match piece.assembly {
+            Assembly::Glued => None,
+            Assembly::Spaced { gap } => Some(gap.get()),
+        };
+        let mut written: Vec<Option<Up>> = vec![None; n];
+        let mut constructs: Vec<Option<Up>> = vec![None; n];
+        for i in (0..n).rev() {
+            let fronts = (i + 1..n)
+                .filter_map(|j| {
+                    let w = written[j].clone()?;
+                    // d_ij: the gaps between plus the sheets in between (0 when glued).
+                    let between = i32::try_from(j - i - 1).unwrap_or(0);
+                    let d = gap.map_or(0, |g| g * (between + 1) + s.thickness * between);
+                    Some((w, d))
+                })
+                .collect();
+            let cov = self.run(&CoverIn { fronts }, lod, |i| {
+                cover(i, lod).map(Output::Cover)
+            })?;
+            let con_in = ConstructIn {
+                layer: geoms[i].clone(),
+                cover: cov,
+                outline: piece.outline,
+                spacers: gap.is_some() && i + 1 < n,
+            };
+            let con = self.run(&con_in, lod, |i| construct(i, lod).map(Output::Construct))?;
+            let fin_in = FinalizeIn {
+                layer: geoms[i].clone(),
+                construct: con.clone(),
+            };
+            written[i] = Some(self.run(&fin_in, lod, |i| Ok(Output::Written(finalize(i))))?);
+            constructs[i] = Some(con);
+        }
+
+        let mut issues = Vec::new();
+        let mut layers = Vec::with_capacity(n);
+        let mut pins = Vec::new();
+        for (index, layer) in piece.layers.iter().enumerate() {
+            let (Some(w), Some(con)) = (written[index].clone(), constructs[index].clone()) else {
+                continue;
+            };
+            let mut findings: Vec<Finding> = con.construct().findings.clone();
+            for _ in &geoms[index].layer().failures {
+                findings.push(Finding {
+                    code: IssueCode::FeatureFailed,
+                    at: Point::new(0, 0),
+                    area: 0,
+                });
+            }
+            if lod == Lod::Full {
+                let v = self.run(
+                    &ValidateLayerIn {
+                        written: w.clone(),
+                        setup: setup.clone(),
+                    },
+                    lod,
+                    |i| validate_layer(i).map(Output::Findings),
+                )?;
+                if let Output::Findings(f) = &*v.value {
+                    findings.extend(f.iter().cloned());
+                }
+                pins.extend([geoms[index].key, w.key]);
+            }
+            for finding in findings {
+                issues.push(LayerIssue {
+                    layer: layer.id,
+                    index,
+                    id: issue_id(layer.id, &finding)?,
+                    finding,
+                });
+            }
+            layers.push(LayerResult {
+                id: layer.id,
+                geom: geoms[index].clone(),
+                written: w,
+            });
+        }
+        if lod == Lod::Full {
+            // Pin the current rev's S3 and S7 at Full LOD (ARCHITECTURE §7).
+            drop(self.cache.set_pinned(pins));
+        }
+        drop(self.cache.evict_to_budget());
+        Ok(Evaluation {
+            lod,
+            setup: s,
+            layers,
+            issues,
+            computed: std::mem::take(&mut self.computed),
+        })
+    }
+}
+
+fn issue_id(layer: LayerId, f: &Finding) -> Result<IssueId, CanonError> {
+    let subject = Subject {
+        layer: Some(layer),
+        part: None,
+        path: ElementPath::root().child(PathSeg::Layer(layer)),
+    };
+    // Value bucket: area in whole mm².
+    IssueId::derive(
+        f.code,
+        &[subject],
+        Some((f.at.x, f.at.y)),
+        f.area / 1_000_000,
+    )
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use ll_model::ids::BandId;
+    use ll_model::profiles::FaceKerf;
+    use ll_model::project::{Form, Layer, LayerRole, MakeOptions, ParamKey, ParamValue};
+    use ll_model::units::Um;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    pub(crate) fn um(v: i32) -> Um {
+        Um::new_checked(i64::from(v)).unwrap()
+    }
+
+    pub(crate) fn profiles() -> ProfilesIn {
+        let f = FaceKerf {
+            top: um(220),
+            bottom: um(120),
+        };
+        let k = AxisKerf { x: f, y: f };
+        ProfilesIn {
+            inner: k,
+            release: k,
+            min_width: 2_000,
+            min_gap: 2_500,
+            thickness: 3_000,
+        }
+    }
+
+    fn band(id: u32, family: &str, params: &[(&str, i32)]) -> Arc<Band> {
+        Arc::new(Band {
+            id: BandId::new(id),
+            family: family.to_owned(),
+            params: params
+                .iter()
+                .map(|(k, v)| (ParamKey((*k).to_owned()), ParamValue::Len(um(*v))))
+                .collect::<BTreeMap<_, _>>(),
+            seed: 0,
+        })
+    }
+
+    pub(crate) fn stack_piece(gap: i32) -> Piece {
+        let spec = ll_gen::stack::StackSpec::test_120();
+        let b = spec.back_lace();
+        Piece {
+            form: Form::ShadowBox,
+            assembly: Assembly::Spaced { gap: um(gap) },
+            outline: Outline::Circle {
+                diameter: um(spec.diameter),
+            },
+            layers: vec![
+                Arc::new(Layer {
+                    id: LayerId::new(1),
+                    role: LayerRole::Back,
+                    bands: vec![band(
+                        10,
+                        "lace",
+                        &[
+                            ("petal_len", b.petal_len),
+                            ("petal_width", b.petal_width),
+                            ("ring_radius", b.ring_radius),
+                            ("centre_hole", b.centre_hole),
+                            ("hang_hole", b.hang_hole),
+                            ("rim", b.rim),
+                        ],
+                    )],
+                }),
+                Arc::new(Layer {
+                    id: LayerId::new(2),
+                    role: LayerRole::Front,
+                    bands: vec![band(11, "frame", &[])],
+                }),
+            ],
+            make: MakeOptions::default(),
+            locks: BTreeSet::new(),
+            next_id: 20,
+        }
+    }
+
+    #[test]
+    fn the_test_stack_evaluates_clean() {
+        let mut ev = Evaluator::new(64 << 20);
+        let e = ev
+            .evaluate(&stack_piece(6_000), &profiles(), Lod::Full)
+            .unwrap();
+        assert!(e.issues.is_empty(), "{:?}", e.issues);
+        assert_eq!(e.layers.len(), 2);
+        assert_eq!(
+            e.layers[0].written.written().score.len(),
+            4,
+            "locators on the back"
+        );
+        assert!(
+            e.layers[1].written.written().score.is_empty(),
+            "none on the front"
+        );
+    }
+
+    #[test]
+    fn a_second_evaluation_is_served_from_the_cache() {
+        let mut ev = Evaluator::new(64 << 20);
+        let p = stack_piece(6_000);
+        let first = ev.evaluate(&p, &profiles(), Lod::Full).unwrap();
+        assert!(first.computed.len() >= 9, "{:?}", first.computed);
+        let again = ev.evaluate(&p, &profiles(), Lod::Full).unwrap();
+        assert!(again.computed.is_empty(), "{:?}", again.computed);
+    }
+
+    #[test]
+    fn editing_the_front_recomputes_the_back_cover_but_not_its_composition() {
+        let mut ev = Evaluator::new(64 << 20);
+        let p = stack_piece(6_000);
+        ev.evaluate(&p, &profiles(), Lod::Full).unwrap();
+        let mut edited = p.clone();
+        edited.layers[1] = Arc::new(Layer {
+            bands: vec![band(11, "frame", &[("band", 18_000)])],
+            ..(*p.layers[1]).clone()
+        });
+        let e = ev.evaluate(&edited, &profiles(), Lod::Full).unwrap();
+        let count = |s| e.computed.iter().filter(|&&c| c == s).count();
+        assert_eq!(count(StageId::Compose), 1, "only the front recomposes");
+        assert_eq!(count(StageId::Cover), 1, "the back's cover changes");
+        assert_eq!(count(StageId::Finalize), 2, "both layers re-finalise");
+        assert_eq!(count(StageId::ResolveProfiles), 0);
+    }
+
+    #[test]
+    fn a_deep_gap_reports_visible_spacers_with_stable_ids() {
+        let mut ev = Evaluator::new(64 << 20);
+        let e = ev
+            .evaluate(&stack_piece(24_000), &profiles(), Lod::Full)
+            .unwrap();
+        let shows: Vec<_> = e
+            .issues
+            .iter()
+            .filter(|i| i.finding.code == IssueCode::FeatureVisible)
+            .collect();
+        assert_eq!(shows.len(), 4);
+        assert!(shows.iter().all(|i| i.index == 0));
+        let again = Evaluator::new(64 << 20)
+            .evaluate(&stack_piece(24_000), &profiles(), Lod::Full)
+            .unwrap();
+        assert_eq!(
+            e.issues.iter().map(|i| i.id).collect::<Vec<_>>(),
+            again.issues.iter().map(|i| i.id).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn coarse_lod_skips_full_validation_and_uses_its_own_keys() {
+        let mut ev = Evaluator::new(64 << 20);
+        let p = stack_piece(6_000);
+        let coarse = ev.evaluate(&p, &profiles(), Lod::Coarse).unwrap();
+        assert!(!coarse.complete());
+        assert!(!coarse.computed.contains(&StageId::ValidateLayer));
+        let full = ev.evaluate(&p, &profiles(), Lod::Full).unwrap();
+        assert!(
+            full.computed.contains(&StageId::Compose),
+            "coarse results aren't reused"
+        );
+    }
+
+    #[test]
+    fn an_unknown_family_is_a_hard_issue() {
+        let mut p = stack_piece(6_000);
+        p.layers[1] = Arc::new(Layer {
+            bands: vec![band(11, "vortex", &[])],
+            ..(*p.layers[1]).clone()
+        });
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        assert!(
+            e.issues
+                .iter()
+                .any(|i| i.finding.code == IssueCode::FeatureFailed && i.index == 1)
+        );
+    }
+}

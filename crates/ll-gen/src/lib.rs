@@ -2,5 +2,6 @@
 //!
 //! See `docs/ARCHITECTURE.md` §1 for this crate's responsibilities.
 
+pub mod family;
 pub mod lace;
 pub mod stack;

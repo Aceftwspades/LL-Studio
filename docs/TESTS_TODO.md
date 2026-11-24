@@ -1,0 +1,49 @@
+# Tests to come back to
+
+A running checklist of tests that are still open. Tick a box when the result is recorded where the line says. Physical results always also get a row in [acceptance/LOG.md](acceptance/LOG.md) with a photo.
+
+Last updated: 2026-11-24.
+
+## 1. Workshop tests (owner, on the A20 Pro)
+
+Generate each file with the command shown, then in LightBurn turn optimisation off and set kerf offset 0 on every layer.
+
+### M0 calibration (do these first: their numbers feed everything else)
+- [ ] **T7 mini test cut**: `ll-cli test-cut mini`
+  - [ ] on 3 mm ply, grain left ↔ right
+  - [ ] on 3 mm ply, turned 90°
+  - [ ] on each hardwood you plan to use for T8b/T8c (both orientations)
+  - Record: kerf top and bottom per cut type (outer square P_b, hole H_t from the top, hole H_b from the back), kerf comb readings, through-cut speed × passes from the serpentine, smallest wall and bridge along and across the grain, smallest hole that drops out, char halo, laser model (V1/V2), measured bed size, firmware, how air assist is switched.
+  - Where: `fixtures/profiles/owner-20w-instance.ron` (I'll fill it in from your numbers), LOG.md.
+- [ ] **T6 LightBurn palette**: write down the colours LightBurn shows for layers 05–28 (Cuts/Layers panel). Where: RESEARCH §4.
+- [ ] **T8b bend test**: `ll-cli test-cut bend`
+  - [ ] 3 mm ply  - [ ] basswood  - [ ] walnut  - [ ] cherry (if possible)
+  - Record per panel: the smallest former radius it survives after 10 bends and a 24 h hold with no cracks; note brittle char. Where: `docs/spikes/M0-bend.md`.
+- [ ] **T8c inlay fit ladder** (after T7 on both woods): `ll-cli test-cut inlay-pockets --kerf K` and `ll-cli test-cut inlay-inserts --kerf K`, K = that wood's kerf, (top + bottom) / 2
+  - Record: the first column where both copies press in by hand and a 0.10 mm feeler goes in no more than 1 mm at all 4 sides; insert and board thickness. Where: `docs/spikes/M0-inlay.md`.
+- [ ] **T8 (optional)**: coated acrylic engrave coupon. Go/no-go for edge-lit on a diode.
+
+### M1 exit pieces (cut with zero knife fixes)
+Regenerate both with your T7 kerf first (`--kerf K`); until then they use the 3 mm ply seed (0.17 mm).
+- [ ] **Lace ornament**: `ll-cli ornament`. Use a file made on or after 2026-11-23 (older ones have the arc bumps).
+  - Check: every hole drops out, no burnt-through walls, outer size 70.0 mm ± 0.1, hang hole takes a cord.
+- [ ] **2-layer spaced stack**: `ll-cli stack`
+  - Check: all parts drop out; spacers sit fully inside the scored circles; with the front glued on, no spacer is visible from the front, even tilted about 30°; hang holes line up; the gap measures 6 mm (2 × stock thickness).
+
+## 2. Automated tests still to write (developer)
+
+Planned in ARCHITECTURE/ENGINEERING but not written yet. Each lands with the code it covers.
+
+- [ ] **Key completeness** (ARCHITECTURE §4): mutate each model field and assert exactly the stages whose inputs contain it change key; `#[non_geometric]` fields change none.
+- [ ] **Stage DAG is acyclic** and the invalidation set is derived (`cargo xtask invalidation-report`).
+- [ ] **Arrangement fuzz target** and degenerate corpus (snap rounding, faces).
+- [ ] **gungraun noding gates**: a 20k-cell Voronoi and a curved mandala arrangement (ENGINEERING §7.1).
+- [ ] **7-layer chain latency budget**: measure, then add to ENGINEERING §7.1.
+- [ ] **Coordinator ≤ 1 ms per message** (tracing span + debug assertion).
+- [ ] **IssueSet**: dedup by `IssueId` across tile halos; ordering by (rev, lod, completeness).
+- [ ] **Cancellation**: per-key tokens, demand set; cancelled results re-schedule waiters.
+- [ ] **Recovery sidecar** round trip and crash recovery (ll-io).
+- [ ] **User profiles** load/save and migration fixtures (ll-io).
+- [ ] **LightBurn adapter** golden file; K40 merge-to-red golden (M2a).
+- [ ] **Mesh2D triangulation** (ll-mesh, i_triangle).
+- [ ] **Acceptance suite** (PLAN §13.1): 20 seeds × family × recipe × acceptance profiles pass all Hard and Advisory checks.

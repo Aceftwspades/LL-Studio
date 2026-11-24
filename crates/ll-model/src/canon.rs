@@ -47,7 +47,8 @@ impl Encoder {
         self.buf
     }
 
-    fn len_u32(n: usize) -> Result<u32, CanonError> {
+    /// A length as the u32 that prefixes sequences (fails above u32::MAX).
+    pub fn len_u32(n: usize) -> Result<u32, CanonError> {
         u32::try_from(n).map_err(|_| CanonError::TooLarge)
     }
 

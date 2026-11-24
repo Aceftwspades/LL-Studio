@@ -230,3 +230,109 @@ pub fn band_paths(piece: &Piece) -> Vec<(ElementPath, BandId)> {
         })
         .collect()
 }
+
+// Canonical encodings for stage keys (ARCHITECTURE §7). Enum tags are stable
+// numbers, never declaration order; fields are framed in declaration order.
+// **Never renumber a tag.**
+mod canon_impls {
+    use super::{Assembly, Band, LayerRole, Outline, ParamKey, ParamValue};
+    use crate::canon::{Canon, CanonError, Encoder};
+
+    impl Canon for ParamKey {
+        fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+            e.str(&self.0)
+        }
+    }
+
+    impl Canon for ParamValue {
+        fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+            match self {
+                ParamValue::Int(v) => {
+                    e.tag(1);
+                    e.field(v)
+                }
+                ParamValue::Len(v) => {
+                    e.tag(2);
+                    e.field(v)
+                }
+                ParamValue::Bool(v) => {
+                    e.tag(3);
+                    e.field(v)
+                }
+                ParamValue::Text(v) => {
+                    e.tag(4);
+                    e.field(v)
+                }
+            }
+        }
+    }
+
+    impl Canon for Band {
+        fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+            e.field(&self.id)?;
+            e.field(&self.family)?;
+            e.field(&self.params)?;
+            e.field(&self.seed)
+        }
+    }
+
+    impl Canon for Outline {
+        fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+            match self {
+                Outline::Circle { diameter } => {
+                    e.tag(1);
+                    e.field(diameter)
+                }
+                Outline::RoundedRect { w, h, r } => {
+                    e.tag(2);
+                    e.field(w)?;
+                    e.field(h)?;
+                    e.field(r)
+                }
+            }
+        }
+    }
+
+    impl Canon for Assembly {
+        fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+            match self {
+                Assembly::Glued => {
+                    e.tag(1);
+                    Ok(())
+                }
+                Assembly::Spaced { gap } => {
+                    e.tag(2);
+                    e.field(gap)
+                }
+            }
+        }
+    }
+
+    impl Canon for LayerRole {
+        fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+            e.tag(match self {
+                LayerRole::Front => 1,
+                LayerRole::Body => 2,
+                LayerRole::Back => 3,
+            });
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::canon::encode;
+        use crate::units::Um;
+
+        #[test]
+        fn tags_tell_variants_apart() {
+            let a = encode(&ParamValue::Int(5)).unwrap();
+            let b = encode(&ParamValue::Len(Um::new_checked(5).unwrap())).unwrap();
+            assert_ne!(a, b);
+            let glued = encode(&Assembly::Glued).unwrap();
+            let spaced = encode(&Assembly::Spaced { gap: Um::ZERO }).unwrap();
+            assert_ne!(glued, spaced);
+        }
+    }
+}

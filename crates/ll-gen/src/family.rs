@@ -1,0 +1,186 @@
+//! Band families by name (M1 minimal set): a band's `family` and parameters
+//! become hole contours inside the piece outline.
+//!
+//! - `lace`: a ring of lens petals, an optional centre hole and a hang hole in
+//!   the rim (the ornament and the stack's back layer).
+//! - `frame`: a round window with petal notches and a hang hole in the band
+//!   (the stack's front layer).
+//!
+//! Missing parameters take defaults that scale with the outline, so a band
+//! with no parameters is a sensible design. Lengths are `Len`, counts `Int`.
+//! The outline is centred on (0, 0).
+
+use crate::lace::{LaceSpec, lace};
+use crate::stack::{StackSpec, front};
+use ll_core::geom::Contour;
+use ll_model::project::{Band, Outline, ParamKey, ParamValue};
+use std::collections::BTreeMap;
+
+/// Why a band couldn't be generated.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum FamilyError {
+    /// No family by that name.
+    #[error("unknown pattern family `{0}`")]
+    Unknown(String),
+    /// A parameter has the wrong type or is out of range.
+    #[error("`{key}`: {why}")]
+    BadParam {
+        /// The parameter.
+        key: String,
+        /// What is wrong, in plain words.
+        why: String,
+    },
+    /// The family doesn't support this outline yet.
+    #[error("`{0}` supports round outlines only (for now)")]
+    Outline(String),
+}
+
+/// Family names, for help text and tests.
+pub const FAMILIES: [&str; 2] = ["lace", "frame"];
+
+struct Params<'a>(&'a BTreeMap<ParamKey, ParamValue>);
+
+impl Params<'_> {
+    fn len(&self, key: &str, default: i32, range: (i32, i32)) -> Result<i32, FamilyError> {
+        let v = match self.0.get(&ParamKey(key.to_owned())) {
+            None => default,
+            Some(ParamValue::Len(v)) => v.get(),
+            Some(_) => return Err(bad(key, "needs a length")),
+        };
+        if (range.0..=range.1).contains(&v) {
+            Ok(v)
+        } else {
+            Err(bad(
+                key,
+                &format!(
+                    "{} mm is outside {}–{} mm",
+                    f64::from(v) / 1000.0,
+                    f64::from(range.0) / 1000.0,
+                    f64::from(range.1) / 1000.0
+                ),
+            ))
+        }
+    }
+
+    fn count(&self, key: &str, default: u32, range: (u32, u32)) -> Result<u32, FamilyError> {
+        let v = match self.0.get(&ParamKey(key.to_owned())) {
+            None => i64::from(default),
+            Some(ParamValue::Int(v)) => *v,
+            Some(_) => return Err(bad(key, "needs a whole number")),
+        };
+        u32::try_from(v)
+            .ok()
+            .filter(|n| (range.0..=range.1).contains(n))
+            .ok_or_else(|| bad(key, &format!("{v} is outside {}–{}", range.0, range.1)))
+    }
+}
+
+fn bad(key: &str, why: &str) -> FamilyError {
+    FamilyError::BadParam {
+        key: key.to_owned(),
+        why: why.to_owned(),
+    }
+}
+
+fn scaled(v: i32, num: i32, den: i32) -> i32 {
+    i32::try_from(i64::from(v) * i64::from(num) / i64::from(den)).unwrap_or(v)
+}
+
+/// The holes `band` cuts into `outline` (centred on (0, 0)).
+pub fn holes(band: &Band, outline: &Outline) -> Result<Vec<Contour>, FamilyError> {
+    let Outline::Circle { diameter } = *outline else {
+        return Err(FamilyError::Outline(band.family.clone()));
+    };
+    let d = diameter.get();
+    let p = Params(&band.params);
+    let any = (0, d);
+    match band.family.as_str() {
+        "lace" => {
+            let base = LaceSpec::ornament_70();
+            let spec = LaceSpec {
+                diameter: d,
+                petals: p.count("petals", base.petals, (3, 72))?,
+                petal_len: p.len("petal_len", scaled(base.petal_len, d, 70_000), any)?,
+                petal_width: p.len("petal_width", scaled(base.petal_width, d, 70_000), any)?,
+                ring_radius: p.len("ring_radius", scaled(base.ring_radius, d, 70_000), any)?,
+                centre_hole: p.len("centre_hole", scaled(base.centre_hole, d, 70_000), any)?,
+                hang_hole: p.len("hang_hole", base.hang_hole, any)?,
+                rim: p.len("rim", base.rim, (1_000, d / 2))?,
+            };
+            Ok(lace(&spec, 0, 0).1)
+        }
+        "frame" => {
+            let base = StackSpec::test_120();
+            let spec = StackSpec {
+                diameter: d,
+                band: p.len("band", base.band, (1_000, d / 2 - 1_000))?,
+                hang_hole: p.len("hang_hole", base.hang_hole, any)?,
+                petals: p.count("petals", base.petals, (3, 72))?,
+                ..base
+            };
+            Ok(front(&spec, 0, 0).1)
+        }
+        other => Err(FamilyError::Unknown(other.to_owned())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ll_model::ids::BandId;
+    use ll_model::units::Um;
+
+    fn band(family: &str, params: &[(&str, ParamValue)]) -> Band {
+        Band {
+            id: BandId::new(1),
+            family: family.to_owned(),
+            params: params
+                .iter()
+                .map(|(k, v)| (ParamKey((*k).to_owned()), v.clone()))
+                .collect(),
+            seed: 0,
+        }
+    }
+
+    fn circle(mm: i64) -> Outline {
+        Outline::Circle {
+            diameter: Um::new_checked(mm * 1000).unwrap(),
+        }
+    }
+
+    #[test]
+    fn lace_defaults_match_the_ornament() {
+        let h = holes(&band("lace", &[]), &circle(70)).unwrap();
+        assert_eq!(h, lace(&LaceSpec::ornament_70(), 0, 0).1);
+    }
+
+    #[test]
+    fn frame_defaults_match_the_stack_front() {
+        let h = holes(&band("frame", &[]), &circle(120)).unwrap();
+        assert_eq!(h, front(&StackSpec::test_120(), 0, 0).1);
+    }
+
+    #[test]
+    fn parameters_are_checked() {
+        let e = holes(
+            &band("lace", &[("petals", ParamValue::Int(2))]),
+            &circle(70),
+        );
+        assert!(matches!(e, Err(FamilyError::BadParam { .. })), "{e:?}");
+        let e = holes(&band("lace", &[("rim", ParamValue::Int(8))]), &circle(70));
+        assert!(matches!(e, Err(FamilyError::BadParam { .. })), "{e:?}");
+        assert!(matches!(
+            holes(&band("vortex", &[]), &circle(70)),
+            Err(FamilyError::Unknown(_))
+        ));
+        let rect = Outline::RoundedRect {
+            w: Um::new_checked(50_000).unwrap(),
+            h: Um::new_checked(50_000).unwrap(),
+            r: Um::ZERO,
+        };
+        assert!(matches!(
+            holes(&band("lace", &[]), &rect),
+            Err(FamilyError::Outline(_))
+        ));
+    }
+}

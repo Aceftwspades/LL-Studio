@@ -108,24 +108,29 @@ pub const TAN_VIEW_PPM: i64 = 577_350;
 /// below this it is flattening noise, not a feature you can see.
 const HIDDEN_SLACK: i64 = 250_000;
 
-/// Advisory: hidden construction features (spacers, labels, pins) on a layer
-/// must sit inside its **hidden area** H = erode(cover, depth·tan θ) ∩ layer
-/// (ARCHITECTURE S5), where `cover` is the material of the layers in front and
-/// `depth` the distance to them, µm. One finding per feature that shows or
-/// hangs over a hole, at the feature.
-pub fn hidden(
-    features: &[Shape],
-    layer: &[Shape],
-    cover: &[Shape],
-    depth: i32,
-    tol: i32,
-) -> Result<Vec<Finding>, OpError> {
-    let erode = i32::try_from(i64::from(depth) * TAN_VIEW_PPM / 1_000_000)
-        .map_err(|_| OpError::OutOfRange)?;
-    let area = boolean(&offset(cover, -erode, tol)?, layer, Bool::Intersect)?;
+/// The hidden area behind a layer, H = ⋃ⱼ erode(Mⱼ, dⱼ·tan θ) (ARCHITECTURE
+/// S5): each layer in front, eroded by its distance `dⱼ` µm times tan 30°.
+/// Eroding each before the union matters: eroding the union over-estimates it.
+pub fn hidden_area(covers: &[(&[Shape], i32)], tol: i32) -> Result<Vec<Shape>, OpError> {
+    let mut parts = Vec::new();
+    for (cover, depth) in covers {
+        let erode = i32::try_from(i64::from(*depth) * TAN_VIEW_PPM / 1_000_000)
+            .map_err(|_| OpError::OutOfRange)?;
+        parts.extend(offset(cover, -erode, tol)?);
+    }
+    if covers.len() > 1 {
+        boolean(&parts, &[], Bool::Union)
+    } else {
+        Ok(parts)
+    }
+}
+
+/// Advisory: each feature must lie inside `area` (a hidden area already
+/// intersected with its layer). One finding per feature that pokes out.
+pub fn outside(features: &[Shape], area: &[Shape]) -> Result<Vec<Finding>, OpError> {
     let mut out = Vec::new();
     for f in features {
-        let exposed = boolean(std::slice::from_ref(f), &area, Bool::Difference)?;
+        let exposed = boolean(std::slice::from_ref(f), area, Bool::Difference)?;
         let a = total_area2(&exposed) / 2;
         if a >= HIDDEN_SLACK {
             out.push(Finding {
@@ -137,6 +142,24 @@ pub fn hidden(
     }
     out.sort_by_key(|f| (f.at.y, f.at.x));
     Ok(out)
+}
+
+/// Advisory: hidden construction features (spacers, labels, pins) on a layer
+/// must sit inside its hidden area behind one `cover` at `depth` µm, and on
+/// the layer's own material (not over a hole).
+pub fn hidden(
+    features: &[Shape],
+    layer: &[Shape],
+    cover: &[Shape],
+    depth: i32,
+    tol: i32,
+) -> Result<Vec<Finding>, OpError> {
+    let area = boolean(
+        &hidden_area(&[(cover, depth)], tol)?,
+        layer,
+        Bool::Intersect,
+    )?;
+    outside(features, &area)
 }
 
 #[cfg(test)]
@@ -202,6 +225,20 @@ mod tests {
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].code, IssueCode::NarrowGap);
         assert!(min_gap(&slotted, 800, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn hidden_area_erodes_each_cover_before_the_union() {
+        // Two touching 10 mm bands: eroded separately they leave a seam; eroded
+        // as a union they wouldn't.
+        let a = [rect(0, 0, 10_000, 50_000)];
+        let b = [rect(10_000, 0, 10_000, 50_000)];
+        let h = hidden_area(&[(&a, 3_464), (&b, 3_464)], 10).unwrap();
+        assert_eq!(h.len(), 2, "two strips with a gap between");
+        // Deeper covers erode more.
+        let near = total_area2(&hidden_area(&[(&a, 1_000)], 10).unwrap());
+        let far = total_area2(&hidden_area(&[(&a, 6_000)], 10).unwrap());
+        assert!(far < near);
     }
 
     #[test]

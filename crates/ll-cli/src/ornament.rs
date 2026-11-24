@@ -5,10 +5,16 @@
 //! Errors block the file; notes to check block it unless `--accept-notes`
 //! (the command-line "Cut as is"), mirroring the export gate (ARCHITECTURE §4).
 
-use crate::piece::{Rules, check, describe, describe_filled, emit, gate};
-use ll_export::svg::Op;
-use ll_export::svg::write::{Document, PathItem};
-use ll_gen::lace::{LaceSpec, lace};
+use crate::piece::{Rules, make};
+use ll_export::svg::write::Document;
+use ll_gen::lace::LaceSpec;
+use ll_model::ids::{BandId, LayerId};
+use ll_model::project::{
+    Assembly, Band, Form, Layer, LayerRole, MakeOptions, Outline, ParamKey, ParamValue, Piece,
+};
+use ll_model::units::Um;
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// Command options (µm).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,37 +40,59 @@ pub(crate) struct Outcome {
     pub(crate) report: Vec<String>,
 }
 
-/// Runs generation, checks and kerf compensation.
+fn len(v: i32) -> Result<ParamValue, String> {
+    Um::new_checked(i64::from(v))
+        .map(ParamValue::Len)
+        .map_err(|e| e.to_string())
+}
+
+/// A lace band carrying every field of `spec` explicitly.
+pub(crate) fn lace_band(id: u32, spec: &LaceSpec) -> Result<Arc<Band>, String> {
+    let params = [
+        ("petals", ParamValue::Int(i64::from(spec.petals))),
+        ("petal_len", len(spec.petal_len)?),
+        ("petal_width", len(spec.petal_width)?),
+        ("ring_radius", len(spec.ring_radius)?),
+        ("centre_hole", len(spec.centre_hole)?),
+        ("hang_hole", len(spec.hang_hole)?),
+        ("rim", len(spec.rim)?),
+    ];
+    Ok(Arc::new(Band {
+        id: BandId::new(id),
+        family: "lace".to_owned(),
+        params: params
+            .into_iter()
+            .map(|(k, v)| (ParamKey(k.to_owned()), v))
+            .collect(),
+        seed: 0,
+    }))
+}
+
+/// The ornament as a one-layer piece.
+pub(crate) fn piece(spec: &LaceSpec) -> Result<Piece, String> {
+    Ok(Piece {
+        form: Form::Ornament,
+        assembly: Assembly::Glued,
+        outline: Outline::Circle {
+            diameter: Um::new_checked(i64::from(spec.diameter)).map_err(|e| e.to_string())?,
+        },
+        layers: vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![lace_band(2, spec)?],
+        })],
+        make: MakeOptions::default(),
+        locks: BTreeSet::new(),
+        next_id: 3,
+    })
+}
+
+/// Runs the ornament through the engine: generate, check, gate, kerf, write.
 pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
-    let margin = 5_000;
-    let side = opts.spec.diameter + 2 * margin;
-    let c = side / 2;
-    let (outlines, holes) = lace(&opts.spec, c, c);
-    let checked = check(&outlines, &holes, &opts.rules)?;
-    let mut report: Vec<String> = checked.findings.iter().map(|f| describe(f, "")).collect();
-    report.extend(checked.filled.iter().map(|p| describe_filled(*p)));
-    if let Some(reason) = gate(&checked.findings, opts.rules.accept_notes) {
-        report.push(reason);
-        return Ok(Outcome { doc: None, report });
-    }
-    let (cut, release) = emit(&checked.material, opts.rules.kerf)?;
-    let doc = Document {
-        width_um: side,
-        height_um: side,
-        paths: vec![
-            PathItem {
-                op: Op::Cut,
-                contours: cut,
-            },
-            PathItem {
-                op: Op::Release,
-                contours: release,
-            },
-        ],
-    };
+    let made = make(&piece(&opts.spec)?, &opts.rules, 3_000, |_| "")?;
     Ok(Outcome {
-        doc: Some(doc),
-        report,
+        doc: made.doc,
+        report: made.report,
     })
 }
 
@@ -195,7 +223,7 @@ mod tests {
         let grow = width(&b) - width(&a);
         // k = 200 µm grows the width by k. Each side's refitted arc may sit up to
         // TOL + 1 µm from its polygon, so allow 2 × (TOL + 1) either way.
-        let budget = 2 * (crate::piece::TOL + 1);
+        let budget = 2 * (ll_engine::pipeline::TOL_FULL + 1);
         assert!(
             (200 - budget..=200 + budget).contains(&grow),
             "outline grew {grow} µm (expect 200 ± {budget})"
