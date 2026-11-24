@@ -1,0 +1,21 @@
+// 1/8″ Baltic birch ply on the A20 Pro 20 W diode: plywood; the built-in default.
+// Seeds from PLAN §10, uncalibrated until this wood's T7 test cut. Release
+// kerf equals inner kerf until the coupon measures the extra release pass.
+(
+    format: 1,
+    id: "ply-3mm-20w",
+    name: "1/8″ Baltic birch ply",
+    machine: "atomstack-a20-pro",
+    kerf: (
+        inner: (x: (top: 220, bottom: 120), y: (top: 220, bottom: 120)),
+        release: (x: (top: 220, bottom: 120), y: (top: 220, bottom: 120)),
+    ),
+    char_halo: 120,
+    min_width: 2000,
+    min_gap: 2500,
+    passes: 2,
+    speed_um_s: 8000,
+    grain_factor_milli: 1000,
+    sensitiser: false,
+    calibration: Estimated,
+)

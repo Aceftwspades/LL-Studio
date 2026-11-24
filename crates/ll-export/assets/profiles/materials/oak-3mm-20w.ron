@@ -1,0 +1,21 @@
+// Oak ≈ 3 mm on the A20 Pro 20 W diode: dense, open grain; sensitiser; moves most.
+// Seeds from PLAN §10, uncalibrated until this wood's T7 test cut. Release
+// kerf equals inner kerf until the coupon measures the extra release pass.
+(
+    format: 1,
+    id: "oak-3mm-20w",
+    name: "Oak ≈ 3 mm",
+    machine: "atomstack-a20-pro",
+    kerf: (
+        inner: (x: (top: 280, bottom: 140), y: (top: 280, bottom: 140)),
+        release: (x: (top: 280, bottom: 140), y: (top: 280, bottom: 140)),
+    ),
+    char_halo: 200,
+    min_width: 2500,
+    min_gap: 2800,
+    passes: 4,
+    speed_um_s: 3000,
+    grain_factor_milli: 1800,
+    sensitiser: true,
+    calibration: Estimated,
+)

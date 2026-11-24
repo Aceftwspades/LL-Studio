@@ -3,4 +3,5 @@
 //! See `docs/ARCHITECTURE.md` §1. Nothing here touches files: callers write the
 //! returned bytes (the IO thread in the app, `ll-cli` on the command line).
 
+pub mod builtins;
 pub mod svg;

@@ -26,16 +26,20 @@ USAGE:
     ll-cli test-cut inlay-inserts --kerf MM [--out FILE]
                                         inlay fit ladder (gap −0.10 … +0.15 mm, each step twice);
                                         MM = that wood's kerf from the test cut, (top + bottom) / 2
-    ll-cli ornament [--diameter MM] [--petals N] [--kerf MM] [--min-width MM] [--min-gap MM]
-                    [--accept-notes] [--out FILE]
+    ll-cli ornament [--diameter MM] [--petals N] [--material ID] [--thickness MM] [--kerf MM]
+                    [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
-    ll-cli stack [--diameter MM] [--spacers-high N] [--thickness MM] [--kerf MM]
+    ll-cli stack [--diameter MM] [--spacers-high N] [--material ID] [--thickness MM] [--kerf MM]
                  [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
+    ll-cli profiles                     list the built-in machine, materials and stock
     ll-cli --version | --help
+
+Kerf, minimum width and minimum gap come from --material (default ply-3mm-20w);
+--kerf, --min-width and --min-gap override it for one run.
 
 In LightBurn: turn optimisation off and set kerf offset 0 on every layer.
 ";
@@ -83,6 +87,66 @@ fn kerf_and_path(args: &[String], default: &str) -> Result<(i32, String), String
         return Err(format!("kerf {kerf} mm is outside 0.001–1 mm"));
     }
     Ok((um, out_path(rest, default)?))
+}
+
+fn material_line(rules: &piece::Rules) -> Result<(), String> {
+    out::line(&rules.describe_material()?);
+    Ok(())
+}
+
+fn profiles() -> ExitCode {
+    let b = match ll_export::builtins::builtins() {
+        Ok(b) => b,
+        Err(e) => {
+            out::err_line(&format!("internal error: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let mm = ll_export::svg::write::mm;
+    out::line("Machines:");
+    for m in &b.machines {
+        out::line(&format!(
+            "  {:<22} {} (bed {} × {} mm)",
+            m.id,
+            m.name,
+            mm(m.bed_w.get()),
+            mm(m.bed_h.get())
+        ));
+    }
+    out::line(
+        "Materials (kerf top/bottom, min width / gap, passes; ~ = seed, not yet calibrated):",
+    );
+    for m in &b.materials {
+        let k = m.kerf.inner.x;
+        let mark = match m.calibration {
+            ll_model::profiles::Calibration::Estimated => "~",
+            ll_model::profiles::Calibration::Tested(_) => " ",
+        };
+        out::line(&format!(
+            "  {:<22}{mark} {} — kerf {}/{} mm, w {} / g {} mm, {} passes{}",
+            m.id,
+            m.name,
+            mm(k.top.get()),
+            mm(k.bottom.get()),
+            mm(m.min_width.get()),
+            mm(m.min_gap.get()),
+            m.passes,
+            if m.sensitiser { ", sensitiser" } else { "" }
+        ));
+    }
+    out::line("Stock:");
+    for s in &b.stocks {
+        out::line(&format!(
+            "  {:<22} {} ({} × {} × {} mm, {})",
+            s.id,
+            s.label,
+            mm(s.width.get()),
+            mm(s.height.get()),
+            mm(s.thickness.get()),
+            s.material
+        ));
+    }
+    ExitCode::SUCCESS
 }
 
 fn run(args: &[String]) -> ExitCode {
@@ -177,28 +241,31 @@ fn run(args: &[String]) -> ExitCode {
                 Err(e) => usage(&e),
             }
         }
+        [a] if a == "profiles" => profiles(),
         [a, rest @ ..] if a == "ornament" => match ornament::parse(rest) {
-            Ok((opts, path)) => match ornament::run(&opts) {
-                Ok(outcome) => {
-                    for line in &outcome.report {
-                        out::line(line);
-                    }
-                    match outcome.doc {
-                        Some(doc) => {
-                            write_checked(&doc, path.as_deref().unwrap_or("ll-ornament.svg"))
+            Ok((opts, path)) => {
+                match material_line(&opts.rules).and_then(|()| ornament::run(&opts)) {
+                    Ok(outcome) => {
+                        for line in &outcome.report {
+                            out::line(line);
                         }
-                        None => ExitCode::FAILURE,
+                        match outcome.doc {
+                            Some(doc) => {
+                                write_checked(&doc, path.as_deref().unwrap_or("ll-ornament.svg"))
+                            }
+                            None => ExitCode::FAILURE,
+                        }
+                    }
+                    Err(e) => {
+                        out::err_line(&format!("internal error: {e}"));
+                        ExitCode::FAILURE
                     }
                 }
-                Err(e) => {
-                    out::err_line(&format!("internal error: {e}"));
-                    ExitCode::FAILURE
-                }
-            },
+            }
             Err(e) => usage(&e),
         },
         [a, rest @ ..] if a == "stack" => match stack::parse(rest) {
-            Ok((opts, path)) => match stack::run(&opts) {
+            Ok((opts, path)) => match material_line(&opts.rules).and_then(|()| stack::run(&opts)) {
                 Ok(outcome) => {
                     for line in &outcome.report {
                         out::line(line);

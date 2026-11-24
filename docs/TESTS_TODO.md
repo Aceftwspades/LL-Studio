@@ -24,7 +24,7 @@ Generate each file with the command shown, then in LightBurn turn optimisation o
 - [ ] **T8 (optional)**: coated acrylic engrave coupon. Go/no-go for edge-lit on a diode.
 
 ### M1 exit pieces (cut with zero knife fixes)
-Regenerate both with your T7 kerf first (`--kerf K`); until then they use the 3 mm ply seed (0.17 mm).
+Regenerate both with your T7 kerf first (`--kerf K`), or `--material walnut-3mm-20w` etc. for a hardwood; until then they use the 3 mm ply seed (0.17 mm). `ll-cli profiles` lists the materials.
 - [ ] **Lace ornament**: `ll-cli ornament`. Use a file made on or after 2026-11-23 (older ones have the arc bumps).
   - Check: every hole drops out, no burnt-through walls, outer size 70.0 mm ± 0.1, hang hole takes a cord.
 - [ ] **2-layer spaced stack**: `ll-cli stack`

@@ -599,6 +599,10 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "ll-core",
+ "ll-model",
+ "ron",
+ "serde",
+ "thiserror",
 ]
 
 [[package]]

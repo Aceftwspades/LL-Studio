@@ -21,6 +21,8 @@ use std::sync::Arc;
 pub(crate) struct Options {
     pub(crate) spec: LaceSpec,
     pub(crate) rules: Rules,
+    /// Stock thickness, µm.
+    pub(crate) thickness: i32,
 }
 
 impl Default for Options {
@@ -28,6 +30,7 @@ impl Default for Options {
         Self {
             spec: LaceSpec::ornament_70(),
             rules: Rules::default(),
+            thickness: 3_000,
         }
     }
 }
@@ -89,7 +92,7 @@ pub(crate) fn piece(spec: &LaceSpec) -> Result<Piece, String> {
 
 /// Runs the ornament through the engine: generate, check, gate, kerf, write.
 pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
-    let made = make(&piece(&opts.spec)?, &opts.rules, 3_000, |_| "")?;
+    let made = make(&piece(&opts.spec)?, &opts.rules, opts.thickness, |_| "")?;
     Ok(Outcome {
         doc: made.doc,
         report: made.report,
@@ -112,9 +115,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                     .filter(|n| (3..=72).contains(n))
                     .ok_or("--petals needs a number from 3 to 72")?;
             }
-            "--kerf" => o.rules.kerf = crate::piece::um(val, name)?,
-            "--min-width" => o.rules.min_width = crate::piece::um(val, name)?,
-            "--min-gap" => o.rules.min_gap = crate::piece::um(val, name)?,
+            "--kerf" => o.rules.kerf = Some(crate::piece::um(val, name)?),
+            "--min-width" => o.rules.min_width = Some(crate::piece::um(val, name)?),
+            "--min-gap" => o.rules.min_gap = Some(crate::piece::um(val, name)?),
+            "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
+            "--thickness" => o.thickness = crate::piece::um(val, name)?,
             "--out" => out = Some(val.ok_or("--out needs a file name")?.clone()),
             "--accept-notes" => {
                 o.rules.accept_notes = true;
@@ -196,7 +201,7 @@ mod tests {
     fn kerf_compensation_grows_material_by_half_the_kerf() {
         let a = run(&Options {
             rules: Rules {
-                kerf: 0,
+                kerf: Some(0),
                 ..Rules::default()
             },
             ..Options::default()
@@ -206,7 +211,7 @@ mod tests {
         .unwrap();
         let b = run(&Options {
             rules: Rules {
-                kerf: 200,
+                kerf: Some(200),
                 ..Rules::default()
             },
             ..Options::default()
@@ -274,6 +279,7 @@ mod tests {
                 accept_notes: true,
                 ..Rules::default()
             },
+            ..Options::default()
         };
         let out = run(&broken).unwrap();
         assert!(out.doc.is_none());
@@ -285,6 +291,31 @@ mod tests {
     }
 
     #[test]
+    fn a_hardwood_profile_changes_the_kerf_and_rules() {
+        let walnut = Options {
+            rules: Rules {
+                material: "walnut-3mm-20w".to_owned(),
+                ..Rules::default()
+            },
+            ..Options::default()
+        };
+        let ply = write(&run(&Options::default()).unwrap().doc.unwrap());
+        let out = run(&walnut).unwrap();
+        // Walnut: kerf 0.18 mm (not 0.17) and walls ≥ 2.2 mm, which this ornament meets.
+        assert!(out.report.is_empty(), "{:?}", out.report);
+        assert_ne!(write(&out.doc.unwrap()), ply);
+        let missing = Options {
+            rules: Rules {
+                material: "balsa".to_owned(),
+                ..Rules::default()
+            },
+            ..Options::default()
+        };
+        let err = run(&missing).err().unwrap();
+        assert!(err.contains("walnut-3mm-20w"), "{err}");
+    }
+
+    #[test]
     fn options_parse_and_scale() {
         let args: Vec<String> = ["--diameter", "100", "--petals", "16", "--kerf", "0.15"]
             .iter()
@@ -293,7 +324,7 @@ mod tests {
         let (o, out) = parse(&args).unwrap();
         assert_eq!(
             (o.spec.diameter, o.spec.petals, o.rules.kerf, out),
-            (100_000, 16, 150, None)
+            (100_000, 16, Some(150), None)
         );
         assert_eq!(o.spec.ring_radius, 20_000 * 100 / 70);
         assert!(parse(&["--petals".to_owned(), "2".to_owned()]).is_err());

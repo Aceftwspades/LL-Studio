@@ -1,0 +1,15 @@
+// Atomstack A20 Pro, 20 W blue diode (the owner's laser). Bed size and
+// firmware are confirmed by the T7 test cut; air assist is switched by hand.
+(
+    format: 1,
+    id: "atomstack-a20-pro",
+    name: "Atomstack A20 Pro (20 W diode)",
+    source: BlueDiode,
+    optical_w: 20,
+    bed_w: 400000,
+    bed_h: 400000,
+    controller: Grbl,
+    target_software: LightBurn,
+    air_assist: Strong,
+    air_assist_control: Manual,
+)

@@ -10,47 +10,82 @@ use ll_core::validate::Finding;
 use ll_engine::export::{Layout, export, layout};
 use ll_engine::key::Lod;
 use ll_engine::pipeline::{Evaluator, ProfilesIn};
+use ll_export::builtins::builtins;
 use ll_export::svg::write::{Document, mm};
 use ll_model::issue::{IssueCode, IssueId, Severity};
-use ll_model::profiles::{AxisKerf, FaceKerf};
+use ll_model::profiles::{AxisKerf, Calibration, FaceKerf, MaterialProfile};
 use ll_model::project::Piece;
 use ll_model::units::Um;
 use std::collections::BTreeSet;
 
-/// Design rules for one run (µm).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Design rules for one run: a built-in material profile plus overrides (µm).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Rules {
-    pub(crate) kerf: i32,
-    pub(crate) min_width: i32,
-    pub(crate) min_gap: i32,
+    /// Built-in material id (`ll-cli profiles` lists them).
+    pub(crate) material: String,
+    /// One kerf for every face, axis and op class, instead of the profile's.
+    pub(crate) kerf: Option<i32>,
+    pub(crate) min_width: Option<i32>,
+    pub(crate) min_gap: Option<i32>,
     pub(crate) accept_notes: bool,
 }
 
 impl Default for Rules {
     fn default() -> Self {
-        // Seeds: 3 mm ply on a 20 W diode (PLAN §10): kerf (0.22 + 0.12) / 2, w 2.0, g 2.5.
         Self {
-            kerf: 170,
-            min_width: 2_000,
-            min_gap: 2_500,
+            material: "ply-3mm-20w".to_owned(),
+            kerf: None,
+            min_width: None,
+            min_gap: None,
             accept_notes: false,
         }
     }
 }
 
 impl Rules {
-    /// Engine profile inputs: one kerf for every face, axis and op class.
-    pub(crate) fn profiles(&self, thickness: i32) -> Result<ProfilesIn, String> {
-        let k = Um::new_checked(i64::from(self.kerf)).map_err(|e| e.to_string())?;
-        let face = FaceKerf { top: k, bottom: k };
-        let axis = AxisKerf { x: face, y: face };
-        Ok(ProfilesIn {
-            inner: axis,
-            release: axis,
-            min_width: self.min_width,
-            min_gap: self.min_gap,
-            thickness,
+    /// The material profile.
+    pub(crate) fn material(&self) -> Result<MaterialProfile, String> {
+        let b = builtins().map_err(|e| e.to_string())?;
+        b.material(&self.material).cloned().ok_or_else(|| {
+            let ids: Vec<&str> = b.materials.iter().map(|m| m.id.as_str()).collect();
+            format!(
+                "no material `{}`; built-ins: {}",
+                self.material,
+                ids.join(", ")
+            )
         })
+    }
+
+    /// Engine profile inputs: the material's values with the overrides applied.
+    pub(crate) fn profiles(&self, thickness: i32) -> Result<ProfilesIn, String> {
+        let mut p = ProfilesIn::new(&self.material()?, thickness);
+        if let Some(kerf) = self.kerf {
+            let k = Um::new_checked(i64::from(kerf)).map_err(|e| e.to_string())?;
+            let face = FaceKerf { top: k, bottom: k };
+            let axis = AxisKerf { x: face, y: face };
+            p.inner = axis;
+            p.release = axis;
+        }
+        p.min_width = self.min_width.unwrap_or(p.min_width);
+        p.min_gap = self.min_gap.unwrap_or(p.min_gap);
+        Ok(p)
+    }
+
+    /// One line naming the material and whether its values are measured.
+    pub(crate) fn describe_material(&self) -> Result<String, String> {
+        let m = self.material()?;
+        let state = match &m.calibration {
+            Calibration::Estimated => {
+                "seed values, not yet calibrated: run `ll-cli test-cut mini` and record the results"
+                    .to_owned()
+            }
+            Calibration::Tested(date) => format!("calibrated {date}"),
+        };
+        let mut line = format!("Material: {} ({state}).", m.name);
+        if m.sensitiser {
+            line.push_str(" Its dust and smoke can cause allergic reactions: vent the laser outdoors or use an enclosure with an exhaust.");
+        }
+        Ok(line)
     }
 }
 

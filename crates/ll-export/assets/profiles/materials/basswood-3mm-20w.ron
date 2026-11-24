@@ -1,0 +1,21 @@
+// Basswood ≈ 3 mm on the A20 Pro 20 W diode: light; pale, chars visibly; inlay ground.
+// Seeds from PLAN §10, uncalibrated until this wood's T7 test cut. Release
+// kerf equals inner kerf until the coupon measures the extra release pass.
+(
+    format: 1,
+    id: "basswood-3mm-20w",
+    name: "Basswood ≈ 3 mm",
+    machine: "atomstack-a20-pro",
+    kerf: (
+        inner: (x: (top: 200, bottom: 100), y: (top: 200, bottom: 100)),
+        release: (x: (top: 200, bottom: 100), y: (top: 200, bottom: 100)),
+    ),
+    char_halo: 100,
+    min_width: 2000,
+    min_gap: 2500,
+    passes: 2,
+    speed_um_s: 6000,
+    grain_factor_milli: 1500,
+    sensitiser: false,
+    calibration: Estimated,
+)

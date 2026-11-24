@@ -152,9 +152,10 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                     .ok_or("--spacers-high needs a number from 1 to 4")?;
             }
             "--thickness" => o.thickness = um(val, name)?,
-            "--kerf" => o.rules.kerf = um(val, name)?,
-            "--min-width" => o.rules.min_width = um(val, name)?,
-            "--min-gap" => o.rules.min_gap = um(val, name)?,
+            "--kerf" => o.rules.kerf = Some(um(val, name)?),
+            "--min-width" => o.rules.min_width = Some(um(val, name)?),
+            "--min-gap" => o.rules.min_gap = Some(um(val, name)?),
+            "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
             "--out" => out = Some(val.ok_or("--out needs a file name")?.clone()),
             "--accept-notes" => {
                 o.rules.accept_notes = true;
@@ -172,7 +173,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
     if !(1_000..=12_000).contains(&o.thickness) {
         return Err("--thickness must be between 1 and 12 mm".to_owned());
     }
-    if !(0..=1_000).contains(&o.rules.kerf) {
+    if o.rules.kerf.is_some_and(|k| !(0..=1_000).contains(&k)) {
         return Err("--kerf must be between 0 and 1 mm".to_owned());
     }
     Ok((o, out))
