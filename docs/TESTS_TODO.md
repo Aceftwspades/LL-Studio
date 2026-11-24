@@ -14,7 +14,7 @@ Generate each file with the command shown, then in LightBurn turn optimisation o
   - [ ] on 3 mm ply, turned 90°
   - [ ] on each hardwood you plan to use for T8b/T8c (both orientations)
   - Record: kerf top and bottom per cut type (outer square P_b, hole H_t from the top, hole H_b from the back), kerf comb readings, through-cut speed × passes from the serpentine, smallest wall and bridge along and across the grain, smallest hole that drops out, char halo, laser model (V1/V2), measured bed size, firmware, how air assist is switched.
-  - Where: `fixtures/profiles/owner-20w-instance.ron` (I'll fill it in from your numbers), LOG.md.
+  - Where: your profile folder. Run `ll-cli profiles copy ply-3mm-20w` (or `walnut-3mm-20w`, etc.), open the file it names, type in the kerf top/bottom (µm: 0.25 mm = 250), widths and passes, and set `calibration: Tested("YYYY-MM-DD")`. Or send me the numbers and I'll do it. Also add a row to LOG.md.
 - [ ] **T6 LightBurn palette**: write down the colours LightBurn shows for layers 05–28 (Cuts/Layers panel). Where: RESEARCH §4.
 - [ ] **T8b bend test**: `ll-cli test-cut bend`
   - [ ] 3 mm ply  - [ ] basswood  - [ ] walnut  - [ ] cherry (if possible)

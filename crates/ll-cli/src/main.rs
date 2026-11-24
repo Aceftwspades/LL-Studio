@@ -4,6 +4,7 @@
 //! file is checked by the contract linter before it is written (ARCHITECTURE §4).
 
 mod bendfit;
+mod catalog;
 mod ornament;
 mod out;
 mod piece;
@@ -35,7 +36,8 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli profiles                     list the built-in machine, materials and stock
+    ll-cli profiles                     list the machine, material and stock profiles
+    ll-cli profiles copy ID             copy one into your profile folder to edit (test-cut results)
     ll-cli --version | --help
 
 Kerf, minimum width and minimum gap come from --material (default ply-3mm-20w);
@@ -95,18 +97,31 @@ fn material_line(rules: &piece::Rules) -> Result<(), String> {
 }
 
 fn profiles() -> ExitCode {
-    let b = match ll_export::builtins::builtins() {
-        Ok(b) => b,
+    let cat = match catalog::get() {
+        Ok(c) => c,
         Err(e) => {
             out::err_line(&format!("internal error: {e}"));
             return ExitCode::FAILURE;
         }
     };
+    let b = &cat.profiles;
+    match &cat.dir {
+        Some(d) => out::line(&format!(
+            "Your profiles: {} (* = yours, replacing or adding to the built-ins)",
+            d.display()
+        )),
+        None => out::line("Your profiles: no folder found (set LL_STUDIO_PROFILES)"),
+    };
+    for p in &cat.problems {
+        out::line(&format!("  skipped {}: {}", p.path.display(), p.why));
+    }
+    let mine = |id: &str| if cat.user_ids.contains(id) { "*" } else { " " };
     let mm = ll_export::svg::write::mm;
     out::line("Machines:");
     for m in &b.machines {
         out::line(&format!(
-            "  {:<22} {} (bed {} × {} mm)",
+            " {}{:<22} {} (bed {} × {} mm)",
+            mine(&m.id),
             m.id,
             m.name,
             mm(m.bed_w.get()),
@@ -123,7 +138,8 @@ fn profiles() -> ExitCode {
             ll_model::profiles::Calibration::Tested(_) => " ",
         };
         out::line(&format!(
-            "  {:<22}{mark} {} — kerf {}/{} mm, w {} / g {} mm, {} passes{}",
+            " {}{:<22}{mark} {} — kerf {}/{} mm, w {} / g {} mm, {} passes{}",
+            mine(&m.id),
             m.id,
             m.name,
             mm(k.top.get()),
@@ -137,7 +153,8 @@ fn profiles() -> ExitCode {
     out::line("Stock:");
     for s in &b.stocks {
         out::line(&format!(
-            "  {:<22} {} ({} × {} × {} mm, {})",
+            " {}{:<22} {} ({} × {} × {} mm, {})",
+            mine(&s.id),
             s.id,
             s.label,
             mm(s.width.get()),
@@ -147,6 +164,46 @@ fn profiles() -> ExitCode {
         ));
     }
     ExitCode::SUCCESS
+}
+
+/// Copies a profile (built-in or yours) into your folder to edit, e.g. to
+/// enter test-cut results.
+fn copy_profile(id: &str) -> ExitCode {
+    let cat = match catalog::get() {
+        Ok(c) => c,
+        Err(e) => {
+            out::err_line(&format!("internal error: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(dir) = &cat.dir else {
+        out::err_line("no profile folder found: set LL_STUDIO_PROFILES to a folder");
+        return ExitCode::FAILURE;
+    };
+    let b = &cat.profiles;
+    let saved = if let Some(m) = b.material(id) {
+        ll_io::user_profiles::save(dir, m)
+    } else if let Some(m) = b.machine(id) {
+        ll_io::user_profiles::save(dir, m)
+    } else if let Some(s) = b.stock(id) {
+        ll_io::user_profiles::save(dir, s)
+    } else {
+        out::err_line(&format!("no profile `{id}`; `ll-cli profiles` lists them"));
+        return ExitCode::from(2);
+    };
+    match saved {
+        Ok(path) => {
+            out::line(&format!("wrote {}", path.display()));
+            out::line("Edit it with any text editor: lengths are in µm (0.17 mm = 170).");
+            out::line(
+                "After a test cut, enter the measured values and set calibration: Tested(\"YYYY-MM-DD\").",
+            )
+        }
+        Err(e) => {
+            out::err_line(&format!("couldn't save: {e}"));
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn run(args: &[String]) -> ExitCode {
@@ -242,6 +299,7 @@ fn run(args: &[String]) -> ExitCode {
             }
         }
         [a] if a == "profiles" => profiles(),
+        [a, b, id] if a == "profiles" && b == "copy" => copy_profile(id),
         [a, rest @ ..] if a == "ornament" => match ornament::parse(rest) {
             Ok((opts, path)) => {
                 match material_line(&opts.rules).and_then(|()| ornament::run(&opts)) {

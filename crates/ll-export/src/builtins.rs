@@ -76,7 +76,29 @@ pub fn builtins() -> Result<Builtins, BuiltinError> {
     })
 }
 
+fn overlay_one<T: Clone>(base: &mut Vec<T>, user: &[T], id: impl Fn(&T) -> &str) {
+    for u in user {
+        match base.iter_mut().find(|b| id(b) == id(u)) {
+            Some(b) => *b = u.clone(),
+            None => base.push(u.clone()),
+        }
+    }
+}
+
 impl Builtins {
+    /// Layers the user's profiles on top: a user profile replaces the
+    /// built-in with the same id; new ids are added after the built-ins.
+    pub fn overlay(
+        &mut self,
+        machines: &[MachineProfile],
+        materials: &[MaterialProfile],
+        stocks: &[StockProfile],
+    ) {
+        overlay_one(&mut self.machines, machines, |m| &m.id);
+        overlay_one(&mut self.materials, materials, |m| &m.id);
+        overlay_one(&mut self.stocks, stocks, |s| &s.id);
+    }
+
     /// A machine by id.
     pub fn machine(&self, id: &str) -> Option<&MachineProfile> {
         self.machines.iter().find(|m| m.id == id)
@@ -160,6 +182,20 @@ mod tests {
         }
         assert!(b.stock(DEFAULT_STOCK).is_some());
         assert!(b.machine(DEFAULT_MACHINE).is_some());
+    }
+
+    #[test]
+    fn user_profiles_replace_builtins_by_id_and_add_new_ones() {
+        let mut b = builtins().unwrap();
+        let n = b.materials.len();
+        let mut mine = b.material("walnut-3mm-20w").unwrap().clone();
+        mine.calibration = Calibration::Tested("2026-11-30".into());
+        let mut extra = mine.clone();
+        extra.id = "maple-3mm-20w".into();
+        b.overlay(&[], &[mine.clone(), extra], &[]);
+        assert_eq!(b.materials.len(), n + 1);
+        assert_eq!(b.material("walnut-3mm-20w"), Some(&mine));
+        assert_eq!(b.materials.last().unwrap().id, "maple-3mm-20w");
     }
 
     #[test]

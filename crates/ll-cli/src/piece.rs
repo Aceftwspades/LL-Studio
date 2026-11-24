@@ -10,7 +10,6 @@ use ll_core::validate::Finding;
 use ll_engine::export::{Layout, export, layout};
 use ll_engine::key::Lod;
 use ll_engine::pipeline::{Evaluator, ProfilesIn};
-use ll_export::builtins::builtins;
 use ll_export::svg::write::{Document, mm};
 use ll_model::issue::{IssueCode, IssueId, Severity};
 use ll_model::profiles::{AxisKerf, Calibration, FaceKerf, MaterialProfile};
@@ -45,7 +44,7 @@ impl Default for Rules {
 impl Rules {
     /// The material profile.
     pub(crate) fn material(&self) -> Result<MaterialProfile, String> {
-        let b = builtins().map_err(|e| e.to_string())?;
+        let b = &crate::catalog::get()?.profiles;
         b.material(&self.material).cloned().ok_or_else(|| {
             let ids: Vec<&str> = b.materials.iter().map(|m| m.id.as_str()).collect();
             format!(

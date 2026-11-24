@@ -59,6 +59,9 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - the default 12″ × 12″ 3 mm ply stock.
 
   `ll-cli ornament` and `ll-cli stack` take `--material ID` (default `ply-3mm-20w`) and `--thickness MM`. Kerf, minimum width and minimum gap now come from the material; `--kerf`, `--min-width` and `--min-gap` override it for one run. Every material is an uncalibrated seed from the planning tables until its own test cut, and each run says so. For walnut, mahogany, oak, padauk and purpleheart it also prints the dust and smoke warning. The default ply output is unchanged.
+- **Your own profiles.** `ll-cli profiles copy ID` copies a profile into your profile folder as an editable text file. Measured test-cut values go there, and they replace the built-in with the same id from then on. Set `calibration: Tested("YYYY-MM-DD")` and runs report "calibrated" instead of "seed values".
+  - **Folder:** `%APPDATA%\LL Studio\profiles` on Windows, `~/.config/ll-studio/profiles` elsewhere; set `LL_STUDIO_PROFILES` to use another.
+  - **Listing:** `ll-cli profiles` marks your profiles with `*`. A file it can't use is listed with the reason and skipped, never fatal: broken text, an id that doesn't match the file name, or one saved by a newer LL Studio.
 
 ### Changed
 - `ll-cli ornament` and `ll-cli stack` now run through the same engine pipeline the app will use: profiles, then composition, cover, construction, finalize, checks, the export gate and the sheet layout, with results cached between steps. The files they write are unchanged, byte for byte, and a test checks that on Linux and Windows. Band problems are now reported in words (for example "the lace pattern: `petals`: 2 is outside 3–72").

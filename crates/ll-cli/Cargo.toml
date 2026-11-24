@@ -16,6 +16,7 @@ ll-core.workspace = true
 ll-engine.workspace = true
 ll-export.workspace = true
 ll-gen.workspace = true
+ll-io.workspace = true
 ll-model.workspace = true
 
 [dev-dependencies]
