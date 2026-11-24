@@ -31,6 +31,9 @@ USAGE:
                     [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
+                    [--pattern lace|web] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
+                                        web: rings crossed by spokes, every cell opened;
+                                        defaults 16 spokes, 1 ring, 30° twist, 2.5 mm walls
     ll-cli stack [--diameter MM] [--spacers-high N] [--material ID] [--thickness MM] [--kerf MM]
                  [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         2-layer spaced test stack on one sheet: back lace layer,

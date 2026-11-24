@@ -11,6 +11,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+ll-core = { path = "../crates/ll-core" }
 ll-model = { path = "../crates/ll-model" }
 
 [[bin]]
@@ -21,3 +22,10 @@ doc = false
 bench = false
 
 [workspace]
+
+[[bin]]
+name = "arrange"
+path = "fuzz_targets/arrange.rs"
+test = false
+doc = false
+bench = false

@@ -30,5 +30,15 @@ fn inset_lace_100() -> usize {
     black_box(out.len())
 }
 
+// Noding + face trace of a 30 × 3-line lattice (≈ 1,350 crossings, many
+// three-way vertices): the M1 arrangement hot path.
+#[library_benchmark]
+fn node_lattice_30() -> usize {
+    let paths = common::lattice(260_000, 30);
+    let edges = ll_core::arrange::snap::node(black_box(&paths));
+    black_box(ll_core::arrange::faces::faces(&edges).len())
+}
+
 library_benchmark_group!(name = offsets, benchmarks = inset_lace_100);
-main!(library_benchmark_groups = offsets);
+library_benchmark_group!(name = noding, benchmarks = node_lattice_30);
+main!(library_benchmark_groups = offsets, noding);

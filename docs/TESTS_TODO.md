@@ -36,8 +36,8 @@ Planned in ARCHITECTURE/ENGINEERING but not written yet. Each lands with the cod
 
 - [ ] **Key completeness** (ARCHITECTURE §4): mutate each model field and assert exactly the stages whose inputs contain it change key; `#[non_geometric]` fields change none.
 - [ ] **Stage DAG is acyclic** and the invalidation set is derived (`cargo xtask invalidation-report`).
-- [ ] **Arrangement fuzz target** and degenerate corpus (snap rounding, faces).
-- [ ] **gungraun noding gates**: a 20k-cell Voronoi and a curved mandala arrangement (ENGINEERING §7.1).
+- [x] **Arrangement fuzz target** (`fuzz/fuzz_targets/arrange.rs`: no crossings, no negative faces) and degenerate corpus as proptests (12-way vertices, collinear overlaps, clustering, near-tangent crossings, tangent and overlapping circles; faces tile their bound).
+- [~] **gungraun noding gates**: `node_lattice_30` gate added; still to add a 20k-cell Voronoi and a curved mandala arrangement (ENGINEERING §7.1). Criterion: noding + faces for ≈ 15k crossings takes 0.37 s in the cloud container; measure on the reference machine and speed up toward the 0.31 s budget (PLAN §3.1).
 - [ ] **7-layer chain latency budget**: measure, then add to ENGINEERING §7.1.
 - [ ] **Coordinator ≤ 1 ms per message** (tracing span + debug assertion).
 - [ ] **IssueSet**: dedup by `IssueId` across tile halos; ordering by (rev, lod, completeness).

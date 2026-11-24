@@ -21,5 +21,17 @@ fn inset_lace(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, inset_lace);
+fn node_lattice(c: &mut Criterion) {
+    // ≈ 15,000 crossings with three-way vertices: noding + face trace at the
+    // scale of a dense 260 mm arrangement layer.
+    let paths = common::lattice(260_000, 100);
+    c.bench_function("node_lattice_100", |b| {
+        b.iter(|| {
+            let edges = ll_core::arrange::snap::node(black_box(&paths));
+            ll_core::arrange::faces::faces(&edges).len()
+        });
+    });
+}
+
+criterion_group!(benches, inset_lace, node_lattice);
 criterion_main!(benches);

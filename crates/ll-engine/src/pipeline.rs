@@ -21,7 +21,7 @@ use ll_core::flatten::{area2, flatten};
 use ll_core::geom::{Contour, Point};
 use ll_core::ops::{Bool, OpError, Shape, boolean};
 use ll_core::validate::{Finding, connectivity, hidden_area, min_gap, min_width, outside};
-use ll_gen::family::holes;
+use ll_gen::family::{Ctx, holes};
 use ll_mesh::{Mesh2D, triangulate};
 use ll_model::canon::{Canon, CanonError, Encoder};
 use ll_model::ids::{ElementPath, LayerId, PathSeg, StageId};
@@ -351,14 +351,27 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
             failures: vec!["only round outlines are supported for now".to_owned()],
         });
     };
-    let mut all = Vec::new();
+    let ctx = Ctx {
+        min_gap: setup.min_gap,
+        tol: tol(lod),
+    };
+    let (mut all, mut shapes, mut solid) = (Vec::new(), Vec::new(), Vec::new());
     for b in &i.bands {
-        match holes(b, &i.outline) {
-            Ok(h) => all.extend(h),
+        match holes(b, &i.outline, &ctx) {
+            Ok(h) => {
+                all.extend(h.contours);
+                shapes.extend(h.shapes);
+                solid.extend(h.solid);
+            }
             Err(e) => failures.push(format!("the {} pattern: {e}", b.family)),
         }
     }
-    let c = cut_holes(&[outline], &all, tol(lod), setup.min_gap)?;
+    let mut c = cut_holes(&[outline], &all, tol(lod), setup.min_gap)?;
+    if !shapes.is_empty() {
+        // Arrangement cells are already filtered (PLAN §3.1a): cut as they are.
+        c.material = boolean(&c.material, &shapes, Bool::Difference)?;
+    }
+    c.filled.extend(solid);
     Ok(LayerGeom {
         material: c.material,
         filled: c.filled,

@@ -1,0 +1,201 @@
+//! `web`: a lace band built as a **face arrangement** (PLAN §3.1, §3.1a):
+//! concentric rings crossed by spokes (straight or twisted), noded with snap
+//! rounding, faces traced, and every cell between the hub and the rim opened
+//! into a hole with rounded corners. Walls between neighbouring cells are
+//! exactly `wall` wide.
+
+use crate::lace::{circle, round};
+use ll_core::arrange::faces::faces;
+use ll_core::arrange::snap::{Path, node};
+use ll_core::arrange::{Opened, open_faces};
+use ll_core::flatten::flatten;
+use ll_core::geom::{Contour, Point};
+use ll_core::ops::OpError;
+
+/// Flattening tolerance for arrangement input, µm (PLAN §3.1a: ε_f = 5 µm).
+const EPS_F: i32 = 5;
+/// Smallest hole worth cutting, µm² (PLAN §10: 6 mm² on a diode).
+pub const HOLE_MIN: i64 = 6_000_000;
+
+/// Parameters, lengths in µm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WebSpec {
+    /// Outer diameter of the piece.
+    pub diameter: i32,
+    /// Solid rim width at the edge.
+    pub rim: i32,
+    /// Solid hub radius at the centre.
+    pub hub: i32,
+    /// Rings between hub and rim (0 = spokes only).
+    pub rings: u32,
+    /// Spokes.
+    pub spokes: u32,
+    /// Spoke twist from hub to rim, millidegrees (0 = straight).
+    pub twist_mdeg: i32,
+    /// Wall between cells.
+    pub wall: i32,
+    /// Corner radius of each hole.
+    pub corner: i32,
+    /// Centre hole diameter (0 = none).
+    pub centre_hole: i32,
+    /// Hang hole diameter (0 = none), centred in the rim at the top.
+    pub hang_hole: i32,
+}
+
+impl WebSpec {
+    /// A 70 mm web ornament.
+    pub fn ornament_70() -> Self {
+        Self {
+            diameter: 70_000,
+            rim: 8_000,
+            hub: 10_000,
+            rings: 1,
+            spokes: 16,
+            twist_mdeg: 30_000,
+            wall: 2_500,
+            corner: 1_000,
+            centre_hole: 6_000,
+            hang_hole: 3_000,
+        }
+    }
+}
+
+/// The web's holes: (round holes as contours, opened cells as shapes,
+/// cells left solid).
+pub fn web(spec: &WebSpec, min_gap: i32, tol: i32) -> Result<(Vec<Contour>, Opened), OpError> {
+    let r_out = spec.diameter / 2 - spec.rim;
+    let r_in = spec.hub;
+    let mut paths = Vec::new();
+    let mut ring = |source: u32, r: i32| {
+        // Clockwise circles; orientation doesn't matter to the arrangement.
+        let mut pts = flatten(&circle(0, 0, 2 * r, true), EPS_F);
+        pts.dedup();
+        paths.push(Path {
+            source,
+            points: pts,
+            closed: true,
+        });
+    };
+    ring(0, r_out);
+    ring(1, r_in);
+    let n_rings = spec.rings.min(32);
+    for k in 1..=n_rings {
+        let r = r_in
+            + (r_out - r_in) * i32::try_from(k).unwrap_or(0)
+                / i32::try_from(n_rings + 1).unwrap_or(1);
+        ring(1 + k, r);
+    }
+    // Spokes: from just inside the hub to just outside the rim circle, so they
+    // cross both (the overhang is a dangling edge and adds no faces).
+    let over = 200;
+    let steps = 48;
+    let twist = f64::from(spec.twist_mdeg) / 1000.0 * core::f64::consts::PI / 180.0;
+    let tau = 2.0 * core::f64::consts::PI;
+    for s in 0..spec.spokes {
+        let a0 = tau * f64::from(s) / f64::from(spec.spokes) - core::f64::consts::FRAC_PI_2;
+        let (ra, rb) = (f64::from(r_in - over), f64::from(r_out + over));
+        let pts: Vec<Point> = (0..=steps)
+            .map(|i| {
+                let t = f64::from(i) / f64::from(steps);
+                let r = ra + (rb - ra) * t;
+                let a = a0 + twist * t;
+                Point::new(round(r * libm::cos(a)), round(r * libm::sin(a)))
+            })
+            .collect();
+        paths.push(Path {
+            source: 100 + s,
+            points: pts,
+            closed: false,
+        });
+    }
+    let all = faces(&node(&paths));
+    // Only cells between the hub and the rim are opened.
+    let (lo, hi) = (i64::from(r_in), i64::from(r_out));
+    let cells: Vec<_> = all
+        .into_iter()
+        .filter(|f| {
+            let n = i64::try_from(f.outer.len()).unwrap_or(1).max(1);
+            let cx = f.outer.iter().map(|p| i64::from(p.x)).sum::<i64>() / n;
+            let cy = f.outer.iter().map(|p| i64::from(p.y)).sum::<i64>() / n;
+            let r2 = cx * cx + cy * cy;
+            r2 > lo * lo && r2 < hi * hi
+        })
+        .collect();
+    let opened = open_faces(&cells, spec.wall, spec.corner, min_gap, HOLE_MIN, tol)?;
+    let mut round_holes = Vec::new();
+    if spec.centre_hole > 0 {
+        round_holes.push(circle(0, 0, spec.centre_hole, false));
+    }
+    if spec.hang_hole > 0 {
+        round_holes.push(circle(
+            0,
+            -(spec.diameter / 2 - spec.rim / 2),
+            spec.hang_hole,
+            false,
+        ));
+    }
+    Ok((round_holes, opened))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ll_core::compose::cut_holes;
+    use ll_core::ops::{Bool, boolean};
+    use ll_core::validate::{connectivity, min_gap, min_width};
+
+    fn material(spec: &WebSpec) -> (Vec<ll_core::ops::Shape>, Opened) {
+        let (round, opened) = web(spec, 2_500, 10).unwrap();
+        let outline = circle(0, 0, spec.diameter, true);
+        let m = cut_holes(&[outline], &round, 10, 2_500).unwrap().material;
+        (
+            boolean(&m, &opened.holes, Bool::Difference).unwrap(),
+            opened,
+        )
+    }
+
+    #[test]
+    fn the_70mm_web_is_one_clean_sheet() {
+        let spec = WebSpec::ornament_70();
+        let (m, opened) = material(&spec);
+        assert_eq!(opened.holes.len(), 16 * 2, "16 spokes × 2 cells");
+        assert!(opened.solid.is_empty(), "{:?}", opened.solid);
+        assert!(connectivity(&m).is_empty());
+        let w = min_width(&m, 2_000, 10).unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        assert!(min_gap(&m, 2_500, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn straight_spokes_and_no_rings_work_too() {
+        let spec = WebSpec {
+            rings: 0,
+            twist_mdeg: 0,
+            spokes: 12,
+            ..WebSpec::ornament_70()
+        };
+        let (m, opened) = material(&spec);
+        assert_eq!(opened.holes.len(), 12);
+        assert!(connectivity(&m).is_empty());
+    }
+
+    #[test]
+    fn crowded_cells_stay_solid() {
+        let spec = WebSpec {
+            spokes: 72,
+            rings: 6,
+            ..WebSpec::ornament_70()
+        };
+        let (_, opened) = material(&spec);
+        assert!(!opened.solid.is_empty());
+    }
+
+    #[test]
+    fn deterministic() {
+        let spec = WebSpec::ornament_70();
+        assert_eq!(
+            web(&spec, 2_500, 10).unwrap(),
+            web(&spec, 2_500, 10).unwrap()
+        );
+    }
+}

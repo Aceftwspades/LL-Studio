@@ -6,6 +6,9 @@
 //!   back layer).
 //! - `frame`: a round window with petal notches and a hang hole in the band
 //!   (the stack's front layer).
+//! - `web`: rings crossed by (twisted) spokes as a face arrangement, every
+//!   cell opened with rounded corners (`rings`, `spokes`, `twist` in
+//!   millidegrees, `wall`, `corner`, `hub`, `rim`, `centre_hole`, `hang_hole`).
 //!
 //! Missing parameters take defaults that scale with the outline, so a band
 //! with no parameters is a sensible design. Lengths are `Len`, counts `Int`.
@@ -13,7 +16,10 @@
 
 use crate::lace::{LaceSpec, Motif, lace};
 use crate::stack::{StackSpec, front};
+use crate::web::{WebSpec, web};
 use ll_core::geom::Contour;
+use ll_core::geom::Point;
+use ll_core::ops::Shape;
 use ll_model::project::{Band, Outline, ParamKey, ParamValue};
 use std::collections::BTreeMap;
 
@@ -31,13 +37,16 @@ pub enum FamilyError {
         /// What is wrong, in plain words.
         why: String,
     },
+    /// The geometry couldn't be built.
+    #[error("couldn't build the pattern: {0}")]
+    Geometry(String),
     /// The family doesn't support this outline yet.
     #[error("`{0}` supports round outlines only (for now)")]
     Outline(String),
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 2] = ["lace", "frame"];
+pub const FAMILIES: [&str; 3] = ["lace", "frame", "web"];
 
 struct Params<'a>(&'a BTreeMap<ParamKey, ParamValue>);
 
@@ -74,6 +83,19 @@ impl Params<'_> {
         }
     }
 
+    fn int(&self, key: &str, default: i64, range: (i64, i64)) -> Result<i32, FamilyError> {
+        let v = match self.0.get(&ParamKey(key.to_owned())) {
+            None => default,
+            Some(ParamValue::Int(v)) => *v,
+            Some(_) => return Err(bad(key, "needs a whole number")),
+        };
+        if (range.0..=range.1).contains(&v) {
+            i32::try_from(v).map_err(|_| bad(key, "out of range"))
+        } else {
+            Err(bad(key, &format!("{v} is outside {}–{}", range.0, range.1)))
+        }
+    }
+
     fn count(&self, key: &str, default: u32, range: (u32, u32)) -> Result<u32, FamilyError> {
         let v = match self.0.get(&ParamKey(key.to_owned())) {
             None => i64::from(default),
@@ -98,8 +120,37 @@ fn scaled(v: i32, num: i32, den: i32) -> i32 {
     i32::try_from(i64::from(v) * i64::from(num) / i64::from(den)).unwrap_or(v)
 }
 
+/// What a band cuts: round/curved holes as contours (the composer applies the
+/// hole rule), opened arrangement cells as shapes (already filtered), and
+/// cells the face filter left solid (Info).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BandHoles {
+    /// Contour holes.
+    pub contours: Vec<Contour>,
+    /// Arrangement holes.
+    pub shapes: Vec<Shape>,
+    /// Cells left solid (a point on each).
+    pub solid: Vec<Point>,
+}
+
+/// Rules a band needs from the profiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ctx {
+    /// Minimum gap g, µm.
+    pub min_gap: i32,
+    /// Flattening tolerance, µm.
+    pub tol: i32,
+}
+
+fn contours(c: Vec<Contour>) -> BandHoles {
+    BandHoles {
+        contours: c,
+        ..BandHoles::default()
+    }
+}
+
 /// The holes `band` cuts into `outline` (centred on (0, 0)).
-pub fn holes(band: &Band, outline: &Outline) -> Result<Vec<Contour>, FamilyError> {
+pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, FamilyError> {
     let Outline::Circle { diameter } = *outline else {
         return Err(FamilyError::Outline(band.family.clone()));
     };
@@ -120,7 +171,7 @@ pub fn holes(band: &Band, outline: &Outline) -> Result<Vec<Contour>, FamilyError
                 hang_hole: p.len("hang_hole", base.hang_hole, any)?,
                 rim: p.len("rim", base.rim, (1_000, d / 2))?,
             };
-            Ok(lace(&spec, 0, 0).1)
+            Ok(contours(lace(&spec, 0, 0).1))
         }
         "frame" => {
             let base = StackSpec::test_120();
@@ -131,7 +182,29 @@ pub fn holes(band: &Band, outline: &Outline) -> Result<Vec<Contour>, FamilyError
                 petals: p.count("petals", base.petals, (3, 72))?,
                 ..base
             };
-            Ok(front(&spec, 0, 0).1)
+            Ok(contours(front(&spec, 0, 0).1))
+        }
+        "web" => {
+            let base = WebSpec::ornament_70();
+            let spec = WebSpec {
+                diameter: d,
+                rim: p.len("rim", base.rim, (1_000, d / 2))?,
+                hub: p.len("hub", scaled(base.hub, d, 70_000), (0, d / 2))?,
+                rings: p.count("rings", base.rings, (0, 12))?,
+                spokes: p.count("spokes", base.spokes, (3, 96))?,
+                twist_mdeg: p.int("twist", i64::from(base.twist_mdeg), (-180_000, 180_000))?,
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                corner: p.len("corner", base.corner, (0, 20_000))?,
+                centre_hole: p.len("centre_hole", scaled(base.centre_hole, d, 70_000), any)?,
+                hang_hole: p.len("hang_hole", base.hang_hole, any)?,
+            };
+            let (c, opened) = web(&spec, ctx.min_gap, ctx.tol)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                contours: c,
+                shapes: opened.holes,
+                solid: opened.solid,
+            })
         }
         other => Err(FamilyError::Unknown(other.to_owned())),
     }
@@ -155,6 +228,26 @@ mod tests {
         }
     }
 
+    const CTX: Ctx = Ctx {
+        min_gap: 2_500,
+        tol: 10,
+    };
+
+    #[test]
+    fn web_defaults_open_every_cell() {
+        let h = holes(&band("web", &[]), &circle(70), &CTX).unwrap();
+        assert_eq!(h.shapes.len(), 32);
+        assert!(h.solid.is_empty());
+        assert_eq!(h.contours.len(), 2, "centre and hang hole");
+        let crowded = holes(
+            &band("web", &[("spokes", ParamValue::Int(80))]),
+            &circle(70),
+            &CTX,
+        )
+        .unwrap();
+        assert!(!crowded.solid.is_empty());
+    }
+
     fn circle(mm: i64) -> Outline {
         Outline::Circle {
             diameter: Um::new_checked(mm * 1000).unwrap(),
@@ -163,13 +256,17 @@ mod tests {
 
     #[test]
     fn lace_defaults_match_the_ornament() {
-        let h = holes(&band("lace", &[]), &circle(70)).unwrap();
+        let h = holes(&band("lace", &[]), &circle(70), &CTX)
+            .unwrap()
+            .contours;
         assert_eq!(h, lace(&LaceSpec::ornament_70(), 0, 0).1);
     }
 
     #[test]
     fn frame_defaults_match_the_stack_front() {
-        let h = holes(&band("frame", &[]), &circle(120)).unwrap();
+        let h = holes(&band("frame", &[]), &circle(120), &CTX)
+            .unwrap()
+            .contours;
         assert_eq!(h, front(&StackSpec::test_120(), 0, 0).1);
     }
 
@@ -178,23 +275,30 @@ mod tests {
         let e = holes(
             &band("lace", &[("petals", ParamValue::Int(2))]),
             &circle(70),
+            &CTX,
         );
         assert!(matches!(e, Err(FamilyError::BadParam { .. })), "{e:?}");
-        let e = holes(&band("lace", &[("rim", ParamValue::Int(8))]), &circle(70));
+        let e = holes(
+            &band("lace", &[("rim", ParamValue::Int(8))]),
+            &circle(70),
+            &CTX,
+        );
         assert!(matches!(e, Err(FamilyError::BadParam { .. })), "{e:?}");
         let e = holes(
             &band("lace", &[("motif", ParamValue::Text("star".into()))]),
             &circle(70),
+            &CTX,
         );
         assert!(matches!(e, Err(FamilyError::BadParam { .. })), "{e:?}");
         let drop = holes(
             &band("lace", &[("motif", ParamValue::Text("drop".into()))]),
             &circle(70),
+            &CTX,
         )
         .unwrap();
-        assert_ne!(drop, holes(&band("lace", &[]), &circle(70)).unwrap());
+        assert_ne!(drop, holes(&band("lace", &[]), &circle(70), &CTX).unwrap());
         assert!(matches!(
-            holes(&band("vortex", &[]), &circle(70)),
+            holes(&band("vortex", &[]), &circle(70), &CTX),
             Err(FamilyError::Unknown(_))
         ));
         let rect = Outline::RoundedRect {
@@ -203,7 +307,7 @@ mod tests {
             r: Um::ZERO,
         };
         assert!(matches!(
-            holes(&band("lace", &[]), &rect),
+            holes(&band("lace", &[]), &rect, &CTX),
             Err(FamilyError::Outline(_))
         ));
     }

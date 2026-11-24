@@ -33,3 +33,29 @@ pub(crate) fn lace(side_um: i32, cols: i32, rows: i32) -> Vec<Vec<IntPoint<i32>>
     }
     shape
 }
+
+/// A noding workload without trig: `n` horizontal, `n` vertical and `n`
+/// diagonal lines across a square, about 1.5·n² crossings (three lines meet
+/// at many points: the degenerate case snap rounding must keep as one vertex).
+pub(crate) fn lattice(side_um: i32, n: i32) -> Vec<ll_core::arrange::snap::Path> {
+    use ll_core::arrange::snap::Path;
+    use ll_core::geom::Point;
+    let pitch = side_um / (n + 1);
+    let mut paths = Vec::new();
+    let mut id = 0u32;
+    let mut line = |a: Point, b: Point| {
+        paths.push(Path {
+            source: id,
+            points: vec![a, b],
+            closed: false,
+        });
+        id += 1;
+    };
+    for k in 1..=n {
+        let v = k * pitch;
+        line(Point::new(v, 0), Point::new(v, side_um));
+        line(Point::new(0, v), Point::new(side_um, v));
+        line(Point::new(v, 0), Point::new(0, v));
+    }
+    paths
+}

@@ -23,6 +23,32 @@ pub(crate) struct Options {
     pub(crate) rules: Rules,
     /// Stock thickness, µm.
     pub(crate) thickness: i32,
+    /// `--pattern web`: the web band's parameters (None = lace petals).
+    pub(crate) web: Option<WebParams>,
+}
+
+/// The web options the CLI exposes; everything else takes the family's
+/// diameter-scaled defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WebParams {
+    pub(crate) spokes: u32,
+    pub(crate) rings: u32,
+    /// Twist, millidegrees.
+    pub(crate) twist: i32,
+    /// Wall between cells, µm.
+    pub(crate) wall: i32,
+}
+
+impl Default for WebParams {
+    fn default() -> Self {
+        let d = ll_gen::web::WebSpec::ornament_70();
+        Self {
+            spokes: d.spokes,
+            rings: d.rings,
+            twist: d.twist_mdeg,
+            wall: d.wall,
+        }
+    }
 }
 
 impl Default for Options {
@@ -31,8 +57,27 @@ impl Default for Options {
             spec: LaceSpec::ornament_70(),
             rules: Rules::default(),
             thickness: 3_000,
+            web: None,
         }
     }
+}
+
+fn web_band(id: u32, w: &WebParams) -> Result<Arc<Band>, String> {
+    let params = [
+        ("spokes", ParamValue::Int(i64::from(w.spokes))),
+        ("rings", ParamValue::Int(i64::from(w.rings))),
+        ("twist", ParamValue::Int(i64::from(w.twist))),
+        ("wall", len(w.wall)?),
+    ];
+    Ok(Arc::new(Band {
+        id: BandId::new(id),
+        family: "web".to_owned(),
+        params: params
+            .into_iter()
+            .map(|(k, v)| (ParamKey(k.to_owned()), v))
+            .collect(),
+        seed: 0,
+    }))
 }
 
 /// What the run produced.
@@ -93,7 +138,15 @@ pub(crate) fn piece(spec: &LaceSpec) -> Result<Piece, String> {
 
 /// Runs the ornament through the engine: generate, check, gate, kerf, write.
 pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
-    let made = make(&piece(&opts.spec)?, &opts.rules, opts.thickness, |_| "")?;
+    let mut p = piece(&opts.spec)?;
+    if let Some(w) = &opts.web {
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![web_band(2, w)?],
+        })];
+    }
+    let made = make(&p, &opts.rules, opts.thickness, |_| "")?;
     Ok(Outcome {
         doc: made.doc,
         report: made.report,
@@ -125,6 +178,41 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                     .into_iter()
                     .find(|m| m.name() == v)
                     .ok_or("--motif must be lens or drop")?;
+            }
+            "--pattern" => match val.map(String::as_str) {
+                Some("lace") => o.web = None,
+                Some("web") => o.web = Some(o.web.unwrap_or_default()),
+                _ => return Err("--pattern must be lace or web".to_owned()),
+            },
+            "--spokes" | "--rings" | "--twist" | "--wall" => {
+                let w = o.web.get_or_insert_with(WebParams::default);
+                let v = val.ok_or(format!("{name} needs a value"))?;
+                match name {
+                    "--spokes" => {
+                        w.spokes = v
+                            .parse()
+                            .ok()
+                            .filter(|n| (3..=96).contains(n))
+                            .ok_or("--spokes needs a number from 3 to 96")?;
+                    }
+                    "--rings" => {
+                        w.rings = v
+                            .parse()
+                            .ok()
+                            .filter(|n| *n <= 12)
+                            .ok_or("--rings needs a number from 0 to 12")?;
+                    }
+                    "--twist" => {
+                        let deg = ll_model::units::Um::parse_mm(v)
+                            .map_err(|_| "--twist needs an angle in degrees")?
+                            .get();
+                        if !(-180_000..=180_000).contains(&deg) {
+                            return Err("--twist must be between -180 and 180 degrees".to_owned());
+                        }
+                        w.twist = deg;
+                    }
+                    _ => w.wall = crate::piece::um(val, name)?,
+                }
             }
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
             "--thickness" => o.thickness = crate::piece::um(val, name)?,
@@ -331,6 +419,27 @@ mod tests {
         let svg = write(&out.doc.unwrap());
         assert!(ll_export::svg::lint::lint(&svg).is_empty());
         assert!(parse(&["--motif".to_owned(), "star".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn the_web_pattern_makes_a_clean_ornament() {
+        let (o, _) = parse(&["--pattern".to_owned(), "web".to_owned()]).unwrap();
+        let out = run(&o).unwrap();
+        assert!(out.report.is_empty(), "{:?}", out.report);
+        let doc = out.doc.unwrap();
+        // 32 cells + centre + hang hole.
+        assert_eq!(doc.paths[0].contours.len(), 34);
+        assert!(ll_export::svg::lint::lint(&write(&doc)).is_empty());
+        // Too many spokes: cells stay solid and are reported as info.
+        let (o, _) = parse(&["--spokes".to_owned(), "80".to_owned()]).unwrap();
+        let out = run(&o).unwrap();
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.starts_with("info: a hole near")),
+            "{:?}",
+            out.report
+        );
     }
 
     #[test]
