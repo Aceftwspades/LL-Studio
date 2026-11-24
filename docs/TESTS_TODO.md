@@ -45,5 +45,5 @@ Planned in ARCHITECTURE/ENGINEERING but not written yet. Each lands with the cod
 - [ ] **Recovery sidecar** round trip and crash recovery (ll-io).
 - [ ] **User profiles** load/save and migration fixtures (ll-io).
 - [ ] **LightBurn adapter** golden file; K40 merge-to-red golden (M2a).
-- [ ] **Mesh2D triangulation** (ll-mesh, i_triangle).
+- [x] **Mesh2D triangulation** (ll-mesh, i_triangle): exact area, holes open, deterministic.
 - [ ] **Acceptance suite** (PLAN §13.1): 20 seeds × family × recipe × acceptance profiles pass all Hard and Advisory checks.
