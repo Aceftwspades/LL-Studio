@@ -15,6 +15,7 @@ use ll_core::finalize::refit;
 use ll_core::flatten::area2;
 use ll_core::geom::{Contour, Point};
 use ll_core::ops::{Shape, offset};
+use ll_export::order::{HEAT_DIST, HEAT_RECENT, corner_start, heat_spread};
 use ll_export::svg::Op;
 use ll_export::svg::write::{Document, PathItem};
 use ll_model::issue::{IssueId, Severity};
@@ -198,6 +199,14 @@ pub fn export(
         // Score lines are written at design size: a locator, not a cut.
         score.extend(place(&w.score, at));
     }
+    // Cut order within each layer (PLAN §7.1): every contour starts at a
+    // corner; holes are spread sheet-wide so heat can leave between nearby cuts.
+    let cut = heat_spread(
+        cut.into_iter().map(corner_start).collect(),
+        HEAT_DIST,
+        HEAT_RECENT,
+    );
+    let release: Vec<Contour> = release.into_iter().map(corner_start).collect();
     let paths = [(Op::Score, score), (Op::Cut, cut), (Op::Release, release)]
         .into_iter()
         .filter(|(_, c)| !c.is_empty())

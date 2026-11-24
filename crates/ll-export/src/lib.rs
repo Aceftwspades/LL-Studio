@@ -4,4 +4,5 @@
 //! returned bytes (the IO thread in the app, `ll-cli` on the command line).
 
 pub mod builtins;
+pub mod order;
 pub mod svg;

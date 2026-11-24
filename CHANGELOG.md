@@ -13,6 +13,11 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Cut order within a layer (export stage 1→2).** The shapes and sizes are unchanged; regenerating is optional, but the new order is gentler on thin lace. Every `ornament` and `stack` file now:
+  - cuts holes in a **heat-spreading order**: each hole is at least 20 mm from the last three cut where possible (nearest such hole next, to keep travel short), so heat leaves an area before the laser returns to it;
+  - **starts each cut at a corner**, such as a petal tip, where the small start mark doesn't show, instead of mid-curve.
+
+  LightBurn keeps this order when its optimisation is off, as your T5 test showed.
 - **Arc fitting fix (finalize stage 1→2): regenerate any `ll-cli ornament` file made before this change, and don't cut the old one.** The arc fitter checked that each fitted arc passed through the polyline's points, but not what it did *between* them. Where points bunched at the ends of a stretch, it could fit a small arc that bulged outward. On the default ornament this left visible 1–1.5 mm bumps near the petal tips and many arcs 0.02–0.1 mm off. Each arc is now also checked against every edge it replaces: it must stay within 0.02 mm of the edge, or 2 × the 0.01 mm fitting tolerance. The ornament is now 412 segments with 143 arcs, up from 275; the extra segments are short straight lines where an arc wouldn't fit closely enough.
 
 ### Added

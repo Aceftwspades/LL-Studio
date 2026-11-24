@@ -207,7 +207,7 @@ mod tests {
         );
     }
 
-    const EXPECTED_STACK: &str = "1e82ee48c3c3fe4ddb74235237f61319da7edc236b1a2d6a7c0c3910bda67299";
+    const EXPECTED_STACK: &str = "dd04265a62c83ff341ec6164969a57466edd1b3b091ebb9c4a435e77948a2318";
 
     #[test]
     fn the_largest_stack_fits_a_12_inch_sheet() {

@@ -173,7 +173,7 @@ mod tests {
     }
 
     const EXPECTED_ORNAMENT: &str =
-        "4104d56512cc16aa38fc78090c0ce55f73505781210f07e6accb3204f928ee7c";
+        "42d92424754bf1c393bad63db4bf24a8aeece2a00c65970059e8dabe9433be8f";
 
     #[test]
     fn the_file_uses_true_arcs() {
