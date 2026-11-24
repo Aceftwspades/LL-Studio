@@ -179,7 +179,7 @@ impl Coordinator {
             autosave_every_ms: AUTOSAVE_MS,
             panics: VecDeque::new(),
             safe_mode: false,
-            evaluator: Evaluator::new(CACHE_BUDGET),
+            evaluator: Evaluator::new(CACHE_BUDGET).with_meshes(),
             profiles: None,
             in_flight: BTreeSet::new(),
             jobs: Vec::new(),

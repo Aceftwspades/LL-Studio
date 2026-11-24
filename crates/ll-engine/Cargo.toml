@@ -13,6 +13,7 @@ blake3 = "=1.8.7"
 ll-core.workspace = true
 ll-export.workspace = true
 ll-gen.workspace = true
+ll-mesh.workspace = true
 ll-model.workspace = true
 thiserror = "2.0.21"
 

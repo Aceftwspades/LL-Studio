@@ -22,6 +22,7 @@ use ll_core::geom::{Contour, Point};
 use ll_core::ops::{Bool, OpError, Shape, boolean};
 use ll_core::validate::{Finding, connectivity, hidden_area, min_gap, min_width, outside};
 use ll_gen::family::holes;
+use ll_mesh::{Mesh2D, triangulate};
 use ll_model::canon::{Canon, CanonError, Encoder};
 use ll_model::ids::{ElementPath, LayerId, PathSeg, StageId};
 use ll_model::issue::{IssueCode, IssueId, Subject};
@@ -198,6 +199,8 @@ pub enum Output {
     Written(Written),
     /// S10b.
     Findings(Vec<Finding>),
+    /// S14.
+    Mesh(Mesh2D),
 }
 
 fn shape_bytes(shapes: &[Shape]) -> u64 {
@@ -219,6 +222,7 @@ impl Output {
                         .unwrap_or(0)
             }
             Output::Findings(f) => u64::try_from(f.len() * 32).unwrap_or(0),
+            Output::Mesh(m) => m.bytes(),
         }
     }
 }
@@ -265,6 +269,14 @@ impl Up {
             _ => unreachable_output(),
         }
     }
+    /// The S14 output (panics on a wiring bug).
+    pub fn mesh(&self) -> &Mesh2D {
+        match &*self.value {
+            Output::Mesh(m) => m,
+            _ => unreachable_output(),
+        }
+    }
+
     /// The S7 output (panics on a wiring bug).
     pub fn written(&self) -> &Written {
         match &*self.value {
@@ -536,6 +548,22 @@ fn validate_layer(i: &ValidateLayerIn) -> Result<Vec<Finding>, EvalError> {
     Ok(f)
 }
 
+/// S14 inputs.
+pub struct Mesh2DIn {
+    /// S7 of this layer.
+    pub written: Up,
+}
+
+impl Canon for Mesh2DIn {
+    fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+        e.field(&self.written)
+    }
+}
+
+impl StageInputs for Mesh2DIn {
+    const STAGE: StageId = StageId::Mesh2D;
+}
+
 /// One issue on one layer, with its stable id (acks are keyed by it).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayerIssue {
@@ -558,6 +586,8 @@ pub struct LayerResult {
     pub geom: Up,
     /// S7 (written geometry).
     pub written: Up,
+    /// S14 (canvas mesh), when the evaluator makes meshes.
+    pub mesh: Option<Up>,
 }
 
 /// A piece evaluated at one LOD.
@@ -601,6 +631,9 @@ fn s_finalize(i: &FinalizeIn, _: Lod) -> Result<Output, EvalError> {
 }
 fn s_validate_layer(i: &ValidateLayerIn, _: Lod) -> Result<Output, EvalError> {
     validate_layer(i).map(Output::Findings)
+}
+fn s_mesh(i: &Mesh2DIn, _: Lod) -> Result<Output, EvalError> {
+    Ok(Output::Mesh(triangulate(&i.written.written().material)))
 }
 
 /// One stage computation whose inputs are all present, ready for a worker.
@@ -662,6 +695,7 @@ pub enum Step {
 pub struct Evaluator {
     cache: Cache<Output>,
     computed: Vec<StageId>,
+    meshes: bool,
 }
 
 struct Walk<'a> {
@@ -677,7 +711,15 @@ impl Evaluator {
         Self {
             cache: Cache::new(budget),
             computed: Vec::new(),
+            meshes: false,
         }
+    }
+
+    /// Also makes S14 canvas meshes for every layer (the app; the CLI doesn't need them).
+    #[must_use]
+    pub fn with_meshes(mut self) -> Self {
+        self.meshes = true;
+        self
     }
 
     /// Cached entries (tests and the memory panel).
@@ -818,10 +860,19 @@ impl Evaluator {
                 }
             }
         }
+        let mut meshes: Vec<Option<Up>> = vec![None; n];
+        if self.meshes {
+            for i in 0..n {
+                if let Some(wr) = written[i].clone() {
+                    meshes[i] = self.need(&mut w, Mesh2DIn { written: wr }, s_mesh)?;
+                }
+            }
+        }
         let missing = (0..n).any(|i| {
             geoms[i].is_none()
                 || written[i].is_none()
                 || (lod == Lod::Full && validated[i].is_none())
+                || (self.meshes && meshes[i].is_none())
         });
         if missing {
             return Ok(Step::Pending(w.jobs));
@@ -860,10 +911,14 @@ impl Evaluator {
                     finding,
                 });
             }
+            if let Some(m) = &meshes[index] {
+                pins.push(m.key);
+            }
             layers.push(LayerResult {
                 id: layer.id,
                 geom,
                 written: wr,
+                mesh: meshes[index].clone(),
             });
         }
         if lod == Lod::Full {
@@ -1038,6 +1093,28 @@ pub(crate) mod tests {
         let done = job.run();
         std::panic::set_hook(hook);
         assert_eq!(done.result.unwrap_err(), EvalError::Panicked);
+    }
+
+    #[test]
+    fn meshes_cover_each_layer_exactly_when_asked_for() {
+        let p = stack_piece(6_000);
+        let plain = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        assert!(plain.layers.iter().all(|l| l.mesh.is_none()));
+        let e = Evaluator::new(64 << 20)
+            .with_meshes()
+            .evaluate(&p, &profiles(), Lod::Coarse)
+            .unwrap();
+        for l in &e.layers {
+            let mesh = l.mesh.as_ref().unwrap().mesh();
+            let material = &l.written.written().material;
+            assert!(mesh.triangles() > 100);
+            assert_eq!(
+                mesh.area2().abs(),
+                ll_core::ops::total_area2(material).abs()
+            );
+        }
     }
 
     #[test]
