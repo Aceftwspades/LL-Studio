@@ -27,7 +27,7 @@ USAGE:
     ll-cli test-cut inlay-inserts --kerf MM [--out FILE]
                                         inlay fit ladder (gap −0.10 … +0.15 mm, each step twice);
                                         MM = that wood's kerf from the test cut, (top + bottom) / 2
-    ll-cli ornament [--diameter MM] [--petals N] [--material ID] [--thickness MM] [--kerf MM]
+    ll-cli ornament [--diameter MM] [--petals N] [--motif lens|drop] [--material ID] [--thickness MM] [--kerf MM]
                     [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply

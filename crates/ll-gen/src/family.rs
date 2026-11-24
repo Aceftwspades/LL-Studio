@@ -1,8 +1,9 @@
 //! Band families by name (M1 minimal set): a band's `family` and parameters
 //! become hole contours inside the piece outline.
 //!
-//! - `lace`: a ring of lens petals, an optional centre hole and a hang hole in
-//!   the rim (the ornament and the stack's back layer).
+//! - `lace`: a ring of petal holes (`motif`: `lens` or `drop`), an optional
+//!   centre hole and a hang hole in the rim (the ornament and the stack's
+//!   back layer).
 //! - `frame`: a round window with petal notches and a hang hole in the band
 //!   (the stack's front layer).
 //!
@@ -10,7 +11,7 @@
 //! with no parameters is a sensible design. Lengths are `Len`, counts `Int`.
 //! The outline is centred on (0, 0).
 
-use crate::lace::{LaceSpec, lace};
+use crate::lace::{LaceSpec, Motif, lace};
 use crate::stack::{StackSpec, front};
 use ll_core::geom::Contour;
 use ll_model::project::{Band, Outline, ParamKey, ParamValue};
@@ -62,6 +63,17 @@ impl Params<'_> {
         }
     }
 
+    fn motif(&self, key: &str, default: Motif) -> Result<Motif, FamilyError> {
+        match self.0.get(&ParamKey(key.to_owned())) {
+            None => Ok(default),
+            Some(ParamValue::Text(t)) => Motif::ALL
+                .into_iter()
+                .find(|m| m.name() == t)
+                .ok_or_else(|| bad(key, &format!("`{t}` isn't one of: lens, drop"))),
+            Some(_) => Err(bad(key, "needs a name: lens or drop")),
+        }
+    }
+
     fn count(&self, key: &str, default: u32, range: (u32, u32)) -> Result<u32, FamilyError> {
         let v = match self.0.get(&ParamKey(key.to_owned())) {
             None => i64::from(default),
@@ -98,6 +110,7 @@ pub fn holes(band: &Band, outline: &Outline) -> Result<Vec<Contour>, FamilyError
         "lace" => {
             let base = LaceSpec::ornament_70();
             let spec = LaceSpec {
+                motif: p.motif("motif", Motif::Lens)?,
                 diameter: d,
                 petals: p.count("petals", base.petals, (3, 72))?,
                 petal_len: p.len("petal_len", scaled(base.petal_len, d, 70_000), any)?,
@@ -169,6 +182,17 @@ mod tests {
         assert!(matches!(e, Err(FamilyError::BadParam { .. })), "{e:?}");
         let e = holes(&band("lace", &[("rim", ParamValue::Int(8))]), &circle(70));
         assert!(matches!(e, Err(FamilyError::BadParam { .. })), "{e:?}");
+        let e = holes(
+            &band("lace", &[("motif", ParamValue::Text("star".into()))]),
+            &circle(70),
+        );
+        assert!(matches!(e, Err(FamilyError::BadParam { .. })), "{e:?}");
+        let drop = holes(
+            &band("lace", &[("motif", ParamValue::Text("drop".into()))]),
+            &circle(70),
+        )
+        .unwrap();
+        assert_ne!(drop, holes(&band("lace", &[]), &circle(70)).unwrap());
         assert!(matches!(
             holes(&band("vortex", &[]), &circle(70)),
             Err(FamilyError::Unknown(_))

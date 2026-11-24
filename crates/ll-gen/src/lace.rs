@@ -8,9 +8,33 @@
 
 use ll_core::geom::{Contour, Point, Seg};
 
+/// The hole shape repeated around the ring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motif {
+    /// Two equal arcs, pointed at both ends.
+    Lens,
+    /// Pointed at the inner end, round at the outer end.
+    Drop,
+}
+
+impl Motif {
+    /// The motif's parameter name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Motif::Lens => "lens",
+            Motif::Drop => "drop",
+        }
+    }
+
+    /// Every motif.
+    pub const ALL: [Motif; 2] = [Motif::Lens, Motif::Drop];
+}
+
 /// Parameters, all lengths in µm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LaceSpec {
+    /// Hole shape.
+    pub motif: Motif,
     /// Outer diameter.
     pub diameter: i32,
     /// Number of petals.
@@ -35,6 +59,7 @@ impl LaceSpec {
     /// A 70 mm ornament with 12 petals (the M2a acceptance ornament size).
     pub fn ornament_70() -> Self {
         Self {
+            motif: Motif::Lens,
             diameter: 70_000,
             petals: 12,
             petal_len: 18_000,
@@ -91,6 +116,44 @@ pub(crate) fn lens(a: Point, b: Point, width: i32) -> Contour {
     }
 }
 
+/// A teardrop from the tip `a` (inner end) to `b` (outer end) with the given
+/// maximum width, as a counter-clockwise hole like [`lens`]: two lines from
+/// the tip, tangent to a circle of radius width/2 that touches `b`.
+pub(crate) fn drop(a: Point, b: Point, width: i32) -> Contour {
+    let (dx, dy) = (f64::from(b.x - a.x), f64::from(b.y - a.y));
+    let len = (dx * dx + dy * dy).sqrt();
+    let r = f64::from(width) / 2.0;
+    let (ux, uy) = (dx / len, dy / len);
+    // Circle centre r back from the outer end.
+    let d = len - r;
+    let (cx, cy) = (f64::from(a.x) + ux * d, f64::from(a.y) + uy * d);
+    // Tangent points: C + r·(−u·sin α ± n·cos α), sin α = r / d.
+    let s = r / d;
+    let c = (1.0 - s * s).max(0.0).sqrt();
+    let (nx, ny) = (-uy, ux);
+    let t = |sign: f64| {
+        Point::new(
+            round(cx + r * (-ux * s + sign * nx * c)),
+            round(cy + r * (-uy * s + sign * ny * c)),
+        )
+    };
+    let (t1, t2) = (t(1.0), t(-1.0));
+    Contour {
+        start: a,
+        segs: vec![
+            Seg::Line { to: t1 },
+            Seg::Arc {
+                to: t2,
+                radius: round(r),
+                large: true,
+                clockwise: false,
+            },
+            Seg::Line { to: a },
+        ],
+        closed: true,
+    }
+}
+
 /// The ornament as (outline contours, hole contours), centred at (cx, cy).
 pub fn lace(spec: &LaceSpec, cx: i32, cy: i32) -> (Vec<Contour>, Vec<Contour>) {
     let outline = vec![circle(cx, cy, spec.diameter, true)];
@@ -106,7 +169,10 @@ pub fn lace(spec: &LaceSpec, cx: i32, cy: i32) -> (Vec<Contour>, Vec<Contour>) {
         let (c, s) = (libm::cos(a), libm::sin(a));
         let p0 = Point::new(cx + round(r0 * c), cy + round(r0 * s));
         let p1 = Point::new(cx + round(r1 * c), cy + round(r1 * s));
-        holes.push(lens(p0, p1, spec.petal_width));
+        holes.push(match spec.motif {
+            Motif::Lens => lens(p0, p1, spec.petal_width),
+            Motif::Drop => drop(p0, p1, spec.petal_width),
+        });
     }
     if spec.centre_hole > 0 {
         holes.push(circle(cx, cy, spec.centre_hole, false));
@@ -173,6 +239,48 @@ mod tests {
             lace(&LaceSpec::ornament_70(), 0, 0),
             lace(&LaceSpec::ornament_70(), 0, 0)
         );
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+    use ll_core::compose::cut_holes;
+    use ll_core::flatten::{area2, flatten};
+    use ll_core::validate::{connectivity, min_gap, min_width};
+
+    #[test]
+    fn a_drop_turns_like_a_lens_and_has_the_right_size() {
+        let (a, b) = (Point::new(0, 0), Point::new(18_000, 0));
+        let d = flatten(&drop(a, b, 6_000), 5);
+        let l = flatten(&lens(a, b, 6_000), 5);
+        assert_eq!(area2(&d).signum(), area2(&l).signum(), "same orientation");
+        let xs: Vec<i32> = d.iter().map(|p| p.x).collect();
+        let ys: Vec<i32> = d.iter().map(|p| p.y).collect();
+        assert_eq!(*xs.iter().min().unwrap(), 0, "tip at a");
+        assert!(
+            (17_990..=18_000).contains(xs.iter().max().unwrap()),
+            "round end at b"
+        );
+        let w = ys.iter().max().unwrap() - ys.iter().min().unwrap();
+        assert!((5_980..=6_000).contains(&w), "width {w}");
+    }
+
+    #[test]
+    fn the_drop_ornament_is_one_clean_sheet() {
+        let spec = LaceSpec {
+            motif: Motif::Drop,
+            ..LaceSpec::ornament_70()
+        };
+        let (o, h) = lace(&spec, 40_000, 40_000);
+        let m = cut_holes(&o, &h, 10, 2_500).unwrap().material;
+        assert!(connectivity(&m).is_empty());
+        assert!(
+            min_width(&m, 2_000, 10).unwrap().is_empty(),
+            "{:?}",
+            min_width(&m, 2_000, 10)
+        );
+        assert!(min_gap(&m, 2_500, 10).unwrap().is_empty());
     }
 }
 

@@ -7,7 +7,7 @@
 
 use crate::piece::{Rules, make};
 use ll_export::svg::write::Document;
-use ll_gen::lace::LaceSpec;
+use ll_gen::lace::{LaceSpec, Motif};
 use ll_model::ids::{BandId, LayerId};
 use ll_model::project::{
     Assembly, Band, Form, Layer, LayerRole, MakeOptions, Outline, ParamKey, ParamValue, Piece,
@@ -52,6 +52,7 @@ fn len(v: i32) -> Result<ParamValue, String> {
 /// A lace band carrying every field of `spec` explicitly.
 pub(crate) fn lace_band(id: u32, spec: &LaceSpec) -> Result<Arc<Band>, String> {
     let params = [
+        ("motif", ParamValue::Text(spec.motif.name().to_owned())),
         ("petals", ParamValue::Int(i64::from(spec.petals))),
         ("petal_len", len(spec.petal_len)?),
         ("petal_width", len(spec.petal_width)?),
@@ -118,6 +119,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
             "--kerf" => o.rules.kerf = Some(crate::piece::um(val, name)?),
             "--min-width" => o.rules.min_width = Some(crate::piece::um(val, name)?),
             "--min-gap" => o.rules.min_gap = Some(crate::piece::um(val, name)?),
+            "--motif" => {
+                let v = val.ok_or("--motif needs lens or drop")?;
+                o.spec.motif = Motif::ALL
+                    .into_iter()
+                    .find(|m| m.name() == v)
+                    .ok_or("--motif must be lens or drop")?;
+            }
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
             "--thickness" => o.thickness = crate::piece::um(val, name)?,
             "--out" => out = Some(val.ok_or("--out needs a file name")?.clone()),
@@ -313,6 +321,16 @@ mod tests {
         };
         let err = run(&missing).err().unwrap();
         assert!(err.contains("walnut-3mm-20w"), "{err}");
+    }
+
+    #[test]
+    fn the_drop_motif_makes_a_clean_ornament() {
+        let (o, _) = parse(&["--motif".to_owned(), "drop".to_owned()]).unwrap();
+        let out = run(&o).unwrap();
+        assert!(out.report.is_empty(), "{:?}", out.report);
+        let svg = write(&out.doc.unwrap());
+        assert!(ll_export::svg::lint::lint(&svg).is_empty());
+        assert!(parse(&["--motif".to_owned(), "star".to_owned()]).is_err());
     }
 
     #[test]

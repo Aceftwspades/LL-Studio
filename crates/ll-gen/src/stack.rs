@@ -61,6 +61,7 @@ impl StackSpec {
     /// The back layer's lace spec.
     pub fn back_lace(&self) -> LaceSpec {
         LaceSpec {
+            motif: crate::lace::Motif::Lens,
             diameter: self.diameter,
             petals: self.petals,
             petal_len: self.scale(29_000),
