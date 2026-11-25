@@ -108,15 +108,20 @@ pub const TAN_VIEW_PPM: i64 = 577_350;
 /// below this it is flattening noise, not a feature you can see.
 const HIDDEN_SLACK: i64 = 250_000;
 
+/// One term of the hidden area: `cover` eroded by `depth`·tan 30°.
+pub fn erode_for_view(cover: &[Shape], depth: i32, tol: i32) -> Result<Vec<Shape>, OpError> {
+    let erode = i32::try_from(i64::from(depth) * TAN_VIEW_PPM / 1_000_000)
+        .map_err(|_| OpError::OutOfRange)?;
+    offset(cover, -erode, tol)
+}
+
 /// The hidden area behind a layer, H = ⋃ⱼ erode(Mⱼ, dⱼ·tan θ) (ARCHITECTURE
 /// S5): each layer in front, eroded by its distance `dⱼ` µm times tan 30°.
 /// Eroding each before the union matters: eroding the union over-estimates it.
 pub fn hidden_area(covers: &[(&[Shape], i32)], tol: i32) -> Result<Vec<Shape>, OpError> {
     let mut parts = Vec::new();
     for (cover, depth) in covers {
-        let erode = i32::try_from(i64::from(*depth) * TAN_VIEW_PPM / 1_000_000)
-            .map_err(|_| OpError::OutOfRange)?;
-        parts.extend(offset(cover, -erode, tol)?);
+        parts.extend(erode_for_view(cover, *depth, tol)?);
     }
     if covers.len() > 1 {
         boolean(&parts, &[], Bool::Union)

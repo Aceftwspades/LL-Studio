@@ -20,7 +20,7 @@ use ll_core::compose::cut_holes;
 use ll_core::flatten::{area2, flatten};
 use ll_core::geom::{Contour, Point};
 use ll_core::ops::{Bool, OpError, Shape, boolean};
-use ll_core::validate::{Finding, connectivity, hidden_area, min_gap, min_width, outside};
+use ll_core::validate::{Finding, connectivity, erode_for_view, min_gap, min_width, outside};
 use ll_gen::family::{Ctx, holes};
 use ll_mesh::{Mesh2D, triangulate};
 use ll_model::canon::{Canon, CanonError, Encoder};
@@ -163,7 +163,8 @@ pub struct LayerGeom {
     pub failures: Vec<String>,
 }
 
-/// S5 output: H_i, the area hidden by the layers in front (not yet clipped to the layer).
+/// S5 output: H_i, the area hidden by the layers in front (not yet clipped to
+/// the layer). The shapes may overlap: read them with non-zero fill.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoverGeom {
     /// Hidden area.
@@ -379,21 +380,38 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
     })
 }
 
-/// S5 inputs: S7 of every layer in front, each with its distance from this layer.
+/// S5, part 1: one front layer's S7 eroded by its view depth from this
+/// layer, erode(M_j, d_ij·tan θ). Its own cache entry, so editing one layer
+/// re-erodes only that layer for each layer behind it (not all pairs).
+pub struct ErodeIn {
+    /// S7 of the front layer j.
+    pub written: Up,
+    /// d_ij, µm.
+    pub depth: i32,
+}
+
+impl Canon for ErodeIn {
+    fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+        e.tag(2); // domain separation from CoverIn inside the Cover stage
+        e.field(&self.written)?;
+        e.field(&self.depth)
+    }
+}
+
+impl StageInputs for ErodeIn {
+    const STAGE: StageId = StageId::Cover;
+}
+
+/// S5 inputs: the erosions of every layer in front (H_i is their union).
 pub struct CoverIn {
-    /// (S7 of layer j, d_ij in µm), front layers only.
-    pub fronts: Vec<(Up, i32)>,
+    /// One erosion per front layer.
+    pub parts: Vec<Up>,
 }
 
 impl Canon for CoverIn {
     fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
-        e.u32(Encoder::len_u32(self.fronts.len())?);
-        self.fronts.iter().try_for_each(|(u, d)| {
-            e.framed(|e| {
-                e.field(u)?;
-                e.field(d)
-            })
-        })
+        e.tag(1);
+        e.field(&self.parts)
     }
 }
 
@@ -401,15 +419,31 @@ impl StageInputs for CoverIn {
     const STAGE: StageId = StageId::Cover;
 }
 
-fn cover(i: &CoverIn, lod: Lod) -> Result<CoverGeom, EvalError> {
-    let covers: Vec<(&[Shape], i32)> = i
-        .fronts
-        .iter()
-        .map(|(u, d)| (u.written().material.as_slice(), *d))
-        .collect();
+/// Erosion tolerance at Coarse LOD, µm: the drag preview only needs H_i
+/// roughly; Full (checks, export) always recomputes at `TOL_FULL`.
+const TOL_ERODE_COARSE: i32 = 200;
+
+fn erode(i: &ErodeIn, lod: Lod) -> Result<CoverGeom, EvalError> {
+    let t = match lod {
+        Lod::Coarse => TOL_ERODE_COARSE,
+        Lod::Full => TOL_FULL,
+    };
     Ok(CoverGeom {
-        hidden: hidden_area(&covers, tol(lod))?,
+        hidden: erode_for_view(&i.written.written().material, i.depth, t)?,
     })
+}
+
+fn cover(i: &CoverIn) -> CoverGeom {
+    // H_i = ⋃ parts. The parts are kept side by side, not unioned: every
+    // consumer uses non-zero-fill booleans, which treat overlapping parts as
+    // their union, so an explicit union would only cost time.
+    CoverGeom {
+        hidden: i
+            .parts
+            .iter()
+            .flat_map(|u| u.cover().hidden.iter().cloned())
+            .collect(),
+    }
 }
 
 /// S6 inputs.
@@ -503,18 +537,25 @@ fn construct(i: &ConstructIn, lod: Lod) -> Result<Construction, EvalError> {
     })
 }
 
-/// S7 inputs.
+/// S7 inputs. **Keyed on S6's feature content, not S6's key (ADR-0008):** a
+/// cover change that doesn't move a feature leaves S7's key, and so M_i and
+/// everything behind it, unchanged.
 pub struct FinalizeIn {
     /// S3 of this layer.
     pub layer: Up,
-    /// S6 of this layer.
-    pub construct: Up,
+    /// S6's feature geometry: spacer centres (design coordinates).
+    pub spacers: Vec<Point>,
 }
 
 impl Canon for FinalizeIn {
     fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
         e.field(&self.layer)?;
-        e.field(&self.construct)
+        e.u32(Encoder::len_u32(self.spacers.len())?);
+        for p in &self.spacers {
+            e.i32(p.x);
+            e.i32(p.y);
+        }
+        Ok(())
     }
 }
 
@@ -527,13 +568,7 @@ fn finalize(i: &FinalizeIn) -> Written {
     // M_i keeps the composed material; snapping arrives with the arrangement.
     Written {
         material: i.layer.layer().material.clone(),
-        score: i
-            .construct
-            .construct()
-            .spacers
-            .iter()
-            .map(|&c| spacer_disc(c))
-            .collect(),
+        score: i.spacers.iter().map(|&c| spacer_disc(c)).collect(),
     }
 }
 
@@ -639,8 +674,11 @@ fn s_profiles(i: &ProfilesIn, _: Lod) -> Result<Output, EvalError> {
 fn s_compose(i: &ComposeIn, lod: Lod) -> Result<Output, EvalError> {
     compose(i, lod).map(Output::Layer)
 }
-fn s_cover(i: &CoverIn, lod: Lod) -> Result<Output, EvalError> {
-    cover(i, lod).map(Output::Cover)
+fn s_erode(i: &ErodeIn, lod: Lod) -> Result<Output, EvalError> {
+    erode(i, lod).map(Output::Cover)
+}
+fn s_cover(i: &CoverIn, _: Lod) -> Result<Output, EvalError> {
+    Ok(Output::Cover(cover(i)))
 }
 fn s_construct(i: &ConstructIn, lod: Lod) -> Result<Output, EvalError> {
     construct(i, lod).map(Output::Construct)
@@ -737,9 +775,19 @@ struct Walk<'a> {
     keys: Vec<StageRef>,
 }
 
-/// Which stage instance a key belongs to: the stage and, for per-layer
-/// stages, the layer index (back = 0).
-pub type StageRef = (StageId, Option<usize>, StageKey);
+/// What a stage instance is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Scope {
+    /// The whole piece.
+    Piece,
+    /// One layer (index, back = 0).
+    Layer(usize),
+    /// A layer and one layer in front of it (cover erosions).
+    Pair(usize, usize),
+}
+
+/// Which stage instance a key belongs to.
+pub type StageRef = (StageId, Scope, StageKey);
 
 impl Evaluator {
     /// An evaluator with a cache of `budget` bytes for unpinned entries.
@@ -782,13 +830,13 @@ impl Evaluator {
     fn need<I: StageInputs + Send + 'static>(
         &mut self,
         w: &mut Walk<'_>,
-        layer: Option<usize>,
+        scope: Scope,
         inputs: I,
         f: fn(&I, Lod) -> Result<Output, EvalError>,
     ) -> Result<Option<Up>, EvalError> {
         let key = stage_key(&inputs, w.lod)?;
         w.demand.insert(key);
-        w.keys.push((I::STAGE, layer, key));
+        w.keys.push((I::STAGE, scope, key));
         if let Some(value) = self.cache.get(&key) {
             return Ok(Some(Up { key, value }));
         }
@@ -852,7 +900,7 @@ impl Evaluator {
         lod: Lod,
         w: &mut Walk<'_>,
     ) -> Result<Step, EvalError> {
-        let Some(setup) = self.need(w, None, *profiles, s_profiles)? else {
+        let Some(setup) = self.need(w, Scope::Piece, *profiles, s_profiles)? else {
             return Ok(Step::Pending(std::mem::take(&mut w.jobs)));
         };
         let s = setup.setup();
@@ -865,7 +913,7 @@ impl Evaluator {
                 outline: piece.outline,
                 bands: layer.bands.clone(),
             };
-            geoms.push(self.need(w, Some(geoms.len()), input, s_compose)?);
+            geoms.push(self.need(w, Scope::Layer(geoms.len()), input, s_compose)?);
         }
 
         // Front to back: S5(i) needs S7(j) for every j > i.
@@ -876,19 +924,27 @@ impl Evaluator {
         let mut written: Vec<Option<Up>> = vec![None; n];
         let mut constructs: Vec<Option<Up>> = vec![None; n];
         for i in (0..n).rev() {
-            let fronts: Option<Vec<(Up, i32)>> = (i + 1..n)
-                .map(|j| {
-                    let w = written[j].clone()?;
-                    // d_ij: the gaps between plus the sheets in between (0 when glued).
-                    let between = i32::try_from(j - i - 1).unwrap_or(0);
-                    let d = gap.map_or(0, |g| g * (between + 1) + s.thickness * between);
-                    Some((w, d))
-                })
-                .collect();
-            let Some(fronts) = fronts else {
-                break; // a layer in front is still being computed
-            };
-            let Some(cov) = self.need(w, Some(i), CoverIn { fronts }, s_cover)? else {
+            let mut parts = Vec::with_capacity(n - i - 1);
+            for (j, front) in written.iter().enumerate().skip(i + 1) {
+                let Some(wj) = front.clone() else {
+                    break; // a layer in front is still being computed
+                };
+                // d_ij: the gaps between plus the sheets in between (0 when glued).
+                let between = i32::try_from(j - i - 1).unwrap_or(0);
+                let depth = gap.map_or(0, |g| g * (between + 1) + s.thickness * between);
+                if let Some(e) = self.need(
+                    w,
+                    Scope::Pair(i, j),
+                    ErodeIn { written: wj, depth },
+                    s_erode,
+                )? {
+                    parts.push(e);
+                }
+            }
+            if parts.len() < n - i - 1 {
+                break;
+            }
+            let Some(cov) = self.need(w, Scope::Layer(i), CoverIn { parts }, s_cover)? else {
                 break;
             };
             let Some(geom) = geoms[i].clone() else {
@@ -900,14 +956,14 @@ impl Evaluator {
                 outline: piece.outline,
                 spacers: gap.is_some() && i + 1 < n,
             };
-            let Some(con) = self.need(w, Some(i), con_in, s_construct)? else {
+            let Some(con) = self.need(w, Scope::Layer(i), con_in, s_construct)? else {
                 break;
             };
             let fin_in = FinalizeIn {
                 layer: geom,
-                construct: con.clone(),
+                spacers: con.construct().spacers.clone(),
             };
-            let Some(fin) = self.need(w, Some(i), fin_in, s_finalize)? else {
+            let Some(fin) = self.need(w, Scope::Layer(i), fin_in, s_finalize)? else {
                 break;
             };
             written[i] = Some(fin);
@@ -922,7 +978,7 @@ impl Evaluator {
                         written: wr,
                         setup: setup.clone(),
                     };
-                    validated[i] = self.need(w, Some(i), input, s_validate_layer)?;
+                    validated[i] = self.need(w, Scope::Layer(i), input, s_validate_layer)?;
                 }
             }
         }
@@ -930,7 +986,7 @@ impl Evaluator {
         if self.meshes {
             for i in 0..n {
                 if let Some(wr) = written[i].clone() {
-                    meshes[i] = self.need(w, Some(i), Mesh2DIn { written: wr }, s_mesh)?;
+                    meshes[i] = self.need(w, Scope::Layer(i), Mesh2DIn { written: wr }, s_mesh)?;
                 }
             }
         }
@@ -1227,8 +1283,16 @@ pub(crate) mod tests {
         let e = ev.evaluate(&edited, &profiles(), Lod::Full).unwrap();
         let count = |s| e.computed.iter().filter(|&&c| c == s).count();
         assert_eq!(count(StageId::Compose), 1, "only the front recomposes");
-        assert_eq!(count(StageId::Cover), 1, "the back's cover changes");
-        assert_eq!(count(StageId::Finalize), 2, "both layers re-finalise");
+        assert_eq!(
+            count(StageId::Cover),
+            2,
+            "the front re-eroded, and the back's cover"
+        );
+        assert_eq!(
+            count(StageId::Finalize),
+            1,
+            "only the front re-finalises: the back's spacers didn't move (ADR-0008)"
+        );
         assert_eq!(count(StageId::ResolveProfiles), 0);
     }
 
@@ -1297,7 +1361,8 @@ mod key_completeness {
     use ll_model::units::Um;
     use std::collections::BTreeMap;
 
-    type Keys = BTreeMap<(StageId, Option<usize>), StageKey>;
+    type Keys = BTreeMap<(StageId, Scope), StageKey>;
+    type Ref = (StageId, Scope);
 
     fn keys(piece: &Piece, p: &ProfilesIn) -> Keys {
         let e = Evaluator::new(64 << 20)
@@ -1305,8 +1370,8 @@ mod key_completeness {
             .evaluate(piece, p, Lod::Full)
             .unwrap();
         let mut map = Keys::new();
-        for (stage, layer, key) in e.keys {
-            map.insert((stage, layer), key);
+        for (stage, scope, key) in e.keys {
+            map.insert((stage, scope), key);
         }
         map
     }
@@ -1322,12 +1387,12 @@ mod key_completeness {
     const BACK: usize = 0;
     const FRONT: usize = 1;
 
-    fn on(layer: usize, stages: &[StageId]) -> Vec<(StageId, Option<usize>)> {
-        stages.iter().map(|&s| (s, Some(layer))).collect()
+    fn on(layer: usize, stages: &[StageId]) -> Vec<Ref> {
+        stages.iter().map(|&s| (s, Scope::Layer(layer))).collect()
     }
 
     /// Everything downstream of a layer's composition (its own cover excluded).
-    fn after_compose(layer: usize) -> Vec<(StageId, Option<usize>)> {
+    fn after_compose(layer: usize) -> Vec<Ref> {
         on(
             layer,
             &[
@@ -1341,7 +1406,7 @@ mod key_completeness {
     }
 
     /// Everything downstream of a layer's cover.
-    fn after_cover(layer: usize) -> Vec<(StageId, Option<usize>)> {
+    fn after_cover(layer: usize) -> Vec<Ref> {
         on(
             layer,
             &[
@@ -1374,7 +1439,8 @@ mod key_completeness {
         let base_profiles = profiles();
         let base = keys(&base_piece, &base_profiles);
         // Sanity: every stage instance is there, and no two share a key.
-        assert_eq!(base.len(), 1 + 2 * PER_LAYER.len());
+        // Profiles, 6 per-layer stages × 2, and one erosion (front seen from the back).
+        assert_eq!(base.len(), 1 + 2 * PER_LAYER.len() + 1);
         let unique: BTreeSet<&StageKey> = base.values().collect();
         assert_eq!(unique.len(), base.len(), "two stages share a key");
 
@@ -1383,10 +1449,11 @@ mod key_completeness {
         let all: Vec<_> = base
             .keys()
             .copied()
-            .filter(|&k| k != (StageId::Cover, Some(FRONT)))
+            .filter(|&k| k != (StageId::Cover, Scope::Layer(FRONT)))
             .collect();
         type Mutation = Box<dyn Fn(&mut Piece, &mut ProfilesIn)>;
-        type Case = (&'static str, Mutation, Vec<(StageId, Option<usize>)>);
+        type Case = (&'static str, Mutation, Vec<Ref>);
+        let erode = (StageId::Cover, Scope::Pair(BACK, FRONT));
         let cases: Vec<Case> = vec![
             (
                 "profile: minimum width",
@@ -1401,7 +1468,13 @@ mod key_completeness {
             (
                 "front band parameter",
                 Box::new(|pc, _| set_band_param(pc, FRONT, "band", ParamValue::Len(um(17_000)))),
-                [after_compose(FRONT), after_cover(BACK)].concat(),
+                // ADR-0008: the back's spacers don't move, so its S7 (and all after) stay.
+                [
+                    after_compose(FRONT),
+                    on(BACK, &[StageId::Cover, StageId::Construct]),
+                    vec![erode],
+                ]
+                .concat(),
             ),
             (
                 "back band parameter",
@@ -1424,12 +1497,14 @@ mod key_completeness {
             (
                 "spacer gap",
                 Box::new(|pc, _| pc.assembly = Assembly::Spaced { gap: um(9_000) }),
-                after_cover(BACK),
+                // The spacers stay put (ADR-0008): S7 and after are unchanged.
+                [on(BACK, &[StageId::Cover, StageId::Construct]), vec![erode]].concat(),
             ),
             (
                 "spaced → glued",
                 Box::new(|pc, _| pc.assembly = Assembly::Glued),
-                after_cover(BACK),
+                // No spacers any more: the locators go, so S7 and after change.
+                [after_cover(BACK), vec![erode]].concat(),
             ),
             (
                 "outline diameter",
@@ -1440,7 +1515,7 @@ mod key_completeness {
                 }),
                 all.iter()
                     .copied()
-                    .filter(|&k| k != (StageId::ResolveProfiles, None))
+                    .filter(|&k| k != (StageId::ResolveProfiles, Scope::Piece))
                     .collect(),
             ),
             (

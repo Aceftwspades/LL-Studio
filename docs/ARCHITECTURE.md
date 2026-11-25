@@ -155,7 +155,7 @@ Layer index grows toward the **front**; `i+1` is in front of `i`.
 | S4 | Clean | layer | S3, S1, LOD | cleaned geometry (suspect zones only) + Info issues | interactive | **pin** | per suspect tile |
 | S5 | Cover | layer | **S7(j) for every j > i**, assembly, gap per layer pair, viewing angle θ, LOD | **U_i** = ⋃_{j>i} M_j (reveal) and **H_i** = ⋃_{j>i} erode(M_j, d_ij·tanθ) (hidden area; = U_i when glued). H_i is computed **non-recursively** from each S7(j): eroding a union over-estimates the hidden area | interactive | ✓ | per layer |
 | S6 | Construct | layer | S4(i), **S5(i)** (U_i for spokes, **H_i for labels and pins**), S1, `MakeOptions`, LOD | rims, spokes, labels, registration pins, jig, tabs, tagged **`exact`**; **validated, never cleaned**; Hard issues at failed features | interactive | ✓ | per feature |
-| S7 | Finalize | layer | S6, S1, LOD | **M_i, the written geometry**: refit/simplify/snap (per ADR-0007) for generated contours; **`exact` construction features are only snapped**; pass-through at coarse LOD | interactive | **pin** | per contour batch |
+| S7 | Finalize | layer | S3, **S6 feature content** (ADR-0008), S1, LOD | **M_i, the written geometry**: refit/simplify/snap (per ADR-0007) for generated contours; **`exact` construction features are only snapped**; pass-through at coarse LOD | interactive | **pin** | per contour batch |
 | S8 | Reveal | layer | S7(i), S5(i) | V_i = M_i \ U_i | background | ✓ | per tile |
 | S9 | ValidateQuick | layer | S7, S1, analytic reveal per operator | issues (interactive budget) | interactive | ✗ | per check |
 | S10 | ValidateFull | layer × tile | **standard key formula** with the clipped S7/S8 **tile content hash** as its upstream input, plus S1 key, layer role, validator params, halo | width/gap, reveal, neck (grain-aware), density issues | background | ✓ (tile) | per tile |
@@ -188,7 +188,7 @@ Layer index grows toward the **front**; `i+1` is in front of `i`.
   - S9 and S14 for every affected layer; in the background, S10 tiles, S10b, S11 pairs and S12.
 - **Serial chain cost:** the chain is serial, so a front-layer edit costs Σ over the layers behind of (S5 + S6 + S7).
   - M1 measures it, and a **7-layer chain latency budget** is added to ENGINEERING §7.1 from that measurement.
-  - Early cutoff (skipping downstream work when the U_i content is unchanged) is allowed later only through an ADR.
+  - Early cutoff (skipping downstream work when the U_i content is unchanged) is allowed only through an ADR. **ADR-0008** adds the one cutoff so far: S7 is keyed on S6's feature *content*, so a cover change that moves no feature stops at that layer's S6. S5 is cached per (layer, front layer) erosion. Measured: a 7-layer front edit 0.36 s Coarse / 0.71 s Full, down from 1.0 / 2.5 s.
 
 ## 5. Threads (ADR-0004)
 ```

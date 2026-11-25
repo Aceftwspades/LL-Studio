@@ -18,8 +18,13 @@ ll-model.workspace = true
 thiserror = "2.0.21"
 
 [dev-dependencies]
+criterion = { version = "=0.8.2", default-features = false, features = ["cargo_bench_support"] }
 proptest = "1.12.0"
 ron = "0.12.3"
+
+[[bench]]
+name = "chain"
+harness = false
 
 [lints]
 workspace = true

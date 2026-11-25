@@ -620,6 +620,7 @@ name = "ll-engine"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "criterion",
  "ll-core",
  "ll-export",
  "ll-gen",

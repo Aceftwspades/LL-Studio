@@ -49,5 +49,8 @@ fn node_voronoi_2k() -> usize {
     black_box(ll_core::arrange::faces::faces(&edges).len())
 }
 
-library_benchmark_group!(name = noding, benchmarks = [node_lattice_30, node_voronoi_2k]);
+library_benchmark_group!(
+    name = noding,
+    benchmarks = [node_lattice_30, node_voronoi_2k]
+);
 main!(library_benchmark_groups = offsets, noding);

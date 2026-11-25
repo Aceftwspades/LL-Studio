@@ -124,9 +124,10 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified in r
   | interactive validation | ≤ 300 ms per layer |
   | export validation | ≤ 3 s per layer and **≤ 20 s per 7-layer stack** |
   | 20k-cell Voronoi | ≤ 0.5 s per layer |
+  | **7-layer chain**: a front-layer edit on a 260 mm, 7-layer spaced stack (`ll-engine` bench `chain`, one thread) | **≤ 0.5 s at Coarse, ≤ 1.0 s at Full** (M1, cloud container: 0.36 s / 0.71 s after ADR-0008; cold Full evaluation of all 7 layers 2.8 s) |
   | preview | 30+ fps on an integrated GPU (coarse LOD allowed; PLAN §13.7), checked on the owner's **Intel UHD 630**; full detail also checked on the RTX 2070 |
 
-  Budgets are checked at milestone exit and in the release checklist (§12), not per PR. A **7-layer cover/construct/finalize chain latency** budget is added after its M1 measurement (ARCHITECTURE §4). A miss is logged as a performance bug; M2a policy per PLAN §12 [D].
+  Budgets are checked at milestone exit and in the release checklist (§12), not per PR. The **7-layer chain** budget comes from its M1 measurement (ARCHITECTURE §4, ADR-0008); re-measure it on the reference machine at M1 exit. A miss is logged as a performance bug; M2a policy per PLAN §12 [D].
 - **Profiling:** puffin scopes behind `profiling` (investigate spans over 1–2 ms); flamegraph/perf; DHAT/heaptrack; `cargo build --timings` [S].
 - **Memory:** budget table in ARCHITECTURE §8, measured in M1–M2.
 
