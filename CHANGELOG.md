@@ -58,6 +58,12 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
   Every part gets the same checks and kerf compensation as `ornament`. The spacers are also checked against the back layer's **hidden area**: they must sit under the front frame even when the piece is viewed 30° off-axis across the gap, and not over a hole. If one would show, you get a note to check with its position on the sheet; for example, 4 stacks of 6 mm spacers (a 24 mm gap) show. After writing the file it prints the assembly steps. 140 mm is the largest size that still fits a 12" sheet.
 - Every file the command line writes is checked against the LightBurn SVG contract first: mm units, paths only, exact layer colours, closed cut paths, and true arcs (ADR-0007). A file that fails is never written.
+- `ll-cli mandala` makes a **layered spaced mandala** (default 7 layers at 260 mm; options `--layers 2–9`, `--diameter`, `--spacers-high`, `--material`, `--thickness`, `--kerf`, `--out-dir`).
+  - **Layers:** the back layer is a full Flower of Life, the densest that still cuts cleanly at that size. Each layer in front is a twisted web lace around an open window that grows toward the front, so every layer shows through.
+  - **Rim:** all layers share an 18 mm rim that hides the spacers and holds the hang hole.
+  - **Checks:** every layer gets the usual checks, plus the hidden-spacer check against every layer in front of it.
+  - **Sheets:** layers and spacers are nested onto 12″ × 12″ sheets, one file per sheet, numbered in **cut order with the front layer first**. The front is the most detailed layer and the most likely to fail, so a failure wastes one sheet. Files are named like `01_mandala_L7of7-FRONT.svg`, and the run prints what each sheet holds and the assembly steps.
+  - **Time:** the default mandala takes about 3 seconds.
 - `ll-cli ornament --pattern flower` makes **Seed of Life and Flower of Life lace**: equal circles on a triangular grid (`--generations 1` = 7 circles, `2` = 19, up to 4), framed by a solid rim.
   - **Fill:** the lens petals and the larger leaves at the edge are cut as holes with rounded corners, and the small curved triangles between petals stay solid (the classic lace look). `--fill all` also tries the triangles.
   - **Exact meeting points:** where six circles meet, they meet at exactly one point, so there are no hairline slivers or double cuts.

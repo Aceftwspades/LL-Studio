@@ -30,6 +30,10 @@ Regenerate both with your T7 kerf first (`--kerf K`), or `--material walnut-3mm-
 - [ ] **2-layer spaced stack**: `ll-cli stack`
   - Check: all parts drop out; spacers sit fully inside the scored circles; with the front glued on, no spacer is visible from the front, even tilted about 30°; hang holes line up; the gap measures 6 mm (2 × stock thickness).
 
+### M2a acceptance piece
+- [ ] **7-layer spaced mandala**: `ll-cli mandala --out-dir DIR` (7 sheets of 12″ ply, about 3 s to generate).
+  - Check: every hole drops out on every layer; layers stack with hang holes aligned; spacers hidden from the front (also tilted about 30°); each layer shows through the windows in front of it; note any warping and the total cut time per sheet.
+
 ## 2. Automated tests still to write (developer)
 
 Planned in ARCHITECTURE/ENGINEERING but not written yet. Each lands with the code it covers.

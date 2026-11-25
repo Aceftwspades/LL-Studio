@@ -5,6 +5,7 @@
 
 mod bendfit;
 mod catalog;
+mod mandala;
 mod ornament;
 mod out;
 mod piece;
@@ -42,6 +43,11 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
+    ll-cli mandala [--layers N] [--diameter MM] [--spacers-high N] [--material ID]
+                   [--thickness MM] [--kerf MM] [--accept-notes] [--out-dir DIR]
+                                        layered spaced mandala (default 7 layers, 260 mm): a Flower
+                                        of Life back, web layers with growing windows in front;
+                                        one file per 12″ sheet, front layer first, plus spacers
     ll-cli profiles                     list the machine, material and stock profiles
     ll-cli profiles copy ID             copy one into your profile folder to edit (test-cut results)
     ll-cli --version | --help
@@ -305,6 +311,37 @@ fn run(args: &[String]) -> ExitCode {
             }
         }
         [a] if a == "profiles" => profiles(),
+        [a, rest @ ..] if a == "mandala" => match mandala::parse(rest) {
+            Ok((opts, dir)) => {
+                match material_line(&opts.rules).and_then(|()| mandala::run(&opts)) {
+                    Ok(outcome) => {
+                        for line in &outcome.report {
+                            out::line(line);
+                        }
+                        if outcome.sheets.is_empty() {
+                            return ExitCode::FAILURE;
+                        }
+                        for sheet in &outcome.sheets {
+                            let path = format!("{dir}/{}", sheet.name);
+                            let code = write_checked(&sheet.doc, &path);
+                            if code != ExitCode::SUCCESS {
+                                return code;
+                            }
+                            out::line(&format!("    {}", sheet.contents));
+                        }
+                        for line in &outcome.assembly {
+                            out::line(line);
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        out::err_line(&format!("internal error: {e}"));
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            Err(e) => usage(&e),
+        },
         [a, b, id] if a == "profiles" && b == "copy" => copy_profile(id),
         [a, rest @ ..] if a == "ornament" => match ornament::parse(rest) {
             Ok((opts, path)) => {

@@ -279,3 +279,161 @@ mod tests {
         assert!(export(&p, &e, &acks).unwrap().is_ok());
     }
 }
+
+/// What a nested part is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartKind {
+    /// A layer (index, back = 0).
+    Layer(usize),
+    /// A spacer disc.
+    Spacer,
+}
+
+/// One sheet of a nested export.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NestedSheet {
+    /// The document for this sheet (stock-sized).
+    pub doc: Document,
+    /// What is on it, in cut order.
+    pub parts: Vec<PartKind>,
+}
+
+/// Why nested export was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NestBlocked {
+    /// The export gate.
+    Gate(Vec<Blocked>),
+    /// A part doesn't fit the stock.
+    TooBig(String),
+}
+
+/// S13 for pieces bigger than one sheet: the gate, then the parts nested onto
+/// `stock`-sized sheets (shelf packing; PLAN §7.2) in **cut order**: layers
+/// front first (the most detailed and most likely to fail, so a failure
+/// wastes one sheet), then the spacers.
+pub fn export_sheets(
+    piece: &Piece,
+    eval: &Evaluation,
+    acks: &BTreeSet<IssueId>,
+    stock: (i32, i32),
+) -> Result<Result<Vec<NestedSheet>, NestBlocked>, EvalError> {
+    if let Err(why) = gate(eval, acks) {
+        return Ok(Err(NestBlocked::Gate(why)));
+    }
+    let Some(layout) = layout(piece, eval.setup.thickness) else {
+        return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
+    };
+    let Outline::Circle { diameter } = piece.outline else {
+        return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
+    };
+    let d = diameter.get();
+    let s = eval.setup;
+    // Parts in cut order.
+    let mut kinds: Vec<PartKind> = (0..eval.layers.len()).rev().map(PartKind::Layer).collect();
+    kinds.extend(std::iter::repeat_n(
+        PartKind::Spacer,
+        layout.spacer_at.len(),
+    ));
+    let boxes: Vec<(i32, i32)> = kinds
+        .iter()
+        .map(|k| match k {
+            PartKind::Layer(_) => (d, d),
+            PartKind::Spacer => (SPACER.0, SPACER.0),
+        })
+        .collect();
+    let placed = match ll_gen::nest::shelf(&boxes, stock, MARGIN, SPACER_SPACING) {
+        Ok(p) => p,
+        Err(e) => return Ok(Err(NestBlocked::TooBig(e.to_string()))),
+    };
+    let disc = cut_holes(&[spacer_disc(Point::new(0, 0))], &[], TOL_FULL, s.min_gap)?;
+    let spacer = emit(&disc.material, s.kerf_inner, s.kerf_release)?;
+    let sheets = placed.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
+    let mut out = Vec::with_capacity(sheets);
+    for sheet in 0..sheets {
+        let (mut score, mut cut, mut release, mut parts) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (kind, p) in kinds.iter().zip(&placed).filter(|(_, p)| p.sheet == sheet) {
+            parts.push(*kind);
+            match kind {
+                PartKind::Layer(i) => {
+                    let at = (p.x + d / 2, p.y + d / 2);
+                    let w = eval.layers[*i].written.written();
+                    let (c, r) = emit(&w.material, s.kerf_inner, s.kerf_release)?;
+                    cut.extend(place(&c, at));
+                    release.extend(place(&r, at));
+                    score.extend(place(&w.score, at));
+                }
+                PartKind::Spacer => {
+                    let at = (p.x + SPACER.0 / 2, p.y + SPACER.0 / 2);
+                    cut.extend(place(&spacer.0, at));
+                    release.extend(place(&spacer.1, at));
+                }
+            }
+        }
+        let cut = heat_spread(
+            cut.into_iter().map(corner_start).collect(),
+            HEAT_DIST,
+            HEAT_RECENT,
+        );
+        let release: Vec<Contour> = release.into_iter().map(corner_start).collect();
+        let paths = [(Op::Score, score), (Op::Cut, cut), (Op::Release, release)]
+            .into_iter()
+            .filter(|(_, c)| !c.is_empty())
+            .map(|(op, contours)| PathItem { op, contours })
+            .collect();
+        out.push(NestedSheet {
+            doc: Document {
+                width_um: stock.0,
+                height_um: stock.1,
+                paths,
+            },
+            parts,
+        });
+    }
+    Ok(Ok(out))
+}
+
+#[cfg(test)]
+mod nested_tests {
+    use super::*;
+    use crate::key::Lod;
+    use crate::pipeline::Evaluator;
+    use crate::pipeline::tests::{profiles, stack_piece};
+    use ll_export::svg::lint::lint;
+    use ll_export::svg::write::write;
+
+    #[test]
+    fn the_stack_nests_front_first_with_spacers_after() {
+        let p = stack_piece(6_000);
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        // A sheet that takes one 120 mm layer at a time.
+        let sheets = export_sheets(&p, &e, &BTreeSet::new(), (140_000, 140_000))
+            .unwrap()
+            .unwrap();
+        assert_eq!(sheets[0].parts, vec![PartKind::Layer(1)], "front first");
+        assert_eq!(sheets[1].parts[0], PartKind::Layer(0));
+        let spacers: usize = sheets
+            .iter()
+            .map(|s| s.parts.iter().filter(|k| **k == PartKind::Spacer).count())
+            .sum();
+        assert_eq!(spacers, 8);
+        for s in &sheets {
+            let svg = write(&s.doc);
+            assert!(lint(&svg).is_empty(), "{:?}", lint(&svg));
+        }
+    }
+
+    #[test]
+    fn a_piece_bigger_than_the_stock_is_refused() {
+        let p = stack_piece(6_000);
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        assert!(matches!(
+            export_sheets(&p, &e, &BTreeSet::new(), (100_000, 100_000)).unwrap(),
+            Err(NestBlocked::TooBig(_))
+        ));
+    }
+}

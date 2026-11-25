@@ -1,0 +1,164 @@
+//! Layer recipes (PLAN §3.1 composer, M2a): band choices for every layer of
+//! a layered piece. The first recipe is a spaced mandala:
+//!
+//! - **back layer:** a full Flower of Life, the densest that still opens at
+//!   this size (most generations with petals ≥ their minimum radius);
+//! - **every layer in front:** a twisted web lace around an open window that
+//!   grows toward the front (rim progression: the front window is largest),
+//!   so each layer shows through the ones in front of it;
+//! - **all layers** share an 18 mm rim, wide enough to hide the spacers from
+//!   a 30° view across a 6 mm gap, with the hang hole in it at the top.
+
+use crate::flower::FlowerSpec;
+use crate::lace::round;
+use ll_model::ids::BandId;
+use ll_model::project::{Band, LayerRole, ParamKey, ParamValue};
+use ll_model::units::Um;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// Rim width shared by every mandala layer, µm.
+pub const MANDALA_RIM: i32 = 18_000;
+/// Wall between cells, µm.
+pub const MANDALA_WALL: i32 = 2_500;
+/// Solid ring around each layer's window, µm.
+const HUB_RING: i32 = 6_000;
+
+fn len(v: i32) -> ParamValue {
+    ParamValue::Len(Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO))
+}
+
+fn band(id: u32, family: &str, params: Vec<(&str, ParamValue)>) -> Arc<Band> {
+    Arc::new(Band {
+        id: BandId::new(id),
+        family: family.to_owned(),
+        params: params
+            .into_iter()
+            .map(|(k, v)| (ParamKey(k.to_owned()), v))
+            .collect::<BTreeMap<_, _>>(),
+        seed: 0,
+    })
+}
+
+/// One layer of a recipe: its role and bands.
+pub type LayerPlan = (LayerRole, Vec<Arc<Band>>);
+
+/// A spaced mandala of `layers` (2–9) layers on a round piece of `diameter`
+/// µm, back first. Band ids start at `first_id`.
+pub fn spaced_mandala(layers: u32, diameter: i32, min_gap: i32, first_id: u32) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let inner = diameter / 2 - MANDALA_RIM;
+    let hang = ("hang_hole", len(4_000));
+    let mut out = Vec::new();
+    // Back: the densest Flower of Life whose petals still open.
+    let generations = (1..=4u32)
+        .rev()
+        .find(|&g| {
+            let s = FlowerSpec {
+                diameter,
+                rim: MANDALA_RIM,
+                generations: g,
+                wall: MANDALA_WALL,
+                ..FlowerSpec::flower_120()
+            };
+            s.radius() >= s.min_radius(min_gap)
+        })
+        .unwrap_or(1);
+    out.push((
+        LayerRole::Back,
+        vec![band(
+            first_id,
+            "flower",
+            vec![
+                ("generations", ParamValue::Int(i64::from(generations))),
+                ("rim", len(MANDALA_RIM)),
+                ("wall", len(MANDALA_WALL)),
+                hang.clone(),
+            ],
+        )],
+    ));
+    // Front layers: windows from 25% to 75% of the inner radius.
+    for i in 1..n {
+        let t = if n > 2 {
+            f64::from(i - 1) / f64::from(n - 2)
+        } else {
+            1.0
+        };
+        let window = round(f64::from(inner) * (0.25 + 0.5 * t));
+        let hub = window + HUB_RING;
+        let annulus = inner - hub;
+        // About 9 mm of hub circumference per spoke: cells stay cuttable.
+        let spokes = round(2.0 * core::f64::consts::PI * f64::from(hub) / 9_000.0).clamp(8, 72);
+        let rings = (annulus / 22_000).clamp(0, 4);
+        let sign = if i % 2 == 0 { 1 } else { -1 };
+        // Twist skews the cells by atan(r·Δθ/Δr); keep the skew ≤ 40° so they
+        // stay wide enough to open: Δθ ≤ tan 40° · annulus / r_mid.
+        let r_mid = f64::from(hub + inner) / 2.0;
+        let max_deg = (0.839 * f64::from(annulus) / r_mid).to_degrees();
+        let want = 20.0 + 6.0 * f64::from(i);
+        let twist = sign * round(want.min(max_deg) * 1000.0);
+        let role = if i + 1 == n {
+            LayerRole::Front
+        } else {
+            LayerRole::Body
+        };
+        out.push((
+            role,
+            vec![band(
+                first_id + i,
+                "web",
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("hub", len(hub)),
+                    ("centre_hole", len(2 * window)),
+                    ("spokes", ParamValue::Int(i64::from(spokes))),
+                    ("rings", ParamValue::Int(i64::from(rings))),
+                    ("twist", ParamValue::Int(i64::from(twist))),
+                    ("wall", len(MANDALA_WALL)),
+                    hang.clone(),
+                ],
+            )],
+        ));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::family::{Ctx, holes};
+    use ll_model::project::Outline;
+
+    #[test]
+    fn a_seven_layer_260mm_mandala_has_a_flower_back_and_growing_windows() {
+        let plan = spaced_mandala(7, 260_000, 2_500, 10);
+        assert_eq!(plan.len(), 7);
+        assert_eq!(plan[0].0, LayerRole::Back);
+        assert_eq!(plan[6].0, LayerRole::Front);
+        assert_eq!(plan[0].1[0].family, "flower");
+        let windows: Vec<i64> = plan[1..]
+            .iter()
+            .map(
+                |(_, b)| match b[0].params.get(&ParamKey("centre_hole".into())) {
+                    Some(ParamValue::Len(v)) => i64::from(v.get()),
+                    _ => 0,
+                },
+            )
+            .collect();
+        assert!(windows.windows(2).all(|w| w[0] < w[1]), "{windows:?}");
+        // Every layer's bands generate.
+        let outline = Outline::Circle {
+            diameter: Um::new_checked(260_000).unwrap(),
+        };
+        let ctx = Ctx {
+            min_gap: 2_500,
+            tol: 50,
+        };
+        for (_, bands) in &plan {
+            for b in bands {
+                let h = holes(b, &outline, &ctx).unwrap();
+                assert!(!h.shapes.is_empty(), "{} made no holes", b.family);
+            }
+        }
+    }
+}

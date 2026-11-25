@@ -1,0 +1,292 @@
+//! `ll-cli mandala`: a layered spaced mandala (M2a acceptance piece: 7
+//! layers at 260 mm). The recipe sets each layer's bands; the engine
+//! evaluates and checks every layer; export nests the layers and spacers onto
+//! stock-sized sheets, front layer first, one file per sheet.
+
+use crate::piece::{Rules, describe, describe_filled, um};
+use ll_engine::export::{NestBlocked, PartKind, export_sheets};
+use ll_engine::key::Lod;
+use ll_engine::pipeline::Evaluator;
+use ll_export::svg::write::{Document, mm};
+use ll_gen::recipe::spaced_mandala;
+use ll_model::ids::LayerId;
+use ll_model::issue::{IssueCode, IssueId, Severity};
+use ll_model::project::{Assembly, Form, Layer, LayerRole, MakeOptions, Outline, Piece};
+use ll_model::units::Um;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+/// Command options (µm).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Options {
+    pub(crate) layers: u32,
+    pub(crate) diameter: i32,
+    pub(crate) spacers_high: u32,
+    pub(crate) thickness: i32,
+    /// Stock sheet size (default 12″ × 12″).
+    pub(crate) stock: (i32, i32),
+    pub(crate) rules: Rules,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            layers: 7,
+            diameter: 260_000,
+            spacers_high: 2,
+            thickness: 3_000,
+            stock: (304_800, 304_800),
+            rules: Rules::default(),
+        }
+    }
+}
+
+/// A sheet to write.
+pub(crate) struct SheetFile {
+    pub(crate) name: String,
+    pub(crate) doc: Document,
+    pub(crate) contents: String,
+}
+
+/// What the run produced.
+pub(crate) struct Outcome {
+    pub(crate) sheets: Vec<SheetFile>,
+    pub(crate) report: Vec<String>,
+    pub(crate) assembly: Vec<String>,
+}
+
+fn role_word(r: LayerRole) -> &'static str {
+    match r {
+        LayerRole::Back => "BACK",
+        LayerRole::Body => "MID",
+        LayerRole::Front => "FRONT",
+    }
+}
+
+fn layer_label(i: usize, n: usize, role: LayerRole) -> String {
+    format!("L{}of{n}-{}", i + 1, role_word(role))
+}
+
+/// The mandala as a piece.
+pub(crate) fn piece(o: &Options) -> Result<Piece, String> {
+    let gap = i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness;
+    let plan = spaced_mandala(o.layers, o.diameter, 2_500, 100);
+    let layers = plan
+        .into_iter()
+        .enumerate()
+        .map(|(i, (role, bands))| {
+            Arc::new(Layer {
+                id: LayerId::new(u32::try_from(i + 1).unwrap_or(0)),
+                role,
+                bands,
+            })
+        })
+        .collect();
+    let u = |v: i32| Um::new_checked(i64::from(v)).map_err(|e| e.to_string());
+    Ok(Piece {
+        form: Form::ShadowBox,
+        assembly: Assembly::Spaced { gap: u(gap)? },
+        outline: Outline::Circle {
+            diameter: u(o.diameter)?,
+        },
+        layers,
+        make: MakeOptions::default(),
+        locks: BTreeSet::new(),
+        next_id: 200,
+    })
+}
+
+/// Evaluates, reports, gates and nests the mandala.
+pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
+    let p = piece(o)?;
+    let profiles = o.rules.profiles(o.thickness)?;
+    let eval = Evaluator::new(1 << 30)
+        .evaluate(&p, &profiles, Lod::Full)
+        .map_err(|e| e.to_string())?;
+    let n = p.layers.len();
+    let mut report = Vec::new();
+    for (i, layer) in eval.layers.iter().enumerate() {
+        let name = format!("layer {} of {n}", i + 1);
+        for failure in &layer.geom.layer().failures {
+            report.push(format!("error: {name}: {failure}"));
+        }
+        for issue in eval.issues.iter().filter(|x| x.index == i) {
+            if issue.finding.code != IssueCode::FeatureFailed {
+                report.push(format!(
+                    "{} (from the layer's centre)",
+                    describe(&issue.finding, &name)
+                ));
+            }
+        }
+        let solid = layer.geom.layer().filled.len();
+        if solid > 0 {
+            report.push(format!(
+                "info: {name}: {solid} cell(s) too small to cut stay solid, e.g. {}",
+                describe_filled(layer.geom.layer().filled[0]).trim_start_matches("info: ")
+            ));
+        }
+    }
+    let acks: BTreeSet<IssueId> = if o.rules.accept_notes {
+        eval.issues
+            .iter()
+            .filter(|i| i.finding.code.severity() == Severity::Advisory)
+            .map(|i| i.id)
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    let sheets = match export_sheets(&p, &eval, &acks, o.stock).map_err(|e| e.to_string())? {
+        Ok(s) => s,
+        Err(NestBlocked::Gate(why)) => {
+            report.extend(why.iter().map(ToString::to_string));
+            return Ok(Outcome {
+                sheets: Vec::new(),
+                report,
+                assembly: Vec::new(),
+            });
+        }
+        Err(NestBlocked::TooBig(why)) => {
+            report.push(format!("Not written: {why}."));
+            return Ok(Outcome {
+                sheets: Vec::new(),
+                report,
+                assembly: Vec::new(),
+            });
+        }
+    };
+    let roles: Vec<LayerRole> = p.layers.iter().map(|l| l.role).collect();
+    let files: Vec<SheetFile> = sheets
+        .into_iter()
+        .enumerate()
+        .map(|(k, s)| {
+            let layers: Vec<String> = s
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    PartKind::Layer(i) => Some(layer_label(*i, n, roles[*i])),
+                    PartKind::Spacer => None,
+                })
+                .collect();
+            let spacers = s.parts.iter().filter(|x| **x == PartKind::Spacer).count();
+            let what = if layers.is_empty() {
+                "spacers".to_owned()
+            } else {
+                layers.join("+")
+            };
+            let mut contents = layers.join(", ");
+            if spacers > 0 {
+                if !contents.is_empty() {
+                    contents.push_str(", ");
+                }
+                contents.push_str(&format!("{spacers} spacers"));
+            }
+            SheetFile {
+                name: format!("{:02}_mandala_{what}.svg", k + 1),
+                doc: s.doc,
+                contents,
+            }
+        })
+        .collect();
+    let gaps = n - 1;
+    let assembly = vec![
+        format!(
+            "Cut the sheets in file order (front layer first): {} sheet(s) of {} × {} mm.",
+            files.len(),
+            mm(o.stock.0),
+            mm(o.stock.1)
+        ),
+        format!(
+            "Spacers: {} discs = {} stacks of {} per gap × {gaps} gaps ({} mm each).",
+            4 * o.spacers_high as usize * gaps,
+            4,
+            o.spacers_high,
+            mm(i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness)
+        ),
+        "1. Start with layer 1 (BACK) face up. Glue a stack of spacers on each scored circle."
+            .to_owned(),
+        format!(
+            "2. Add layers 2 to {n} in order, hang holes lined up at the top; glue spacers on each layer's scored circles before the next."
+        ),
+        "3. Seal both faces of each layer equally before assembly.".to_owned(),
+    ];
+    Ok(Outcome {
+        sheets: files,
+        report,
+        assembly,
+    })
+}
+
+/// Parses options over the defaults; returns (options, output folder).
+pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
+    let mut o = Options::default();
+    let mut dir = ".".to_owned();
+    let mut i = 0;
+    while i < args.len() {
+        let name = args[i].as_str();
+        let val = args.get(i + 1);
+        match name {
+            "--layers" => {
+                o.layers = val
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n| (2..=9).contains(n))
+                    .ok_or("--layers needs a number from 2 to 9")?;
+            }
+            "--diameter" => o.diameter = um(val, name)?,
+            "--spacers-high" => {
+                o.spacers_high = val
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n| (1..=4).contains(n))
+                    .ok_or("--spacers-high needs a number from 1 to 4")?;
+            }
+            "--thickness" => o.thickness = um(val, name)?,
+            "--kerf" => o.rules.kerf = Some(um(val, name)?),
+            "--min-width" => o.rules.min_width = Some(um(val, name)?),
+            "--min-gap" => o.rules.min_gap = Some(um(val, name)?),
+            "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
+            "--out-dir" => dir = val.ok_or("--out-dir needs a folder")?.clone(),
+            "--accept-notes" => {
+                o.rules.accept_notes = true;
+                i += 1;
+                continue;
+            }
+            other => return Err(format!("unknown option `{other}`")),
+        }
+        i += 2;
+    }
+    if !(120_000..=290_000).contains(&o.diameter) {
+        return Err("--diameter must be between 120 and 290 mm".to_owned());
+    }
+    Ok((o, dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ll_export::svg::lint::lint;
+    use ll_export::svg::write::write;
+
+    #[test]
+    fn a_three_layer_160mm_mandala_cuts_clean() {
+        let o = Options {
+            layers: 3,
+            diameter: 160_000,
+            stock: (304_800, 304_800),
+            ..Options::default()
+        };
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+        assert!(!out.sheets.is_empty());
+        assert!(
+            out.sheets[0].name.contains("FRONT"),
+            "{}",
+            out.sheets[0].name
+        );
+        for s in &out.sheets {
+            assert!(lint(&write(&s.doc)).is_empty(), "{}", s.name);
+        }
+    }
+}
