@@ -70,7 +70,7 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - after a crash or power cut, the next start offers to restore or discard them;
   - a normal close cleans up, and a second open window is never mistaken for a crash.
 
-  Home, Make and the other workspaces come next. Windows builds are attached to each CI run on `main`.
+  Home, Make and the other workspaces come next. To get a fresh Windows build, start the `ci` workflow with **Run workflow** in GitHub Actions; `ll-studio.exe` and `ll-cli.exe` appear under that run's Artifacts.
 - `ll-cli mandala` makes a **layered spaced mandala** (default 7 layers at 260 mm; options `--layers 2–9`, `--diameter`, `--spacers-high`, `--material`, `--thickness`, `--kerf`, `--out-dir`).
   - **Layers:** the back layer is a full Flower of Life, the densest that still cuts cleanly at that size. Each layer in front is a twisted web lace around an open window that grows toward the front, so every layer shows through.
   - **Rim:** all layers share an 18 mm rim that hides the spacers and holds the hang hole.

@@ -285,6 +285,7 @@ After that, an ADR that changes user-visible behaviour gets its changelog line w
 
 ## 12. CI, release, supply chain
 - **Workflows** (ci, nightly, release) and the job list: `M0_TASKS.md` [✓ designed from the skeleton].
+- **Actions minutes** (private repository, limited free minutes; Windows counts double): the "nightly" workflow runs **weekly** (Sunday) and by hand; `dist-windows` runs **on demand** ("Run workflow") and for release tags, not on every push; pushes that touch only `docs/` or `*.md` skip CI. Decided 2026-11-25 after the November minutes ran out.
 - **Artifacts:** PR artifacts kept 7 days; release symbols kept permanently.
 - **`deny.toml`:**
   - licence allow-list: MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, Unicode-3.0, OFL-1.1, LicenseRef-UFL-1.0 / **Ubuntu-font-1.0** (egui's default font; same licence, SPDX id), CC0-1.0, Zlib, BSD-3-Clause, ISC, **0BSD** (threemf, M4), **BSD-2-Clause** (arrayref via tiny-skia) and **BSL-1.0** (clipboard-win, error-code on Windows): added with the M2a GUI, all OSI-approved permissive licences

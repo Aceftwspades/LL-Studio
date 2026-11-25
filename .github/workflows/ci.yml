@@ -4,6 +4,12 @@ on:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   push:
     branches: [main]
+    # Docs-only pushes don't need a build (Actions minutes are limited).
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+  # "Run workflow" in the Actions tab: also builds the Windows app.
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -87,8 +93,9 @@ jobs:
 
   dist-windows:
     # Release build check (ENGINEERING §7.3): the dist profile must produce a lean
-    # exe plus a PDB with symbols. Runs on main only (fat LTO is slow).
-    if: github.event_name == 'push'
+    # exe plus a PDB with symbols. On demand only ("Run workflow") and for
+    # release tags: fat LTO on Windows is the most expensive job in minutes.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
