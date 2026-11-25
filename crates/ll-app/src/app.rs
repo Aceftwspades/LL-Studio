@@ -14,6 +14,7 @@ use ll_engine::export::{NestedSheet, PartKind};
 use ll_engine::key::Lod;
 use ll_engine::pipeline::{Evaluation, ProfilesIn};
 use ll_export::builtins::Builtins;
+use ll_io::recovery::{Held, Recoverable, Recovery};
 use ll_model::edit::Edit;
 use ll_model::ids::ModelRev;
 use ll_model::issue::Severity;
@@ -85,6 +86,11 @@ pub(crate) struct App {
     new_diameter: i32,
     export_dir: String,
     message: String,
+    recovery: Option<Recovery>,
+    held: Option<Held>,
+    last_tick: u64,
+    /// Crashed sessions found at startup (the recovery dialog, §4.9).
+    offers: Vec<Recoverable>,
 }
 
 impl App {
@@ -116,9 +122,117 @@ impl App {
             new_diameter: 260,
             export_dir: io::default_export_dir(),
             message,
+            recovery: io::recovery_root().map(Recovery::new),
+            held: None,
+            last_tick: 0,
+            offers: Vec::new(),
         };
+        let now = io::now_ms();
+        let me = io::pid();
+        if let Some(r) = &app.recovery {
+            // Only sessions whose lock is stale and whose process is gone; this
+            // process is the only one known to be alive (a live window keeps
+            // its heartbeat fresh every second, so it is never offered).
+            app.offers = r.scan(now, &|p| p == me);
+        }
+        app.claim_new(now);
         app.send_profiles();
         app
+    }
+
+    /// Takes a fresh project id's lock for this window.
+    fn claim_new(&mut self, now: u64) {
+        let id = format!("p{now:x}{:x}", io::pid());
+        self.claim(&id, now);
+    }
+
+    fn claim(&mut self, id: &str, now: u64) {
+        if let (Some(r), Some(old)) = (&self.recovery, self.held.take()) {
+            let _ignored = r.release(&old);
+        }
+        if let Some(r) = &self.recovery {
+            match r.claim(id, io::pid(), now, &|_| false) {
+                Ok(h) => self.held = Some(h),
+                Err(e) => self.message = format!("Recovery is off for this window: {e}"),
+            }
+        }
+    }
+
+    /// Replaces the project with `doc` (a new piece or a restored one).
+    fn start_with(&mut self, ctx: &egui::Context, doc: Document) {
+        let workers = std::thread::available_parallelism()
+            .map_or(2, std::num::NonZeroUsize::get)
+            .saturating_sub(2);
+        self.engine = Engine::start(doc.clone(), ctx, workers);
+        self.selected = doc.project.piece.layers.len().saturating_sub(1);
+        self.doc = Arc::new(doc);
+        self.rev = self.engine.first_rev;
+        self.saved_rev = None;
+        self.eval = None;
+        self.send_profiles();
+    }
+
+    fn tick(&mut self, ctx: &egui::Context) {
+        let now = io::now_ms();
+        if now.saturating_sub(self.last_tick) >= 1_000 {
+            self.last_tick = now;
+            self.engine.send(Msg::Tick { now_ms: now });
+            if let (Some(r), Some(h)) = (&self.recovery, &self.held) {
+                let _ignored = r.heartbeat(h, now);
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+    }
+
+    fn recovery_dialog(&mut self, ctx: &egui::Context) {
+        if self.offers.is_empty() {
+            return;
+        }
+        let mut restore = None;
+        let mut discard = None;
+        let mut skip = false;
+        egui::Window::new("Recover unsaved work")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label("LL Studio closed without saving. Restore what it autosaved?");
+                let now = io::now_ms();
+                for o in &self.offers {
+                    ui.horizontal(|ui| {
+                        let mins = now.saturating_sub(o.meta.saved_ms) / 60_000;
+                        ui.label(format!("{} · saved {mins} min ago", o.meta.name));
+                        if ui.button("Restore").clicked() {
+                            restore = Some(o.id.clone());
+                        }
+                        if ui.button("Discard").clicked() {
+                            discard = Some(o.id.clone());
+                        }
+                    });
+                }
+                if ui.button("Start without restoring").clicked() {
+                    skip = true;
+                }
+            });
+        let now = io::now_ms();
+        if let (Some(id), Some(r)) = (restore, self.recovery.clone()) {
+            match r.restore(&id) {
+                Ok(loaded) => {
+                    self.start_with(ctx, loaded.document);
+                    self.claim(&id, now);
+                    self.message = "Restored your unsaved work.".to_owned();
+                }
+                Err(e) => self.message = format!("Couldn't restore: {e}"),
+            }
+            self.offers.retain(|o| o.id != id);
+        }
+        if let (Some(id), Some(r)) = (discard, &self.recovery) {
+            let _ignored = r.discard(&id, now);
+            self.offers.retain(|o| o.id != id);
+        }
+        if skip {
+            self.offers.clear();
+        }
     }
 
     fn send_profiles(&mut self) {
@@ -194,7 +308,15 @@ impl App {
                     self.message =
                         "Something keeps going wrong: save your work and restart.".to_owned();
                 }
-                Update::EditAck(_) | Update::Autosave { .. } | Update::Exported { .. } => {}
+                Update::Autosave { document, .. } => {
+                    if let (Some(r), Some(h)) = (&self.recovery, &self.held)
+                        && let Err(e) =
+                            r.autosave(h, &document, &BTreeMap::new(), None, io::now_ms())
+                    {
+                        self.message = format!("Autosave failed: {e}");
+                    }
+                }
+                Update::EditAck(_) | Update::Exported { .. } => {}
             }
         }
     }
@@ -565,6 +687,9 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.tick(&ctx);
+        self.recovery_dialog(&ctx);
         self.poll();
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
@@ -577,5 +702,24 @@ impl eframe::App for App {
             .default_size(220.0)
             .show(ui, |ui| self.layers_panel(ui));
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
+    }
+
+    // A clean close removes the recovery sidecar (§4.9).
+    #[cfg(not(feature = "glow"))]
+    fn on_exit(&mut self) {
+        self.release();
+    }
+
+    #[cfg(feature = "glow")]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.release();
+    }
+}
+
+impl App {
+    fn release(&mut self) {
+        if let (Some(r), Some(h)) = (&self.recovery, self.held.take()) {
+            let _ignored = r.release(&h);
+        }
     }
 }

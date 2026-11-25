@@ -87,3 +87,30 @@ pub(crate) fn save_project(dir: &str, doc: &Document) -> Result<String, String> 
     write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
     Ok(path.display().to_string())
 }
+
+/// Unix time in ms (the shell owns the clock; the engine gets it as `Tick`).
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// The recovery folder: `%APPDATA%\LL Studio\recovery` on Windows,
+/// `$XDG_DATA_HOME/ll-studio/recovery` (or `~/.local/share/…`) elsewhere.
+pub(crate) fn recovery_root() -> Option<PathBuf> {
+    if cfg!(windows) {
+        return std::env::var_os("APPDATA")
+            .map(|a| PathBuf::from(a).join("LL Studio").join("recovery"));
+    }
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share"))
+        })?;
+    Some(data.join("ll-studio").join("recovery"))
+}
+
+/// This process's id (recovery locks).
+pub(crate) fn pid() -> u32 {
+    std::process::id()
+}

@@ -65,7 +65,12 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - **Top bar:** undo and redo (Ctrl Z, Ctrl Y), and "New mandala" with a layer count and size.
   - **Status bar:** error, note and info totals, "Checking…" or "Checked", a material choice (built-ins plus your profile folder), **Export sheets** (the same nested, front-first files as `ll-cli mandala`, into the folder shown) and **Save project**.
 
-  The checks run in the background, so the window stays responsive. Home, recovery, Make and the other workspaces come next. Windows builds are attached to each CI run on `main`.
+  The checks run in the background, so the window stays responsive. **Autosave and recovery:**
+  - unsaved changes are autosaved every minute to `%APPDATA%\LL Studio\recovery`;
+  - after a crash or power cut, the next start offers to restore or discard them;
+  - a normal close cleans up, and a second open window is never mistaken for a crash.
+
+  Home, Make and the other workspaces come next. Windows builds are attached to each CI run on `main`.
 - `ll-cli mandala` makes a **layered spaced mandala** (default 7 layers at 260 mm; options `--layers 2–9`, `--diameter`, `--spacers-high`, `--material`, `--thickness`, `--kerf`, `--out-dir`).
   - **Layers:** the back layer is a full Flower of Life, the densest that still cuts cleanly at that size. Each layer in front is a twisted web lace around an open window that grows toward the front, so every layer shows through.
   - **Rim:** all layers share an 18 mm rim that hides the spacers and holds the hang hole.
