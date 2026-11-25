@@ -4,7 +4,7 @@
 (
     format: 1,
     id: "mahogany-3mm-20w",
-    name: "Mahogany ≈ 3 mm",
+    name: "Mahogany 3 mm",
     machine: "atomstack-a20-pro",
     kerf: (
         inner: (x: (top: 240, bottom: 120), y: (top: 240, bottom: 120)),

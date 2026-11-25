@@ -23,5 +23,8 @@ ll-gen.workspace = true
 ll-io.workspace = true
 ll-model.workspace = true
 
+[dev-dependencies]
+egui_kittest = { version = "=0.37.0", features = ["eframe"] }
+
 [lints]
 workspace = true

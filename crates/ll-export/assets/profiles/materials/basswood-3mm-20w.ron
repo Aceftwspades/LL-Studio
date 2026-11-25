@@ -4,7 +4,7 @@
 (
     format: 1,
     id: "basswood-3mm-20w",
-    name: "Basswood ≈ 3 mm",
+    name: "Basswood 3 mm",
     machine: "atomstack-a20-pro",
     kerf: (
         inner: (x: (top: 200, bottom: 100), y: (top: 200, bottom: 100)),

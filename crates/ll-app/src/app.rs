@@ -363,14 +363,14 @@ impl App {
             let dirty = self.saved_rev != Some(self.rev);
             ui.heading(format!(
                 "{}{}",
-                if dirty { "● " } else { "" },
-                self.doc.project.name
+                self.doc.project.name,
+                if dirty { " (unsaved)" } else { "" }
             ));
             ui.separator();
-            if ui.button("↶ Undo").on_hover_text("Undo (Ctrl Z)").clicked() {
+            if ui.button("Undo").on_hover_text("Undo (Ctrl Z)").clicked() {
                 self.engine.send(Msg::Undo);
             }
-            if ui.button("↷ Redo").on_hover_text("Redo (Ctrl Y)").clicked() {
+            if ui.button("Redo").on_hover_text("Redo (Ctrl Y)").clicked() {
                 self.engine.send(Msg::Redo);
             }
             ui.separator();
@@ -409,7 +409,7 @@ impl App {
 
     fn design_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("Design");
-        ui.label("Material");
+        let material_label = ui.label("Material").id;
         let ids: Vec<(String, String)> = self
             .profiles
             .as_ref()
@@ -433,7 +433,9 @@ impl App {
                         chosen = Some(id.clone());
                     }
                 }
-            });
+            })
+            .response
+            .labelled_by(material_label);
         if let Some(id) = chosen {
             self.material = id;
             self.send_profiles();
@@ -455,8 +457,8 @@ impl App {
                 .num_columns(2)
                 .show(ui, |ui| {
                     for (key, value) in &band.params {
-                        ui.label(key.0.replace('_', " "));
-                        if let Some(v) = self.param_widget(ui, key, value) {
+                        let label = ui.label(key.0.replace('_', " ")).id;
+                        if let Some(v) = self.param_widget(ui, key, value, label) {
                             self.seq += 1;
                             self.engine.send(Msg::Edit {
                                 seq: self.seq,
@@ -481,6 +483,7 @@ impl App {
         ui: &mut egui::Ui,
         key: &ParamKey,
         value: &ParamValue,
+        label: egui::Id,
     ) -> Option<ParamValue> {
         let resp_value;
         let resp = match value {
@@ -539,6 +542,7 @@ impl App {
                 r
             }
         };
+        let resp = resp.labelled_by(label);
         // Gestures: a drag is one undo step and evaluates Coarse until it ends.
         if resp.drag_started() {
             self.gesture = Some(GestureId(self.next_gesture));
@@ -569,10 +573,10 @@ impl App {
             }
             let mut text = format!("{} {}", i + 1, role_word(layer.role));
             if errs > 0 {
-                text.push_str(&format!("  ✕ {errs}"));
+                text.push_str(&format!("  errors {errs}"));
             }
             if notes > 0 {
-                text.push_str(&format!("  ⚠ {notes}"));
+                text.push_str(&format!("  notes {notes}"));
             }
             if ui.selectable_label(self.selected == i, text).clicked() {
                 self.selected = i;
@@ -607,15 +611,16 @@ impl App {
                 }
                 None => "Checking…",
             };
-            ui.label(format!("✕ {errs} · ⚠ {notes} · ⓘ {infos}"));
+            ui.label(format!("Errors {errs} · Notes {notes} · Info {infos}"));
             ui.separator();
             ui.label(state);
             ui.separator();
-            ui.label("Folder");
-            ui.add(egui::TextEdit::singleline(&mut self.export_dir).desired_width(260.0));
+            let folder = ui.label("Folder").id;
+            ui.add(egui::TextEdit::singleline(&mut self.export_dir).desired_width(260.0))
+                .labelled_by(folder);
             if ui
                 .button("Export sheets")
-                .on_hover_text("LightBurn SVGs, one per 12″ sheet, front layer first")
+                .on_hover_text("LightBurn SVGs, one per 12 in sheet, front layer first")
                 .clicked()
             {
                 self.engine.send(Msg::ExportSheets { stock: STOCK });
@@ -721,5 +726,55 @@ impl App {
         if let (Some(r), Some(h)) = (&self.recovery, self.held.take()) {
             let _ignored = r.release(&h);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    /// UI_DESIGN §10: open the screen, find every main control by name,
+    /// and drive it. The engine runs for real (threads, stage jobs).
+    #[test]
+    fn the_window_opens_checks_and_lists_layers() {
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(1440.0, 900.0))
+            .build_eframe(|cc| App::new(&cc.egui_ctx));
+        for _ in 0..3_000 {
+            h.step();
+            if h.query_by_label("Checked").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(h.query_by_label("Checked").is_some(), "the checks finish");
+        assert!(
+            h.query_by_label("Errors 0 · Notes 0 · Info 0").is_some(),
+            "a clean mandala"
+        );
+        for name in [
+            "5 Front",
+            "4 Middle",
+            "1 Back",
+            "Export sheets",
+            "Save project",
+            "Create",
+        ] {
+            let _found = h.get_by_label(name);
+        }
+        let _ = h.get_by_label_contains("Undo");
+        assert!(
+            h.query_by_label_contains("Layer 5 of 5").is_some(),
+            "the front starts selected"
+        );
+        h.get_by_label("1 Back").click();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Layer 1 of 5").is_some());
+        assert!(
+            h.query_by_label("Pattern: flower").is_some(),
+            "the back is a Flower of Life"
+        );
     }
 }

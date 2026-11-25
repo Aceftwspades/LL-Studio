@@ -33,7 +33,7 @@ fn profile_dir() -> Option<PathBuf> {
 /// Built-in profiles with the user's on top.
 pub(crate) fn profiles() -> Result<Builtins, String> {
     let mut b = builtins().map_err(|e| e.to_string())?;
-    if let Some(d) = profile_dir() {
+    if let Some(d) = profile_dir().filter(|_| !cfg!(test)) {
         let u = load(&d);
         b.overlay(&u.machines, &u.materials, &u.stocks);
     }
@@ -98,6 +98,9 @@ pub(crate) fn now_ms() -> u64 {
 /// The recovery folder: `%APPDATA%\LL Studio\recovery` on Windows,
 /// `$XDG_DATA_HOME/ll-studio/recovery` (or `~/.local/share/…`) elsewhere.
 pub(crate) fn recovery_root() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None; // tests never touch the user's recovery folder
+    }
     if cfg!(windows) {
         return std::env::var_os("APPDATA")
             .map(|a| PathBuf::from(a).join("LL Studio").join("recovery"));

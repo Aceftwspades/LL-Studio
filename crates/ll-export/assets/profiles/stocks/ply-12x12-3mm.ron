@@ -3,7 +3,7 @@
 (
     format: 1,
     id: "ply-12x12-3mm",
-    label: "12″ × 12″ 3 mm ply",
+    label: "12 × 12 in 3 mm ply",
     kind: Sheet,
     width: 304800,
     height: 304800,

@@ -4,7 +4,7 @@
 (
     format: 1,
     id: "padauk-3mm-20w",
-    name: "Padauk ≈ 3 mm",
+    name: "Padauk 3 mm",
     machine: "atomstack-a20-pro",
     kerf: (
         inner: (x: (top: 280, bottom: 140), y: (top: 280, bottom: 140)),

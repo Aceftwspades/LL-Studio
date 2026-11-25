@@ -4,7 +4,7 @@
 (
     format: 1,
     id: "ply-3mm-20w",
-    name: "1/8″ Baltic birch ply",
+    name: "1/8 in Baltic birch ply",
     machine: "atomstack-a20-pro",
     kerf: (
         inner: (x: (top: 220, bottom: 120), y: (top: 220, bottom: 120)),

@@ -4,7 +4,7 @@
 (
     format: 1,
     id: "oak-3mm-20w",
-    name: "Oak ≈ 3 mm",
+    name: "Oak 3 mm",
     machine: "atomstack-a20-pro",
     kerf: (
         inner: (x: (top: 280, bottom: 140), y: (top: 280, bottom: 140)),
