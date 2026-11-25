@@ -11,4 +11,7 @@ accepted = [
   "ISC",
   "0BSD",
   "MPL-2.0",
+  "Ubuntu-font-1.0", # egui's default font (epaint_default_fonts)
+  "BSD-2-Clause",    # arrayref, via tiny-skia (eframe)
+  "BSL-1.0",         # clipboard-win and error-code (eframe on Windows)
 ]
