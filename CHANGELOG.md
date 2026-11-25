@@ -73,7 +73,7 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - **Canvas:** a 2D stack of every layer, back to front, with markers on anything the checks found.
   - **Design panel:** every setting of the selected layer's pattern. Dragging a value updates the preview while you drag and runs the full checks when you let go; each drag is one undo step.
   - **Layers list:** each layer with its error and note counts; click one to edit it.
-  - **Top bar:** undo and redo (Ctrl Z, Ctrl Y), and "New mandala" with a layer count and size.
+  - **Top bar:** undo and redo (Ctrl Z, Ctrl Y), and "New" with a style (lace mandala or vortex), a layer count and a size.
   - **Status bar:** error, note and info totals, "Checking…" or "Checked", a material choice (built-ins plus your profile folder), **Export sheets** (the same nested, front-first files as `ll-cli mandala`, into the folder shown) and **Save project**.
 
   The checks run in the background, so the window stays responsive. **Autosave and recovery:**

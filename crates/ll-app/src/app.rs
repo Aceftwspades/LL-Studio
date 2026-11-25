@@ -43,8 +43,13 @@ const STOCK: (i32, i32) = (304_800, 304_800);
 /// Stock thickness until Job setup lands, µm.
 const THICKNESS: i32 = 3_000;
 
-fn new_document(layers: u32, diameter_mm: i32) -> Document {
-    let piece = ll_gen::recipe::mandala_piece(layers, diameter_mm * 1_000, 2 * THICKNESS, 2_500);
+fn new_document(layers: u32, diameter_mm: i32, vortex: bool) -> Document {
+    let (d, gap) = (diameter_mm * 1_000, 2 * THICKNESS);
+    let piece = if vortex {
+        ll_gen::recipe::vortex_piece(layers, d, gap, 2_500)
+    } else {
+        ll_gen::recipe::mandala_piece(layers, d, gap, 2_500)
+    };
     Document {
         project: Arc::new(Project {
             format: ll_model::format::FileKind::Project.current(),
@@ -84,6 +89,7 @@ pub(crate) struct App {
     next_gesture: u64,
     new_layers: u32,
     new_diameter: i32,
+    new_vortex: bool,
     export_dir: String,
     message: String,
     recovery: Option<Recovery>,
@@ -96,7 +102,7 @@ pub(crate) struct App {
 impl App {
     /// A new window with a 5-layer, 260 mm mandala.
     pub(crate) fn new(ctx: &egui::Context) -> Self {
-        let doc = new_document(5, 260);
+        let doc = new_document(5, 260, false);
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
             .saturating_sub(2);
@@ -119,6 +125,7 @@ impl App {
             gesture: None,
             next_gesture: 1,
             new_layers: 5,
+            new_vortex: false,
             new_diameter: 260,
             export_dir: io::default_export_dir(),
             message,
@@ -250,7 +257,7 @@ impl App {
     }
 
     fn restart(&mut self, ctx: &egui::Context) {
-        let doc = new_document(self.new_layers, self.new_diameter);
+        let doc = new_document(self.new_layers, self.new_diameter, self.new_vortex);
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
             .saturating_sub(2);
@@ -437,7 +444,20 @@ impl App {
                 self.engine.send(Msg::Redo);
             }
             ui.separator();
-            ui.label("New mandala:");
+            ui.label("New:");
+            let style = ui.label("style").id;
+            egui::ComboBox::from_id_salt("style")
+                .selected_text(if self.new_vortex {
+                    "Vortex"
+                } else {
+                    "Lace mandala"
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.new_vortex, false, "Lace mandala");
+                    ui.selectable_value(&mut self.new_vortex, true, "Vortex");
+                })
+                .response
+                .labelled_by(style);
             ui.add(
                 egui::DragValue::new(&mut self.new_layers)
                     .range(2..=9)
