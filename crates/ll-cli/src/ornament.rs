@@ -25,6 +25,25 @@ pub(crate) struct Options {
     pub(crate) thickness: i32,
     /// `--pattern web`: the web band's parameters (None = lace petals).
     pub(crate) web: Option<WebParams>,
+    /// `--pattern flower`: rings of circles (None = not a flower).
+    pub(crate) flower: Option<FlowerParams>,
+}
+
+/// The flower options the CLI exposes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FlowerParams {
+    pub(crate) generations: u32,
+    /// `petals` or `all`.
+    pub(crate) fill: String,
+}
+
+impl Default for FlowerParams {
+    fn default() -> Self {
+        Self {
+            generations: 1,
+            fill: "petals".to_owned(),
+        }
+    }
 }
 
 /// The web options the CLI exposes; everything else takes the family's
@@ -58,6 +77,7 @@ impl Default for Options {
             rules: Rules::default(),
             thickness: 3_000,
             web: None,
+            flower: None,
         }
     }
 }
@@ -139,7 +159,25 @@ pub(crate) fn piece(spec: &LaceSpec) -> Result<Piece, String> {
 /// Runs the ornament through the engine: generate, check, gate, kerf, write.
 pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
     let mut p = piece(&opts.spec)?;
-    if let Some(w) = &opts.web {
+    if let Some(f) = &opts.flower {
+        let band = Arc::new(Band {
+            id: BandId::new(2),
+            family: "flower".to_owned(),
+            params: [
+                ("generations", ParamValue::Int(i64::from(f.generations))),
+                ("fill", ParamValue::Text(f.fill.clone())),
+            ]
+            .into_iter()
+            .map(|(k, v)| (ParamKey(k.to_owned()), v))
+            .collect(),
+            seed: 0,
+        });
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if let Some(w) = &opts.web {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
@@ -180,10 +218,26 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                     .ok_or("--motif must be lens or drop")?;
             }
             "--pattern" => match val.map(String::as_str) {
-                Some("lace") => o.web = None,
-                Some("web") => o.web = Some(o.web.unwrap_or_default()),
-                _ => return Err("--pattern must be lace or web".to_owned()),
+                Some("lace") => (o.web, o.flower) = (None, None),
+                Some("web") => (o.web, o.flower) = (Some(o.web.unwrap_or_default()), None),
+                Some("flower") => o.flower = Some(o.flower.take().unwrap_or_default()),
+                _ => return Err("--pattern must be lace, web or flower".to_owned()),
             },
+            "--generations" => {
+                let f = o.flower.get_or_insert_with(FlowerParams::default);
+                f.generations = val
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n| (1..=4).contains(n))
+                    .ok_or("--generations needs a number from 1 to 4")?;
+            }
+            "--fill" => {
+                let f = o.flower.get_or_insert_with(FlowerParams::default);
+                let v = val.ok_or("--fill needs petals or all")?;
+                if v != "petals" && v != "all" {
+                    return Err("--fill must be petals or all".to_owned());
+                }
+                f.fill.clone_from(v);
+            }
             "--spokes" | "--rings" | "--twist" | "--wall" => {
                 let w = o.web.get_or_insert_with(WebParams::default);
                 let v = val.ok_or(format!("{name} needs a value"))?;
@@ -437,6 +491,23 @@ mod tests {
             out.report
                 .iter()
                 .any(|l| l.starts_with("info: a hole near")),
+            "{:?}",
+            out.report
+        );
+    }
+
+    #[test]
+    fn the_flower_pattern_makes_a_clean_ornament_or_says_why_not() {
+        let args = |a: &[&str]| -> Vec<String> { a.iter().map(|s| (*s).to_owned()).collect() };
+        let (o, _) = parse(&args(&["--diameter", "120", "--pattern", "flower"])).unwrap();
+        let out = run(&o).unwrap();
+        assert!(out.report.is_empty(), "{:?}", out.report);
+        assert!(out.doc.is_some());
+        let (o, _) = parse(&args(&["--diameter", "120", "--generations", "3"])).unwrap();
+        let out = run(&o).unwrap();
+        assert!(out.doc.is_none());
+        assert!(
+            out.report.iter().any(|l| l.contains("petals need")),
             "{:?}",
             out.report
         );

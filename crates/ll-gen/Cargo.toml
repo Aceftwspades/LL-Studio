@@ -13,5 +13,12 @@ ll-core.workspace = true
 ll-model.workspace = true
 thiserror = "2.0.21"
 
+[dev-dependencies]
+gungraun = "=0.20.0"
+
+[[bench]]
+name = "gate"
+harness = false
+
 [lints]
 workspace = true

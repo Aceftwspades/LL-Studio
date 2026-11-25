@@ -9,11 +9,15 @@
 //! - `web`: rings crossed by (twisted) spokes as a face arrangement, every
 //!   cell opened with rounded corners (`rings`, `spokes`, `twist` in
 //!   millidegrees, `wall`, `corner`, `hub`, `rim`, `centre_hole`, `hang_hole`).
+//! - `flower`: Seed / Flower of Life (`generations` 1–4, `fill` petals | all,
+//!   `wall`, `corner`, `rim`, `hang_hole`); refuses circles too small for
+//!   their petals to open.
 //!
 //! Missing parameters take defaults that scale with the outline, so a band
 //! with no parameters is a sensible design. Lengths are `Len`, counts `Int`.
 //! The outline is centred on (0, 0).
 
+use crate::flower::{Fill, FlowerSpec, flower};
 use crate::lace::{LaceSpec, Motif, lace};
 use crate::stack::{StackSpec, front};
 use crate::web::{WebSpec, web};
@@ -46,7 +50,7 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 3] = ["lace", "frame", "web"];
+pub const FAMILIES: [&str; 4] = ["lace", "frame", "web", "flower"];
 
 struct Params<'a>(&'a BTreeMap<ParamKey, ParamValue>);
 
@@ -206,6 +210,43 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 solid: opened.solid,
             })
         }
+        "flower" => {
+            let base = FlowerSpec::flower_120();
+            let fill = match band.params.get(&ParamKey("fill".to_owned())) {
+                None => base.fill,
+                Some(ParamValue::Text(t)) if t == "petals" => Fill::Petals,
+                Some(ParamValue::Text(t)) if t == "all" => Fill::All,
+                Some(_) => return Err(bad("fill", "must be petals or all")),
+            };
+            let spec = FlowerSpec {
+                fill,
+                diameter: d,
+                rim: p.len("rim", base.rim, (1_000, d / 2))?,
+                generations: p.count("generations", base.generations, (1, 4))?,
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                corner: p.len("corner", base.corner, (0, 20_000))?,
+                hang_hole: p.len("hang_hole", base.hang_hole, any)?,
+            };
+            let (r, need) = (spec.radius(), spec.min_radius(ctx.min_gap));
+            if r < need {
+                return Err(bad(
+                    "generations",
+                    &format!(
+                        "{} rings make circles of {} mm, but petals need ≥ {} mm with these walls; use fewer rings, thinner walls or a bigger piece",
+                        spec.generations,
+                        f64::from(r) / 1000.0,
+                        f64::from(need) / 1000.0
+                    ),
+                ));
+            }
+            let (c, opened) = flower(&spec, ctx.min_gap, ctx.tol)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                contours: c,
+                shapes: opened.holes,
+                solid: opened.solid,
+            })
+        }
         other => Err(FamilyError::Unknown(other.to_owned())),
     }
 }
@@ -246,6 +287,21 @@ mod tests {
         )
         .unwrap();
         assert!(!crowded.solid.is_empty());
+    }
+
+    #[test]
+    fn flower_checks_the_circle_size() {
+        let ok = holes(&band("flower", &[]), &circle(120), &CTX).unwrap();
+        assert!(ok.shapes.len() >= 12);
+        let e = holes(
+            &band("flower", &[("generations", ParamValue::Int(3))]),
+            &circle(120),
+            &CTX,
+        );
+        assert!(
+            matches!(&e, Err(FamilyError::BadParam { key, .. }) if key == "generations"),
+            "{e:?}"
+        );
     }
 
     fn circle(mm: i64) -> Outline {

@@ -122,7 +122,7 @@ jobs:
       - name: Baseline on the merge base
         run: |
           git checkout "$(git merge-base HEAD "origin/${{ github.base_ref }}")"
-          cargo bench -p ll-core --bench gate -- --save-baseline=base || echo "no base benches yet"
+          cargo bench -p ll-core -p ll-gen --bench gate -- --save-baseline=base || echo "no base benches yet"
           git checkout -
       - name: Head against the baseline (fails on > 10% more instructions)
-        run: cargo bench -p ll-core --bench gate -- --baseline=base --callgrind-limits='ir=10%'
+        run: cargo bench -p ll-core -p ll-gen --bench gate -- --baseline=base --callgrind-limits='ir=10%'
