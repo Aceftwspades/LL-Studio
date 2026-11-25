@@ -329,6 +329,14 @@ fn run(args: &[String]) -> ExitCode {
                             }
                             out::line(&format!("    {}", sheet.contents));
                         }
+                        let html = format!("{dir}/00_mandala_assembly.html");
+                        if let Err(e) = out::write_file(&html, &outcome.assembly_html) {
+                            out::err_line(&format!("couldn't write {html}: {e}"));
+                            return ExitCode::FAILURE;
+                        }
+                        out::line(&format!(
+                            "wrote {html} (assembly sheet: open it in a browser and print it)"
+                        ));
                         for line in &outcome.assembly {
                             out::line(line);
                         }

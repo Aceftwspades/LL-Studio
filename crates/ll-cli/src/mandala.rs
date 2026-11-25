@@ -50,6 +50,8 @@ pub(crate) struct Outcome {
     pub(crate) sheets: Vec<SheetFile>,
     pub(crate) report: Vec<String>,
     pub(crate) assembly: Vec<String>,
+    /// The printable assembly sheet (HTML), written next to the SVGs.
+    pub(crate) assembly_html: String,
 }
 
 fn role_word(r: LayerRole) -> &'static str {
@@ -117,6 +119,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 sheets: Vec::new(),
                 report,
                 assembly: Vec::new(),
+                assembly_html: String::new(),
             });
         }
         Err(NestBlocked::TooBig(why)) => {
@@ -125,6 +128,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 sheets: Vec::new(),
                 report,
                 assembly: Vec::new(),
+                assembly_html: String::new(),
             });
         }
     };
@@ -176,17 +180,63 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             o.spacers_high,
             mm(i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness)
         ),
-        "1. Start with layer 1 (BACK) face up. Glue a stack of spacers on each scored circle."
+        "1. Each layer except the front has its number scored at the bottom of its rim (1 = back). Start with layer 1 face up and glue a stack of spacers on each scored circle."
             .to_owned(),
         format!(
             "2. Add layers 2 to {n} in order, hang holes lined up at the top; glue spacers on each layer's scored circles before the next."
         ),
         "3. Seal both faces of each layer equally before assembly.".to_owned(),
     ];
+    let material = o.rules.material()?;
+    let html = ll_export::assembly::html(&ll_export::assembly::Sheet {
+        title: "Spaced mandala".to_owned(),
+        summary: format!(
+            "{} mm, {n} layers, spaced {} mm",
+            mm(o.diameter),
+            mm(i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness)
+        ),
+        material: material.name.clone(),
+        calibrated: matches!(
+            material.calibration,
+            ll_model::profiles::Calibration::Tested(_)
+        ),
+        sensitiser: material.sensitiser,
+        files: files
+            .iter()
+            .map(|f| ll_export::assembly::CutFile {
+                name: f.name.clone(),
+                contents: f.contents.clone(),
+            })
+            .collect(),
+        layers: p
+            .layers
+            .iter()
+            .enumerate()
+            .map(|(i, l)| ll_export::assembly::StackLayer {
+                number: u32::try_from(i + 1).unwrap_or(0),
+                role: match l.role {
+                    LayerRole::Back => "Back",
+                    LayerRole::Body => "Middle",
+                    LayerRole::Front => "Front",
+                }
+                .to_owned(),
+                pattern: l
+                    .bands
+                    .iter()
+                    .map(|b| b.family.clone())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            })
+            .collect(),
+        steps: assembly.clone(),
+        app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        engine: ll_engine::fingerprint::fingerprint_hex8(),
+    });
     Ok(Outcome {
         sheets: files,
         report,
         assembly,
+        assembly_html: html,
     })
 }
 

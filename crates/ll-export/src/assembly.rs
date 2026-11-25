@@ -1,0 +1,222 @@
+//! The assembly sheet (PLAN §7.2, M2a minimal): one printable HTML page that
+//! travels with the cut files: what to cut in which order, how the layers
+//! stack, the spacers, the LightBurn settings to check, safety, and the
+//! version footer (ARCHITECTURE §10: version data lives here and in
+//! `exports.ron`, never in the SVG bytes).
+//!
+//! Pure: callers pass a [`Sheet`] summary and write the returned bytes.
+
+use std::fmt::Write as _;
+
+/// One cut file, in cut order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CutFile {
+    /// File name.
+    pub name: String,
+    /// What is on it, in words.
+    pub contents: String,
+}
+
+/// One layer, back to front.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StackLayer {
+    /// Layer number (1 = back).
+    pub number: u32,
+    /// "Back", "Middle" or "Front".
+    pub role: String,
+    /// The pattern, in words.
+    pub pattern: String,
+}
+
+/// Everything the assembly sheet shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sheet {
+    /// Piece title.
+    pub title: String,
+    /// Size and assembly, e.g. "260 mm, 7 layers, spaced 6 mm".
+    pub summary: String,
+    /// Material name.
+    pub material: String,
+    /// Whether the material's values come from a test cut.
+    pub calibrated: bool,
+    /// The material's dust is a known sensitiser.
+    pub sensitiser: bool,
+    /// Cut files in cut order.
+    pub files: Vec<CutFile>,
+    /// Layers, back to front.
+    pub layers: Vec<StackLayer>,
+    /// Assembly steps.
+    pub steps: Vec<String>,
+    /// App version.
+    pub app_version: String,
+    /// Engine fingerprint (8 hex characters).
+    pub engine: String,
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// The page as UTF-8 HTML (self-contained: inline CSS, no scripts, no
+/// external resources; prints on one or two A4/Letter pages).
+pub fn html(s: &Sheet) -> String {
+    let mut o = String::new();
+    let _ = write!(
+        o,
+        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+<title>{t} — assembly</title>\n<style>\n\
+body{{font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;margin:24px auto;max-width:780px;padding:0 16px;color:#1d1d1f;background:#fff}}\n\
+h1{{font-size:24px;margin:0 0 4px}} h2{{font-size:17px;margin:22px 0 6px;border-bottom:1px solid #ddd;padding-bottom:3px}}\n\
+.sub{{color:#555;margin:0 0 12px}} table{{border-collapse:collapse;width:100%}}\n\
+td,th{{text-align:left;padding:4px 8px;border-bottom:1px solid #eee;vertical-align:top}} th{{font-weight:600;color:#444}}\n\
+.warn{{background:#fff4e0;border-left:4px solid #e0a020;padding:8px 12px;margin:10px 0}}\n\
+.note{{background:#eef6ff;border-left:4px solid #3a7bd5;padding:8px 12px;margin:10px 0}}\n\
+code{{font-family:ui-monospace,Consolas,monospace;font-size:13px}} footer{{color:#777;font-size:12px;margin-top:28px}}\n\
+@media print{{body{{margin:0}} .warn,.note{{break-inside:avoid}}}}\n\
+</style></head><body>\n",
+        t = esc(&s.title)
+    );
+    let _ = writeln!(
+        o,
+        "<h1>{}</h1>\n<p class=\"sub\">{} · {}{}</p>",
+        esc(&s.title),
+        esc(&s.summary),
+        esc(&s.material),
+        if s.calibrated {
+            " (calibrated)"
+        } else {
+            " (estimated values: do a test cut to firm them up)"
+        }
+    );
+
+    o.push_str("<h2>Before you cut</h2>\n");
+    if s.sensitiser {
+        let _ = writeln!(
+            o,
+            "<div class=\"warn\"><strong>{} dust and smoke can cause allergic reactions.</strong> \
+Vent the laser outdoors or use an enclosure with an exhaust.</div>",
+            esc(&s.material)
+        );
+    }
+    o.push_str(
+        "<div class=\"warn\">Vent smoke outdoors (every wood and ply glue). Wear laser glasses rated \
+OD5+ for 445–455 nm. Keep an extinguisher within reach. Cut on a honeycomb or metal tray, never \
+directly on a table. Never leave the laser running unattended.</div>\n\
+<div class=\"note\"><strong>LightBurn:</strong> turn <em>Optimize cut path</em> off (the file \
+order is the cut order); set kerf offset <code>0</code> on every layer (kerf is already in the \
+file); layers run 00 → 01 → 02 → 03: score (blue) first, then holes (red), then outlines (green, \
+your extra release pass goes on this layer).</div>\n",
+    );
+
+    o.push_str("<h2>Cut, in this order</h2>\n<table><tr><th>#</th><th>File</th><th>On the sheet</th></tr>\n");
+    for (k, f) in s.files.iter().enumerate() {
+        let _ = writeln!(
+            o,
+            "<tr><td>{}</td><td><code>{}</code></td><td>{}</td></tr>",
+            k + 1,
+            esc(&f.name),
+            esc(&f.contents)
+        );
+    }
+    o.push_str("</table>\n<p>The front layer comes first: it is the most detailed, so a failed cut wastes only one sheet.</p>\n");
+
+    if !s.layers.is_empty() {
+        o.push_str("<h2>Stack, back to front</h2>\n<table><tr><th>Layer</th><th></th><th>Pattern</th></tr>\n");
+        for l in &s.layers {
+            let _ = writeln!(
+                o,
+                "<tr><td>{}</td><td>{}</td><td>{}</td></tr>",
+                l.number,
+                esc(&l.role),
+                esc(&l.pattern)
+            );
+        }
+        o.push_str("</table>\n");
+    }
+
+    if !s.steps.is_empty() {
+        o.push_str("<h2>Assemble</h2>\n<ol>\n");
+        for step in &s.steps {
+            // Steps may already be numbered ("1. …"): keep only the text.
+            let text = step
+                .split_once(". ")
+                .filter(|(n, _)| n.chars().all(|c| c.is_ascii_digit()))
+                .map_or(step.as_str(), |(_, t)| t);
+            let _ = writeln!(o, "<li>{}</li>", esc(text));
+        }
+        o.push_str("</ol>\n");
+    }
+
+    let _ = writeln!(
+        o,
+        "<footer>Made with LL Studio {} · engine {} · keep this page with the files: it says which \
+software made them.</footer>\n</body></html>",
+        esc(&s.app_version),
+        esc(&s.engine)
+    );
+    o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sheet() -> Sheet {
+        Sheet {
+            title: "Mandala <test>".into(),
+            summary: "260 mm, 7 layers, spaced 6 mm".into(),
+            material: "Walnut 3 mm".into(),
+            calibrated: false,
+            sensitiser: true,
+            files: vec![CutFile {
+                name: "01_mandala_L7of7-FRONT.svg".into(),
+                contents: "L7of7-FRONT".into(),
+            }],
+            layers: vec![StackLayer {
+                number: 1,
+                role: "Back".into(),
+                pattern: "flower".into(),
+            }],
+            steps: vec!["1. Glue the spacers.".into()],
+            app_version: "0.0.0".into(),
+            engine: "abcd1234".into(),
+        }
+    }
+
+    #[test]
+    fn the_page_is_self_contained_escaped_and_complete() {
+        let h = html(&sheet());
+        assert!(h.starts_with("<!doctype html>"));
+        assert!(
+            !h.contains("<script") && !h.contains("http"),
+            "no scripts or links"
+        );
+        assert!(h.contains("Mandala &lt;test&gt;"), "escaped");
+        assert!(
+            h.contains("Walnut 3 mm dust and smoke"),
+            "sensitiser warning"
+        );
+        assert!(h.contains("OD5+"), "safety on every job");
+        assert!(h.contains("01_mandala_L7of7-FRONT.svg"));
+        assert!(
+            h.contains("<li>Glue the spacers.</li>"),
+            "step numbers aren't doubled"
+        );
+        assert!(h.contains("engine abcd1234"));
+    }
+
+    #[test]
+    fn calm_materials_get_no_dust_warning() {
+        let h = html(&Sheet {
+            sensitiser: false,
+            calibrated: true,
+            ..sheet()
+        });
+        assert!(!h.contains("allergic"));
+        assert!(h.contains("(calibrated)"));
+    }
+}

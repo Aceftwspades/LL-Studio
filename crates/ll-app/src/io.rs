@@ -67,6 +67,14 @@ pub(crate) fn write_sheet(dir: &str, name: &str, doc: &SvgDocument) -> Result<St
     Ok(path.display().to_string())
 }
 
+/// Writes a text file (the assembly sheet); returns the path written.
+pub(crate) fn write_text(dir: &str, name: &str, text: &str) -> Result<String, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("couldn't create {dir}: {e}"))?;
+    let path = PathBuf::from(dir).join(name);
+    write_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
 /// Saves the project file; returns the path written.
 pub(crate) fn save_project(dir: &str, doc: &Document) -> Result<String, String> {
     let bytes = ll_io::project_file::to_bytes(doc, &BTreeMap::new()).map_err(|e| e.to_string())?;

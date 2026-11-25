@@ -325,6 +325,7 @@ impl App {
         let layers = &self.doc.project.piece.layers;
         let n = layers.len();
         let mut written = 0;
+        let mut files = Vec::new();
         for (k, s) in sheets.iter().enumerate() {
             let what: Vec<String> = s
                 .parts
@@ -351,11 +352,73 @@ impl App {
                     return;
                 }
             }
+            let spacers = s.parts.iter().filter(|p| **p == PartKind::Spacer).count();
+            let mut contents = what.replace('+', ", ");
+            if spacers > 0 && contents != "spacers" {
+                contents.push_str(&format!(", {spacers} spacers"));
+            }
+            files.push(ll_export::assembly::CutFile { name, contents });
         }
+        let html = self.assembly_sheet(files);
+        let sheet_msg = match io::write_text(&self.export_dir, "00_mandala_assembly.html", &html) {
+            Ok(_) => "; the assembly sheet is 00_mandala_assembly.html",
+            Err(_) => "; the assembly sheet couldn't be written",
+        };
         self.message = format!(
-            "Exported {written} sheet(s) to {} — cut them in file order (front first).",
+            "Exported {written} sheet(s) to {}{sheet_msg}. Cut them in file order (front first).",
             self.export_dir
         );
+    }
+
+    fn assembly_sheet(&self, files: Vec<ll_export::assembly::CutFile>) -> String {
+        let piece = &self.doc.project.piece;
+        let m = self
+            .profiles
+            .as_ref()
+            .and_then(|b| b.material(&self.material));
+        let diameter = match piece.outline {
+            Outline::Circle { diameter } => diameter.get() / 1_000,
+            Outline::RoundedRect { w, .. } => w.get() / 1_000,
+        };
+        let gap = match piece.assembly {
+            ll_model::project::Assembly::Spaced { gap } => {
+                format!("spaced {} mm", gap.get() / 1_000)
+            }
+            ll_model::project::Assembly::Glued => "glued".to_owned(),
+        };
+        let n = piece.layers.len();
+        ll_export::assembly::html(&ll_export::assembly::Sheet {
+            title: self.doc.project.name.clone(),
+            summary: format!("{diameter} mm, {n} layers, {gap}"),
+            material: m.map_or(self.material.clone(), |m| m.name.clone()),
+            calibrated: m.is_some_and(|m| {
+                matches!(m.calibration, ll_model::profiles::Calibration::Tested(_))
+            }),
+            sensitiser: m.is_some_and(|m| m.sensitiser),
+            files,
+            layers: piece
+                .layers
+                .iter()
+                .enumerate()
+                .map(|(i, l)| ll_export::assembly::StackLayer {
+                    number: u32::try_from(i + 1).unwrap_or(0),
+                    role: role_word(l.role).to_owned(),
+                    pattern: l
+                        .bands
+                        .iter()
+                        .map(|b| b.family.clone())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                })
+                .collect(),
+            steps: vec![
+                "Each layer except the front has its number scored at the bottom of its rim (1 = back). Start with layer 1 face up and glue a stack of spacers on each scored circle.".to_owned(),
+                format!("Add layers 2 to {n} in order, hang holes lined up at the top; glue spacers on each layer's scored circles before the next."),
+                "Seal both faces of each layer equally before assembly.".to_owned(),
+            ],
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            engine: ll_engine::fingerprint::fingerprint_hex8(),
+        })
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {

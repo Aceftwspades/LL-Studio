@@ -59,6 +59,11 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
   Every part gets the same checks and kerf compensation as `ornament`. The spacers are also checked against the back layer's **hidden area**: they must sit under the front frame even when the piece is viewed 30° off-axis across the gap, and not over a hole. If one would show, you get a note to check with its position on the sheet; for example, 4 stacks of 6 mm spacers (a 24 mm gap) show. After writing the file it prints the assembly steps. 140 mm is the largest size that still fits a 12" sheet.
 - Every file the command line writes is checked against the LightBurn SVG contract first: mm units, paths only, exact layer colours, closed cut paths, and true arcs (ADR-0007). A file that fails is never written.
+- **Assembly sheet.** `ll-cli mandala` and the app's **Export sheets** also write `00_mandala_assembly.html`, a printable page to keep with the files. Open it in a browser and print it. It lists:
+  - **Before you cut:** the material, with the dust and smoke warning for walnut, mahogany, oak, padauk and purpleheart; the laser-safety reminders (vent outdoors, OD5+ glasses for 445–455 nm, extinguisher, honeycomb or metal tray, never unattended); and the LightBurn settings to check (optimisation off, kerf offset 0, layer order).
+  - **Cut order:** every file, front layer first, and what's on each sheet.
+  - **Stack and steps:** the layer order from back to front with each layer's pattern, and the assembly steps.
+  - **Footer:** the app version and engine fingerprint, so a cut piece can always be traced back to the software that made it.
 - **First app window (`ll-studio`, early preview).** It opens on a 5-layer, 260 mm spaced mandala:
   - **Canvas:** a 2D stack of every layer, back to front, with markers on anything the checks found.
   - **Design panel:** every setting of the selected layer's pattern. Dragging a value updates the preview while you drag and runs the full checks when you let go; each drag is one undo step.
