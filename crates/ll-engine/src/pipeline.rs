@@ -1388,7 +1388,7 @@ pub(crate) mod tests {
     fn an_unknown_family_is_a_hard_issue() {
         let mut p = stack_piece(6_000);
         p.layers[1] = Arc::new(Layer {
-            bands: vec![band(11, "vortex", &[])],
+            bands: vec![band(11, "truchet", &[])],
             ..(*p.layers[1]).clone()
         });
         let e = Evaluator::new(64 << 20)

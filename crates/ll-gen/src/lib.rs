@@ -9,4 +9,5 @@ pub mod lace;
 pub mod nest;
 pub mod recipe;
 pub mod stack;
+pub mod vortex;
 pub mod web;

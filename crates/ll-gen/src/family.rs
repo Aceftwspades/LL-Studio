@@ -12,6 +12,9 @@
 //! - `flower`: Seed / Flower of Life (`generations` 1–4, `fill` petals | all,
 //!   `wall`, `corner`, `rim`, `hang_hole`); refuses circles too small for
 //!   their petals to open.
+//! - `vortex`: a frame with a regular-polygon window (`sides` 3–12, `window`
+//!   circumradius, `rotation` in millidegrees, `corner` ≥ g/2, `rim`,
+//!   `hang_hole`); stacked with rotation steps it makes a spiral tunnel.
 //!
 //! Missing parameters take defaults that scale with the outline, so a band
 //! with no parameters is a sensible design. Lengths are `Len`, counts `Int`.
@@ -20,6 +23,7 @@
 use crate::flower::{Fill, FlowerSpec, flower};
 use crate::lace::{LaceSpec, Motif, lace};
 use crate::stack::{StackSpec, front};
+use crate::vortex::{VortexSpec, holes as vortex_holes};
 use crate::web::{WebSpec, web};
 use ll_core::geom::Contour;
 use ll_core::geom::Point;
@@ -50,7 +54,7 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 4] = ["lace", "frame", "web", "flower"];
+pub const FAMILIES: [&str; 5] = ["lace", "frame", "web", "flower", "vortex"];
 
 struct Params<'a>(&'a BTreeMap<ParamKey, ParamValue>);
 
@@ -247,6 +251,26 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 solid: opened.solid,
             })
         }
+        "vortex" => {
+            let base = VortexSpec::frame_120();
+            let rim = p.len("rim", base.rim, (1_000, d / 2))?;
+            let spec = VortexSpec {
+                diameter: d,
+                sides: p.count("sides", base.sides, (3, 12))?,
+                window: p.len(
+                    "window",
+                    scaled(base.window, d, 120_000),
+                    (5_000, d / 2 - rim),
+                )?,
+                rotation: p.int("rotation", 0, (-360_000, 360_000))?,
+                corner: p
+                    .len("corner", base.corner, (0, 50_000))?
+                    .max(ctx.min_gap / 2),
+                hang_hole: p.len("hang_hole", base.hang_hole, any)?,
+                rim,
+            };
+            Ok(contours(vortex_holes(&spec, 0, 0)))
+        }
         other => Err(FamilyError::Unknown(other.to_owned())),
     }
 }
@@ -354,7 +378,7 @@ mod tests {
         .unwrap();
         assert_ne!(drop, holes(&band("lace", &[]), &circle(70), &CTX).unwrap());
         assert!(matches!(
-            holes(&band("vortex", &[]), &circle(70), &CTX),
+            holes(&band("truchet", &[]), &circle(70), &CTX),
             Err(FamilyError::Unknown(_))
         ));
         let rect = Outline::RoundedRect {

@@ -23,6 +23,8 @@ pub(crate) struct Options {
     /// Stock sheet size (default 12″ × 12″).
     pub(crate) stock: (i32, i32),
     pub(crate) rules: Rules,
+    /// `lace` (web laces) or `vortex` (rotating polygon frames).
+    pub(crate) vortex: bool,
 }
 
 impl Default for Options {
@@ -34,6 +36,7 @@ impl Default for Options {
             thickness: 3_000,
             stock: (304_800, 304_800),
             rules: Rules::default(),
+            vortex: false,
         }
     }
 }
@@ -69,7 +72,11 @@ fn layer_label(i: usize, n: usize, role: LayerRole) -> String {
 /// The mandala as a piece.
 pub(crate) fn piece(o: &Options) -> Piece {
     let gap = i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness;
-    mandala_piece(o.layers, o.diameter, gap, 2_500)
+    if o.vortex {
+        ll_gen::recipe::vortex_piece(o.layers, o.diameter, gap, 2_500)
+    } else {
+        mandala_piece(o.layers, o.diameter, gap, 2_500)
+    }
 }
 
 /// Evaluates, reports, gates and nests the mandala.
@@ -189,7 +196,11 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     ];
     let material = o.rules.material()?;
     let html = ll_export::assembly::html(&ll_export::assembly::Sheet {
-        title: "Spaced mandala".to_owned(),
+        title: if o.vortex {
+            "Spaced vortex".to_owned()
+        } else {
+            "Spaced mandala".to_owned()
+        },
         summary: format!(
             "{} mm, {n} layers, spaced {} mm",
             mm(o.diameter),
@@ -267,6 +278,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--min-width" => o.rules.min_width = Some(um(val, name)?),
             "--min-gap" => o.rules.min_gap = Some(um(val, name)?),
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
+            "--style" => match val.map(String::as_str) {
+                Some("lace") => o.vortex = false,
+                Some("vortex") => o.vortex = true,
+                _ => return Err("--style must be lace or vortex".to_owned()),
+            },
             "--out-dir" => dir = val.ok_or("--out-dir needs a folder")?.clone(),
             "--accept-notes" => {
                 o.rules.accept_notes = true;
@@ -288,6 +304,24 @@ mod tests {
     use super::*;
     use ll_export::svg::lint::lint;
     use ll_export::svg::write::write;
+
+    #[test]
+    fn a_five_layer_vortex_cuts_clean() {
+        let o = Options {
+            layers: 5,
+            diameter: 200_000,
+            vortex: true,
+            ..Options::default()
+        };
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+        assert_eq!(out.sheets.len(), 5);
+        assert!(out.assembly_html.contains("vortex"));
+    }
 
     #[test]
     fn a_three_layer_160mm_mandala_cuts_clean() {

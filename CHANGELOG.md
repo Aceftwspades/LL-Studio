@@ -59,6 +59,11 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
   Every part gets the same checks and kerf compensation as `ornament`. The spacers are also checked against the back layer's **hidden area**: they must sit under the front frame even when the piece is viewed 30° off-axis across the gap, and not over a hole. If one would show, you get a note to check with its position on the sheet; for example, 4 stacks of 6 mm spacers (a 24 mm gap) show. After writing the file it prints the assembly steps. 140 mm is the largest size that still fits a 12" sheet.
 - Every file the command line writes is checked against the LightBurn SVG contract first: mm units, paths only, exact layer colours, closed cut paths, and true arcs (ADR-0007). A file that fails is never written.
+- `ll-cli mandala --style vortex` makes a **spiral-tunnel shadow box**:
+  - **Layers:** a Flower of Life back with frames in front. Their hexagon windows grow toward the front and turn 6° per layer, so they spiral into the piece.
+  - **Corners:** the windows are rounded, never tighter than the minimum gap.
+  - **Same as the lace mandala:** checks, numbering, nesting, front-first files and the assembly sheet.
+  - **Pattern family:** the new `vortex` family (`sides` 3–12, `window`, `rotation`, `corner`, `rim`) is also available to any layer.
 - **Assembly sheet.** `ll-cli mandala` and the app's **Export sheets** also write `00_mandala_assembly.html`, a printable page to keep with the files. Open it in a browser and print it. It lists:
   - **Before you cut:** the material, with the dust and smoke warning for walnut, mahogany, oak, padauk and purpleheart; the laser-safety reminders (vent outdoors, OD5+ glasses for 445–455 nm, extinguisher, honeycomb or metal tray, never unattended); and the LightBurn settings to check (optimisation off, kerf offset 0, layer order).
   - **Cut order:** every file, front layer first, and what's on each sheet.

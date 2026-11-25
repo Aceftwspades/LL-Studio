@@ -125,11 +125,74 @@ pub fn spaced_mandala(layers: u32, diameter: i32, min_gap: i32, first_id: u32) -
     out
 }
 
+/// A spaced **vortex**: a Flower of Life back, then frames whose polygon
+/// windows grow toward the front (35% → 90% of the inner radius) and turn a
+/// further `step_mdeg` each layer, so the windows spiral into the piece.
+pub fn spaced_vortex(
+    layers: u32,
+    diameter: i32,
+    sides: u32,
+    step_mdeg: i32,
+    min_gap: i32,
+    first_id: u32,
+) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let mut out = spaced_mandala(2, diameter, min_gap, first_id);
+    out.truncate(1); // keep the Flower of Life back
+    let inner = diameter / 2 - MANDALA_RIM;
+    for i in 1..n {
+        let t = if n > 2 {
+            f64::from(i - 1) / f64::from(n - 2)
+        } else {
+            1.0
+        };
+        let window = round(f64::from(inner) * (0.35 + 0.55 * t));
+        let role = if i + 1 == n {
+            LayerRole::Front
+        } else {
+            LayerRole::Body
+        };
+        // Rotation counts down toward the front, so the back turns furthest.
+        let rotation = step_mdeg * i32::try_from(n - 1 - i).unwrap_or(0);
+        out.push((
+            role,
+            vec![band(
+                first_id + i,
+                "vortex",
+                vec![
+                    ("sides", ParamValue::Int(i64::from(sides))),
+                    ("window", len(window)),
+                    ("rotation", ParamValue::Int(i64::from(rotation))),
+                    ("rim", len(MANDALA_RIM)),
+                    ("hang_hole", len(4_000)),
+                ],
+            )],
+        ));
+    }
+    out
+}
+
 /// A spaced mandala as a whole piece: `layers` layers on a round outline of
 /// `diameter` µm with spacer gap `gap` µm.
 pub fn mandala_piece(layers: u32, diameter: i32, gap: i32, min_gap: i32) -> Piece {
+    piece_from(
+        spaced_mandala(layers, diameter, min_gap, 100),
+        diameter,
+        gap,
+    )
+}
+
+/// A spaced vortex as a whole piece (hexagon windows, 6° per layer).
+pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, min_gap: i32) -> Piece {
+    piece_from(
+        spaced_vortex(layers, diameter, 6, 6_000, min_gap, 100),
+        diameter,
+        gap,
+    )
+}
+
+fn piece_from(plan: Vec<LayerPlan>, diameter: i32, gap: i32) -> Piece {
     let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
-    let plan = spaced_mandala(layers, diameter, min_gap, 100);
     Piece {
         form: Form::ShadowBox,
         assembly: Assembly::Spaced { gap: um(gap) },
