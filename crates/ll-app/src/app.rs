@@ -95,6 +95,7 @@ impl App {
             .map_or(2, std::num::NonZeroUsize::get)
             .saturating_sub(2);
         let engine = Engine::start(doc.clone(), ctx, workers);
+        let engine_rev = engine.first_rev;
         let (profiles, message) = match io::profiles() {
             Ok(p) => (Some(p), String::new()),
             Err(e) => (None, format!("Profiles couldn't load: {e}")),
@@ -104,7 +105,7 @@ impl App {
             profiles,
             material: "ply-3mm-20w".to_owned(),
             doc: Arc::new(doc),
-            rev: ModelRev(0),
+            rev: engine_rev,
             saved_rev: None,
             eval: None,
             selected: 4,
@@ -141,7 +142,7 @@ impl App {
             .saturating_sub(2);
         self.engine = Engine::start(doc.clone(), ctx, workers);
         self.doc = Arc::new(doc);
-        self.rev = ModelRev(0);
+        self.rev = self.engine.first_rev;
         self.saved_rev = None;
         self.eval = None;
         self.selected = usize::try_from(self.new_layers)

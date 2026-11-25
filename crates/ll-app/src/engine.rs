@@ -5,6 +5,7 @@
 use eframe::egui;
 use ll_engine::coordinator::{Coordinator, Msg, Notify, Update, run};
 use ll_engine::pipeline::Job;
+use ll_model::ids::ModelRev;
 use ll_model::project::Document;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -22,6 +23,8 @@ impl Notify for Repaint {
 pub(crate) struct Engine {
     tx: Sender<Msg>,
     rx: Receiver<Update>,
+    /// The rev of the document the coordinator started with.
+    pub(crate) first_rev: ModelRev,
 }
 
 impl Engine {
@@ -49,13 +52,15 @@ impl Engine {
             });
         }
         let notify = Repaint(ctx.clone());
+        let coord = Coordinator::new(doc);
+        let first_rev = coord.rev();
         std::thread::spawn(move || {
             let spawn = move |job: Job| {
                 let _ignored = job_tx.send(job);
             };
-            run(Coordinator::new(doc), &inbox, &out, &notify, &spawn);
+            run(coord, &inbox, &out, &notify, &spawn);
         });
-        Self { tx, rx }
+        Self { tx, rx, first_rev }
     }
 
     /// Sends one message (a closed engine is ignored: the window is closing).
