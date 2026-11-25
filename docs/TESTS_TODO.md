@@ -34,7 +34,7 @@ Regenerate both with your T7 kerf first (`--kerf K`), or `--material walnut-3mm-
 
 Planned in ARCHITECTURE/ENGINEERING but not written yet. Each lands with the code it covers.
 
-- [ ] **Key completeness** (ARCHITECTURE §4): mutate each model field and assert exactly the stages whose inputs contain it change key; `#[non_geometric]` fields change none.
+- [x] **Key completeness** (`ll-engine` `key_completeness`): profile, band parameter, band seed, gap, assembly and outline changes move exactly the expected stage keys; layer role, make options and ids move none; no two stage instances share a key. Extend the table with each new model field or stage.
 - [ ] **Stage DAG is acyclic** and the invalidation set is derived (`cargo xtask invalidation-report`).
 - [x] **Arrangement fuzz target** (`fuzz/fuzz_targets/arrange.rs`: no crossings, no negative faces) and degenerate corpus as proptests (12-way vertices, collinear overlaps, clustering, near-tangent crossings, tangent and overlapping circles; faces tile their bound).
 - [~] **gungraun noding gates**: `node_lattice_30` gate added; still to add a 20k-cell Voronoi and a curved mandala arrangement (ENGINEERING §7.1). Criterion: noding + faces for ≈ 15k crossings takes 0.37 s in the cloud container; measure on the reference machine and speed up toward the 0.31 s budget (PLAN §3.1).

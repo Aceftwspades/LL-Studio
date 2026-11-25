@@ -621,6 +621,8 @@ pub struct Evaluation {
     pub issues: Vec<LayerIssue>,
     /// Stages actually computed (not served from the cache), for tests and tracing.
     pub computed: Vec<StageId>,
+    /// Every stage key this evaluation used (key-completeness test, tracing).
+    pub keys: Vec<StageRef>,
 }
 
 impl Evaluation {
@@ -732,7 +734,12 @@ struct Walk<'a> {
     jobs: Vec<Job>,
     emitted: BTreeSet<StageKey>,
     demand: BTreeSet<StageKey>,
+    keys: Vec<StageRef>,
 }
+
+/// Which stage instance a key belongs to: the stage and, for per-layer
+/// stages, the layer index (back = 0).
+pub type StageRef = (StageId, Option<usize>, StageKey);
 
 impl Evaluator {
     /// An evaluator with a cache of `budget` bytes for unpinned entries.
@@ -775,11 +782,13 @@ impl Evaluator {
     fn need<I: StageInputs + Send + 'static>(
         &mut self,
         w: &mut Walk<'_>,
+        layer: Option<usize>,
         inputs: I,
         f: fn(&I, Lod) -> Result<Output, EvalError>,
     ) -> Result<Option<Up>, EvalError> {
         let key = stage_key(&inputs, w.lod)?;
         w.demand.insert(key);
+        w.keys.push((I::STAGE, layer, key));
         if let Some(value) = self.cache.get(&key) {
             return Ok(Some(Up { key, value }));
         }
@@ -826,9 +835,13 @@ impl Evaluator {
             jobs: Vec::new(),
             emitted: BTreeSet::new(),
             demand: BTreeSet::new(),
+            keys: Vec::new(),
         };
-        let step = self.walk(piece, profiles, lod, &mut w);
+        let mut step = self.walk(piece, profiles, lod, &mut w);
         self.demand = std::mem::take(&mut w.demand);
+        if let Ok(Step::Ready(e)) = &mut step {
+            e.keys = std::mem::take(&mut w.keys);
+        }
         step
     }
 
@@ -839,7 +852,7 @@ impl Evaluator {
         lod: Lod,
         w: &mut Walk<'_>,
     ) -> Result<Step, EvalError> {
-        let Some(setup) = self.need(w, *profiles, s_profiles)? else {
+        let Some(setup) = self.need(w, None, *profiles, s_profiles)? else {
             return Ok(Step::Pending(std::mem::take(&mut w.jobs)));
         };
         let s = setup.setup();
@@ -852,7 +865,7 @@ impl Evaluator {
                 outline: piece.outline,
                 bands: layer.bands.clone(),
             };
-            geoms.push(self.need(w, input, s_compose)?);
+            geoms.push(self.need(w, Some(geoms.len()), input, s_compose)?);
         }
 
         // Front to back: S5(i) needs S7(j) for every j > i.
@@ -875,7 +888,7 @@ impl Evaluator {
             let Some(fronts) = fronts else {
                 break; // a layer in front is still being computed
             };
-            let Some(cov) = self.need(w, CoverIn { fronts }, s_cover)? else {
+            let Some(cov) = self.need(w, Some(i), CoverIn { fronts }, s_cover)? else {
                 break;
             };
             let Some(geom) = geoms[i].clone() else {
@@ -887,14 +900,14 @@ impl Evaluator {
                 outline: piece.outline,
                 spacers: gap.is_some() && i + 1 < n,
             };
-            let Some(con) = self.need(w, con_in, s_construct)? else {
+            let Some(con) = self.need(w, Some(i), con_in, s_construct)? else {
                 break;
             };
             let fin_in = FinalizeIn {
                 layer: geom,
                 construct: con.clone(),
             };
-            let Some(fin) = self.need(w, fin_in, s_finalize)? else {
+            let Some(fin) = self.need(w, Some(i), fin_in, s_finalize)? else {
                 break;
             };
             written[i] = Some(fin);
@@ -909,7 +922,7 @@ impl Evaluator {
                         written: wr,
                         setup: setup.clone(),
                     };
-                    validated[i] = self.need(w, input, s_validate_layer)?;
+                    validated[i] = self.need(w, Some(i), input, s_validate_layer)?;
                 }
             }
         }
@@ -917,7 +930,7 @@ impl Evaluator {
         if self.meshes {
             for i in 0..n {
                 if let Some(wr) = written[i].clone() {
-                    meshes[i] = self.need(w, Mesh2DIn { written: wr }, s_mesh)?;
+                    meshes[i] = self.need(w, Some(i), Mesh2DIn { written: wr }, s_mesh)?;
                 }
             }
         }
@@ -985,6 +998,7 @@ impl Evaluator {
             layers,
             issues,
             computed: std::mem::take(&mut self.computed),
+            keys: Vec::new(),
         }))
     }
 
@@ -1269,5 +1283,199 @@ pub(crate) mod tests {
                 .iter()
                 .any(|i| i.finding.code == IssueCode::FeatureFailed && i.index == 1)
         );
+    }
+}
+
+/// Key completeness (ARCHITECTURE §4): each model change changes the key of
+/// exactly the stages whose inputs (transitively) contain it, and no others.
+/// A missed key would serve stale geometry; an extra one wastes work.
+#[cfg(test)]
+mod key_completeness {
+    use super::tests::{profiles, stack_piece};
+    use super::*;
+    use ll_model::project::{Layer, LayerRole, MakeOptions, ParamKey, ParamValue};
+    use ll_model::units::Um;
+    use std::collections::BTreeMap;
+
+    type Keys = BTreeMap<(StageId, Option<usize>), StageKey>;
+
+    fn keys(piece: &Piece, p: &ProfilesIn) -> Keys {
+        let e = Evaluator::new(64 << 20)
+            .with_meshes()
+            .evaluate(piece, p, Lod::Full)
+            .unwrap();
+        let mut map = Keys::new();
+        for (stage, layer, key) in e.keys {
+            map.insert((stage, layer), key);
+        }
+        map
+    }
+
+    const PER_LAYER: [StageId; 6] = [
+        StageId::Compose,
+        StageId::Cover,
+        StageId::Construct,
+        StageId::Finalize,
+        StageId::ValidateLayer,
+        StageId::Mesh2D,
+    ];
+    const BACK: usize = 0;
+    const FRONT: usize = 1;
+
+    fn on(layer: usize, stages: &[StageId]) -> Vec<(StageId, Option<usize>)> {
+        stages.iter().map(|&s| (s, Some(layer))).collect()
+    }
+
+    /// Everything downstream of a layer's composition (its own cover excluded).
+    fn after_compose(layer: usize) -> Vec<(StageId, Option<usize>)> {
+        on(
+            layer,
+            &[
+                StageId::Compose,
+                StageId::Construct,
+                StageId::Finalize,
+                StageId::ValidateLayer,
+                StageId::Mesh2D,
+            ],
+        )
+    }
+
+    /// Everything downstream of a layer's cover.
+    fn after_cover(layer: usize) -> Vec<(StageId, Option<usize>)> {
+        on(
+            layer,
+            &[
+                StageId::Cover,
+                StageId::Construct,
+                StageId::Finalize,
+                StageId::ValidateLayer,
+                StageId::Mesh2D,
+            ],
+        )
+    }
+
+    fn set_band_param(piece: &mut Piece, layer: usize, key: &str, v: ParamValue) {
+        let l = &piece.layers[layer];
+        let mut band = (*l.bands[0]).clone();
+        band.params.insert(ParamKey(key.to_owned()), v);
+        piece.layers[layer] = Arc::new(Layer {
+            bands: vec![Arc::new(band)],
+            ..(**l).clone()
+        });
+    }
+
+    fn um(v: i32) -> Um {
+        Um::new_checked(i64::from(v)).unwrap()
+    }
+
+    #[test]
+    fn every_field_changes_exactly_the_stages_that_read_it() {
+        let base_piece = stack_piece(6_000);
+        let base_profiles = profiles();
+        let base = keys(&base_piece, &base_profiles);
+        // Sanity: every stage instance is there, and no two share a key.
+        assert_eq!(base.len(), 1 + 2 * PER_LAYER.len());
+        let unique: BTreeSet<&StageKey> = base.values().collect();
+        assert_eq!(unique.len(), base.len(), "two stages share a key");
+
+        // The front layer's cover has nothing in front of it: it reads nothing,
+        // so no change ever moves its key.
+        let all: Vec<_> = base
+            .keys()
+            .copied()
+            .filter(|&k| k != (StageId::Cover, Some(FRONT)))
+            .collect();
+        type Mutation = Box<dyn Fn(&mut Piece, &mut ProfilesIn)>;
+        type Case = (&'static str, Mutation, Vec<(StageId, Option<usize>)>);
+        let cases: Vec<Case> = vec![
+            (
+                "profile: minimum width",
+                Box::new(|_, p| p.min_width += 100),
+                all.clone(),
+            ),
+            (
+                "profile: stock thickness",
+                Box::new(|_, p| p.thickness += 100),
+                all.clone(),
+            ),
+            (
+                "front band parameter",
+                Box::new(|pc, _| set_band_param(pc, FRONT, "band", ParamValue::Len(um(17_000)))),
+                [after_compose(FRONT), after_cover(BACK)].concat(),
+            ),
+            (
+                "back band parameter",
+                Box::new(|pc, _| set_band_param(pc, BACK, "petals", ParamValue::Int(10))),
+                after_compose(BACK),
+            ),
+            (
+                "back band seed",
+                Box::new(|pc, _| {
+                    let l = &pc.layers[BACK];
+                    let mut band = (*l.bands[0]).clone();
+                    band.seed += 1;
+                    pc.layers[BACK] = Arc::new(Layer {
+                        bands: vec![Arc::new(band)],
+                        ..(**l).clone()
+                    });
+                }),
+                after_compose(BACK),
+            ),
+            (
+                "spacer gap",
+                Box::new(|pc, _| pc.assembly = Assembly::Spaced { gap: um(9_000) }),
+                after_cover(BACK),
+            ),
+            (
+                "spaced → glued",
+                Box::new(|pc, _| pc.assembly = Assembly::Glued),
+                after_cover(BACK),
+            ),
+            (
+                "outline diameter",
+                Box::new(|pc, _| {
+                    pc.outline = Outline::Circle {
+                        diameter: um(110_000),
+                    };
+                }),
+                all.iter()
+                    .copied()
+                    .filter(|&k| k != (StageId::ResolveProfiles, None))
+                    .collect(),
+            ),
+            (
+                "non-geometric: layer role",
+                Box::new(|pc, _| {
+                    pc.layers[BACK] = Arc::new(Layer {
+                        role: LayerRole::Body,
+                        ..(*pc.layers[BACK]).clone()
+                    });
+                }),
+                Vec::new(),
+            ),
+            (
+                "non-geometric: make options and locks",
+                Box::new(|pc, _| {
+                    pc.make = MakeOptions {
+                        labels: false,
+                        ..pc.make
+                    };
+                    pc.next_id += 7;
+                }),
+                Vec::new(),
+            ),
+        ];
+        for (name, mutate, expected) in cases {
+            let (mut pc, mut p) = (base_piece.clone(), base_profiles);
+            mutate(&mut pc, &mut p);
+            let after = keys(&pc, &p);
+            let changed: BTreeSet<_> = base
+                .iter()
+                .filter(|(k, v)| after.get(*k) != Some(*v))
+                .map(|(k, _)| *k)
+                .collect();
+            let expected: BTreeSet<_> = expected.into_iter().collect();
+            assert_eq!(changed, expected, "{name}");
+        }
     }
 }
