@@ -176,6 +176,8 @@ pub struct CoverGeom {
 pub struct Construction {
     /// Spacer centres (design coordinates); scored as locators on this layer.
     pub spacers: Vec<Point>,
+    /// Layer-number label strokes (open score lines), in the hidden rim.
+    pub labels: Vec<Contour>,
     /// Feature findings (spacers that would show or sit over a hole).
     pub findings: Vec<Finding>,
 }
@@ -456,6 +458,8 @@ pub struct ConstructIn {
     pub outline: Outline,
     /// Spacers go on this layer (spaced assembly, not the front).
     pub spacers: bool,
+    /// This layer's number label (1 = back), if labels are on and it isn't the front.
+    pub label: Option<u32>,
 }
 
 impl Canon for ConstructIn {
@@ -465,8 +469,18 @@ impl Canon for ConstructIn {
         e.field(&self.outline)?;
         e.field(&self.spacers)?;
         e.field(&SPACER.0)?;
-        e.field(&SPACER.1)
+        e.field(&SPACER.1)?;
+        e.field(&self.label)
     }
+}
+
+/// Where a layer's label goes: the bottom of the rim, opposite the hang hole
+/// and between the spacers, inset like the spacers.
+pub fn label_centre(outline: &Outline) -> Option<Point> {
+    let Outline::Circle { diameter } = *outline else {
+        return None;
+    };
+    Some(Point::new(0, diameter.get() / 2 - SPACER.1))
 }
 
 impl StageInputs for ConstructIn {
@@ -509,14 +523,21 @@ pub fn spacer_disc(c: Point) -> Contour {
 }
 
 fn construct(i: &ConstructIn, lod: Lod) -> Result<Construction, EvalError> {
-    if !i.spacers {
+    let spacers = if i.spacers {
+        spacer_centres(&i.outline)
+    } else {
+        Vec::new()
+    };
+    let label_at = i.label.zip(label_centre(&i.outline));
+    let labels = label_at.map_or_else(Vec::new, |(n, c)| ll_gen::label::number(n, c));
+    if spacers.is_empty() && labels.is_empty() {
         return Ok(Construction {
-            spacers: Vec::new(),
+            spacers,
+            labels,
             findings: Vec::new(),
         });
     }
-    let spacers = spacer_centres(&i.outline);
-    let features: Vec<Shape> = spacers
+    let mut features: Vec<Shape> = spacers
         .iter()
         .map(|&c| {
             let mut p = flatten(&spacer_disc(c), tol(lod));
@@ -526,6 +547,17 @@ fn construct(i: &ConstructIn, lod: Lod) -> Result<Construction, EvalError> {
             vec![p]
         })
         .collect();
+    if let Some((n, c)) = label_at {
+        // The label's box, 0.5 mm around the strokes, must be hidden too.
+        let (lo, hi) = ll_gen::label::bounds(n, c);
+        let m = 500;
+        features.push(vec![vec![
+            Point::new(lo.x - m, lo.y - m),
+            Point::new(hi.x + m, lo.y - m),
+            Point::new(hi.x + m, hi.y + m),
+            Point::new(lo.x - m, hi.y + m),
+        ]]);
+    }
     let area = boolean(
         &i.cover.cover().hidden,
         &i.layer.layer().material,
@@ -533,6 +565,7 @@ fn construct(i: &ConstructIn, lod: Lod) -> Result<Construction, EvalError> {
     )?;
     Ok(Construction {
         spacers,
+        labels,
         findings: outside(&features, &area)?,
     })
 }
@@ -545,6 +578,8 @@ pub struct FinalizeIn {
     pub layer: Up,
     /// S6's feature geometry: spacer centres (design coordinates).
     pub spacers: Vec<Point>,
+    /// S6's label strokes.
+    pub labels: Vec<Contour>,
 }
 
 impl Canon for FinalizeIn {
@@ -554,6 +589,16 @@ impl Canon for FinalizeIn {
         for p in &self.spacers {
             e.i32(p.x);
             e.i32(p.y);
+        }
+        // Label strokes are straight lines: their vertices are their content.
+        e.u32(Encoder::len_u32(self.labels.len())?);
+        for c in &self.labels {
+            let v: Vec<Point> = c.vertices().collect();
+            e.u32(Encoder::len_u32(v.len())?);
+            for p in v {
+                e.i32(p.x);
+                e.i32(p.y);
+            }
         }
         Ok(())
     }
@@ -568,7 +613,12 @@ fn finalize(i: &FinalizeIn) -> Written {
     // M_i keeps the composed material; snapping arrives with the arrangement.
     Written {
         material: i.layer.layer().material.clone(),
-        score: i.spacers.iter().map(|&c| spacer_disc(c)).collect(),
+        score: i
+            .spacers
+            .iter()
+            .map(|&c| spacer_disc(c))
+            .chain(i.labels.iter().cloned())
+            .collect(),
     }
 }
 
@@ -955,6 +1005,7 @@ impl Evaluator {
                 cover: cov,
                 outline: piece.outline,
                 spacers: gap.is_some() && i + 1 < n,
+                label: (piece.make.labels && i + 1 < n).then(|| u32::try_from(i + 1).unwrap_or(0)),
             };
             let Some(con) = self.need(w, Scope::Layer(i), con_in, s_construct)? else {
                 break;
@@ -962,6 +1013,7 @@ impl Evaluator {
             let fin_in = FinalizeIn {
                 layer: geom,
                 spacers: con.construct().spacers.clone(),
+                labels: con.construct().labels.clone(),
             };
             let Some(fin) = self.need(w, Scope::Layer(i), fin_in, s_finalize)? else {
                 break;
@@ -1251,8 +1303,8 @@ pub(crate) mod tests {
         assert_eq!(e.layers.len(), 2);
         assert_eq!(
             e.layers[0].written.written().score.len(),
-            4,
-            "locators on the back"
+            6,
+            "4 spacer locators and the \"1\" label (2 strokes) on the back"
         );
         assert!(
             e.layers[1].written.written().score.is_empty(),
@@ -1307,7 +1359,7 @@ pub(crate) mod tests {
             .iter()
             .filter(|i| i.finding.code == IssueCode::FeatureVisible)
             .collect();
-        assert_eq!(shows.len(), 4);
+        assert_eq!(shows.len(), 5, "4 spacers and the label");
         assert!(shows.iter().all(|i| i.index == 0));
         let again = Evaluator::new(64 << 20)
             .evaluate(&stack_piece(24_000), &profiles(), Lod::Full)
@@ -1529,10 +1581,29 @@ mod key_completeness {
                 Vec::new(),
             ),
             (
-                "non-geometric: make options and locks",
+                "labels off: the back loses its \"1\" (S6 on)",
                 Box::new(|pc, _| {
                     pc.make = MakeOptions {
                         labels: false,
+                        ..pc.make
+                    };
+                }),
+                on(
+                    BACK,
+                    &[
+                        StageId::Construct,
+                        StageId::Finalize,
+                        StageId::ValidateLayer,
+                        StageId::Mesh2D,
+                    ],
+                ),
+            ),
+            (
+                "non-geometric: pins / glue map options and ids",
+                Box::new(|pc, _| {
+                    pc.make = MakeOptions {
+                        pins: !pc.make.pins,
+                        glue_map: !pc.make.glue_map,
                         ..pc.make
                     };
                     pc.next_id += 7;

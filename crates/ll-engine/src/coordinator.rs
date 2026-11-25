@@ -836,7 +836,7 @@ mod tests {
         let (_, _, e) = evaluations(&out).pop().unwrap();
         assert!(matches!(
             &c.handle_guarded(Msg::Export)[..],
-            [Update::ExportBlocked(why)] if why == &vec![Blocked::Unacked(4)]
+            [Update::ExportBlocked(why)] if why == &vec![Blocked::Unacked(5)]
         ));
         for issue in &e.issues {
             c.handle_guarded(Msg::Ack {

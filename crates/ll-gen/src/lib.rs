@@ -4,6 +4,7 @@
 
 pub mod family;
 pub mod flower;
+pub mod label;
 pub mod lace;
 pub mod nest;
 pub mod recipe;

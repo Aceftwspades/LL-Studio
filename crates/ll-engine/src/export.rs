@@ -268,9 +268,9 @@ mod tests {
         let mut acks: BTreeSet<IssueId> = BTreeSet::new();
         assert_eq!(
             export(&p, &e, &acks).unwrap().unwrap_err(),
-            vec![Blocked::Unacked(4)]
+            vec![Blocked::Unacked(5)]
         );
-        acks.extend(e.issues.iter().take(3).map(|i| i.id));
+        acks.extend(e.issues.iter().take(4).map(|i| i.id));
         assert_eq!(
             export(&p, &e, &acks).unwrap().unwrap_err(),
             vec![Blocked::Unacked(1)]

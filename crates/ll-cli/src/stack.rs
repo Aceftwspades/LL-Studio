@@ -194,7 +194,8 @@ mod tests {
         assert!(lint(&svg).is_empty(), "{:?}", lint(&svg));
         // 8 spacers + 2 layers released; 4 locators scored.
         assert_eq!(doc.paths[2].contours.len(), 10);
-        assert_eq!(doc.paths[0].contours.len(), 4);
+        // 4 spacer locators + the "1" label (2 strokes) on the back layer.
+        assert_eq!(doc.paths[0].contours.len(), 6);
     }
 
     /// The whole pipeline must give the same bytes on every OS; CI asserts this on Windows too.
@@ -207,7 +208,7 @@ mod tests {
         );
     }
 
-    const EXPECTED_STACK: &str = "dd04265a62c83ff341ec6164969a57466edd1b3b091ebb9c4a435e77948a2318";
+    const EXPECTED_STACK: &str = "1f2abe85af92843bfe2026293c75cd698e5358488d19f199c771c04971028bb9";
 
     #[test]
     fn the_largest_stack_fits_a_12_inch_sheet() {
@@ -229,9 +230,9 @@ mod tests {
         let shows = out
             .report
             .iter()
-            .filter(|l| l.contains("spacer would show"))
+            .filter(|l| l.contains("spacer or label would show"))
             .count();
-        assert_eq!(shows, 4, "{:?}", out.report);
+        assert_eq!(shows, 5, "4 spacers and the label: {:?}", out.report);
     }
 
     #[test]

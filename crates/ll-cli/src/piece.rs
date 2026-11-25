@@ -111,7 +111,7 @@ pub(crate) fn describe(f: &Finding, part: &str) -> String {
         IssueCode::ThinWall => "a wall is thinner than the minimum width".to_owned(),
         IssueCode::NarrowGap => "a gap is narrower than the minimum gap".to_owned(),
         IssueCode::FeatureVisible => {
-            "a spacer would show from the front at 30°, or sits over a hole".to_owned()
+            "a spacer or label would show from the front at 30°, or sits over a hole".to_owned()
         }
         _ => "a problem was found".to_owned(),
     };

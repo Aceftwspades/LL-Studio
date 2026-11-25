@@ -13,6 +13,7 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Layer numbers (construct stage 1→2, finalize 2→3).** In `stack` and `mandala` files, every layer except the front now has its number lightly scored at the bottom of its rim (1 = back), opposite the hang hole and between the spacers. That makes the stacking order obvious at the bench. The numbers are single score lines in the blue layer and are checked like the spacers: they must stay hidden behind the layers in front, even viewed 30° off-axis. The front layer is never numbered. Turn them off with the Make option `labels`. Hole and outline cuts are unchanged; regenerate if you want the numbers.
 - **Cut order within a layer (export stage 1→2).** The shapes and sizes are unchanged; regenerating is optional, but the new order is gentler on thin lace. Every `ornament` and `stack` file now:
   - cuts holes in a **heat-spreading order**: each hole is at least 20 mm from the last three cut where possible (nearest such hole next, to keep travel short), so heat leaves an area before the laser returns to it;
   - **starts each cut at a corner**, such as a petal tip, where the small start mark doesn't show, instead of mid-curve.
