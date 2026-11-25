@@ -90,11 +90,11 @@ jobs:
     # exe plus a PDB with symbols. Runs on main only (fat LTO is slow).
     if: github.event_name == 'push'
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --profile dist --locked -p ll-cli
+      - run: cargo build --profile dist --locked -p ll-cli -p ll-app
       - name: exe and PDB exist; exe runs
         shell: pwsh
         run: |
@@ -105,6 +105,17 @@ jobs:
           "{0}: {1:N0} bytes" -f $pdb, (Get-Item $pdb).Length
           & $exe --version
           if ($LASTEXITCODE -ne 0) { throw "ll-cli --version failed" }
+          $app = "target/dist/ll-studio.exe"
+          if (-not (Test-Path $app)) { throw "missing $app" }
+          "{0}: {1:N0} bytes" -f $app, (Get-Item $app).Length
+      # The owner's test build: download from the run's Artifacts (kept 7 days).
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ll-studio-windows
+          path: |
+            target/dist/ll-studio.exe
+            target/dist/ll-cli.exe
+          retention-days: 7
 
   perf:
     if: github.event_name == 'pull_request'

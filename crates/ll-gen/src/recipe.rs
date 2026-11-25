@@ -11,8 +11,10 @@
 
 use crate::flower::FlowerSpec;
 use crate::lace::round;
-use ll_model::ids::BandId;
-use ll_model::project::{Band, LayerRole, ParamKey, ParamValue};
+use ll_model::ids::{BandId, LayerId};
+use ll_model::project::{
+    Assembly, Band, Form, Layer, LayerRole, MakeOptions, Outline, ParamKey, ParamValue, Piece,
+};
 use ll_model::units::Um;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -121,6 +123,34 @@ pub fn spaced_mandala(layers: u32, diameter: i32, min_gap: i32, first_id: u32) -
         ));
     }
     out
+}
+
+/// A spaced mandala as a whole piece: `layers` layers on a round outline of
+/// `diameter` µm with spacer gap `gap` µm.
+pub fn mandala_piece(layers: u32, diameter: i32, gap: i32, min_gap: i32) -> Piece {
+    let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
+    let plan = spaced_mandala(layers, diameter, min_gap, 100);
+    Piece {
+        form: Form::ShadowBox,
+        assembly: Assembly::Spaced { gap: um(gap) },
+        outline: Outline::Circle {
+            diameter: um(diameter),
+        },
+        layers: plan
+            .into_iter()
+            .enumerate()
+            .map(|(i, (role, bands))| {
+                Arc::new(Layer {
+                    id: LayerId::new(u32::try_from(i + 1).unwrap_or(0)),
+                    role,
+                    bands,
+                })
+            })
+            .collect(),
+        make: MakeOptions::default(),
+        locks: std::collections::BTreeSet::new(),
+        next_id: 200,
+    }
 }
 
 #[cfg(test)]

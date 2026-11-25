@@ -19,7 +19,7 @@
 //!   the gate (ARCHITECTURE §4, S13).
 
 use crate::document::{EditAck, EditOutcome, GestureId, Timeline};
-use crate::export::{Blocked, export};
+use crate::export::{Blocked, NestBlocked, NestedSheet, export, export_sheets};
 use crate::key::{Lod, StageKey};
 use crate::pipeline::{Done, EvalError, Evaluation, Evaluator, Job, ProfilesIn, Step};
 use ll_export::svg::write::Document as SvgDocument;
@@ -82,6 +82,14 @@ pub enum Msg {
     Done(Done),
     /// Export the current rev (the shell lints and writes the bytes).
     Export,
+    /// Export the current rev nested onto stock sheets of this size (µm).
+    ExportSheets {
+        /// Sheet width and height.
+        stock: (i32, i32),
+    },
+    /// Stop the coordinator thread (window closed, or a new project replaces
+    /// this one). Workers hold senders to the inbox, so it never closes on its own.
+    Shutdown,
     /// Test-only fault injection.
     #[cfg(test)]
     Panic,
@@ -136,6 +144,13 @@ pub enum Update {
     },
     /// Export refused, with the reasons (the "why" message).
     ExportBlocked(Vec<Blocked>),
+    /// Nested export finished: one document per sheet, in cut order.
+    ExportedSheets {
+        /// The rev exported.
+        rev: ModelRev,
+        /// The sheets.
+        sheets: Vec<NestedSheet>,
+    },
 }
 
 /// Wakes the UI after updates are sent (in the app: `egui::Context::request_repaint`).
@@ -326,6 +341,8 @@ impl Coordinator {
                 }
             }
             Msg::Export => self.export(),
+            Msg::Shutdown => Vec::new(),
+            Msg::ExportSheets { stock } => self.export_sheets(stock),
             Msg::Ack { issue, at } => {
                 self.timeline.ack(issue, at);
                 vec![self.committed()]
@@ -357,6 +374,27 @@ impl Coordinator {
             }
             #[cfg(test)]
             Msg::Panic => panic!("injected fault"),
+        }
+    }
+
+    fn export_sheets(&self, stock: (i32, i32)) -> Vec<Update> {
+        let rev = self.timeline.rev();
+        let Some((_, eval)) = self
+            .latest
+            .as_ref()
+            .filter(|(r, e)| *r == rev && e.complete())
+        else {
+            return vec![Update::ExportBlocked(vec![Blocked::NotFull])];
+        };
+        let doc = self.timeline.document();
+        let acks: BTreeSet<_> = doc.acks.keys().copied().collect();
+        match export_sheets(&doc.project.piece, eval, &acks, stock) {
+            Ok(Ok(sheets)) => vec![Update::ExportedSheets { rev, sheets }],
+            Ok(Err(NestBlocked::Gate(why))) => vec![Update::ExportBlocked(why)],
+            Ok(Err(NestBlocked::TooBig(why))) => {
+                vec![Update::Toast(format!("Not exported: {why}."))]
+            }
+            Err(e) => vec![Update::Toast(format!("Export failed: {e}."))],
         }
     }
 
@@ -437,6 +475,9 @@ pub fn run(
     spawn: &dyn Fn(Job),
 ) {
     while let Ok(msg) = inbox.recv() {
+        if matches!(msg, Msg::Shutdown) {
+            return;
+        }
         let updates = coord.handle_guarded(msg);
         for job in coord.take_jobs() {
             spawn(job);

@@ -58,6 +58,14 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
   Every part gets the same checks and kerf compensation as `ornament`. The spacers are also checked against the back layer's **hidden area**: they must sit under the front frame even when the piece is viewed 30° off-axis across the gap, and not over a hole. If one would show, you get a note to check with its position on the sheet; for example, 4 stacks of 6 mm spacers (a 24 mm gap) show. After writing the file it prints the assembly steps. 140 mm is the largest size that still fits a 12" sheet.
 - Every file the command line writes is checked against the LightBurn SVG contract first: mm units, paths only, exact layer colours, closed cut paths, and true arcs (ADR-0007). A file that fails is never written.
+- **First app window (`ll-studio`, early preview).** It opens on a 5-layer, 260 mm spaced mandala:
+  - **Canvas:** a 2D stack of every layer, back to front, with markers on anything the checks found.
+  - **Design panel:** every setting of the selected layer's pattern. Dragging a value updates the preview while you drag and runs the full checks when you let go; each drag is one undo step.
+  - **Layers list:** each layer with its error and note counts; click one to edit it.
+  - **Top bar:** undo and redo (Ctrl Z, Ctrl Y), and "New mandala" with a layer count and size.
+  - **Status bar:** error, note and info totals, "Checking…" or "Checked", a material choice (built-ins plus your profile folder), **Export sheets** (the same nested, front-first files as `ll-cli mandala`, into the folder shown) and **Save project**.
+
+  The checks run in the background, so the window stays responsive. Home, recovery, Make and the other workspaces come next. Windows builds are attached to each CI run on `main`.
 - `ll-cli mandala` makes a **layered spaced mandala** (default 7 layers at 260 mm; options `--layers 2–9`, `--diameter`, `--spacers-high`, `--material`, `--thickness`, `--kerf`, `--out-dir`).
   - **Layers:** the back layer is a full Flower of Life, the densest that still cuts cleanly at that size. Each layer in front is a twisted web lace around an open window that grows toward the front, so every layer shows through.
   - **Rim:** all layers share an 18 mm rim that hides the spacers and holds the hang hole.

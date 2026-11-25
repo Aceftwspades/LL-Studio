@@ -1,0 +1,580 @@
+//! The project window (UI_DESIGN §3.2), first cut: top bar, Design panel,
+//! Layers list, canvas (2D stack), status bar with export.
+//!
+//! Panels read the latest committed document and evaluation and **emit
+//! messages**; the coordinator applies them. The UI never mutates the model.
+
+use crate::engine::Engine;
+use crate::io;
+use eframe::egui;
+use egui::{Color32, Pos2, Stroke, Vec2};
+use ll_engine::coordinator::{Msg, Update};
+use ll_engine::document::GestureId;
+use ll_engine::export::{NestedSheet, PartKind};
+use ll_engine::key::Lod;
+use ll_engine::pipeline::{Evaluation, ProfilesIn};
+use ll_export::builtins::Builtins;
+use ll_model::edit::Edit;
+use ll_model::ids::ModelRev;
+use ll_model::issue::Severity;
+use ll_model::profiles::LaserSoftware;
+use ll_model::project::{
+    Document, History, JobSetup, LayerRole, Outline, ParamKey, ParamValue, Project,
+};
+use ll_model::units::Um;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// Wood shades for the 2D stack, back (darkest) to front.
+const SHADES: [Color32; 9] = [
+    Color32::from_rgb(0x3b, 0x23, 0x14),
+    Color32::from_rgb(0x52, 0x33, 0x1d),
+    Color32::from_rgb(0x6a, 0x44, 0x27),
+    Color32::from_rgb(0x82, 0x56, 0x33),
+    Color32::from_rgb(0x99, 0x68, 0x40),
+    Color32::from_rgb(0xb0, 0x7c, 0x50),
+    Color32::from_rgb(0xc5, 0x92, 0x63),
+    Color32::from_rgb(0xd9, 0xaa, 0x79),
+    Color32::from_rgb(0xe8, 0xc1, 0x93),
+];
+/// 12″ × 12″ stock, µm.
+const STOCK: (i32, i32) = (304_800, 304_800);
+/// Stock thickness until Job setup lands, µm.
+const THICKNESS: i32 = 3_000;
+
+fn new_document(layers: u32, diameter_mm: i32) -> Document {
+    let piece = ll_gen::recipe::mandala_piece(layers, diameter_mm * 1_000, 2 * THICKNESS, 2_500);
+    Document {
+        project: Arc::new(Project {
+            format: ll_model::format::FileKind::Project.current(),
+            name: "Untitled mandala".to_owned(),
+            piece: Arc::new(piece),
+            setup: Arc::new(JobSetup {
+                machine: ll_export::builtins::DEFAULT_MACHINE.to_owned(),
+                stock_by_layer: BTreeMap::new(),
+                laser_software: LaserSoftware::LightBurn,
+            }),
+        }),
+        acks: BTreeMap::new(),
+        history: History::default(),
+    }
+}
+
+fn role_word(r: LayerRole) -> &'static str {
+    match r {
+        LayerRole::Back => "Back",
+        LayerRole::Body => "Middle",
+        LayerRole::Front => "Front",
+    }
+}
+
+/// The app.
+pub(crate) struct App {
+    engine: Engine,
+    profiles: Option<Builtins>,
+    material: String,
+    doc: Arc<Document>,
+    rev: ModelRev,
+    saved_rev: Option<ModelRev>,
+    eval: Option<(ModelRev, Lod, Arc<Evaluation>)>,
+    selected: usize,
+    seq: u64,
+    gesture: Option<GestureId>,
+    next_gesture: u64,
+    new_layers: u32,
+    new_diameter: i32,
+    export_dir: String,
+    message: String,
+}
+
+impl App {
+    /// A new window with a 5-layer, 260 mm mandala.
+    pub(crate) fn new(ctx: &egui::Context) -> Self {
+        let doc = new_document(5, 260);
+        let workers = std::thread::available_parallelism()
+            .map_or(2, std::num::NonZeroUsize::get)
+            .saturating_sub(2);
+        let engine = Engine::start(doc.clone(), ctx, workers);
+        let (profiles, message) = match io::profiles() {
+            Ok(p) => (Some(p), String::new()),
+            Err(e) => (None, format!("Profiles couldn't load: {e}")),
+        };
+        let mut app = Self {
+            engine,
+            profiles,
+            material: "ply-3mm-20w".to_owned(),
+            doc: Arc::new(doc),
+            rev: ModelRev(0),
+            saved_rev: None,
+            eval: None,
+            selected: 4,
+            seq: 0,
+            gesture: None,
+            next_gesture: 1,
+            new_layers: 5,
+            new_diameter: 260,
+            export_dir: io::default_export_dir(),
+            message,
+        };
+        app.send_profiles();
+        app
+    }
+
+    fn send_profiles(&mut self) {
+        let m = self
+            .profiles
+            .as_ref()
+            .and_then(|b| b.material(&self.material))
+            .cloned();
+        match m {
+            Some(m) => self
+                .engine
+                .send(Msg::SetProfiles(ProfilesIn::new(&m, THICKNESS))),
+            None => self.message = format!("No material `{}`.", self.material),
+        }
+    }
+
+    fn restart(&mut self, ctx: &egui::Context) {
+        let doc = new_document(self.new_layers, self.new_diameter);
+        let workers = std::thread::available_parallelism()
+            .map_or(2, std::num::NonZeroUsize::get)
+            .saturating_sub(2);
+        self.engine = Engine::start(doc.clone(), ctx, workers);
+        self.doc = Arc::new(doc);
+        self.rev = ModelRev(0);
+        self.saved_rev = None;
+        self.eval = None;
+        self.selected = usize::try_from(self.new_layers)
+            .unwrap_or(1)
+            .saturating_sub(1);
+        self.send_profiles();
+    }
+
+    fn poll(&mut self) {
+        for u in self.engine.poll() {
+            match u {
+                Update::Committed { rev, document } => {
+                    self.rev = rev;
+                    self.doc = document;
+                }
+                Update::Evaluated {
+                    rev,
+                    lod,
+                    evaluation,
+                } => {
+                    // Keep the newest (rev, lod); Full beats Coarse at equal rev.
+                    let newer = self
+                        .eval
+                        .as_ref()
+                        .is_none_or(|(r, l, _)| (rev, lod) >= (*r, *l));
+                    if newer {
+                        self.eval = Some((rev, lod, evaluation));
+                    }
+                }
+                Update::ExportedSheets { sheets, .. } => self.write_sheets(&sheets),
+                Update::ExportBlocked(why) => {
+                    self.message = why
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                }
+                Update::Save { rev, document } => {
+                    match io::save_project(&self.export_dir, &document) {
+                        Ok(path) => {
+                            self.saved_rev = Some(rev);
+                            self.message = format!("Saved {path}");
+                        }
+                        Err(e) => self.message = format!("Couldn't save: {e}"),
+                    }
+                }
+                Update::Toast(t) => self.message = t,
+                Update::SafeMode => {
+                    self.message =
+                        "Something keeps going wrong: save your work and restart.".to_owned();
+                }
+                Update::EditAck(_) | Update::Autosave { .. } | Update::Exported { .. } => {}
+            }
+        }
+    }
+
+    fn write_sheets(&mut self, sheets: &[NestedSheet]) {
+        let layers = &self.doc.project.piece.layers;
+        let n = layers.len();
+        let mut written = 0;
+        for (k, s) in sheets.iter().enumerate() {
+            let what: Vec<String> = s
+                .parts
+                .iter()
+                .filter_map(|p| match p {
+                    PartKind::Layer(i) => Some(format!(
+                        "L{}of{n}-{}",
+                        i + 1,
+                        role_word(layers[*i].role).to_uppercase()
+                    )),
+                    PartKind::Spacer => None,
+                })
+                .collect();
+            let what = if what.is_empty() {
+                "spacers".to_owned()
+            } else {
+                what.join("+")
+            };
+            let name = format!("{:02}_mandala_{what}.svg", k + 1);
+            match io::write_sheet(&self.export_dir, &name, &s.doc) {
+                Ok(_) => written += 1,
+                Err(e) => {
+                    self.message = e;
+                    return;
+                }
+            }
+        }
+        self.message = format!(
+            "Exported {written} sheet(s) to {} — cut them in file order (front first).",
+            self.export_dir
+        );
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let dirty = self.saved_rev != Some(self.rev);
+            ui.heading(format!(
+                "{}{}",
+                if dirty { "● " } else { "" },
+                self.doc.project.name
+            ));
+            ui.separator();
+            if ui.button("↶ Undo").on_hover_text("Undo (Ctrl Z)").clicked() {
+                self.engine.send(Msg::Undo);
+            }
+            if ui.button("↷ Redo").on_hover_text("Redo (Ctrl Y)").clicked() {
+                self.engine.send(Msg::Redo);
+            }
+            ui.separator();
+            ui.label("New mandala:");
+            ui.add(
+                egui::DragValue::new(&mut self.new_layers)
+                    .range(2..=9)
+                    .suffix(" layers"),
+            );
+            ui.add(
+                egui::DragValue::new(&mut self.new_diameter)
+                    .range(120..=290)
+                    .suffix(" mm"),
+            );
+            if ui.button("Create").clicked() {
+                let ctx = ui.ctx().clone();
+                self.restart(&ctx);
+            }
+        });
+        // Keyboard shortcuts.
+        let (undo, redo) = ui.input(|i| {
+            (
+                i.modifiers.command && i.key_pressed(egui::Key::Z) && !i.modifiers.shift,
+                i.modifiers.command
+                    && (i.key_pressed(egui::Key::Y)
+                        || (i.modifiers.shift && i.key_pressed(egui::Key::Z))),
+            )
+        });
+        if undo {
+            self.engine.send(Msg::Undo);
+        }
+        if redo {
+            self.engine.send(Msg::Redo);
+        }
+    }
+
+    fn design_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Design");
+        ui.label("Material");
+        let ids: Vec<(String, String)> = self
+            .profiles
+            .as_ref()
+            .map(|b| {
+                b.materials
+                    .iter()
+                    .map(|m| (m.id.clone(), m.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let current = ids
+            .iter()
+            .find(|(id, _)| *id == self.material)
+            .map_or(self.material.clone(), |(_, n)| n.clone());
+        let mut chosen = None;
+        egui::ComboBox::from_id_salt("material")
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                for (id, name) in &ids {
+                    if ui.selectable_label(*id == self.material, name).clicked() {
+                        chosen = Some(id.clone());
+                    }
+                }
+            });
+        if let Some(id) = chosen {
+            self.material = id;
+            self.send_profiles();
+        }
+        ui.separator();
+        let layers = self.doc.project.piece.layers.clone();
+        let n = layers.len();
+        let Some(layer) = layers.get(self.selected) else {
+            return;
+        };
+        ui.strong(format!(
+            "Layer {} of {n} · {}",
+            self.selected + 1,
+            role_word(layer.role)
+        ));
+        for band in &layer.bands {
+            ui.label(format!("Pattern: {}", band.family));
+            egui::Grid::new(("params", band.id.get()))
+                .num_columns(2)
+                .show(ui, |ui| {
+                    for (key, value) in &band.params {
+                        ui.label(key.0.replace('_', " "));
+                        if let Some(v) = self.param_widget(ui, key, value) {
+                            self.seq += 1;
+                            self.engine.send(Msg::Edit {
+                                seq: self.seq,
+                                edit: Edit::SetParam {
+                                    layer: layer.id,
+                                    band: band.id,
+                                    key: key.clone(),
+                                    value: v,
+                                },
+                                gesture: self.gesture,
+                            });
+                        }
+                        ui.end_row();
+                    }
+                });
+        }
+    }
+
+    /// One parameter row; returns a new value when it changed.
+    fn param_widget(
+        &mut self,
+        ui: &mut egui::Ui,
+        key: &ParamKey,
+        value: &ParamValue,
+    ) -> Option<ParamValue> {
+        let resp_value;
+        let resp = match value {
+            ParamValue::Int(v) => {
+                let mut x = *v;
+                let r = if key.0 == "twist" {
+                    // Millidegrees, shown in degrees.
+                    let mut deg = x as f64 / 1_000.0;
+                    let r = ui.add(egui::DragValue::new(&mut deg).speed(0.5).suffix("°"));
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "a twist of ±180 000 millidegrees fits i64"
+                    )]
+                    let md = (deg * 1_000.0).round() as i64;
+                    x = md;
+                    r
+                } else {
+                    ui.add(egui::DragValue::new(&mut x).speed(0.1))
+                };
+                resp_value = (x != *v).then_some(ParamValue::Int(x));
+                r
+            }
+            ParamValue::Len(um) => {
+                let mut mm = f64::from(um.get()) / 1_000.0;
+                let r = ui.add(egui::DragValue::new(&mut mm).speed(0.1).suffix(" mm"));
+                resp_value = Um::from_mm_f64(mm)
+                    .ok()
+                    .filter(|n| n != um)
+                    .map(ParamValue::Len);
+                r
+            }
+            ParamValue::Text(t) => {
+                let options: &[&str] = match key.0.as_str() {
+                    "motif" => &["lens", "drop"],
+                    "fill" => &["petals", "all"],
+                    _ => &[],
+                };
+                let mut pick = None;
+                let r = egui::ComboBox::from_id_salt(("text", key.0.clone()))
+                    .selected_text(t.clone())
+                    .show_ui(ui, |ui| {
+                        for o in options {
+                            if ui.selectable_label(t == o, *o).clicked() {
+                                pick = Some(ParamValue::Text((*o).to_owned()));
+                            }
+                        }
+                    })
+                    .response;
+                resp_value = pick.filter(|p| p != value);
+                r
+            }
+            ParamValue::Bool(b) => {
+                let mut x = *b;
+                let r = ui.checkbox(&mut x, "");
+                resp_value = (x != *b).then_some(ParamValue::Bool(x));
+                r
+            }
+        };
+        // Gestures: a drag is one undo step and evaluates Coarse until it ends.
+        if resp.drag_started() {
+            self.gesture = Some(GestureId(self.next_gesture));
+            self.next_gesture += 1;
+        }
+        if resp.drag_stopped()
+            && let Some(g) = self.gesture.take()
+        {
+            self.engine.send(Msg::GestureEnd(g));
+        }
+        resp_value
+    }
+
+    fn layers_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Layers");
+        let layers = self.doc.project.piece.layers.clone();
+        let n = layers.len();
+        for (i, layer) in layers.iter().enumerate().rev() {
+            let (mut errs, mut notes) = (0, 0);
+            if let Some((_, _, e)) = &self.eval {
+                for issue in e.issues.iter().filter(|x| x.index == i) {
+                    match issue.finding.code.severity() {
+                        Severity::Hard => errs += 1,
+                        Severity::Advisory => notes += 1,
+                        Severity::Info => {}
+                    }
+                }
+            }
+            let mut text = format!("{} {}", i + 1, role_word(layer.role));
+            if errs > 0 {
+                text.push_str(&format!("  ✕ {errs}"));
+            }
+            if notes > 0 {
+                text.push_str(&format!("  ⚠ {notes}"));
+            }
+            if ui.selectable_label(self.selected == i, text).clicked() {
+                self.selected = i;
+            }
+        }
+        ui.separator();
+        ui.label(format!("{n} layers, spaced"));
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let (mut errs, mut notes, mut infos) = (0, 0, 0);
+            let state = match &self.eval {
+                Some((r, lod, e)) => {
+                    for issue in &e.issues {
+                        match issue.finding.code.severity() {
+                            Severity::Hard => errs += 1,
+                            Severity::Advisory => notes += 1,
+                            Severity::Info => infos += 1,
+                        }
+                    }
+                    infos += e
+                        .layers
+                        .iter()
+                        .map(|l| l.geom.layer().filled.len())
+                        .sum::<usize>();
+                    if *r != self.rev || *lod != Lod::Full {
+                        "Checking…"
+                    } else {
+                        "Checked"
+                    }
+                }
+                None => "Checking…",
+            };
+            ui.label(format!("✕ {errs} · ⚠ {notes} · ⓘ {infos}"));
+            ui.separator();
+            ui.label(state);
+            ui.separator();
+            ui.label("Folder");
+            ui.add(egui::TextEdit::singleline(&mut self.export_dir).desired_width(260.0));
+            if ui
+                .button("Export sheets")
+                .on_hover_text("LightBurn SVGs, one per 12″ sheet, front layer first")
+                .clicked()
+            {
+                self.engine.send(Msg::ExportSheets { stock: STOCK });
+            }
+            if ui.button("Save project").clicked() {
+                self.engine.send(Msg::Save);
+            }
+            ui.separator();
+            ui.label(&self.message);
+        });
+    }
+
+    fn canvas(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, Color32::from_rgb(0xf4, 0xef, 0xe6));
+        let Some((_, _, e)) = &self.eval else {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Generating…",
+                egui::FontId::proportional(18.0),
+                Color32::DARK_GRAY,
+            );
+            return;
+        };
+        let Outline::Circle { diameter } = self.doc.project.piece.outline else {
+            return;
+        };
+        let d = diameter.get() as f32;
+        let scale = rect.size().min_elem() * 0.9 / d;
+        let centre = rect.center();
+        let n = e.layers.len();
+        for (i, layer) in e.layers.iter().enumerate() {
+            let Some(m) = &layer.mesh else { continue };
+            let mesh = m.mesh();
+            // Deeper layers sit slightly down-right, like a stack seen at an angle.
+            let off = Vec2::splat((n - 1 - i) as f32 * 2.0);
+            let color = SHADES[(i * (SHADES.len() - 1)) / (n - 1).max(1)];
+            let em = egui::Mesh {
+                vertices: mesh
+                    .vertices
+                    .iter()
+                    .map(|v| egui::epaint::Vertex {
+                        pos: centre + off + Vec2::new(v[0] as f32, v[1] as f32) * scale,
+                        uv: egui::epaint::WHITE_UV,
+                        color,
+                    })
+                    .collect(),
+                indices: mesh.indices.clone(),
+                ..Default::default()
+            };
+            painter.add(egui::Shape::mesh(em));
+        }
+        // Issue markers on top.
+        for issue in &e.issues {
+            let at = Pos2::new(
+                centre.x + issue.finding.at.x as f32 * scale,
+                centre.y + issue.finding.at.y as f32 * scale,
+            );
+            let color = match issue.finding.code.severity() {
+                Severity::Hard => Color32::from_rgb(0xd0, 0x30, 0x30),
+                _ => Color32::from_rgb(0xe0, 0xa0, 0x20),
+            };
+            painter.circle_stroke(at, 8.0, Stroke::new(2.5, color));
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.poll();
+        egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        egui::Panel::left("design")
+            .default_size(280.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.design_panel(ui));
+            });
+        egui::Panel::right("layers")
+            .default_size(220.0)
+            .show(ui, |ui| self.layers_panel(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
+    }
+}

@@ -1,0 +1,27 @@
+[package]
+name = "ll-app"
+description = "LL Studio desktop app: egui shell over the engine (ViewModel, panels, canvas, export)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ll-studio"
+path = "src/main.rs"
+
+[features]
+# OpenGL renderer instead of wgpu (headless screenshots under Xvfb; old GPUs).
+glow = ["eframe/glow"]
+
+[dependencies]
+eframe = "=0.37.0"
+ll-engine.workspace = true
+ll-export.workspace = true
+ll-gen.workspace = true
+ll-io.workspace = true
+ll-model.workspace = true
+
+[lints]
+workspace = true

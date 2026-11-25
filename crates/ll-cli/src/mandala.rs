@@ -8,13 +8,10 @@ use ll_engine::export::{NestBlocked, PartKind, export_sheets};
 use ll_engine::key::Lod;
 use ll_engine::pipeline::Evaluator;
 use ll_export::svg::write::{Document, mm};
-use ll_gen::recipe::spaced_mandala;
-use ll_model::ids::LayerId;
+use ll_gen::recipe::mandala_piece;
 use ll_model::issue::{IssueCode, IssueId, Severity};
-use ll_model::project::{Assembly, Form, Layer, LayerRole, MakeOptions, Outline, Piece};
-use ll_model::units::Um;
+use ll_model::project::{LayerRole, Piece};
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 /// Command options (µm).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,37 +65,14 @@ fn layer_label(i: usize, n: usize, role: LayerRole) -> String {
 }
 
 /// The mandala as a piece.
-pub(crate) fn piece(o: &Options) -> Result<Piece, String> {
+pub(crate) fn piece(o: &Options) -> Piece {
     let gap = i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness;
-    let plan = spaced_mandala(o.layers, o.diameter, 2_500, 100);
-    let layers = plan
-        .into_iter()
-        .enumerate()
-        .map(|(i, (role, bands))| {
-            Arc::new(Layer {
-                id: LayerId::new(u32::try_from(i + 1).unwrap_or(0)),
-                role,
-                bands,
-            })
-        })
-        .collect();
-    let u = |v: i32| Um::new_checked(i64::from(v)).map_err(|e| e.to_string());
-    Ok(Piece {
-        form: Form::ShadowBox,
-        assembly: Assembly::Spaced { gap: u(gap)? },
-        outline: Outline::Circle {
-            diameter: u(o.diameter)?,
-        },
-        layers,
-        make: MakeOptions::default(),
-        locks: BTreeSet::new(),
-        next_id: 200,
-    })
+    mandala_piece(o.layers, o.diameter, gap, 2_500)
 }
 
 /// Evaluates, reports, gates and nests the mandala.
 pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
-    let p = piece(o)?;
+    let p = piece(o);
     let profiles = o.rules.profiles(o.thickness)?;
     let eval = Evaluator::new(1 << 30)
         .evaluate(&p, &profiles, Lod::Full)

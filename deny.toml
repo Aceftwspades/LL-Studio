@@ -16,6 +16,9 @@ allow = [
   "Unicode-3.0",
   "OFL-1.1",
   "LicenseRef-UFL-1.0",
+  "Ubuntu-font-1.0",   # egui's default font (epaint_default_fonts); the SPDX id for UFL
+  "BSD-2-Clause",      # arrayref, via tiny-skia (eframe)
+  "BSL-1.0",           # clipboard-win and error-code (eframe on Windows)
   "CC0-1.0",
   "Zlib",
   "BSD-3-Clause",

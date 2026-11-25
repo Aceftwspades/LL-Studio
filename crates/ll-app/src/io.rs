@@ -1,0 +1,89 @@
+//! The app's IO boundary (ARCHITECTURE §1): profiles from the user folder,
+//! exported sheets and project files. Everything that touches the
+//! filesystem or the environment lives here.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "IO boundary: environment, profile folder and exports"
+)]
+
+use ll_export::builtins::{Builtins, builtins};
+use ll_export::svg::lint::lint;
+use ll_export::svg::write::{Document as SvgDocument, write};
+use ll_io::atomic::write_atomic;
+use ll_io::user_profiles::load;
+use ll_model::project::Document;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// The user profile folder (same rule as `ll-cli`).
+fn profile_dir() -> Option<PathBuf> {
+    if let Some(d) = std::env::var_os("LL_STUDIO_PROFILES") {
+        return Some(PathBuf::from(d));
+    }
+    if cfg!(windows) {
+        return std::env::var_os("APPDATA")
+            .map(|a| PathBuf::from(a).join("LL Studio").join("profiles"));
+    }
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(config.join("ll-studio").join("profiles"))
+}
+
+/// Built-in profiles with the user's on top.
+pub(crate) fn profiles() -> Result<Builtins, String> {
+    let mut b = builtins().map_err(|e| e.to_string())?;
+    if let Some(d) = profile_dir() {
+        let u = load(&d);
+        b.overlay(&u.machines, &u.materials, &u.stocks);
+    }
+    Ok(b)
+}
+
+/// The default export folder: `Documents/LL Studio` when there is a home
+/// folder, else the working folder.
+pub(crate) fn default_export_dir() -> String {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    home.map(|h| {
+        PathBuf::from(h)
+            .join("Documents")
+            .join("LL Studio")
+            .display()
+            .to_string()
+    })
+    .unwrap_or_else(|| ".".to_owned())
+}
+
+/// Lints and writes one sheet; returns the path written.
+pub(crate) fn write_sheet(dir: &str, name: &str, doc: &SvgDocument) -> Result<String, String> {
+    let svg = write(doc);
+    let problems = lint(&svg);
+    if let Some(p) = problems.first() {
+        return Err(format!("internal error, {name} not written: {p}"));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("couldn't create {dir}: {e}"))?;
+    let path = PathBuf::from(dir).join(name);
+    write_atomic(&path, svg.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
+/// Saves the project file; returns the path written.
+pub(crate) fn save_project(dir: &str, doc: &Document) -> Result<String, String> {
+    let bytes = ll_io::project_file::to_bytes(doc, &BTreeMap::new()).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("couldn't create {dir}: {e}"))?;
+    let safe: String = doc
+        .project
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let path = PathBuf::from(dir).join(format!("{}.llproj", safe.trim()));
+    write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
