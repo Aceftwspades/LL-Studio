@@ -113,5 +113,99 @@ fn chain(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, chain);
+use ll_engine::coordinator::{Coordinator, Msg, Update};
+
+fn twist_edit(seq: u64, twist: i64) -> Msg {
+    Msg::Edit {
+        seq,
+        edit: ll_model::edit::Edit::SetParam {
+            layer: LayerId::new(7),
+            band: BandId::new(106),
+            key: ParamKey("twist".into()),
+            value: ParamValue::Int(twist),
+        },
+        gesture: None,
+    }
+}
+
+/// Runs every job inline and feeds the results back until idle.
+fn drain(coord: &mut Coordinator, mut out: Vec<Update>) -> Vec<Update> {
+    loop {
+        let jobs = coord.take_jobs();
+        if jobs.is_empty() {
+            return out;
+        }
+        for j in jobs {
+            out.extend(coord.handle_guarded(Msg::Done(j.run())));
+        }
+    }
+}
+
+/// A coordinator on the 7-layer stack with everything evaluated.
+fn warm_coordinator() -> Coordinator {
+    use ll_model::profiles::LaserSoftware;
+    use ll_model::project::{Document, History, JobSetup, Project};
+    let project = Project {
+        format: 1,
+        name: "Bench".into(),
+        piece: Arc::new(stack(30_000)),
+        setup: Arc::new(JobSetup {
+            machine: "atomstack-a20-pro".into(),
+            stock_by_layer: std::collections::BTreeMap::new(),
+            laser_software: LaserSoftware::LightBurn,
+        }),
+    };
+    let mut coord = Coordinator::new(Document {
+        project: Arc::new(project),
+        acks: std::collections::BTreeMap::new(),
+        history: History::default(),
+    });
+    let first = coord.handle_guarded(Msg::SetProfiles(profiles()));
+    drop(drain(&mut coord, first));
+    coord
+}
+
+fn coordinator_messages(c: &mut Criterion) {
+    let mut g = c.benchmark_group("coordinator_message");
+    // ARCHITECTURE §5: ≤ 1 ms of coordinator work per message.
+    let mut coord = warm_coordinator();
+    let mut seq = 0u64;
+    g.bench_function("edit_7_layers", |b| {
+        b.iter(|| {
+            seq += 1;
+            let twist = 30_000 + i64::try_from(seq % 1_000).unwrap_or(0) * 11;
+            let out = coord.handle_guarded(twist_edit(seq, twist));
+            // Each job's result comes back as a Done; here they are cancelled
+            // by the next edit, as during a fast drag.
+            for j in coord.take_jobs() {
+                j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                drop(coord.handle_guarded(Msg::Done(j.run())));
+            }
+            out.len()
+        });
+    });
+    // Both revs fully cached: each message walks the graph and publishes an
+    // evaluation (the cost of undo/redo and of the last Done of a rev).
+    let mut coord = warm_coordinator();
+    let first = coord.handle_guarded(twist_edit(1, 31_000));
+    drop(drain(&mut coord, first));
+    g.bench_function("undo_redo_cached_7_layers", |b| {
+        b.iter(|| {
+            let a = coord.handle_guarded(Msg::Undo);
+            let r = coord.handle_guarded(Msg::Redo);
+            assert!(
+                a.iter()
+                    .chain(&r)
+                    .filter(|u| matches!(u, Update::Evaluated { .. }))
+                    .count()
+                    == 2,
+                "both steps publish"
+            );
+            a.len() + r.len()
+        });
+    });
+    g.finish();
+}
+
+criterion_group!(benches, chain, coordinator_messages);
 criterion_main!(benches);

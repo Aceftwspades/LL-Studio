@@ -39,7 +39,7 @@ Planned in ARCHITECTURE/ENGINEERING but not written yet. Each lands with the cod
 - [x] **Arrangement fuzz target** (`fuzz/fuzz_targets/arrange.rs`: no crossings, no negative faces) and degenerate corpus as proptests (12-way vertices, collinear overlaps, clustering, near-tangent crossings, tangent and overlapping circles; faces tile their bound).
 - [x] **Noding gates and budgets**: gungraun gates `node_lattice_30` and `node_voronoi_2k`; criterion budgets `node_lattice_100` (41 ms) and `node_voronoi_20k` (187 ms) in the cloud container, inside the 0.31 s budget (PLAN §3.1). Still to do: confirm on the reference machine, and add a curved mandala arrangement gate once the mandala families land (M2a).
 - [x] **7-layer chain latency budget**: `ll-engine` bench `chain`; budget ≤ 0.5 s Coarse / ≤ 1.0 s Full in ENGINEERING §7.1 (0.36 / 0.71 s here after ADR-0008). Re-measure on the reference machine at M1 exit.
-- [ ] **Coordinator ≤ 1 ms per message** (tracing span + debug assertion).
+- [x] **Coordinator ≤ 1 ms per message**: `ll-engine` bench `coordinator_message` on the 7-layer stack: an edit (key walk + scheduling + cancelled results) 35 µs; an undo or redo that publishes a full evaluation 62 µs. Measured by bench rather than a clock in the engine (the engine has none by design); re-check on the reference machine.
 - [ ] **IssueSet**: dedup by `IssueId` across tile halos; ordering by (rev, lod, completeness).
 - [x] **Cancellation**: per-key tokens, demand set; cancelled results re-schedule (checked before each stage starts; finer-grained checks inside long stages come with the arrangement).
 - [x] **Recovery sidecar** round trip and crash recovery (ll-io): stale-lock rule, live windows, clean close, discard + 7-day prune.
