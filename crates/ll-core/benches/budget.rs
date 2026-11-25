@@ -33,5 +33,17 @@ fn node_lattice(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, inset_lace, node_lattice);
+fn node_voronoi(c: &mut Criterion) {
+    // The M1 gate workload (PLAN §3.1a step 6): a 20k-cell Voronoi lace on a
+    // 260 mm layer, noded and face-traced.
+    let paths = common::voronoi(260_000, 20_000, 7);
+    c.bench_function("node_voronoi_20k", |b| {
+        b.iter(|| {
+            let edges = ll_core::arrange::snap::node(black_box(&paths));
+            ll_core::arrange::faces::faces(&edges).len()
+        });
+    });
+}
+
+criterion_group!(benches, inset_lace, node_lattice, node_voronoi);
 criterion_main!(benches);

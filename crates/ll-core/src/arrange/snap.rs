@@ -133,7 +133,60 @@ fn bucket(v: i32) -> i32 {
     i32::try_from(floor_div(i128::from(v), i128::from(BUCKET))).unwrap_or(0)
 }
 
+/// The buckets a segment passes through (padded by `pad` µm), not its whole
+/// bounding box: a long diagonal touches O(length) buckets, not O(length²).
+fn segment_cells(a: Point, b: Point, pad: i32) -> Vec<Pixel> {
+    let (dx, dy) = (
+        i64::from(b.x) - i64::from(a.x),
+        i64::from(b.y) - i64::from(a.y),
+    );
+    let n = dx.abs().max(dy.abs()) / i64::from(BUCKET / 2) + 1;
+    let at = |k: i64| {
+        let f = |o: i32, d: i64| i32::try_from(i64::from(o) + d * k / n).unwrap_or(o);
+        Point::new(f(a.x, dx), f(a.y, dy))
+    };
+    let mut cells = Vec::new();
+    for k in 0..n {
+        let (lo, hi) = bbox(at(k), at(k + 1));
+        for bx in bucket(lo.x - pad)..=bucket(hi.x + pad) {
+            for by in bucket(lo.y - pad)..=bucket(hi.y + pad) {
+                cells.push((bx, by));
+            }
+        }
+    }
+    cells.sort_unstable();
+    cells.dedup();
+    cells
+}
+
 impl Buckets {
+    /// Items registered in explicit cells.
+    fn from_cells(items: impl Iterator<Item = (u32, Vec<Pixel>)>) -> Self {
+        let mut entries: Vec<(Pixel, u32)> = items
+            .flat_map(|(id, cells)| cells.into_iter().map(move |c| (c, id)))
+            .collect();
+        entries.sort_unstable();
+        entries.dedup();
+        Self { entries }
+    }
+
+    /// Ids registered in any of `cells` (sorted, unique).
+    fn query_cells(&self, cells: &[Pixel]) -> Vec<u32> {
+        let mut out = Vec::new();
+        for &cell in cells {
+            let start = self.entries.partition_point(|e| e.0 < cell);
+            out.extend(
+                self.entries[start..]
+                    .iter()
+                    .take_while(|e| e.0 == cell)
+                    .map(|e| e.1),
+            );
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     fn new(boxes: impl Iterator<Item = (u32, Point, Point)>) -> Self {
         let mut entries = Vec::new();
         for (id, lo, hi) in boxes {
@@ -238,13 +291,18 @@ pub fn node(paths: &[Path]) -> Vec<Edge> {
         hot.insert(pixel_of(a));
         hot.insert(pixel_of(b));
     }
-    let seg_index = Buckets::new(segs.iter().enumerate().map(|(i, &(a, b, _))| {
-        let (lo, hi) = bbox(a, b);
-        (u32::try_from(i).unwrap_or(u32::MAX), lo, hi)
-    }));
+    let seg_cells: Vec<Vec<Pixel>> = segs
+        .iter()
+        .map(|&(a, b, _)| segment_cells(a, b, 1))
+        .collect();
+    let seg_index = Buckets::from_cells(
+        seg_cells
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (u32::try_from(i).unwrap_or(u32::MAX), c.clone())),
+    );
     for (i, &(a, b, _)) in segs.iter().enumerate() {
-        let (lo, hi) = bbox(a, b);
-        for j in seg_index.query(lo, hi) {
+        for j in seg_index.query_cells(&seg_cells[i]) {
             let j = usize_of(j);
             if j <= i {
                 continue;
@@ -266,15 +324,13 @@ pub fn node(paths: &[Path]) -> Vec<Edge> {
         )
     }));
     let pixels_on = |a: Point, b: Point| -> Vec<Pixel> {
-        let (lo, hi) = bbox(a, b);
-        let lo = Point::new(lo.x - h, lo.y - h);
-        let hi = Point::new(hi.x + h, hi.y + h);
+        let cells = segment_cells(a, b, h + 1);
         let (dx, dy) = (
             i128::from(b.x) - i128::from(a.x),
             i128::from(b.y) - i128::from(a.y),
         );
         let mut found: Vec<(i128, Pixel)> = hot_index
-            .query(lo, hi)
+            .query_cells(&cells)
             .into_iter()
             .map(|k| hot[usize_of(k)])
             .filter(|&px| hits(a, b, px))

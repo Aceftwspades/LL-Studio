@@ -40,5 +40,14 @@ fn node_lattice_30() -> usize {
 }
 
 library_benchmark_group!(name = offsets, benchmarks = inset_lace_100);
-library_benchmark_group!(name = noding, benchmarks = node_lattice_30);
+// Noding + face trace of a 2,000-cell Voronoi (the 20k-cell budget bench
+// scaled down so the instruction-count run stays quick in CI).
+#[library_benchmark]
+fn node_voronoi_2k() -> usize {
+    let paths = common::voronoi(82_000, 2_000, 7);
+    let edges = ll_core::arrange::snap::node(black_box(&paths));
+    black_box(ll_core::arrange::faces::faces(&edges).len())
+}
+
+library_benchmark_group!(name = noding, benchmarks = [node_lattice_30, node_voronoi_2k]);
 main!(library_benchmark_groups = offsets, noding);

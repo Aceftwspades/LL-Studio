@@ -37,7 +37,7 @@ Planned in ARCHITECTURE/ENGINEERING but not written yet. Each lands with the cod
 - [x] **Key completeness** (`ll-engine` `key_completeness`): profile, band parameter, band seed, gap, assembly and outline changes move exactly the expected stage keys; layer role, make options and ids move none; no two stage instances share a key. Extend the table with each new model field or stage.
 - [ ] **Stage DAG is acyclic** and the invalidation set is derived (`cargo xtask invalidation-report`).
 - [x] **Arrangement fuzz target** (`fuzz/fuzz_targets/arrange.rs`: no crossings, no negative faces) and degenerate corpus as proptests (12-way vertices, collinear overlaps, clustering, near-tangent crossings, tangent and overlapping circles; faces tile their bound).
-- [~] **gungraun noding gates**: `node_lattice_30` gate added; still to add a 20k-cell Voronoi and a curved mandala arrangement (ENGINEERING §7.1). Criterion: noding + faces for ≈ 15k crossings takes 0.37 s in the cloud container; measure on the reference machine and speed up toward the 0.31 s budget (PLAN §3.1).
+- [x] **Noding gates and budgets**: gungraun gates `node_lattice_30` and `node_voronoi_2k`; criterion budgets `node_lattice_100` (41 ms) and `node_voronoi_20k` (187 ms) in the cloud container, inside the 0.31 s budget (PLAN §3.1). Still to do: confirm on the reference machine, and add a curved mandala arrangement gate once the mandala families land (M2a).
 - [ ] **7-layer chain latency budget**: measure, then add to ENGINEERING §7.1.
 - [ ] **Coordinator ≤ 1 ms per message** (tracing span + debug assertion).
 - [ ] **IssueSet**: dedup by `IssueId` across tile halos; ordering by (rev, lod, completeness).
