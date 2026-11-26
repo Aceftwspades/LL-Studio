@@ -9,7 +9,6 @@ mod mandala;
 mod ornament;
 mod out;
 mod piece;
-mod results;
 mod shapes;
 mod stack;
 mod testfiles;
@@ -265,7 +264,7 @@ fn test_results(rest: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let readings = match results::parse(&text) {
+    let readings = match ll_model::calibration::sheet::parse(&text) {
         Ok(r) => r,
         Err(problems) => {
             for p in problems {
@@ -362,7 +361,7 @@ fn run(args: &[String]) -> ExitCode {
         }
         [a, b, rest @ ..] if a == "test-cut" && b == "form" => {
             match out_path(rest, "ll-test-cut-results.txt") {
-                Ok(path) => match out::write_file(&path, results::FORM) {
+                Ok(path) => match out::write_file(&path, ll_model::calibration::sheet::FORM) {
                     Ok(()) => out::line(&format!(
                         "wrote {path}: fill it in, then `ll-cli test-cut results {path} --material ID`"
                     )),

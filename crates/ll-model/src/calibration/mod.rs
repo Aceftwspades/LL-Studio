@@ -17,6 +17,8 @@
 //! | thinnest wall along / across the grain | min width w; grain factor a = across / along (≥ 1) |
 //! | smallest hole that dropped out | min gap g |
 
+pub mod sheet;
+
 use crate::profiles::{AxisKerf, Calibration, FaceKerf, MaterialProfile};
 use crate::units::Um;
 use serde::{Deserialize, Serialize};
@@ -85,6 +87,45 @@ pub struct Applied {
     pub notes: Vec<String>,
 }
 
+/// Days since 1970-01-01 → `YYYY-MM-DD` (Hinnant's civil-from-days; the
+/// shells read the clock and pass the day number).
+pub fn civil_date(days: i64) -> String {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Parses a length typed in mm ("9.86", "10", ".5"; at most 3 decimals) to µm.
+pub fn parse_mm(v: &str) -> Result<i32, String> {
+    let v = v.trim();
+    let ok = !v.is_empty()
+        && v.chars().filter(|c| *c == '.').count() <= 1
+        && v.chars().all(|c| c.is_ascii_digit() || c == '.');
+    if !ok {
+        return Err(format!("`{v}` isn't a number of mm"));
+    }
+    let (int, frac) = v.split_once('.').unwrap_or((v, ""));
+    if frac.len() > 3 {
+        return Err("use at most 3 decimals (0.001 mm)".to_owned());
+    }
+    let int: i32 = if int.is_empty() {
+        0
+    } else {
+        int.parse().map_err(|_| format!("`{v}` is too large"))?
+    };
+    let frac: i32 = format!("{frac:0<3}").parse().unwrap_or(0);
+    int.checked_mul(1000)
+        .and_then(|i| i.checked_add(frac))
+        .ok_or_else(|| format!("`{v}` is too large"))
+}
+
 fn mm(um: i32) -> String {
     let s = format!("{:.3}", f64::from(um) / 1000.0);
     let s = s.trim_end_matches('0').trim_end_matches('.');
@@ -122,6 +163,11 @@ pub fn apply(
     r: &TestResults,
     date: &str,
 ) -> Result<Applied, Vec<String>> {
+    if *r == TestResults::default() {
+        return Err(vec![
+            "No readings yet: enter at least one measurement from the test cut.".to_owned(),
+        ]);
+    }
     let mut problems = Vec::new();
     let mut notes = Vec::new();
     let mut changes = Vec::new();
@@ -444,6 +490,21 @@ mod tests {
     }
 
     #[test]
+    fn civil_dates() {
+        assert_eq!(civil_date(0), "1970-01-01");
+        assert_eq!(civil_date(20_788), "2026-12-01");
+        assert_eq!(civil_date(11_016), "2000-02-29");
+    }
+
+    #[test]
+    fn mm_parses_exactly() {
+        assert_eq!(parse_mm("9.86"), Ok(9_860));
+        assert_eq!(parse_mm(" 10 "), Ok(10_000));
+        assert_eq!(parse_mm(".5"), Ok(500));
+        assert!(parse_mm("9,86").is_err() && parse_mm("1.2345").is_err() && parse_mm("").is_err());
+    }
+
+    #[test]
     fn nonsense_changes_nothing() {
         let r = TestResults {
             inner_x: Square {
@@ -453,8 +514,16 @@ mod tests {
             ..TestResults::default()
         };
         assert!(apply(&ply(), &r, "2026-12-03").is_err(), "1.5 mm kerf");
-        assert!(apply(&ply(), &TestResults::default(), "3 Dec").is_err());
-        let same = apply(&ply(), &TestResults::default(), "2026-12-03").unwrap();
-        assert!(same.changes.is_empty() && !same.notes.is_empty());
+        let wall = TestResults {
+            wall_along: Some(2_000),
+            ..TestResults::default()
+        };
+        assert!(apply(&ply(), &wall, "3 Dec").is_err());
+        assert!(
+            apply(&ply(), &TestResults::default(), "2026-12-03").is_err(),
+            "no readings: not marked tested"
+        );
+        let same = apply(&ply(), &wall, "2026-12-03").unwrap();
+        assert!(same.changes.is_empty() && !same.notes.is_empty(), "2 mm = the seed");
     }
 }

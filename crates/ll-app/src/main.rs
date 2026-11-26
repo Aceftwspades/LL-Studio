@@ -7,6 +7,7 @@
 mod app;
 mod engine;
 mod io;
+mod results_form;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {

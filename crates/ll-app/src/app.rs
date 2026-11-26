@@ -124,6 +124,8 @@ pub(crate) struct App {
     last_tick: u64,
     /// Crashed sessions found at startup (the recovery dialog, §4.9).
     offers: Vec<Recoverable>,
+    /// The open test-cut results form, if any.
+    results: Option<crate::results_form::ResultsForm>,
 }
 
 impl App {
@@ -162,6 +164,7 @@ impl App {
             held: None,
             last_tick: 0,
             offers: Vec::new(),
+            results: None,
         };
         let now = io::now_ms();
         let me = io::pid();
@@ -268,6 +271,39 @@ impl App {
         }
         if skip {
             self.offers.clear();
+        }
+    }
+
+    fn results_window(&mut self, ctx: &egui::Context) {
+        let Some(form) = self.results.as_mut() else {
+            return;
+        };
+        let Some(m) = self
+            .profiles
+            .as_ref()
+            .and_then(|b| b.material(&self.material))
+            .cloned()
+        else {
+            self.results = None;
+            return;
+        };
+        match form.show(ctx, &m) {
+            crate::results_form::Action::None => {}
+            crate::results_form::Action::Close => self.results = None,
+            crate::results_form::Action::Save(p) => {
+                match io::save_material(&p) {
+                    Ok(path) => {
+                        self.message = format!("Saved the test-cut results to {path}.");
+                        match io::profiles() {
+                            Ok(b) => self.profiles = Some(b),
+                            Err(e) => self.message = format!("Profiles couldn't reload: {e}"),
+                        }
+                        self.send_profiles();
+                    }
+                    Err(e) => self.message = format!("Couldn't save the results: {e}"),
+                }
+                self.results = None;
+            }
         }
     }
 
@@ -583,6 +619,26 @@ impl App {
             self.material = id;
             self.send_profiles();
         }
+        if let Some(m) = self
+            .profiles
+            .as_ref()
+            .and_then(|b| b.material(&self.material))
+        {
+            let state = match &m.calibration {
+                ll_model::profiles::Calibration::Tested(d) => format!("Tested {d}"),
+                ll_model::profiles::Calibration::Estimated => {
+                    "Estimated (no test cut yet)".to_owned()
+                }
+            };
+            ui.label(state);
+        }
+        if ui
+            .button("Enter test-cut results")
+            .on_hover_text("After `ll-cli test-cut mini`: type in what you measured")
+            .clicked()
+        {
+            self.results = Some(crate::results_form::ResultsForm::new(io::today()));
+        }
         ui.separator();
         let layers = self.doc.project.piece.layers.clone();
         let n = layers.len();
@@ -844,6 +900,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.tick(&ctx);
         self.recovery_dialog(&ctx);
+        self.results_window(&ctx);
         self.poll();
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
@@ -904,6 +961,18 @@ mod tests {
             !spaced.project.piece.make.fence,
             "fences are for glued pieces"
         );
+    }
+
+    #[test]
+    fn the_results_form_previews_through_the_shared_mapping() {
+        let b = io::profiles().unwrap();
+        let ply = b.material("ply-3mm-20w").unwrap();
+        let mut f = crate::results_form::ResultsForm::new("2026-12-03".into());
+        f.set("holes_x_hole_top", "10.25");
+        let a = f.preview(ply).unwrap();
+        assert_eq!(a.profile.kerf.inner.x.top.get(), 250);
+        f.set("peg_slot", "Q");
+        assert!(f.preview(ply).is_err(), "bad readings block the save");
     }
 
     #[test]

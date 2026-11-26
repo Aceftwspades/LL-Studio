@@ -54,6 +54,22 @@ pub(crate) fn default_export_dir() -> String {
     .unwrap_or_else(|| ".".to_owned())
 }
 
+/// Saves a material (test-cut results) to the user profile folder; returns the path.
+pub(crate) fn save_material(m: &ll_model::profiles::MaterialProfile) -> Result<String, String> {
+    if cfg!(test) {
+        return Err("tests never write the profile folder".to_owned());
+    }
+    let dir = profile_dir().ok_or("no profile folder: set LL_STUDIO_PROFILES")?;
+    ll_io::user_profiles::save(&dir, m)
+        .map(|p| p.display().to_string())
+        .map_err(|e| e.to_string())
+}
+
+/// Today's date (UTC), `YYYY-MM-DD`.
+pub(crate) fn today() -> String {
+    ll_model::calibration::civil_date(i64::try_from(now_ms() / 86_400_000).unwrap_or(0))
+}
+
 /// Lints and writes one sheet; returns the path written.
 pub(crate) fn write_sheet(dir: &str, name: &str, doc: &SvgDocument) -> Result<String, String> {
     let svg = write(doc);

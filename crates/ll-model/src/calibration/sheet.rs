@@ -1,11 +1,11 @@
-//! `ll-cli test-cut form` and `ll-cli test-cut results`: the results sheet
-//! for the mini test cut (a plain text file, values in mm) and its parser.
-//! The mapping to profile values is `ll_model::calibration`.
+//! The mini test-cut results sheet: a plain text file of `name = mm` lines
+//! (`ll-cli test-cut form` writes it; the app's results form fills the same
+//! names), and its parser. The mapping to profile values is [`super::apply`].
 
-use ll_model::calibration::TestResults;
+use super::{TestResults, parse_mm};
 
 /// The fill-in sheet.
-pub(crate) const FORM: &str = "\
+pub const FORM: &str = "\
 # LL Studio mini test-cut results. Values in mm; leave anything you didn't
 # measure blank. Measure on the cut test, as it lay on the bed:
 # X = left <-> right, Y = front <-> back. Then run
@@ -50,30 +50,11 @@ smallest_hole =
 ";
 
 fn um(key: &str, v: &str) -> Result<i32, String> {
-    let ok = !v.is_empty()
-        && v.chars().filter(|c| *c == '.').count() <= 1
-        && v.chars().all(|c| c.is_ascii_digit() || c == '.');
-    if !ok {
-        return Err(format!("{key}: `{v}` isn't a number of mm"));
-    }
-    let (int, frac) = v.split_once('.').unwrap_or((v, ""));
-    if frac.len() > 3 {
-        return Err(format!("{key}: use at most 3 decimals (0.001 mm)"));
-    }
-    let int: i32 = if int.is_empty() {
-        0
-    } else {
-        int.parse()
-            .map_err(|_| format!("{key}: `{v}` is too large"))?
-    };
-    let frac: i32 = format!("{frac:0<3}").parse().unwrap_or(0);
-    int.checked_mul(1000)
-        .and_then(|i| i.checked_add(frac))
-        .ok_or_else(|| format!("{key}: `{v}` is too large"))
+    parse_mm(v).map_err(|e| format!("{key}: {e}"))
 }
 
 /// Parses a filled-in sheet. Unknown keys and bad numbers are reported, all at once.
-pub(crate) fn parse(text: &str) -> Result<TestResults, Vec<String>> {
+pub fn parse(text: &str) -> Result<TestResults, Vec<String>> {
     let mut r = TestResults::default();
     let mut problems = Vec::new();
     for (n, line) in text.lines().enumerate() {
