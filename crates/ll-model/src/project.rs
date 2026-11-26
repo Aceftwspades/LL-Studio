@@ -112,6 +112,11 @@ pub struct MakeOptions {
     pub labels: bool,
     /// Glue-dot map and glue-zone engrave (glued only).
     pub glue_map: bool,
+    /// Outline fence (glued only): an 8 mm ring cut around every layer behind
+    /// the front, stacked on a base board to hold the outline while gluing.
+    /// Missing in older project files: off.
+    #[serde(default)]
+    pub fence: bool,
 }
 
 impl Default for MakeOptions {
@@ -120,6 +125,7 @@ impl Default for MakeOptions {
             pins: true,
             labels: true,
             glue_map: true,
+            fence: false,
         }
     }
 }

@@ -64,7 +64,7 @@ impl Style {
     }
 }
 
-fn new_document(layers: u32, diameter_mm: i32, style: Style, glued: bool) -> Document {
+fn new_document(layers: u32, diameter_mm: i32, style: Style, glued: bool, fence: bool) -> Document {
     let (d, gap) = (diameter_mm * 1_000, 2 * THICKNESS);
     let mut piece = match style {
         Style::Vortex => ll_gen::recipe::vortex_piece(layers, d, gap, 2_500),
@@ -73,6 +73,7 @@ fn new_document(layers: u32, diameter_mm: i32, style: Style, glued: bool) -> Doc
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
+        piece.make.fence = fence;
     }
     Document {
         project: Arc::new(Project {
@@ -115,6 +116,7 @@ pub(crate) struct App {
     new_diameter: i32,
     new_style: Style,
     new_glued: bool,
+    new_fence: bool,
     export_dir: String,
     message: String,
     recovery: Option<Recovery>,
@@ -127,7 +129,7 @@ pub(crate) struct App {
 impl App {
     /// A new window with a 5-layer, 260 mm mandala.
     pub(crate) fn new(ctx: &egui::Context) -> Self {
-        let doc = new_document(5, 260, Style::Lace, false);
+        let doc = new_document(5, 260, Style::Lace, false, false);
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
             .saturating_sub(2);
@@ -152,6 +154,7 @@ impl App {
             new_layers: 5,
             new_style: Style::Lace,
             new_glued: false,
+            new_fence: false,
             new_diameter: 260,
             export_dir: io::default_export_dir(),
             message,
@@ -288,6 +291,7 @@ impl App {
             self.new_diameter,
             self.new_style,
             self.new_glued,
+            self.new_fence,
         );
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
@@ -384,7 +388,7 @@ impl App {
                         i + 1,
                         role_word(layers[*i].role).to_uppercase()
                     )),
-                    PartKind::Spacer => None,
+                    PartKind::Spacer | PartKind::Fence(_) => None,
                 })
                 .collect();
             let what = if what.is_empty() {
@@ -510,6 +514,10 @@ impl App {
                     "Spaced: layers on spacer stacks. Glued: flat, with pins and glue zones.",
                 )
                 .labelled_by(asm);
+            if self.new_glued {
+                ui.checkbox(&mut self.new_fence, "Fence")
+                    .on_hover_text("An 8 mm ring cut around each layer behind the front: stack the rings on a board to hold the outline while gluing");
+            }
             ui.add(
                 egui::DragValue::new(&mut self.new_layers)
                     .range(2..=9)
@@ -880,17 +888,22 @@ mod tests {
     /// and drive it. The engine runs for real (threads, stage jobs).
     #[test]
     fn new_pieces_take_the_chosen_style_and_assembly() {
-        let d = new_document(4, 200, Style::Aligned, true);
+        let d = new_document(4, 200, Style::Aligned, true, true);
         let p = &d.project.piece;
         assert_eq!(p.assembly, ll_model::project::Assembly::Glued);
+        assert!(p.make.fence);
         assert_eq!(p.layers.len(), 4);
         assert!(p.layers.iter().all(|l| l.bands[0].family == "web"));
-        let spaced = new_document(3, 160, Style::Lace, false);
+        let spaced = new_document(3, 160, Style::Lace, false, true);
         assert!(matches!(
             spaced.project.piece.assembly,
             ll_model::project::Assembly::Spaced { .. }
         ));
         assert_eq!(spaced.project.piece.layers[0].bands[0].family, "flower");
+        assert!(
+            !spaced.project.piece.make.fence,
+            "fences are for glued pieces"
+        );
     }
 
     #[test]

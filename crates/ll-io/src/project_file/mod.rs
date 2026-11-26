@@ -261,7 +261,7 @@ mod tests {
     }
 
     const EXPECTED_SAVE_HASH: &str =
-        "d556f943903ff6863379914a49079c323e5ceddde2d0c0b8625d437b003bb3bc";
+        "54b48f9e05c7d46772ffd58262c533570f4665472b893fb0b38a65b033a79d5e";
 
     #[test]
     fn newer_format_opens_read_only_if_it_parses() {

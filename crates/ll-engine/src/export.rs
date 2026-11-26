@@ -12,7 +12,7 @@
 use crate::pipeline::{EvalError, Evaluation, LayerResult, SPACER, TOL_FULL, spacer_disc};
 use ll_core::compose::cut_holes;
 use ll_core::finalize::refit;
-use ll_core::flatten::area2;
+use ll_core::flatten::{area2, flatten};
 use ll_core::geom::{Contour, Point};
 use ll_core::ops::{Shape, offset};
 use ll_export::assembly::GlueMap;
@@ -209,6 +209,12 @@ pub fn assembly_steps(
                     mm((i32::try_from(n).unwrap_or(2) - 1) * thickness - 1_000)
                 ));
             }
+            if fenced(piece, stock) {
+                steps.push(format!(
+                    "Fence: each layer behind the front is cut with an 8 mm ring around it. Glue the {} rings in a stack on a flat base board (waxed paper on top of the board), then drop each layer into the fence as you glue it; the fence holds the outline while the glue sets.",
+                    n - 1
+                ));
+            }
             if piece.make.glue_map {
                 steps.push("Glue: small dots only on each layer's engraved glue zone (the glue map below), never near an opening; clamp with a flat board and weight.".to_owned());
             }
@@ -299,6 +305,21 @@ pub fn glue_maps(piece: &Piece, eval: &Evaluation) -> Vec<GlueMap> {
 
 fn place(cs: &[Contour], (x, y): (i32, i32)) -> Vec<Contour> {
     cs.iter().map(|c| c.translated(x, y)).collect()
+}
+
+/// A counter-clockwise circle of radius `r` at the origin.
+fn ring_circle(r: i32) -> Contour {
+    let arc = |to| ll_core::geom::Seg::Arc {
+        to,
+        radius: r,
+        large: false,
+        clockwise: false,
+    };
+    Contour {
+        start: Point::new(r, 0),
+        segs: vec![arc(Point::new(-r, 0)), arc(Point::new(r, 0))],
+        closed: true,
+    }
 }
 
 /// S13: the gate, then the sheet.
@@ -456,11 +477,35 @@ mod tests {
     }
 }
 
+/// Outline fence ring width, µm (PLAN §6.5).
+pub const FENCE_WIDTH: i32 = 8_000;
+/// Room allowed for the kerf around a fenced layer when nesting, µm.
+const FENCE_KERF_ROOM: i32 = 500;
+
+/// Whether glued `piece` gets fence rings on `stock`: the fence is on, the
+/// outline is round, and a layer with its ring fits the stock. (Bigger
+/// pieces need a segmented fence, M2b.)
+pub fn fenced(piece: &Piece, stock: (i32, i32)) -> bool {
+    let Outline::Circle { diameter } = piece.outline else {
+        return false;
+    };
+    piece.make.fence
+        && piece.assembly == Assembly::Glued
+        && piece.layers.len() > 1
+        && fence_box(diameter.get()) + 2 * MARGIN <= stock.0.min(stock.1)
+}
+
+const fn fence_box(d: i32) -> i32 {
+    d + 2 * (FENCE_WIDTH + FENCE_KERF_ROOM)
+}
+
 /// What a nested part is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PartKind {
     /// A layer (index, back = 0).
     Layer(usize),
+    /// A fence ring cut around layer i (its inner edge is that layer's outline cut).
+    Fence(usize),
     /// A spacer disc.
     Spacer,
 }
@@ -504,8 +549,10 @@ pub fn export_sheets(
     };
     let d = diameter.get();
     let s = eval.setup;
+    let fence = fenced(piece, stock);
+    let n = eval.layers.len();
     // Parts in cut order.
-    let mut kinds: Vec<PartKind> = (0..eval.layers.len()).rev().map(PartKind::Layer).collect();
+    let mut kinds: Vec<PartKind> = (0..n).rev().map(PartKind::Layer).collect();
     kinds.extend(std::iter::repeat_n(
         PartKind::Spacer,
         layout.spacer_at.len(),
@@ -513,7 +560,8 @@ pub fn export_sheets(
     let boxes: Vec<(i32, i32)> = kinds
         .iter()
         .map(|k| match k {
-            PartKind::Layer(_) => (d, d),
+            PartKind::Layer(i) if fence && *i + 1 < n => (fence_box(d), fence_box(d)),
+            PartKind::Layer(_) | PartKind::Fence(_) => (d, d),
             PartKind::Spacer => (SPACER.0, SPACER.0),
         })
         .collect();
@@ -523,6 +571,18 @@ pub fn export_sheets(
     };
     let disc = cut_holes(&[spacer_disc(Point::new(0, 0))], &[], TOL_FULL, s.min_gap)?;
     let spacer = emit(&disc.material, s.kerf_inner, s.kerf_release)?;
+    // The ring's outer edge: one release cut. Its inner edge is the layer's
+    // own outline cut, one kerf clear of the layer (≈ the 0.2 mm fit).
+    let ring = if fence {
+        let r = d / 2 + s.kerf_release + FENCE_WIDTH;
+        let mut outer = flatten(&ring_circle(r), TOL_FULL);
+        if area2(&outer) < 0 {
+            outer.reverse(); // material: positive area
+        }
+        emit(&[vec![outer]], s.kerf_inner, s.kerf_release)?.1
+    } else {
+        Vec::new()
+    };
     let sheets = placed.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
     let mut out = Vec::with_capacity(sheets);
     for sheet in 0..sheets {
@@ -532,14 +592,21 @@ pub fn export_sheets(
             parts.push(*kind);
             match kind {
                 PartKind::Layer(i) => {
-                    let at = (p.x + d / 2, p.y + d / 2);
+                    let half = if fence && *i + 1 < n { fence_box(d) } else { d } / 2;
+                    let at = (p.x + half, p.y + half);
                     let w = eval.layers[*i].written.written();
                     let (c, r) = emit(&w.material, s.kerf_inner, s.kerf_release)?;
                     cut.extend(place(&c, at));
                     release.extend(place(&r, at));
                     score.extend(place(&w.score, at));
                     engrave.extend(place(&glue_engrave(piece, &eval.layers[*i]), at));
+                    if fence && *i + 1 < n {
+                        // After the layer's outline: cut inside out.
+                        release.extend(place(&ring, at));
+                        parts.push(PartKind::Fence(*i));
+                    }
                 }
+                PartKind::Fence(_) => {}
                 PartKind::Spacer => {
                     let at = (p.x + SPACER.0 / 2, p.y + SPACER.0 / 2);
                     cut.extend(place(&spacer.0, at));
@@ -583,6 +650,44 @@ mod nested_tests {
     use crate::pipeline::tests::{profiles, stack_piece};
     use ll_export::svg::lint::lint;
     use ll_export::svg::write::write;
+
+    #[test]
+    fn glued_fences_ring_each_layer_behind_the_front() {
+        let mut p = stack_piece(6_000);
+        p.assembly = Assembly::Glued;
+        p.make.fence = true;
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        let acks = e.issues.iter().map(|i| i.id).collect();
+        let sheets = export_sheets(&p, &e, &acks, (304_800, 304_800))
+            .unwrap()
+            .unwrap();
+        let parts: Vec<PartKind> = sheets.iter().flat_map(|s| s.parts.clone()).collect();
+        assert_eq!(
+            parts,
+            vec![PartKind::Layer(1), PartKind::Layer(0), PartKind::Fence(0)]
+        );
+        assert!(lint(&write(&sheets[0].doc)).is_empty());
+        // The ring is one more release cut, 8 mm outside the layer's slot.
+        let releases = |sh: &NestedSheet| {
+            sh.doc
+                .paths
+                .iter()
+                .find(|x| x.op == Op::Release)
+                .map_or(0, |x| x.contours.len())
+        };
+        p.make.fence = false;
+        let plain = export_sheets(&p, &e, &acks, (304_800, 304_800))
+            .unwrap()
+            .unwrap();
+        let total = |v: &[NestedSheet]| v.iter().map(releases).sum::<usize>();
+        assert_eq!(total(&sheets), total(&plain) + 1);
+        // Too big for the stock: no fence (a segmented fence is M2b).
+        p.make.fence = true;
+        assert!(!fenced(&p, (130_000, 130_000)));
+        assert!(fenced(&p, (304_800, 304_800)));
+    }
 
     #[test]
     fn the_stack_nests_front_first_with_spacers_after() {

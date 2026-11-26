@@ -13,6 +13,7 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Outline fence for glued stacks (optional; `ll-cli mandala --assembly glued --fence`, or Fence in the app's New bar).** Each layer behind the front is cut with an 8 mm ring around it on the same sheet. Glue the rings in a stack on a base board and they hold the outline while the glue sets. The ring adds only one cut, its outer circle. Its inner edge is the layer's own outline cut, so the fit is one kerf (about 0.17 mm per side on ply, close to the planned 0.2 mm), and the outer circle is cut after the layer, inside out. A 260 mm piece and its ring fit a 12 in sheet. A 290 mm piece doesn't, so it gets no fence (a segmented fence is planned). Without `--fence`, the cut files are unchanged.
 - **Glue zones for glued stacks (new S11 Glue stage; export stage 2→3).** For each glued layer, LL Studio now works out where glue can go: the wood it shares with the layer on top, kept 1.75 mm back from every opening edge of both layers, so glue doesn't squeeze out into the lace. Glued cut files engrave that zone lightly (layer 00, black, run first) on every layer except the front. The engrave bares the wood through any sealer, since PVA bonds to bare wood, not to the sealer film. Turn it off with the Make option `glue_map`. Spaced pieces are unchanged.
   - **Two new notes to check.** A layer gets a note when its glue area on the layer behind is under 8% of its own area. It also gets one when part of it is more than 35 mm from any glue, because it can lift or rattle; that note gives the total area and the largest spot. Today's mandala designs are made for spacing, so glued, their middle layers get the 35 mm note: the lace mostly sits over the openings of the layer behind, and only the rims glue. A glue-friendly design is still to come.
   - **Glue map on the assembly sheet.** A small drawing for each layer shows where the glue dots go, with how to apply and clamp.
@@ -112,6 +113,7 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - **Listing:** `ll-cli profiles` marks your profiles with `*`. A file it can't use is listed with the reason and skipped, never fatal: broken text, an id that doesn't match the file name, or one saved by a newer LL Studio.
 
 ### Changed
+- Project files gain the Make option `fence`. Files saved before it open with the fence off, and older versions of the app ignore it.
 - `ll-cli ornament` and `ll-cli stack` now run through the same engine pipeline the app will use: profiles, then composition, cover, construction, finalize, checks, the export gate and the sheet layout, with results cached between steps. The files they write are unchanged, byte for byte, and a test checks that on Linux and Windows. Band problems are now reported in words (for example "the lace pattern: `petals`: 2 is outside 3–72").
 
 [Unreleased]: https://github.com/aceftwspades/LL-Studio/commits/main

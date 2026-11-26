@@ -29,6 +29,8 @@ pub(crate) struct Options {
     pub(crate) aligned: bool,
     /// Glued flat (with registration pins) instead of spaced.
     pub(crate) glued: bool,
+    /// Outline fence rings (glued).
+    pub(crate) fence: bool,
 }
 
 impl Default for Options {
@@ -43,6 +45,7 @@ impl Default for Options {
             vortex: false,
             aligned: false,
             glued: false,
+            fence: false,
         }
     }
 }
@@ -88,6 +91,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
     if o.glued {
         p.assembly = ll_model::project::Assembly::Glued;
     }
+    p.make.fence = o.fence;
     p
 }
 
@@ -173,9 +177,14 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 .iter()
                 .filter_map(|part| match part {
                     PartKind::Layer(i) => Some(layer_label(*i, n, roles[*i])),
-                    PartKind::Spacer => None,
+                    PartKind::Spacer | PartKind::Fence(_) => None,
                 })
                 .collect();
+            let fences = s
+                .parts
+                .iter()
+                .filter(|x| matches!(x, PartKind::Fence(_)))
+                .count();
             let spacers = s.parts.iter().filter(|x| **x == PartKind::Spacer).count();
             let what = if layers.is_empty() {
                 "spacers".to_owned()
@@ -183,6 +192,9 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 layers.join("+")
             };
             let mut contents = layers.join(", ");
+            if fences > 0 {
+                contents.push_str(", with its fence ring");
+            }
             if spacers > 0 {
                 if !contents.is_empty() {
                     contents.push_str(", ");
@@ -296,6 +308,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 _ => return Err("--assembly must be spaced or glued".to_owned()),
             },
             "--out-dir" => dir = val.ok_or("--out-dir needs a folder")?.clone(),
+            "--fence" => {
+                o.fence = true;
+                i += 1;
+                continue;
+            }
             "--accept-notes" => {
                 o.rules.accept_notes = true;
                 i += 1;
@@ -382,6 +399,18 @@ mod tests {
         );
         assert_eq!(out.sheets.len(), 5);
         assert!(out.assembly_html.contains("Glued aligned mandala"));
+        assert!(!out.assembly.iter().any(|l| l.contains("Fence")));
+        let fenced = run(&Options { fence: true, ..o }).unwrap();
+        assert_eq!(
+            fenced
+                .sheets
+                .iter()
+                .filter(|s| s.contents.contains("fence ring"))
+                .count(),
+            4,
+            "a ring around every layer behind the front"
+        );
+        assert!(fenced.assembly.iter().any(|l| l.starts_with("Fence:")));
     }
 
     #[test]
