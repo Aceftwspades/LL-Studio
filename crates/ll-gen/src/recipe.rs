@@ -172,6 +172,70 @@ pub fn spaced_vortex(
     out
 }
 
+/// Wall of the aligned mandala's webs, µm: a shared spoke leaves a 2.5 mm
+/// glue line after the 1.75 mm squeeze on each side.
+pub const ALIGNED_WALL: i32 = 6_000;
+
+/// An **aligned** mandala, made for gluing (works spaced too): every layer is
+/// a web with straight spokes, and one set of spokes is shared by all layers
+/// (odd layers add one between each pair), so each layer has glue lines
+/// across its whole face, not only at the rim. Windows grow toward the front
+/// as in [`spaced_mandala`]; the back has no window.
+pub fn aligned_mandala(layers: u32, diameter: i32, first_id: u32) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let inner = diameter / 2 - MANDALA_RIM;
+    // Shared spokes about every 30 mm at the rim circle (reach 35 mm).
+    let shared = round(f64::from(inner) / 9_500.0).clamp(8, 24);
+    let hang = ("hang_hole", len(4_000));
+    let mut out = Vec::new();
+    for i in 0..n {
+        let window = if i == 0 {
+            0
+        } else {
+            let t = if n > 2 {
+                f64::from(i - 1) / f64::from(n - 2)
+            } else {
+                1.0
+            };
+            round(f64::from(inner) * (0.25 + 0.5 * t))
+        };
+        let hub = if i == 0 { inner / 6 } else { window + HUB_RING };
+        let annulus = inner - hub;
+        let spokes = if i % 2 == 0 { shared * 2 } else { shared };
+        let rings = (annulus / 30_000).clamp(0, 3);
+        let role = match i {
+            0 => LayerRole::Back,
+            _ if i + 1 == n => LayerRole::Front,
+            _ => LayerRole::Body,
+        };
+        out.push((
+            role,
+            vec![band(
+                first_id + i,
+                "web",
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("hub", len(hub)),
+                    ("centre_hole", len(2 * window)),
+                    ("spokes", ParamValue::Int(i64::from(spokes))),
+                    ("rings", ParamValue::Int(i64::from(rings))),
+                    ("twist", ParamValue::Int(0)),
+                    ("wall", len(ALIGNED_WALL)),
+                    ("corner", len(2_000)),
+                    hang.clone(),
+                ],
+            )],
+        ));
+    }
+    out
+}
+
+/// An aligned mandala as a whole piece (gap `gap` µm; set the assembly to
+/// glued for the glued stack).
+pub fn aligned_piece(layers: u32, diameter: i32, gap: i32) -> Piece {
+    piece_from(aligned_mandala(layers, diameter, 100), diameter, gap)
+}
+
 /// A spaced mandala as a whole piece: `layers` layers on a round outline of
 /// `diameter` µm with spacer gap `gap` µm.
 pub fn mandala_piece(layers: u32, diameter: i32, gap: i32, min_gap: i32) -> Piece {
@@ -221,6 +285,30 @@ mod tests {
     use super::*;
     use crate::family::{Ctx, holes};
     use ll_model::project::Outline;
+
+    #[test]
+    fn aligned_layers_share_straight_spokes() {
+        let plan = aligned_mandala(7, 260_000, 10);
+        let int = |b: &Band, k: &str| match b.params.get(&ParamKey(k.into())) {
+            Some(ParamValue::Int(v)) => *v,
+            _ => -1,
+        };
+        let spokes: Vec<i64> = plan.iter().map(|(_, b)| int(&b[0], "spokes")).collect();
+        let shared = *spokes.iter().min().unwrap();
+        assert!(shared >= 8);
+        assert!(spokes.iter().all(|s| s % shared == 0), "{spokes:?}");
+        assert!(plan.iter().all(|(_, b)| int(&b[0], "twist") == 0));
+        let outline = Outline::Circle {
+            diameter: Um::new_checked(260_000).unwrap(),
+        };
+        let ctx = Ctx {
+            min_gap: 2_500,
+            tol: 50,
+        };
+        for (_, bands) in &plan {
+            assert!(!holes(&bands[0], &outline, &ctx).unwrap().shapes.is_empty());
+        }
+    }
 
     #[test]
     fn a_seven_layer_260mm_mandala_has_a_flower_back_and_growing_windows() {

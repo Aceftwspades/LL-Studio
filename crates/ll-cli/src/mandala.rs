@@ -25,6 +25,8 @@ pub(crate) struct Options {
     pub(crate) rules: Rules,
     /// `lace` (web laces) or `vortex` (rotating polygon frames).
     pub(crate) vortex: bool,
+    /// `aligned`: webs with shared straight spokes, made for gluing.
+    pub(crate) aligned: bool,
     /// Glued flat (with registration pins) instead of spaced.
     pub(crate) glued: bool,
 }
@@ -39,6 +41,7 @@ impl Default for Options {
             stock: (304_800, 304_800),
             rules: Rules::default(),
             vortex: false,
+            aligned: false,
             glued: false,
         }
     }
@@ -75,7 +78,9 @@ fn layer_label(i: usize, n: usize, role: LayerRole) -> String {
 /// The mandala as a piece.
 pub(crate) fn piece(o: &Options) -> Piece {
     let gap = i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness;
-    let mut p = if o.vortex {
+    let mut p = if o.aligned {
+        ll_gen::recipe::aligned_piece(o.layers, o.diameter, gap)
+    } else if o.vortex {
         ll_gen::recipe::vortex_piece(o.layers, o.diameter, gap, 2_500)
     } else {
         mandala_piece(o.layers, o.diameter, gap, 2_500)
@@ -237,7 +242,13 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         title: format!(
             "{} {}",
             if o.glued { "Glued" } else { "Spaced" },
-            if o.vortex { "vortex" } else { "mandala" }
+            if o.vortex {
+                "vortex"
+            } else if o.aligned {
+                "aligned mandala"
+            } else {
+                "mandala"
+            }
         ),
         summary: format!("{} mm, {n} layers, {}", mm(o.diameter), assembly_words(o)),
         material: material.name.clone(),
@@ -314,9 +325,10 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--min-gap" => o.rules.min_gap = Some(um(val, name)?),
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
             "--style" => match val.map(String::as_str) {
-                Some("lace") => o.vortex = false,
-                Some("vortex") => o.vortex = true,
-                _ => return Err("--style must be lace or vortex".to_owned()),
+                Some("lace") => (o.vortex, o.aligned) = (false, false),
+                Some("vortex") => (o.vortex, o.aligned) = (true, false),
+                Some("aligned") => (o.vortex, o.aligned) = (false, true),
+                _ => return Err("--style must be lace, vortex or aligned".to_owned()),
             },
             "--assembly" => match val.map(String::as_str) {
                 Some("spaced") => o.glued = false,
@@ -391,6 +403,25 @@ mod tests {
         assert!(out.assembly_html.contains("Glued mandala"));
         let spaced = run(&Options { glued: false, ..o }).unwrap();
         assert!(spaced.sheets.iter().any(|s| s.contents.contains("spacers")));
+    }
+
+    #[test]
+    fn an_aligned_glued_mandala_needs_no_glue_notes() {
+        let o = Options {
+            layers: 5,
+            diameter: 200_000,
+            aligned: true,
+            glued: true,
+            ..Options::default()
+        };
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+        assert_eq!(out.sheets.len(), 5);
+        assert!(out.assembly_html.contains("Glued aligned mandala"));
     }
 
     #[test]
