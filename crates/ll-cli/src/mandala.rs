@@ -196,47 +196,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             }
         })
         .collect();
-    let gaps = n - 1;
-    let cut = format!(
-        "Cut the sheets in file order (front layer first): {} sheet(s) of {} × {} mm.",
-        files.len(),
-        mm(o.stock.0),
-        mm(o.stock.1)
-    );
-    let assembly = if o.glued {
-        vec![
-            cut,
-            format!(
-                "Pins: 2 lengths of 3 mm dowel or brass rod, {} mm long (through every layer behind the front, less 1 mm).",
-                mm((i32::try_from(n).unwrap_or(2) - 1) * o.thickness - 1_000)
-            ),
-            "Glue: small dots only on each layer's engraved glue zone (the glue map below), never near an opening; clamp with a flat board and weight.".to_owned(),
-            "1. Each layer except the front has its number scored at the bottom of its rim (1 = back) and two pin holes. Push the pins into layer 1 from behind.".to_owned(),
-            format!(
-                "2. Glue {} on in order over the pins (thin glue, kept clear of the openings); the pins only fit one way round.",
-                if n > 3 { format!("layers 2 to {}", n - 1) } else { "layer 2".to_owned() }
-            ),
-            format!("3. Glue the front (layer {n}) on last, lined up by eye with the hang holes at the top, and clamp flat until dry."),
-            "4. Seal both faces of the stack before hanging.".to_owned(),
-        ]
-    } else {
-        vec![
-        cut,
-        format!(
-            "Spacers: {} discs = {} stacks of {} per gap × {gaps} gaps ({} mm each).",
-            4 * o.spacers_high as usize * gaps,
-            4,
-            o.spacers_high,
-            mm(i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness)
-        ),
-        "1. Each layer except the front has its number scored at the bottom of its rim (1 = back). Start with layer 1 face up and glue a stack of spacers on each scored circle."
-            .to_owned(),
-        format!(
-            "2. Add layers 2 to {n} in order, hang holes lined up at the top; glue spacers on each layer's scored circles before the next."
-        ),
-        "3. Seal both faces of each layer equally before assembly.".to_owned(),
-    ]
-    };
+    let assembly = ll_engine::export::assembly_steps(&p, files.len(), o.stock, o.thickness);
     let material = o.rules.material()?;
     let html = ll_export::assembly::html(&ll_export::assembly::Sheet {
         title: format!(

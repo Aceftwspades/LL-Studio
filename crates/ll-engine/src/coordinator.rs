@@ -150,6 +150,10 @@ pub enum Update {
         rev: ModelRev,
         /// The sheets.
         sheets: Vec<NestedSheet>,
+        /// Glue-dot maps for the assembly sheet (glued pieces).
+        glue_maps: Vec<ll_export::assembly::GlueMap>,
+        /// Assembly steps for the assembly sheet.
+        steps: Vec<String>,
     },
 }
 
@@ -389,7 +393,20 @@ impl Coordinator {
         let doc = self.timeline.document();
         let acks: BTreeSet<_> = doc.acks.keys().copied().collect();
         match export_sheets(&doc.project.piece, eval, &acks, stock) {
-            Ok(Ok(sheets)) => vec![Update::ExportedSheets { rev, sheets }],
+            Ok(Ok(sheets)) => {
+                let piece = &doc.project.piece;
+                vec![Update::ExportedSheets {
+                    rev,
+                    glue_maps: crate::export::glue_maps(piece, eval),
+                    steps: crate::export::assembly_steps(
+                        piece,
+                        sheets.len(),
+                        stock,
+                        eval.setup.thickness,
+                    ),
+                    sheets,
+                }]
+            }
             Ok(Err(NestBlocked::Gate(why))) => vec![Update::ExportBlocked(why)],
             Ok(Err(NestBlocked::TooBig(why))) => {
                 vec![Update::Toast(format!("Not exported: {why}."))]

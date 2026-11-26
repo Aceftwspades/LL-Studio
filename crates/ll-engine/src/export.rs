@@ -183,6 +183,88 @@ fn glue_engrave(piece: &Piece, layer: &LayerResult) -> Vec<Contour> {
     })
 }
 
+/// The assembly sheet's steps for `piece` (spaced or glued), with `sheets`
+/// cut files of `stock` µm and stock `thickness` µm. Shared by the CLI and
+/// the app so both print the same instructions.
+pub fn assembly_steps(
+    piece: &Piece,
+    sheets: usize,
+    stock: (i32, i32),
+    thickness: i32,
+) -> Vec<String> {
+    use ll_export::svg::write::mm;
+    let n = piece.layers.len();
+    let cut = format!(
+        "Cut the sheets in file order (front layer first): {sheets} sheet(s) of {} × {} mm.",
+        mm(stock.0),
+        mm(stock.1)
+    );
+    match piece.assembly {
+        Assembly::Glued => {
+            let mut steps = vec![cut];
+            let pinned = piece.make.pins && n > 1;
+            if pinned {
+                steps.push(format!(
+                    "Pins: 2 lengths of 3 mm dowel or brass rod, {} mm long (through every layer behind the front, less 1 mm).",
+                    mm((i32::try_from(n).unwrap_or(2) - 1) * thickness - 1_000)
+                ));
+            }
+            if piece.make.glue_map {
+                steps.push("Glue: small dots only on each layer's engraved glue zone (the glue map below), never near an opening; clamp with a flat board and weight.".to_owned());
+            }
+            steps.push(if pinned {
+                "1. Each layer except the front has its number scored at the bottom of its rim (1 = back) and two pin holes. Push the pins into layer 1 from behind.".to_owned()
+            } else {
+                "1. Each layer except the front has its number scored at the bottom of its rim (1 = back). Start with layer 1 face up.".to_owned()
+            });
+            if n > 2 {
+                steps.push(format!(
+                    "2. Glue {} on in order{} (thin glue, kept clear of the openings){}.",
+                    if n > 3 {
+                        format!("layers 2 to {}", n - 1)
+                    } else {
+                        "layer 2".to_owned()
+                    },
+                    if pinned {
+                        " over the pins"
+                    } else {
+                        ", hang holes lined up at the top"
+                    },
+                    if pinned {
+                        "; the pins only fit one way round"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+            steps.push(format!(
+                "{}. Glue the front (layer {n}) on last, lined up by eye with the hang holes at the top, and clamp flat until dry.",
+                if n > 2 { 3 } else { 2 }
+            ));
+            steps.push(format!(
+                "{}. Seal both faces of the stack before hanging.",
+                if n > 2 { 4 } else { 3 }
+            ));
+            steps
+        }
+        Assembly::Spaced { gap } => {
+            let per = layout(piece, thickness).map_or(0, |l| l.spacers_per_gap);
+            let gaps = n.saturating_sub(1);
+            vec![
+                cut,
+                format!(
+                    "Spacers: {} discs = 4 stacks of {per} per gap × {gaps} gaps ({} mm each).",
+                    4 * per as usize * gaps,
+                    mm(gap.get())
+                ),
+                "1. Each layer except the front has its number scored at the bottom of its rim (1 = back). Start with layer 1 face up and glue a stack of spacers on each scored circle.".to_owned(),
+                format!("2. Add layers 2 to {n} in order, hang holes lined up at the top; glue spacers on each layer's scored circles before the next."),
+                "3. Seal both faces of each layer equally before assembly.".to_owned(),
+            ]
+        }
+    }
+}
+
 /// Drawing tolerance for the printed glue maps, µm (a 180 px drawing of a
 /// 260 mm piece is 1.4 mm per pixel).
 const MAP_TOL: i32 = 100;

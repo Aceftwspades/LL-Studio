@@ -43,13 +43,37 @@ const STOCK: (i32, i32) = (304_800, 304_800);
 /// Stock thickness until Job setup lands, µm.
 const THICKNESS: i32 = 3_000;
 
-fn new_document(layers: u32, diameter_mm: i32, vortex: bool) -> Document {
+/// A new piece's design style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Style {
+    /// Flower of Life back, twisted web laces.
+    Lace,
+    /// Polygon windows turning layer by layer.
+    Vortex,
+    /// Straight spokes shared by every layer (made for gluing).
+    Aligned,
+}
+
+impl Style {
+    const fn word(self) -> &'static str {
+        match self {
+            Style::Lace => "Lace mandala",
+            Style::Vortex => "Vortex",
+            Style::Aligned => "Aligned (for gluing)",
+        }
+    }
+}
+
+fn new_document(layers: u32, diameter_mm: i32, style: Style, glued: bool) -> Document {
     let (d, gap) = (diameter_mm * 1_000, 2 * THICKNESS);
-    let piece = if vortex {
-        ll_gen::recipe::vortex_piece(layers, d, gap, 2_500)
-    } else {
-        ll_gen::recipe::mandala_piece(layers, d, gap, 2_500)
+    let mut piece = match style {
+        Style::Vortex => ll_gen::recipe::vortex_piece(layers, d, gap, 2_500),
+        Style::Lace => ll_gen::recipe::mandala_piece(layers, d, gap, 2_500),
+        Style::Aligned => ll_gen::recipe::aligned_piece(layers, d, gap),
     };
+    if glued {
+        piece.assembly = ll_model::project::Assembly::Glued;
+    }
     Document {
         project: Arc::new(Project {
             format: ll_model::format::FileKind::Project.current(),
@@ -89,7 +113,8 @@ pub(crate) struct App {
     next_gesture: u64,
     new_layers: u32,
     new_diameter: i32,
-    new_vortex: bool,
+    new_style: Style,
+    new_glued: bool,
     export_dir: String,
     message: String,
     recovery: Option<Recovery>,
@@ -102,7 +127,7 @@ pub(crate) struct App {
 impl App {
     /// A new window with a 5-layer, 260 mm mandala.
     pub(crate) fn new(ctx: &egui::Context) -> Self {
-        let doc = new_document(5, 260, false);
+        let doc = new_document(5, 260, Style::Lace, false);
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
             .saturating_sub(2);
@@ -125,7 +150,8 @@ impl App {
             gesture: None,
             next_gesture: 1,
             new_layers: 5,
-            new_vortex: false,
+            new_style: Style::Lace,
+            new_glued: false,
             new_diameter: 260,
             export_dir: io::default_export_dir(),
             message,
@@ -257,7 +283,12 @@ impl App {
     }
 
     fn restart(&mut self, ctx: &egui::Context) {
-        let doc = new_document(self.new_layers, self.new_diameter, self.new_vortex);
+        let doc = new_document(
+            self.new_layers,
+            self.new_diameter,
+            self.new_style,
+            self.new_glued,
+        );
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
             .saturating_sub(2);
@@ -293,7 +324,12 @@ impl App {
                         self.eval = Some((rev, lod, evaluation));
                     }
                 }
-                Update::ExportedSheets { sheets, .. } => self.write_sheets(&sheets),
+                Update::ExportedSheets {
+                    sheets,
+                    glue_maps,
+                    steps,
+                    ..
+                } => self.write_sheets(&sheets, glue_maps, steps),
                 Update::ExportBlocked(why) => {
                     self.message = why
                         .iter()
@@ -328,7 +364,12 @@ impl App {
         }
     }
 
-    fn write_sheets(&mut self, sheets: &[NestedSheet]) {
+    fn write_sheets(
+        &mut self,
+        sheets: &[NestedSheet],
+        glue_maps: Vec<ll_export::assembly::GlueMap>,
+        steps: Vec<String>,
+    ) {
         let layers = &self.doc.project.piece.layers;
         let n = layers.len();
         let mut written = 0;
@@ -366,7 +407,7 @@ impl App {
             }
             files.push(ll_export::assembly::CutFile { name, contents });
         }
-        let html = self.assembly_sheet(files);
+        let html = self.assembly_sheet(files, glue_maps, steps);
         let sheet_msg = match io::write_text(&self.export_dir, "00_mandala_assembly.html", &html) {
             Ok(_) => "; the assembly sheet is 00_mandala_assembly.html",
             Err(_) => "; the assembly sheet couldn't be written",
@@ -377,7 +418,12 @@ impl App {
         );
     }
 
-    fn assembly_sheet(&self, files: Vec<ll_export::assembly::CutFile>) -> String {
+    fn assembly_sheet(
+        &self,
+        files: Vec<ll_export::assembly::CutFile>,
+        glue_maps: Vec<ll_export::assembly::GlueMap>,
+        steps: Vec<String>,
+    ) -> String {
         let piece = &self.doc.project.piece;
         let m = self
             .profiles
@@ -418,13 +464,8 @@ impl App {
                         .join(", "),
                 })
                 .collect(),
-            steps: vec![
-                "Each layer except the front has its number scored at the bottom of its rim (1 = back). Start with layer 1 face up and glue a stack of spacers on each scored circle.".to_owned(),
-                format!("Add layers 2 to {n} in order, hang holes lined up at the top; glue spacers on each layer's scored circles before the next."),
-                "Seal both faces of each layer equally before assembly.".to_owned(),
-            ],
-            // The app makes spaced pieces only so far (no glue maps yet).
-            glue_maps: Vec::new(),
+            steps,
+            glue_maps,
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             engine: ll_engine::fingerprint::fingerprint_hex8(),
         })
@@ -449,17 +490,26 @@ impl App {
             ui.label("New:");
             let style = ui.label("style").id;
             egui::ComboBox::from_id_salt("style")
-                .selected_text(if self.new_vortex {
-                    "Vortex"
-                } else {
-                    "Lace mandala"
-                })
+                .selected_text(self.new_style.word())
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.new_vortex, false, "Lace mandala");
-                    ui.selectable_value(&mut self.new_vortex, true, "Vortex");
+                    for st in [Style::Lace, Style::Vortex, Style::Aligned] {
+                        ui.selectable_value(&mut self.new_style, st, st.word());
+                    }
                 })
                 .response
                 .labelled_by(style);
+            let asm = ui.label("assembly").id;
+            egui::ComboBox::from_id_salt("assembly")
+                .selected_text(if self.new_glued { "Glued" } else { "Spaced" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.new_glued, false, "Spaced");
+                    ui.selectable_value(&mut self.new_glued, true, "Glued");
+                })
+                .response
+                .on_hover_text(
+                    "Spaced: layers on spacer stacks. Glued: flat, with pins and glue zones.",
+                )
+                .labelled_by(asm);
             ui.add(
                 egui::DragValue::new(&mut self.new_layers)
                     .range(2..=9)
@@ -668,7 +718,13 @@ impl App {
             }
         }
         ui.separator();
-        ui.label(format!("{n} layers, spaced"));
+        let how = match self.doc.project.piece.assembly {
+            ll_model::project::Assembly::Glued => "glued".to_owned(),
+            ll_model::project::Assembly::Spaced { gap } => {
+                format!("spaced {} mm", ll_export::svg::write::mm(gap.get()))
+            }
+        };
+        ui.label(format!("{n} layers, {how}"));
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -822,6 +878,21 @@ mod tests {
 
     /// UI_DESIGN §10: open the screen, find every main control by name,
     /// and drive it. The engine runs for real (threads, stage jobs).
+    #[test]
+    fn new_pieces_take_the_chosen_style_and_assembly() {
+        let d = new_document(4, 200, Style::Aligned, true);
+        let p = &d.project.piece;
+        assert_eq!(p.assembly, ll_model::project::Assembly::Glued);
+        assert_eq!(p.layers.len(), 4);
+        assert!(p.layers.iter().all(|l| l.bands[0].family == "web"));
+        let spaced = new_document(3, 160, Style::Lace, false);
+        assert!(matches!(
+            spaced.project.piece.assembly,
+            ll_model::project::Assembly::Spaced { .. }
+        ));
+        assert_eq!(spaced.project.piece.layers[0].bands[0].family, "flower");
+    }
+
     #[test]
     fn the_window_opens_checks_and_lists_layers() {
         let mut h = Harness::builder()
