@@ -178,6 +178,8 @@ pub struct Construction {
     pub spacers: Vec<Point>,
     /// Layer-number label strokes (open score lines), in the hidden rim.
     pub labels: Vec<Contour>,
+    /// Registration pin hole centres.
+    pub pins: Vec<Point>,
     /// Feature findings (spacers that would show or sit over a hole).
     pub findings: Vec<Finding>,
 }
@@ -460,6 +462,8 @@ pub struct ConstructIn {
     pub spacers: bool,
     /// This layer's number label (1 = back), if labels are on and it isn't the front.
     pub label: Option<u32>,
+    /// Registration pin holes on this layer (glued assembly, pins on, not the front).
+    pub pins: bool,
 }
 
 impl Canon for ConstructIn {
@@ -470,7 +474,53 @@ impl Canon for ConstructIn {
         e.field(&self.spacers)?;
         e.field(&SPACER.0)?;
         e.field(&SPACER.1)?;
-        e.field(&self.label)
+        e.field(&self.label)?;
+        e.field(&self.pins)?;
+        e.field(&PIN_HOLE)
+    }
+}
+
+/// Registration pin hole diameter, µm: a 3.0 mm dowel or brass rod with
+/// 0.1 mm clearance (seed until the test cut's peg-fit slots set it).
+pub const PIN_HOLE: i32 = 3_100;
+
+/// Registration pin centres: two in the rim, 150° apart (right, and lower
+/// left), so the stack only fits together one way round (the rotational key,
+/// PLAN §6.5), clear of the hang hole at the top and the label at the bottom.
+pub fn pin_centres(outline: &Outline) -> Vec<Point> {
+    let Outline::Circle { diameter } = *outline else {
+        return Vec::new();
+    };
+    let r = f64::from(diameter.get() / 2 - SPACER.1);
+    // Exact unit vectors for 0° and 150° (y points down: 150° is lower left).
+    let at = |cos: f64, sin: f64| {
+        #[expect(clippy::cast_possible_truncation, reason = "inside the outline")]
+        let p = Point::new(
+            (r * cos).round_ties_even() as i32,
+            (r * sin).round_ties_even() as i32,
+        );
+        p
+    };
+    vec![at(1.0, 0.0), at(-0.866_025_403_784_438_6, 0.5)]
+}
+
+/// A pin hole (counter-clockwise) centred at `c`.
+pub fn pin_hole(c: Point) -> Contour {
+    disc(c, PIN_HOLE / 2)
+}
+
+/// A counter-clockwise circle of radius `r` centred at `c`.
+fn disc(c: Point, r: i32) -> Contour {
+    let arc = |to| ll_core::geom::Seg::Arc {
+        to,
+        radius: r,
+        large: false,
+        clockwise: false,
+    };
+    Contour {
+        start: Point::new(c.x + r, c.y),
+        segs: vec![arc(Point::new(c.x - r, c.y)), arc(Point::new(c.x + r, c.y))],
+        closed: true,
     }
 }
 
@@ -530,10 +580,16 @@ fn construct(i: &ConstructIn, lod: Lod) -> Result<Construction, EvalError> {
     };
     let label_at = i.label.zip(label_centre(&i.outline));
     let labels = label_at.map_or_else(Vec::new, |(n, c)| ll_gen::label::number(n, c));
-    if spacers.is_empty() && labels.is_empty() {
+    let pins = if i.pins {
+        pin_centres(&i.outline)
+    } else {
+        Vec::new()
+    };
+    if spacers.is_empty() && labels.is_empty() && pins.is_empty() {
         return Ok(Construction {
             spacers,
             labels,
+            pins,
             findings: Vec::new(),
         });
     }
@@ -547,6 +603,11 @@ fn construct(i: &ConstructIn, lod: Lod) -> Result<Construction, EvalError> {
             vec![p]
         })
         .collect();
+    for &c in &pins {
+        // A pin hole must be hidden too, with 0.5 mm of wood around it: the
+        // dowel ends show otherwise.
+        features.push(vec![flatten(&disc(c, PIN_HOLE / 2 + 500), tol(lod))]);
+    }
     if let Some((n, c)) = label_at {
         // The label's box, 0.5 mm around the strokes, must be hidden too.
         let (lo, hi) = ll_gen::label::bounds(n, c);
@@ -566,6 +627,7 @@ fn construct(i: &ConstructIn, lod: Lod) -> Result<Construction, EvalError> {
     Ok(Construction {
         spacers,
         labels,
+        pins,
         findings: outside(&features, &area)?,
     })
 }
@@ -580,6 +642,8 @@ pub struct FinalizeIn {
     pub spacers: Vec<Point>,
     /// S6's label strokes.
     pub labels: Vec<Contour>,
+    /// S6's registration pin hole centres.
+    pub pins: Vec<Point>,
 }
 
 impl Canon for FinalizeIn {
@@ -587,6 +651,11 @@ impl Canon for FinalizeIn {
         e.field(&self.layer)?;
         e.u32(Encoder::len_u32(self.spacers.len())?);
         for p in &self.spacers {
+            e.i32(p.x);
+            e.i32(p.y);
+        }
+        e.u32(Encoder::len_u32(self.pins.len())?);
+        for p in &self.pins {
             e.i32(p.x);
             e.i32(p.y);
         }
@@ -608,18 +677,28 @@ impl StageInputs for FinalizeIn {
     const STAGE: StageId = StageId::Finalize;
 }
 
-fn finalize(i: &FinalizeIn) -> Written {
+fn finalize(i: &FinalizeIn, lod: Lod) -> Result<Written, EvalError> {
     // Arc refit happens on the kerf-offset polylines at export (ADR-0007), so
     // M_i keeps the composed material; snapping arrives with the arrangement.
-    Written {
-        material: i.layer.layer().material.clone(),
+    // Pin holes are cut out of the material: they become inner cuts.
+    let mut material = i.layer.layer().material.clone();
+    if !i.pins.is_empty() {
+        let holes: Vec<Shape> = i
+            .pins
+            .iter()
+            .map(|&c| vec![flatten(&pin_hole(c), tol(lod))])
+            .collect();
+        material = boolean(&material, &holes, Bool::Difference)?;
+    }
+    Ok(Written {
+        material,
         score: i
             .spacers
             .iter()
             .map(|&c| spacer_disc(c))
             .chain(i.labels.iter().cloned())
             .collect(),
-    }
+    })
 }
 
 /// S10b inputs.
@@ -733,8 +812,8 @@ fn s_cover(i: &CoverIn, _: Lod) -> Result<Output, EvalError> {
 fn s_construct(i: &ConstructIn, lod: Lod) -> Result<Output, EvalError> {
     construct(i, lod).map(Output::Construct)
 }
-fn s_finalize(i: &FinalizeIn, _: Lod) -> Result<Output, EvalError> {
-    Ok(Output::Written(finalize(i)))
+fn s_finalize(i: &FinalizeIn, lod: Lod) -> Result<Output, EvalError> {
+    Ok(Output::Written(finalize(i, lod)?))
 }
 fn s_validate_layer(i: &ValidateLayerIn, _: Lod) -> Result<Output, EvalError> {
     validate_layer(i).map(Output::Findings)
@@ -1006,6 +1085,7 @@ impl Evaluator {
                 outline: piece.outline,
                 spacers: gap.is_some() && i + 1 < n,
                 label: (piece.make.labels && i + 1 < n).then(|| u32::try_from(i + 1).unwrap_or(0)),
+                pins: gap.is_none() && piece.make.pins && i + 1 < n,
             };
             let Some(con) = self.need(w, Scope::Layer(i), con_in, s_construct)? else {
                 break;
@@ -1014,6 +1094,7 @@ impl Evaluator {
                 layer: geom,
                 spacers: con.construct().spacers.clone(),
                 labels: con.construct().labels.clone(),
+                pins: con.construct().pins.clone(),
             };
             let Some(fin) = self.need(w, Scope::Layer(i), fin_in, s_finalize)? else {
                 break;
@@ -1371,6 +1452,55 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn glued_stacks_get_two_hidden_pin_holes_behind_the_front() {
+        let holes = |pins: bool| {
+            let mut p = stack_piece(6_000);
+            p.assembly = Assembly::Glued;
+            p.make.pins = pins;
+            let e = Evaluator::new(64 << 20)
+                .evaluate(&p, &profiles(), Lod::Full)
+                .unwrap();
+            let count = |i: usize| -> usize {
+                e.layers[i]
+                    .written
+                    .written()
+                    .material
+                    .iter()
+                    .map(|s| s.len() - 1)
+                    .sum()
+            };
+            let visible = e
+                .issues
+                .iter()
+                .filter(|i| i.finding.code == IssueCode::FeatureVisible)
+                .count();
+            (count(0), count(1), visible)
+        };
+        let (back, front, _) = holes(false);
+        let (back_p, front_p, visible) = holes(true);
+        assert_eq!(back_p, back + 2, "two pin holes in the back layer");
+        assert_eq!(front_p, front, "none in the front");
+        assert_eq!(visible, 0, "the pins hide behind the front's rim");
+    }
+
+    #[test]
+    fn pins_are_150_degrees_apart_inside_the_rim() {
+        let o = Outline::Circle {
+            diameter: um(260_000),
+        };
+        let c = pin_centres(&o);
+        assert_eq!(c.len(), 2);
+        let r = 130_000 - SPACER.1;
+        assert_eq!(c[0], Point::new(r, 0));
+        let r2 = i64::from(c[1].x).pow(2) + i64::from(c[1].y).pow(2);
+        assert!(
+            (r2 - i64::from(r).pow(2)).abs() <= 2 * i64::from(r),
+            "on the circle"
+        );
+        assert!(c[1].x < 0 && c[1].y > 0, "lower left (y down)");
+    }
+
+    #[test]
     fn coarse_lod_skips_full_validation_and_uses_its_own_keys() {
         let mut ev = Evaluator::new(64 << 20);
         let p = stack_piece(6_000);
@@ -1599,7 +1729,7 @@ mod key_completeness {
                 ),
             ),
             (
-                "non-geometric: pins / glue map options and ids",
+                "non-geometric while spaced: pins / glue map options and ids",
                 Box::new(|pc, _| {
                     pc.make = MakeOptions {
                         pins: !pc.make.pins,

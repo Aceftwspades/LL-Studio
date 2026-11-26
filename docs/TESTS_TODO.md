@@ -33,6 +33,8 @@ Regenerate both with your T7 kerf first (`--kerf K`), or `--material walnut-3mm-
 ### M2a acceptance piece
 - [ ] **7-layer spaced mandala**: `ll-cli mandala --out-dir DIR` (7 sheets of 12″ ply, about 3 s to generate).
   - Check: every hole drops out on every layer; layers stack with hang holes aligned; spacers hidden from the front (also tilted about 30°); each layer shows through the windows in front of it; note any warping and the total cut time per sheet.
+- [ ] **Glued stack pin fit** (optional, cheaper): `ll-cli mandala --assembly glued --layers 3 --diameter 160 --out-dir DIR` (3 small sheets).
+  - Check: a 3 mm dowel or brass rod goes through the pin holes of layers 1–2 snugly (not loose, no forcing; note which); the layers only fit one way round; the pins don't show from the front. Tell me the fit and I'll adjust the 3.1 mm hole size.
 
 ## 2. Automated tests still to write (developer)
 

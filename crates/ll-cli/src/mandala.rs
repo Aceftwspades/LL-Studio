@@ -25,6 +25,8 @@ pub(crate) struct Options {
     pub(crate) rules: Rules,
     /// `lace` (web laces) or `vortex` (rotating polygon frames).
     pub(crate) vortex: bool,
+    /// Glued flat (with registration pins) instead of spaced.
+    pub(crate) glued: bool,
 }
 
 impl Default for Options {
@@ -37,6 +39,7 @@ impl Default for Options {
             stock: (304_800, 304_800),
             rules: Rules::default(),
             vortex: false,
+            glued: false,
         }
     }
 }
@@ -72,10 +75,26 @@ fn layer_label(i: usize, n: usize, role: LayerRole) -> String {
 /// The mandala as a piece.
 pub(crate) fn piece(o: &Options) -> Piece {
     let gap = i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness;
-    if o.vortex {
+    let mut p = if o.vortex {
         ll_gen::recipe::vortex_piece(o.layers, o.diameter, gap, 2_500)
     } else {
         mandala_piece(o.layers, o.diameter, gap, 2_500)
+    };
+    if o.glued {
+        p.assembly = ll_model::project::Assembly::Glued;
+    }
+    p
+}
+
+/// "spaced 6 mm" or "glued".
+fn assembly_words(o: &Options) -> String {
+    if o.glued {
+        "glued".to_owned()
+    } else {
+        format!(
+            "spaced {} mm",
+            mm(i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness)
+        )
     }
 }
 
@@ -173,13 +192,30 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         })
         .collect();
     let gaps = n - 1;
-    let assembly = vec![
-        format!(
-            "Cut the sheets in file order (front layer first): {} sheet(s) of {} × {} mm.",
-            files.len(),
-            mm(o.stock.0),
-            mm(o.stock.1)
-        ),
+    let cut = format!(
+        "Cut the sheets in file order (front layer first): {} sheet(s) of {} × {} mm.",
+        files.len(),
+        mm(o.stock.0),
+        mm(o.stock.1)
+    );
+    let assembly = if o.glued {
+        vec![
+            cut,
+            format!(
+                "Pins: 2 lengths of 3 mm dowel or brass rod, {} mm long (through every layer behind the front, less 1 mm).",
+                mm((i32::try_from(n).unwrap_or(2) - 1) * o.thickness - 1_000)
+            ),
+            "1. Each layer except the front has its number scored at the bottom of its rim (1 = back) and two pin holes. Push the pins into layer 1 from behind.".to_owned(),
+            format!(
+                "2. Glue {} on in order over the pins (thin glue, kept clear of the openings); the pins only fit one way round.",
+                if n > 3 { format!("layers 2 to {}", n - 1) } else { "layer 2".to_owned() }
+            ),
+            format!("3. Glue the front (layer {n}) on last, lined up by eye with the hang holes at the top, and clamp flat until dry."),
+            "4. Seal both faces of the stack before hanging.".to_owned(),
+        ]
+    } else {
+        vec![
+        cut,
         format!(
             "Spacers: {} discs = {} stacks of {} per gap × {gaps} gaps ({} mm each).",
             4 * o.spacers_high as usize * gaps,
@@ -193,19 +229,16 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             "2. Add layers 2 to {n} in order, hang holes lined up at the top; glue spacers on each layer's scored circles before the next."
         ),
         "3. Seal both faces of each layer equally before assembly.".to_owned(),
-    ];
+    ]
+    };
     let material = o.rules.material()?;
     let html = ll_export::assembly::html(&ll_export::assembly::Sheet {
-        title: if o.vortex {
-            "Spaced vortex".to_owned()
-        } else {
-            "Spaced mandala".to_owned()
-        },
-        summary: format!(
-            "{} mm, {n} layers, spaced {} mm",
-            mm(o.diameter),
-            mm(i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness)
+        title: format!(
+            "{} {}",
+            if o.glued { "Glued" } else { "Spaced" },
+            if o.vortex { "vortex" } else { "mandala" }
         ),
+        summary: format!("{} mm, {n} layers, {}", mm(o.diameter), assembly_words(o)),
         material: material.name.clone(),
         calibrated: matches!(
             material.calibration,
@@ -283,6 +316,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 Some("vortex") => o.vortex = true,
                 _ => return Err("--style must be lace or vortex".to_owned()),
             },
+            "--assembly" => match val.map(String::as_str) {
+                Some("spaced") => o.glued = false,
+                Some("glued") => o.glued = true,
+                _ => return Err("--assembly must be spaced or glued".to_owned()),
+            },
             "--out-dir" => dir = val.ok_or("--out-dir needs a folder")?.clone(),
             "--accept-notes" => {
                 o.rules.accept_notes = true;
@@ -321,6 +359,27 @@ mod tests {
         );
         assert_eq!(out.sheets.len(), 5);
         assert!(out.assembly_html.contains("vortex"));
+    }
+
+    #[test]
+    fn a_glued_mandala_has_pins_and_no_spacers() {
+        let o = Options {
+            layers: 4,
+            diameter: 180_000,
+            glued: true,
+            ..Options::default()
+        };
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+        assert!(out.sheets.iter().all(|s| !s.contents.contains("spacers")));
+        assert!(out.assembly.iter().any(|l| l.contains("Pins: 2 lengths")));
+        assert!(out.assembly_html.contains("Glued mandala"));
+        let spaced = run(&Options { glued: false, ..o }).unwrap();
+        assert!(spaced.sheets.iter().any(|s| s.contents.contains("spacers")));
     }
 
     #[test]

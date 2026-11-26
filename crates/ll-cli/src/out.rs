@@ -27,6 +27,12 @@ pub(crate) fn err_line(text: &str) {
 
 /// Writes a text file (UTF-8, as given).
 pub(crate) fn write_file(path: &str, text: &str) -> std::io::Result<()> {
+    // Create the folder (`--out-dir` may name a new one).
+    if let Some(dir) = std::path::Path::new(path).parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir)?;
+    }
     std::fs::write(path, text)
 }
 
