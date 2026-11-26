@@ -4,7 +4,8 @@
 //!
 //! Implemented stages: S1 ResolveProfiles, S3 Compose (bands → holes → hole
 //! rule; S2 Arrange and S4 Clean arrive with the arrangement), S5 Cover, S6
-//! Construct (spacers), S7 Finalize, S10b ValidateLayer. S13 Export is
+//! Construct (spacers, labels, pins), S7 Finalize, S10b ValidateLayer, S11 Glue
+//! (glued pairs, Full LOD). S13 Export is
 //! [`crate::export`].
 //!
 //! - **One struct per stage:** each stage function takes its `*In` struct, and
@@ -20,7 +21,9 @@ use ll_core::compose::cut_holes;
 use ll_core::flatten::{area2, flatten};
 use ll_core::geom::{Contour, Point};
 use ll_core::ops::{Bool, OpError, Shape, boolean};
-use ll_core::validate::{Finding, connectivity, erode_for_view, min_gap, min_width, outside};
+use ll_core::validate::{
+    Finding, connectivity, erode_for_view, glue_coverage, glue_zone, min_gap, min_width, outside,
+};
 use ll_gen::family::{Ctx, holes};
 use ll_mesh::{Mesh2D, triangulate};
 use ll_model::canon::{Canon, CanonError, Encoder};
@@ -193,6 +196,15 @@ pub struct Written {
     pub score: Vec<Contour>,
 }
 
+/// S11 output for a glued pair (layer i and the layer glued on it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlueGeom {
+    /// G_i: where glue goes on layer i's top face.
+    pub zone: Vec<Shape>,
+    /// Coverage findings, about the layer glued on top (i + 1).
+    pub findings: Vec<Finding>,
+}
+
 /// Every stage output, as the cache stores it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Output {
@@ -208,6 +220,8 @@ pub enum Output {
     Written(Written),
     /// S10b.
     Findings(Vec<Finding>),
+    /// S11.
+    Glue(GlueGeom),
     /// S14.
     Mesh(Mesh2D),
 }
@@ -231,6 +245,7 @@ impl Output {
                         .unwrap_or(0)
             }
             Output::Findings(f) => u64::try_from(f.len() * 32).unwrap_or(0),
+            Output::Glue(g) => shape_bytes(&g.zone),
             Output::Mesh(m) => m.bytes(),
         }
     }
@@ -282,6 +297,14 @@ impl Up {
     pub fn mesh(&self) -> &Mesh2D {
         match &*self.value {
             Output::Mesh(m) => m,
+            _ => unreachable_output(),
+        }
+    }
+
+    /// The S11 output (panics on a wiring bug).
+    pub fn glue(&self) -> &GlueGeom {
+        match &*self.value {
+            Output::Glue(g) => g,
             _ => unreachable_output(),
         }
     }
@@ -729,6 +752,35 @@ fn validate_layer(i: &ValidateLayerIn) -> Result<Vec<Finding>, EvalError> {
     Ok(f)
 }
 
+/// S11 inputs: a glued pair.
+pub struct GlueIn {
+    /// S7 of layer i.
+    pub back: Up,
+    /// S7 of layer i + 1.
+    pub front: Up,
+}
+
+impl Canon for GlueIn {
+    fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+        e.field(&self.back)?;
+        e.field(&self.front)?;
+        e.field(&ll_core::validate::GLUE_SQUEEZE)?;
+        e.field(&ll_core::validate::GLUE_REACH)?;
+        e.field(&ll_core::validate::GLUE_SHARE_PPM)
+    }
+}
+
+impl StageInputs for GlueIn {
+    const STAGE: StageId = StageId::Glue;
+}
+
+fn glue(i: &GlueIn) -> Result<GlueGeom, EvalError> {
+    let front = &i.front.written().material;
+    let zone = glue_zone(&i.back.written().material, front, TOL_FULL)?;
+    let findings = glue_coverage(&zone, front)?;
+    Ok(GlueGeom { zone, findings })
+}
+
 /// S14 inputs.
 pub struct Mesh2DIn {
     /// S7 of this layer.
@@ -769,6 +821,9 @@ pub struct LayerResult {
     pub written: Up,
     /// S14 (canvas mesh), when the evaluator makes meshes.
     pub mesh: Option<Up>,
+    /// S11 (glue zone on this layer's top face): glued pieces at Full LOD,
+    /// every layer but the front.
+    pub glue: Option<Up>,
 }
 
 /// A piece evaluated at one LOD.
@@ -817,6 +872,9 @@ fn s_finalize(i: &FinalizeIn, lod: Lod) -> Result<Output, EvalError> {
 }
 fn s_validate_layer(i: &ValidateLayerIn, _: Lod) -> Result<Output, EvalError> {
     validate_layer(i).map(Output::Findings)
+}
+fn s_glue(i: &GlueIn, _: Lod) -> Result<Output, EvalError> {
+    glue(i).map(Output::Glue)
 }
 fn s_mesh(i: &Mesh2DIn, _: Lod) -> Result<Output, EvalError> {
     Ok(Output::Mesh(triangulate(&i.written.written().material)))
@@ -1115,6 +1173,17 @@ impl Evaluator {
                 }
             }
         }
+        // S11: glued pairs, Full LOD (background checks and the glue engrave).
+        let glued = gap.is_none() && lod == Lod::Full;
+        let mut glues: Vec<Option<Up>> = vec![None; n];
+        if glued {
+            for i in 0..n.saturating_sub(1) {
+                if let (Some(b), Some(f)) = (written[i].clone(), written[i + 1].clone()) {
+                    let input = GlueIn { back: b, front: f };
+                    glues[i] = self.need(w, Scope::Pair(i, i + 1), input, s_glue)?;
+                }
+            }
+        }
         let mut meshes: Vec<Option<Up>> = vec![None; n];
         if self.meshes {
             for i in 0..n {
@@ -1128,6 +1197,7 @@ impl Evaluator {
                 || written[i].is_none()
                 || (lod == Lod::Full && validated[i].is_none())
                 || (self.meshes && meshes[i].is_none())
+                || (glued && i + 1 < n && glues[i].is_none())
         });
         if missing {
             return Ok(Step::Pending(std::mem::take(&mut w.jobs)));
@@ -1152,6 +1222,10 @@ impl Evaluator {
                     area: 0,
                 });
             }
+            // Glue coverage is about the layer glued on top of the one below.
+            if let Some(g) = index.checked_sub(1).and_then(|b| glues[b].as_ref()) {
+                findings.extend(g.glue().findings.iter().cloned());
+            }
             if let Some(v) = &validated[index] {
                 if let Output::Findings(f) = &*v.value {
                     findings.extend(f.iter().cloned());
@@ -1174,6 +1248,7 @@ impl Evaluator {
                 geom,
                 written: wr,
                 mesh: meshes[index].clone(),
+                glue: glues[index].clone(),
             });
         }
         if lod == Lod::Full {

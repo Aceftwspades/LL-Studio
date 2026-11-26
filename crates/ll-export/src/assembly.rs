@@ -6,7 +6,23 @@
 //!
 //! Pure: callers pass a [`Sheet`] summary and write the returned bytes.
 
+use crate::svg::write::{d_attr, mm};
+use ll_core::geom::Contour;
 use std::fmt::Write as _;
+
+/// One layer's glue-dot map: where glue goes on its top face before the next
+/// layer goes on (design coordinates, centred on the piece).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlueMap {
+    /// Layer number (1 = back).
+    pub number: u32,
+    /// Piece radius, µm (the drawing's extent).
+    pub radius: i32,
+    /// The layer's material outline and holes.
+    pub material: Vec<Contour>,
+    /// The glue zone.
+    pub zone: Vec<Contour>,
+}
 
 /// One cut file, in cut order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +63,8 @@ pub struct Sheet {
     pub layers: Vec<StackLayer>,
     /// Assembly steps.
     pub steps: Vec<String>,
+    /// Glue-dot maps, back to front (glued pieces; empty otherwise).
+    pub glue_maps: Vec<GlueMap>,
     /// App version.
     pub app_version: String,
     /// Engine fingerprint (8 hex characters).
@@ -76,6 +94,7 @@ td,th{{text-align:left;padding:4px 8px;border-bottom:1px solid #eee;vertical-ali
 .warn{{background:#fff4e0;border-left:4px solid #e0a020;padding:8px 12px;margin:10px 0}}\n\
 .note{{background:#eef6ff;border-left:4px solid #3a7bd5;padding:8px 12px;margin:10px 0}}\n\
 code{{font-family:ui-monospace,Consolas,monospace;font-size:13px}} footer{{color:#777;font-size:12px;margin-top:28px}}\n\
+.maps{{display:flex;flex-wrap:wrap;gap:12px}} figure{{margin:0;width:180px;break-inside:avoid}} figcaption{{text-align:center;font-size:13px;color:#444}}\n\
 @media print{{body{{margin:0}} .warn,.note{{break-inside:avoid}}}}\n\
 </style></head><body>\n",
         t = esc(&s.title)
@@ -151,6 +170,33 @@ your extra release pass goes on this layer).</div>\n",
         o.push_str("</ol>\n");
     }
 
+    if !s.glue_maps.is_empty() {
+        o.push_str(
+            "<h2>Glue map</h2>\n<p>Put small dots of glue only on the orange areas of each layer, \
+then lay the next layer on. They keep glue at least 1.75 mm from every edge, so nothing squeezes \
+out into the openings. The orange areas are lightly engraved on the cut layers (that bares the \
+wood through any sealer); if you skipped the engrave, scuff them with 180 grit. Clamp with a flat \
+board and weight, never point clamps.</p>\n<div class=\"maps\">\n",
+        );
+        for m in &s.glue_maps {
+            let r = mm(m.radius);
+            let d = mm(2 * m.radius);
+            let _ = writeln!(
+                o,
+                "<figure><svg viewBox=\"-{r} -{r} {d} {d}\" width=\"180\" height=\"180\" \
+role=\"img\" aria-label=\"Glue map for layer {n}\"><path d=\"{mat}\" fill=\"#eee\" \
+fill-rule=\"evenodd\" stroke=\"#888\" stroke-width=\"0.4\"/><path d=\"{zone}\" \
+fill=\"#e08a1e\" fill-rule=\"evenodd\"/></svg><figcaption>Layer {n}: glue here, then \
+layer {next}</figcaption></figure>",
+                n = m.number,
+                next = m.number + 1,
+                mat = d_attr(&m.material),
+                zone = d_attr(&m.zone),
+            );
+        }
+        o.push_str("</div>\n");
+    }
+
     let _ = writeln!(
         o,
         "<footer>Made with LL Studio {} · engine {} · keep this page with the files: it says which \
@@ -182,6 +228,7 @@ mod tests {
                 pattern: "flower".into(),
             }],
             steps: vec!["1. Glue the spacers.".into()],
+            glue_maps: Vec::new(),
             app_version: "0.0.0".into(),
             engine: "abcd1234".into(),
         }
@@ -207,6 +254,42 @@ mod tests {
             "step numbers aren't doubled"
         );
         assert!(h.contains("engine abcd1234"));
+    }
+
+    #[test]
+    fn glue_maps_draw_inline_per_layer() {
+        let ring = |r: i32| Contour {
+            start: ll_core::geom::Point::new(r, 0),
+            segs: vec![
+                ll_core::geom::Seg::Arc {
+                    to: ll_core::geom::Point::new(-r, 0),
+                    radius: r,
+                    large: false,
+                    clockwise: false,
+                },
+                ll_core::geom::Seg::Arc {
+                    to: ll_core::geom::Point::new(r, 0),
+                    radius: r,
+                    large: false,
+                    clockwise: false,
+                },
+            ],
+            closed: true,
+        };
+        let h = html(&Sheet {
+            glue_maps: vec![GlueMap {
+                number: 1,
+                radius: 80_000,
+                material: vec![ring(80_000)],
+                zone: vec![ring(78_000), ring(70_000)],
+            }],
+            ..sheet()
+        });
+        assert!(h.contains("<h2>Glue map</h2>"));
+        assert!(h.contains("viewBox=\"-80 -80 160 160\""));
+        assert!(h.contains("Layer 1: glue here, then layer 2"));
+        assert!(!h.contains("http"), "inline SVG needs no namespace link");
+        assert!(!html(&sheet()).contains("Glue map"));
     }
 
     #[test]

@@ -113,6 +113,16 @@ pub(crate) fn describe(f: &Finding, part: &str) -> String {
         IssueCode::FeatureVisible => {
             "a spacer or label would show from the front at 30°, or sits over a hole".to_owned()
         }
+        IssueCode::GlueArea => {
+            "it has little glue area on the layer behind (under 8% of its area): it may not hold"
+                .to_owned()
+        }
+        IssueCode::GlueReach => {
+            format!(
+                "{} cm² of it is more than 35 mm from any glue on the layer behind, so it may lift or rattle; the largest such area is",
+                f.area / 100_000_000
+            )
+        }
         _ => "a problem was found".to_owned(),
     };
     let mark = match f.code.severity() {
@@ -125,6 +135,10 @@ pub(crate) fn describe(f: &Finding, part: &str) -> String {
     } else {
         format!("{part}: ")
     };
+    if f.code == IssueCode::GlueArea {
+        // About the whole layer: no place to point at.
+        return format!("{mark}: {on}{what}");
+    }
     format!(
         "{mark}: {on}{what} near ({}, {}) mm",
         mm(f.at.x),

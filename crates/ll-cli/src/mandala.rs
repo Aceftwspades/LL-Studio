@@ -205,6 +205,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "Pins: 2 lengths of 3 mm dowel or brass rod, {} mm long (through every layer behind the front, less 1 mm).",
                 mm((i32::try_from(n).unwrap_or(2) - 1) * o.thickness - 1_000)
             ),
+            "Glue: small dots only on each layer's engraved glue zone (the glue map below), never near an opening; clamp with a flat board and weight.".to_owned(),
             "1. Each layer except the front has its number scored at the bottom of its rim (1 = back) and two pin holes. Push the pins into layer 1 from behind.".to_owned(),
             format!(
                 "2. Glue {} on in order over the pins (thin glue, kept clear of the openings); the pins only fit one way round.",
@@ -273,6 +274,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             })
             .collect(),
         steps: assembly.clone(),
+        glue_maps: ll_engine::export::glue_maps(&p, &eval),
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
         engine: ll_engine::fingerprint::fingerprint_hex8(),
     });
@@ -363,17 +365,26 @@ mod tests {
 
     #[test]
     fn a_glued_mandala_has_pins_and_no_spacers() {
-        let o = Options {
+        let mut o = Options {
             layers: 4,
             diameter: 180_000,
             glued: true,
             ..Options::default()
         };
+        // The mandala layers are designed for spacing: glued, the glue
+        // checks flag the lace that sits over the windows behind it.
+        o.rules.accept_notes = true;
         let out = run(&o).unwrap();
         assert!(
-            out.report.iter().all(|l| l.starts_with("info")),
+            out.report
+                .iter()
+                .all(|l| l.starts_with("info") || l.contains("35 mm from any glue")),
             "{:?}",
             out.report
+        );
+        assert!(
+            out.assembly_html
+                .contains("Layer 3: glue here, then layer 4")
         );
         assert!(out.sheets.iter().all(|s| !s.contents.contains("spacers")));
         assert!(out.assembly.iter().any(|l| l.contains("Pins: 2 lengths")));

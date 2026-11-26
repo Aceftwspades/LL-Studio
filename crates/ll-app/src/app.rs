@@ -423,6 +423,8 @@ impl App {
                 format!("Add layers 2 to {n} in order, hang holes lined up at the top; glue spacers on each layer's scored circles before the next."),
                 "Seal both faces of each layer equally before assembly.".to_owned(),
             ],
+            // The app makes spaced pieces only so far (no glue maps yet).
+            glue_maps: Vec::new(),
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             engine: ll_engine::fingerprint::fingerprint_hex8(),
         })

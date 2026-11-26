@@ -39,7 +39,8 @@ pub fn mm(um: i32) -> String {
     }
 }
 
-fn d_attr(contours: &[Contour]) -> String {
+/// The `d` attribute for `contours` (mm, integer-exact).
+pub fn d_attr(contours: &[Contour]) -> String {
     let mut d = String::new();
     for (i, c) in contours.iter().enumerate() {
         if i > 0 {

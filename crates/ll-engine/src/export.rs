@@ -9,12 +9,13 @@
 //! **Layout (M1, until nesting in M2a):** layers left to right, back to front,
 //! with a 5 mm margin; spacers in a row underneath.
 
-use crate::pipeline::{EvalError, Evaluation, SPACER, TOL_FULL, spacer_disc};
+use crate::pipeline::{EvalError, Evaluation, LayerResult, SPACER, TOL_FULL, spacer_disc};
 use ll_core::compose::cut_holes;
 use ll_core::finalize::refit;
 use ll_core::flatten::area2;
 use ll_core::geom::{Contour, Point};
 use ll_core::ops::{Shape, offset};
+use ll_export::assembly::GlueMap;
 use ll_export::order::{HEAT_DIST, HEAT_RECENT, corner_start, heat_spread};
 use ll_export::svg::Op;
 use ll_export::svg::write::{Document, PathItem};
@@ -165,6 +166,55 @@ fn emit(
     Ok((pick(&inner, true), pick(&outer, false)))
 }
 
+/// The glue-zone engrave for a layer (op 00, on its top face, before its
+/// cuts): bares the wood under the glue through any pre-sealing (PLAN §6.5).
+/// Empty unless the piece is glued with the glue map on.
+fn glue_engrave(piece: &Piece, layer: &LayerResult) -> Vec<Contour> {
+    if !piece.make.glue_map {
+        return Vec::new();
+    }
+    layer.glue.as_ref().map_or_else(Vec::new, |g| {
+        g.glue()
+            .zone
+            .iter()
+            .flatten()
+            .filter_map(|p| refit(p, true, TOL_FULL))
+            .collect()
+    })
+}
+
+/// Drawing tolerance for the printed glue maps, µm (a 180 px drawing of a
+/// 260 mm piece is 1.4 mm per pixel).
+const MAP_TOL: i32 = 100;
+
+/// The assembly sheet's glue-dot maps: one per glued layer that has a glue
+/// zone (every layer but the front), back to front. Empty for spaced pieces.
+pub fn glue_maps(piece: &Piece, eval: &Evaluation) -> Vec<GlueMap> {
+    let Outline::Circle { diameter } = piece.outline else {
+        return Vec::new();
+    };
+    let contours = |shapes: &[Shape]| -> Vec<Contour> {
+        shapes
+            .iter()
+            .flatten()
+            .filter_map(|p| refit(p, true, MAP_TOL))
+            .collect()
+    };
+    eval.layers
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| {
+            let g = l.glue.as_ref()?;
+            Some(GlueMap {
+                number: u32::try_from(i + 1).ok()?,
+                radius: diameter.get() / 2,
+                material: contours(&l.written.written().material),
+                zone: contours(&g.glue().zone),
+            })
+        })
+        .collect()
+}
+
 fn place(cs: &[Contour], (x, y): (i32, i32)) -> Vec<Contour> {
     cs.iter().map(|c| c.translated(x, y)).collect()
 }
@@ -182,7 +232,8 @@ pub fn export(
         return Ok(Err(vec![Blocked::Outline]));
     };
     let s = eval.setup;
-    let (mut score, mut cut, mut release) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut engrave, mut score, mut cut, mut release) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     if !layout.spacer_at.is_empty() {
         let disc = cut_holes(&[spacer_disc(Point::new(0, 0))], &[], TOL_FULL, s.min_gap)?;
         let (sc, sr) = emit(&disc.material, s.kerf_inner, s.kerf_release)?;
@@ -198,6 +249,7 @@ pub fn export(
         release.extend(place(&r, at));
         // Score lines are written at design size: a locator, not a cut.
         score.extend(place(&w.score, at));
+        engrave.extend(place(&glue_engrave(piece, layer), at));
     }
     // Cut order within each layer (PLAN §7.1): every contour starts at a
     // corner; holes are spread sheet-wide so heat can leave between nearby cuts.
@@ -207,11 +259,16 @@ pub fn export(
         HEAT_RECENT,
     );
     let release: Vec<Contour> = release.into_iter().map(corner_start).collect();
-    let paths = [(Op::Score, score), (Op::Cut, cut), (Op::Release, release)]
-        .into_iter()
-        .filter(|(_, c)| !c.is_empty())
-        .map(|(op, contours)| PathItem { op, contours })
-        .collect();
+    let paths = [
+        (Op::Engrave, engrave),
+        (Op::Score, score),
+        (Op::Cut, cut),
+        (Op::Release, release),
+    ]
+    .into_iter()
+    .filter(|(_, c)| !c.is_empty())
+    .map(|(op, contours)| PathItem { op, contours })
+    .collect();
     Ok(Ok(Sheet {
         doc: Document {
             width_um: layout.width,
@@ -245,6 +302,43 @@ mod tests {
         assert_eq!(sheet.layout.spacer_at.len(), 8);
         let svg = write(&sheet.doc);
         assert!(lint(&svg).is_empty(), "{:?}", lint(&svg));
+    }
+
+    #[test]
+    fn glued_layers_get_a_glue_engrave_except_the_front() {
+        let sheet = |glue_map: bool| {
+            let mut p = stack_piece(6_000);
+            p.assembly = Assembly::Glued;
+            p.make.glue_map = glue_map;
+            let e = Evaluator::new(64 << 20)
+                .evaluate(&p, &profiles(), Lod::Full)
+                .unwrap();
+            assert!(e.layers[0].glue.is_some() && e.layers[1].glue.is_none());
+            let acks = e.issues.iter().map(|i| i.id).collect();
+            export(&p, &e, &acks).unwrap().unwrap()
+        };
+        let on = sheet(true);
+        assert_eq!(on.doc.paths[0].op, Op::Engrave, "engrave runs first");
+        let svg = write(&on.doc);
+        assert!(lint(&svg).is_empty(), "{:?}", lint(&svg));
+        // Only on the back layer: every engrave point is left of the front layer.
+        let front_left = on.layout.layer_at[1].0 - 60_000;
+        assert!(
+            on.doc.paths[0]
+                .contours
+                .iter()
+                .all(|c| c.start.x < front_left)
+        );
+        let mut p = stack_piece(6_000);
+        p.assembly = Assembly::Glued;
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        let maps = glue_maps(&p, &e);
+        assert_eq!(maps.len(), 1, "the back layer only");
+        assert!(!maps[0].zone.is_empty());
+        let off = sheet(false);
+        assert!(off.doc.paths.iter().all(|p| p.op != Op::Engrave));
     }
 
     #[test]
@@ -350,8 +444,8 @@ pub fn export_sheets(
     let sheets = placed.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
     let mut out = Vec::with_capacity(sheets);
     for sheet in 0..sheets {
-        let (mut score, mut cut, mut release, mut parts) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut engrave, mut score, mut cut, mut release, mut parts) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (kind, p) in kinds.iter().zip(&placed).filter(|(_, p)| p.sheet == sheet) {
             parts.push(*kind);
             match kind {
@@ -362,6 +456,7 @@ pub fn export_sheets(
                     cut.extend(place(&c, at));
                     release.extend(place(&r, at));
                     score.extend(place(&w.score, at));
+                    engrave.extend(place(&glue_engrave(piece, &eval.layers[*i]), at));
                 }
                 PartKind::Spacer => {
                     let at = (p.x + SPACER.0 / 2, p.y + SPACER.0 / 2);
@@ -376,11 +471,16 @@ pub fn export_sheets(
             HEAT_RECENT,
         );
         let release: Vec<Contour> = release.into_iter().map(corner_start).collect();
-        let paths = [(Op::Score, score), (Op::Cut, cut), (Op::Release, release)]
-            .into_iter()
-            .filter(|(_, c)| !c.is_empty())
-            .map(|(op, contours)| PathItem { op, contours })
-            .collect();
+        let paths = [
+            (Op::Engrave, engrave),
+            (Op::Score, score),
+            (Op::Cut, cut),
+            (Op::Release, release),
+        ]
+        .into_iter()
+        .filter(|(_, c)| !c.is_empty())
+        .map(|(op, contours)| PathItem { op, contours })
+        .collect();
         out.push(NestedSheet {
             doc: Document {
                 width_um: stock.0,

@@ -149,6 +149,207 @@ pub fn outside(features: &[Shape], area: &[Shape]) -> Result<Vec<Finding>, OpErr
     Ok(out)
 }
 
+/// Glue kept this far from every hole edge, µm (squeeze-out; PLAN §6.5).
+pub const GLUE_SQUEEZE: i32 = 1_750;
+/// Every point of a glued layer must be within this of glue, µm.
+pub const GLUE_REACH: i32 = 35_000;
+/// Minimum glueable share of the upper layer's area, ppm (8%).
+pub const GLUE_SHARE_PPM: i64 = 80_000;
+/// Smallest unreached region reported, µm² (25 mm²).
+const REACH_SLACK: i64 = 25_000_000;
+
+/// The glueable zone between a layer and the one glued on top of it:
+/// G = erode(back ∩ front, [`GLUE_SQUEEZE`]), so glue stays clear of every
+/// hole edge of both layers.
+pub fn glue_zone(back: &[Shape], front: &[Shape], tol: i32) -> Result<Vec<Shape>, OpError> {
+    let both = boolean(back, front, Bool::Intersect)?;
+    offset(&both, -GLUE_SQUEEZE, tol)
+}
+
+/// Raster cell for the glue reach check, µm. Cell-centre sampling is off by
+/// at most a cell diagonal (2.8 mm), small against the 35 mm reach.
+const REACH_CELL: i32 = 2_000;
+
+/// Cell-centre coverage of `shapes` (non-zero fill) on an `nx` × `ny` grid of
+/// `cell` µm cells whose corner is `origin`: an exact scanline fill.
+fn raster(shapes: &[Shape], origin: Point, cell: i32, nx: usize, ny: usize) -> Vec<bool> {
+    let mut on = vec![false; nx * ny];
+    let mut xs: Vec<(i64, i32)> = Vec::new();
+    for row in 0..ny {
+        let y = i64::from(origin.y)
+            + i64::from(cell) * i64::try_from(row).unwrap_or(0)
+            + i64::from(cell / 2);
+        xs.clear();
+        for ring in shapes.iter().flatten() {
+            for (k, a) in ring.iter().enumerate() {
+                let b = ring[(k + 1) % ring.len()];
+                let (ay, by) = (i64::from(a.y), i64::from(b.y));
+                // Half-open: an edge covers rows with min ≤ y < max.
+                if (ay <= y) == (by <= y) {
+                    continue;
+                }
+                let x = i64::from(a.x) + (i64::from(b.x) - i64::from(a.x)) * (y - ay) / (by - ay);
+                xs.push((x, if by > ay { 1 } else { -1 }));
+            }
+        }
+        xs.sort_unstable();
+        let mut wind = 0;
+        for k in 0..xs.len() {
+            wind += xs[k].1;
+            if wind == 0 || k + 1 == xs.len() {
+                continue;
+            }
+            // Cells whose centre lies in [xs[k], xs[k+1]).
+            let c0 = i64::from(origin.x) + i64::from(cell / 2);
+            let first = (xs[k].0 - c0 + i64::from(cell) - 1)
+                .div_euclid(i64::from(cell))
+                .max(0);
+            let last = (xs[k + 1].0 - c0 - 1).div_euclid(i64::from(cell));
+            let nx_i = i64::try_from(nx).unwrap_or(0);
+            for col in first..=last.min(nx_i - 1) {
+                if let Ok(c) = usize::try_from(col) {
+                    on[row * nx + c] = true;
+                }
+            }
+        }
+    }
+    on
+}
+
+/// Advisory glue checks for the layer glued on `zone` (PLAN §6.5): the zone
+/// is at least 8% of `front`'s area ([`IssueCode::GlueArea`]), and every
+/// part of `front` lies within [`GLUE_REACH`] of it
+/// ([`IssueCode::GlueReach`]: one finding with the total unreached area, at
+/// the largest unreached region's centroid). The reach is measured on a 2 mm raster with an exact
+/// (integer, separable) distance transform: offsetting an intricate lace
+/// zone by 35 mm costs seconds, the raster milliseconds.
+pub fn glue_coverage(zone: &[Shape], front: &[Shape]) -> Result<Vec<Finding>, OpError> {
+    let mut out = Vec::new();
+    let (g, f) = (total_area2(zone) / 2, total_area2(front) / 2);
+    if i128::from(g) * 1_000_000 < i128::from(f) * i128::from(GLUE_SHARE_PPM) {
+        out.push(Finding {
+            code: IssueCode::GlueArea,
+            at: Point::new(0, 0),
+            area: g,
+        });
+    }
+    let pts = || front.iter().flatten().flatten();
+    let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
+        pts().map(|p| p.x).min(),
+        pts().map(|p| p.y).min(),
+        pts().map(|p| p.x).max(),
+        pts().map(|p| p.y).max(),
+    ) else {
+        return Ok(out);
+    };
+    let cell = REACH_CELL;
+    let cells = |lo: i32, hi: i32| {
+        usize::try_from((i64::from(hi) - i64::from(lo)) / i64::from(cell) + 1).unwrap_or(0)
+    };
+    let (nx, ny) = (cells(x0, x1), cells(y0, y1));
+    if nx.saturating_mul(ny) > 4_000_000 {
+        return Err(OpError::OutOfRange);
+    }
+    let origin = Point::new(x0, y0);
+    let glue = raster(zone, origin, cell, nx, ny);
+    let wood = raster(front, origin, cell, nx, ny);
+    // Pass 1, per column: cells to the nearest glue cell in that column.
+    let far = i64::try_from(nx + ny).unwrap_or(i64::MAX / 4);
+    let mut col = vec![far; nx * ny];
+    for x in 0..nx {
+        let mut d = far;
+        for y in 0..ny {
+            d = if glue[y * nx + x] { 0 } else { d + 1 };
+            col[y * nx + x] = d;
+        }
+        let mut d = far;
+        for y in (0..ny).rev() {
+            d = if glue[y * nx + x] { 0 } else { d + 1 };
+            col[y * nx + x] = col[y * nx + x].min(d);
+        }
+    }
+    // Pass 2, per row: exact squared distance, then the unreached wood cells.
+    let r_cells = i64::from(GLUE_REACH / cell);
+    let mut unreached = vec![false; nx * ny];
+    for y in 0..ny {
+        let row = &col[y * nx..(y + 1) * nx];
+        for x in 0..nx {
+            if !wood[y * nx + x] {
+                continue;
+            }
+            let xi = i64::try_from(x).unwrap_or(0);
+            let best = row
+                .iter()
+                .enumerate()
+                .map(|(k, &c)| {
+                    let dx = i64::try_from(k).unwrap_or(0) - xi;
+                    dx * dx + c * c
+                })
+                .min()
+                .unwrap_or(i64::MAX);
+            unreached[y * nx + x] = best > r_cells * r_cells;
+        }
+    }
+    // Regions (4-connected) of unreached wood: one finding in all, at the
+    // largest region, with the total area (one note per layer, not dozens).
+    let mut total = 0_i64;
+    let mut largest: Option<(i64, Point)> = None;
+    let mut seen = vec![false; nx * ny];
+    let cell_area = i64::from(cell) * i64::from(cell);
+    for start in 0..nx * ny {
+        if !unreached[start] || seen[start] {
+            continue;
+        }
+        let (mut count, mut sx, mut sy) = (0_i64, 0_i64, 0_i64);
+        let mut stack = vec![start];
+        seen[start] = true;
+        while let Some(k) = stack.pop() {
+            let (x, y) = (k % nx, k / nx);
+            count += 1;
+            sx += i64::try_from(x).unwrap_or(0);
+            sy += i64::try_from(y).unwrap_or(0);
+            let mut push = |n: usize| {
+                if unreached[n] && !seen[n] {
+                    seen[n] = true;
+                    stack.push(n);
+                }
+            };
+            if x > 0 {
+                push(k - 1);
+            }
+            if x + 1 < nx {
+                push(k + 1);
+            }
+            if y > 0 {
+                push(k - nx);
+            }
+            if y + 1 < ny {
+                push(k + nx);
+            }
+        }
+        let area = count * cell_area;
+        if area >= REACH_SLACK {
+            let at = |o: i32, s: i64| {
+                i32::try_from(i64::from(o) + i64::from(cell / 2) + s * i64::from(cell) / count)
+                    .unwrap_or(o)
+            };
+            total += area;
+            if largest.is_none_or(|(a, _)| area > a) {
+                largest = Some((area, Point::new(at(x0, sx), at(y0, sy))));
+            }
+        }
+    }
+    if let Some((_, at)) = largest {
+        out.push(Finding {
+            code: IssueCode::GlueReach,
+            at,
+            area: total,
+        });
+    }
+    out.sort_by_key(|f| (f.code.tag(), f.at.y, f.at.x));
+    Ok(out)
+}
+
 /// Advisory: hidden construction features (spacers, labels, pins) on a layer
 /// must sit inside its hidden area behind one `cover` at `depth` µm, and on
 /// the layer's own material (not over a hole).
@@ -178,6 +379,51 @@ mod tests {
             Point::new(x + w, y + h),
             Point::new(x, y + h),
         ]]
+    }
+
+    #[test]
+    fn the_glue_zone_keeps_clear_of_both_layers_holes() {
+        // Back: a 100 mm square; front: the same with a 40 mm window.
+        let back = [rect(0, 0, 100_000, 100_000)];
+        let front = boolean(
+            &back,
+            &[rect(30_000, 30_000, 40_000, 40_000)],
+            Bool::Difference,
+        )
+        .unwrap();
+        let g = glue_zone(&back, &front, 10).unwrap();
+        // The ring, squeezed 1.75 mm from both edges: (96.5² − 43.5²) mm².
+        let a = total_area2(&g) / 2;
+        let want = 96_500_i64 * 96_500 - 43_500 * 43_500;
+        assert!((a - want).abs() < want / 1_000, "{a} vs {want}");
+        assert!(glue_coverage(&g, &front).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_raster_fills_cell_centres_with_holes_open() {
+        // A 10 × 10 mm square with a 4 mm hole, on 1 mm cells.
+        let sq = boolean(
+            &[rect(0, 0, 10_000, 10_000)],
+            &[rect(3_000, 3_000, 4_000, 4_000)],
+            Bool::Difference,
+        )
+        .unwrap();
+        let on = raster(&sq, Point::new(0, 0), 1_000, 12, 12);
+        let count = on.iter().filter(|b| **b).count();
+        assert_eq!(count, 100 - 16);
+        assert!(!on[5 * 12 + 5], "the hole is open");
+        assert!(!on[10], "outside the square");
+    }
+
+    #[test]
+    fn sparse_or_distant_glue_is_reported() {
+        let front = [rect(0, 0, 200_000, 100_000)];
+        // A 10 mm pad at one end: 0.5% of the area, and the far end is 180 mm away.
+        let zone = [rect(5_000, 45_000, 10_000, 10_000)];
+        let f = glue_coverage(&zone, &front).unwrap();
+        let codes: Vec<IssueCode> = f.iter().map(|x| x.code).collect();
+        assert_eq!(codes, vec![IssueCode::GlueArea, IssueCode::GlueReach]);
+        assert!(f[1].at.x > 100_000, "the far end is reported");
     }
 
     #[test]

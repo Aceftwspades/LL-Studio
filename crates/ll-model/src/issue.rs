@@ -40,11 +40,17 @@ pub enum IssueCode {
     /// A hidden construction feature (spacer, label, pin) can be seen from the
     /// front at the viewing angle, or doesn't sit fully on its layer.
     FeatureVisible,
+    /// Glued: the glueable area between a layer and the one on it is under 8%
+    /// of the upper layer (PLAN §6.5).
+    GlueArea,
+    /// Glued: part of the upper layer is more than 35 mm from any glue (it can
+    /// lift or rattle).
+    GlueReach,
 }
 
 impl IssueCode {
     /// Every code, for exhaustive tests.
-    pub const ALL: [IssueCode; 10] = [
+    pub const ALL: [IssueCode; 12] = [
         IssueCode::NotConnected,
         IssueCode::OpenPath,
         IssueCode::ThinWall,
@@ -55,6 +61,8 @@ impl IssueCode {
         IssueCode::UnsupportedOperation,
         IssueCode::FaceFilled,
         IssueCode::FeatureVisible,
+        IssueCode::GlueArea,
+        IssueCode::GlueReach,
     ];
 
     /// Stable canonical tag. **Never reuse or renumber a tag.**
@@ -70,6 +78,8 @@ impl IssueCode {
             IssueCode::FaceFilled => 8,
             IssueCode::NarrowGap => 9,
             IssueCode::FeatureVisible => 10,
+            IssueCode::GlueArea => 11,
+            IssueCode::GlueReach => 12,
         }
     }
 
@@ -84,7 +94,9 @@ impl IssueCode {
             IssueCode::ThinWall
             | IssueCode::ThinBridge
             | IssueCode::NarrowGap
-            | IssueCode::FeatureVisible => Severity::Advisory,
+            | IssueCode::FeatureVisible
+            | IssueCode::GlueArea
+            | IssueCode::GlueReach => Severity::Advisory,
             IssueCode::FaceFilled => Severity::Info,
         }
     }
@@ -100,6 +112,7 @@ impl IssueCode {
             IssueCode::SheetsDontFit => StageId::Nest,
             IssueCode::UnsupportedOperation => StageId::ResolveProfiles,
             IssueCode::FaceFilled => StageId::Clean,
+            IssueCode::GlueArea | IssueCode::GlueReach => StageId::Glue,
         }
     }
 }

@@ -160,7 +160,7 @@ Layer index grows toward the **front**; `i+1` is in front of `i`.
 | S9 | ValidateQuick | layer | S7, S1, analytic reveal per operator | issues (interactive budget) | interactive | ✗ | per check |
 | S10 | ValidateFull | layer × tile | **standard key formula** with the clipped S7/S8 **tile content hash** as its upstream input, plus S1 key, layer role, validator params, halo | width/gap, reveal, neck (grain-aware), density issues | background | ✓ (tile) | per tile |
 | S10b | ValidateLayer | layer | S7, S1, LOD = Full | whole-layer checks: **connectivity** (single sheet), duplicates, open paths, label-in-hidden-area, fit features, glue-grain alignment | background | ✓ | per check |
-| S11 | Glue | layer pair (i, i+1) | S7(i), S7(i+1), S1 | glue zones + issues | background | ✓ | per pair |
+| S11 | Glue | layer pair (i, i+1) | S7(i), S7(i+1) (S1 not needed: the squeeze, reach and share are constants in its key) | glue zones + issues | background | ✓ | per pair |
 | S12 | Nest | stack | all S7, stock (with grain axis), S1 | sheets (rotation 0/180° only on grain-directional stock, so grain angles are known before nesting) + fit issues | background | ✓ | per iteration |
 | S13 | Export | stack | S12, S7, **the complete Full-LOD issue set** (below), acks, adapter | file bytes (via `ll-export`) + **writer/linter issues on the final bytes** | background | ✗ | per file |
 | S14 | Mesh2D | layer | S7 | triangulated canvas mesh (`Arc`) | interactive | **pin** | per layer |

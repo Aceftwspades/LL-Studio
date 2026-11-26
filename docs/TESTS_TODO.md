@@ -36,6 +36,7 @@ Regenerate both with your T7 kerf first (`--kerf K`), or `--material walnut-3mm-
 - [ ] **Glued stack pin fit** (optional, cheaper): `ll-cli mandala --assembly glued --layers 3 --diameter 160 --out-dir DIR` (3 small sheets).
   - Check: a 3 mm dowel or brass rod goes through the pin holes of layers 1–2 snugly (not loose, no forcing; note which); the layers only fit one way round; the pins don't show from the front. Tell me the fit and I'll adjust the 3.1 mm hole size.
 
+  - Also check: the glue-zone engrave (black, layer 00) is light enough to just bare the wood and not mark it deeply; tell me the power and speed you used.
 ## 2. Automated tests still to write (developer)
 
 Planned in ARCHITECTURE/ENGINEERING but not written yet. Each lands with the code it covers.
