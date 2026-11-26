@@ -524,6 +524,9 @@ mod tests {
             "no readings: not marked tested"
         );
         let same = apply(&ply(), &wall, "2026-12-03").unwrap();
-        assert!(same.changes.is_empty() && !same.notes.is_empty(), "2 mm = the seed");
+        assert!(
+            same.changes.is_empty() && !same.notes.is_empty(),
+            "2 mm = the seed"
+        );
     }
 }
