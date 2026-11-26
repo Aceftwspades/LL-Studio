@@ -4,6 +4,7 @@
 //! See `docs/ARCHITECTURE.md` §1 and §3. Nothing here touches files, the clock
 //! or the environment.
 
+pub mod calibration;
 pub mod canon;
 pub mod edit;
 pub mod format;

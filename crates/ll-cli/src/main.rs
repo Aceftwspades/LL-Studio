@@ -9,6 +9,7 @@ mod mandala;
 mod ornament;
 mod out;
 mod piece;
+mod results;
 mod shapes;
 mod stack;
 mod testfiles;
@@ -23,6 +24,10 @@ ll-cli — LL Studio command line
 USAGE:
     ll-cli spike sheet [--out FILE]     3-part LightBurn test sheet on layers 00–03
     ll-cli test-cut mini [--out FILE]   mini calibration test cut (kerf, bridges, walls, holes, …)
+    ll-cli test-cut form [--out FILE]   the results sheet to fill in after a mini test cut
+    ll-cli test-cut results FILE --material ID [--date YYYY-MM-DD] [--dry-run]
+                                        enter the results: shows before → after and saves the
+                                        material, marked tested, to your profile folder
     ll-cli test-cut bend [--out FILE]   bend panels (link 1.0/1.5/2.0 mm, both directions) + radius formers
     ll-cli test-cut inlay-pockets --kerf MM [--out FILE]
     ll-cli test-cut inlay-inserts --kerf MM [--out FILE]
@@ -222,6 +227,103 @@ fn copy_profile(id: &str) -> ExitCode {
     }
 }
 
+fn test_results(rest: &[String]) -> ExitCode {
+    let (mut file, mut material, mut date, mut dry) = (None, None, None, false);
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--material" => {
+                material = rest.get(i + 1).cloned();
+                i += 2;
+            }
+            "--date" => {
+                date = rest.get(i + 1).cloned();
+                i += 2;
+            }
+            "--dry-run" => {
+                dry = true;
+                i += 1;
+            }
+            f if file.is_none() && !f.starts_with("--") => {
+                file = Some(f.to_owned());
+                i += 1;
+            }
+            other => {
+                out::err_line(&format!("unknown option `{other}`; try --help"));
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let (Some(file), Some(material)) = (file, material) else {
+        out::err_line("usage: ll-cli test-cut results FILE --material ID; try --help");
+        return ExitCode::from(2);
+    };
+    let text = match out::read_file(&file) {
+        Ok(t) => t,
+        Err(e) => {
+            out::err_line(&format!("couldn't read {file}: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let readings = match results::parse(&text) {
+        Ok(r) => r,
+        Err(problems) => {
+            for p in problems {
+                out::err_line(&format!("{file}: {p}"));
+            }
+            return ExitCode::FAILURE;
+        }
+    };
+    let cat = match catalog::get() {
+        Ok(c) => c,
+        Err(e) => {
+            out::err_line(&format!("internal error: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(profile) = cat.profiles.material(&material) else {
+        out::err_line(&format!(
+            "no material `{material}`; `ll-cli profiles` lists them"
+        ));
+        return ExitCode::from(2);
+    };
+    let date = date.unwrap_or_else(out::today);
+    let applied = match ll_model::calibration::apply(profile, &readings, &date) {
+        Ok(a) => a,
+        Err(problems) => {
+            for p in problems {
+                out::err_line(&p);
+            }
+            out::err_line("Nothing saved.");
+            return ExitCode::FAILURE;
+        }
+    };
+    out::line(&format!("{} (tested {date}):", applied.profile.name));
+    for c in &applied.changes {
+        out::line(&format!("  {c}"));
+    }
+    for n in &applied.notes {
+        out::line(&format!("note: {n}"));
+    }
+    if dry {
+        return out::line("Dry run: nothing saved.");
+    }
+    let Some(dir) = &cat.dir else {
+        out::err_line("no profile folder found: set LL_STUDIO_PROFILES to a folder");
+        return ExitCode::FAILURE;
+    };
+    match ll_io::user_profiles::save(dir, &applied.profile) {
+        Ok(path) => out::line(&format!(
+            "saved {} (it replaces the built-in values from now on; delete the file to go back)",
+            path.display()
+        )),
+        Err(e) => {
+            out::err_line(&format!("couldn't save: {e}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn run(args: &[String]) -> ExitCode {
     let usage = |msg: &str| {
         out::err_line(&format!("{msg}; try --help"));
@@ -258,6 +360,21 @@ fn run(args: &[String]) -> ExitCode {
                 Err(e) => usage(&e),
             }
         }
+        [a, b, rest @ ..] if a == "test-cut" && b == "form" => {
+            match out_path(rest, "ll-test-cut-results.txt") {
+                Ok(path) => match out::write_file(&path, results::FORM) {
+                    Ok(()) => out::line(&format!(
+                        "wrote {path}: fill it in, then `ll-cli test-cut results {path} --material ID`"
+                    )),
+                    Err(e) => {
+                        out::err_line(&format!("couldn't write {path}: {e}"));
+                        ExitCode::FAILURE
+                    }
+                },
+                Err(e) => usage(&e),
+            }
+        }
+        [a, b, rest @ ..] if a == "test-cut" && b == "results" => test_results(rest),
         [a, b, rest @ ..] if a == "test-cut" && b == "bend" => {
             match out_path(rest, "ll-test-cut-bend.svg") {
                 Ok(path) => {

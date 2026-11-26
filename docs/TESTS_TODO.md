@@ -14,7 +14,7 @@ Generate each file with the command shown, then in LightBurn turn optimisation o
   - [ ] on 3 mm ply, turned 90°
   - [ ] on each hardwood you plan to use for T8b/T8c (both orientations)
   - Record: kerf top and bottom per cut type (outer square P_b, hole H_t from the top, hole H_b from the back), kerf comb readings, through-cut speed × passes from the serpentine, smallest wall and bridge along and across the grain, smallest hole that drops out, char halo, laser model (V1/V2), measured bed size, firmware, how air assist is switched.
-  - Where: your profile folder. Run `ll-cli profiles copy ply-3mm-20w` (or `walnut-3mm-20w`, etc.), open the file it names, type in the kerf top/bottom (µm: 0.25 mm = 250), widths and passes, and set `calibration: Tested("YYYY-MM-DD")`. Or send me the numbers and I'll do it. Also add a row to LOG.md.
+  - Where: run `ll-cli test-cut form`, fill in the sheet it writes (mm; leave blank what you didn't measure), then `ll-cli test-cut results ll-test-cut-results.txt --material ply-3mm-20w` (or `walnut-3mm-20w`, etc.). It shows each value before → after and saves the material, marked tested, to your profile folder; add `--dry-run` to only look. Or send me the numbers and I'll do it. Also add a row to LOG.md.
 - [ ] **T6 LightBurn palette**: write down the colours LightBurn shows for layers 05–28 and the tool layers T1 and T2 (Cuts/Layers panel; the forum says T1 #F36926, T2 #0C96D9). Where: RESEARCH §4. T1 unlocks a never-fired sheet outline in exported files.
 - [ ] **T8b bend test**: `ll-cli test-cut bend`
   - [ ] 3 mm ply  - [ ] basswood  - [ ] walnut  - [ ] cherry (if possible)
