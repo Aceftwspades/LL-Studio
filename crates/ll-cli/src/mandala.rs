@@ -245,13 +245,19 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             }
             SheetFile {
                 name: format!("{:02}_mandala_{what}.svg", k + 1),
-                doc: s.doc,
+                doc: crate::piece::adapt(&o.rules, &s.doc),
                 contents,
                 time: String::new(),
             }
         })
         .collect();
-    let assembly = ll_engine::export::assembly_steps(&p, files.len(), o.stock, o.thickness);
+    let mut assembly = ll_export::adapter::notes(o.rules.software);
+    assembly.extend(ll_engine::export::assembly_steps(
+        &p,
+        files.len(),
+        o.stock,
+        o.thickness,
+    ));
     let material = o.rules.material()?;
     let motion = ll_export::time::Motion::for_controller(
         crate::catalog::get()?
@@ -388,6 +394,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
             "--sheet" => o.stock = sheet(val)?,
             "--grain" => crate::piece::grain(&mut o.rules, val)?,
+            "--software" => crate::piece::software(&mut o.rules, val)?,
             "--outline" => match val.map(String::as_str) {
                 Some("round") => o.rect = None,
                 Some("rect") => o.rect = Some(o.rect.unwrap_or((o.diameter, o.diameter, 10_000))),
@@ -693,6 +700,23 @@ mod tests {
                 out.report
             );
         }
+    }
+
+    #[test]
+    fn k40_files_merge_outlines_into_red() {
+        let mut o = Options {
+            layers: 3,
+            diameter: 160_000,
+            ..Options::default()
+        };
+        o.rules.software = ll_model::profiles::LaserSoftware::K40Whisperer;
+        let out = run(&o).unwrap();
+        for s in &out.sheets {
+            let svg = ll_export::svg::write::write(&s.doc);
+            assert!(!svg.contains("#00E000"), "no green for K40");
+            assert!(ll_export::svg::lint::lint(&svg).is_empty());
+        }
+        assert!(out.assembly[0].starts_with("K40 Whisperer"));
     }
 
     #[test]

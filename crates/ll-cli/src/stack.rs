@@ -127,9 +127,11 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
     } else {
         Vec::new()
     };
+    let mut report = made.report;
+    report.extend(ll_export::adapter::notes(opts.rules.software));
     Ok(Outcome {
-        doc: made.doc,
-        report: made.report,
+        doc: made.doc.map(|d| crate::piece::adapt(&opts.rules, &d)),
+        report,
         assembly,
     })
 }
@@ -157,6 +159,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
             "--min-gap" => o.rules.min_gap = Some(um(val, name)?),
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
             "--grain" => crate::piece::grain(&mut o.rules, val)?,
+            "--software" => crate::piece::software(&mut o.rules, val)?,
             "--out" => out = Some(val.ok_or("--out needs a file name")?.clone()),
             "--accept-notes" => {
                 o.rules.accept_notes = true;

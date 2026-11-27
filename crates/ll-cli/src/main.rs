@@ -67,7 +67,8 @@ Kerf, minimum width and minimum gap come from --material (default ply-3mm-20w);
 --kerf, --min-width and --min-gap override it for one run. On solid wood, walls that
 bridge across the grain must be wider (the material's grain factor); --grain x|y says
 which way the grain runs on the bed (x = left-right, the default). mandala --sheet WxH
-sets the sheet or board size in mm (default 304.8x304.8).
+sets the sheet or board size in mm (default 304.8x304.8). --software lightburn|k40 (on
+ornament, stack and mandala) writes files for LightBurn (default) or K40 Whisperer.
 
 In LightBurn: turn optimisation off and set kerf offset 0 on every layer.
 ";

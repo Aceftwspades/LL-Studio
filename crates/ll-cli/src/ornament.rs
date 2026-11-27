@@ -212,10 +212,16 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
     }
     let set = (opts.copies > 1).then_some((opts.copies, opts.stock));
     let made = crate::piece::make_set(&p, &opts.rules, opts.thickness, |_| "", set)?;
+    let mut report = made.report;
+    report.extend(ll_export::adapter::notes(opts.rules.software));
     Ok(Outcome {
-        doc: made.doc,
-        report: made.report,
-        sheets: made.sheets,
+        doc: made.doc.map(|d| crate::piece::adapt(&opts.rules, &d)),
+        report,
+        sheets: made
+            .sheets
+            .into_iter()
+            .map(|d| crate::piece::adapt(&opts.rules, &d))
+            .collect(),
     })
 }
 
@@ -319,6 +325,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
             }
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
             "--grain" => crate::piece::grain(&mut o.rules, val)?,
+            "--software" => crate::piece::software(&mut o.rules, val)?,
             "--copies" => {
                 o.copies = val
                     .and_then(|v| v.parse().ok())

@@ -29,6 +29,8 @@ pub(crate) struct Rules {
     pub(crate) accept_notes: bool,
     /// The grain runs left ↔ right on the bed (`--grain x`, the default).
     pub(crate) grain_along_x: bool,
+    /// The laser software the files are for (`--software`).
+    pub(crate) software: ll_model::profiles::LaserSoftware,
 }
 
 impl Default for Rules {
@@ -39,6 +41,7 @@ impl Default for Rules {
             min_width: None,
             min_gap: None,
             grain_along_x: true,
+            software: ll_model::profiles::LaserSoftware::LightBurn,
             accept_notes: false,
         }
     }
@@ -112,6 +115,22 @@ pub(crate) fn grain(rules: &mut Rules, val: Option<&String>) -> Result<(), Strin
         _ => return Err("--grain must be x (left-right on the bed) or y (front-back)".to_owned()),
     };
     Ok(())
+}
+
+/// Parses `--software lightburn|k40` into `rules`.
+pub(crate) fn software(rules: &mut Rules, val: Option<&String>) -> Result<(), String> {
+    use ll_model::profiles::LaserSoftware;
+    rules.software = match val.map(String::as_str) {
+        Some("lightburn") => LaserSoftware::LightBurn,
+        Some("k40") => LaserSoftware::K40Whisperer,
+        _ => return Err("--software must be lightburn or k40".to_owned()),
+    };
+    Ok(())
+}
+
+/// The adapter for `rules.software` applied to `doc`.
+pub(crate) fn adapt(rules: &Rules, doc: &Document) -> Document {
+    ll_export::adapter::adapt(doc, rules.software)
 }
 
 /// One plain-language report line; `part` names the part ("" for a single part).

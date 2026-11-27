@@ -54,6 +54,7 @@ Planned in ARCHITECTURE/ENGINEERING but not written yet. Each lands with the cod
 - [x] **Cancellation**: per-key tokens, demand set; cancelled results re-schedule (checked before each stage starts; finer-grained checks inside long stages come with the arrangement).
 - [x] **Recovery sidecar** round trip and crash recovery (ll-io): stale-lock rule, live windows, clean close, discard + 7-day prune.
 - [~] **User profiles** load/save done; migration fixtures land with the first profile format bump.
-- [ ] **LightBurn adapter** golden file; K40 merge-to-red golden (M2a).
+- [ ] **LightBurn adapter** golden file.
+- [x] **K40 merge-to-red** golden (`ll-export::adapter`).
 - [x] **Mesh2D triangulation** (ll-mesh, i_triangle): exact area, holes open, deterministic.
 - [ ] **Acceptance suite** (PLAN §13.1): 20 seeds × family × recipe × acceptance profiles pass all Hard and Advisory checks.
