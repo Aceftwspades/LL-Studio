@@ -31,10 +31,13 @@ Everything here is checked against the cut files the tools write. Values marked 
   - **Rosette**: banded rosettes; the motifs change from layer to layer.
   - **Vortex**: polygon windows turning layer by layer.
   - **Aligned**: straight spokes shared by every layer, made for gluing.
+  - **Ornament**: one rosette layer, 50–150 mm. Set **copies** by Export sheets to cut a set; 16 × 70 mm fit a 12 in sheet.
 - **Material first**: pick the wood before making the piece. On solid wood the walls are made thicker (below).
 - **Design panel**: each layer's pattern settings. Rosette bands are one drop-down per band, with + and − to add or remove one.
 - **Make**: layer numbers, micro-tabs and the stain plan; for glued pieces also registration pins, glue zones and map, and the outline fence.
-- **Status bar**: Errors · Notes · Info. Errors block export. Notes are things to look at, and each must be accepted before export.
+- **Views**: Stack (as seen from the front), Exploded (every layer side by side) and Sheets (the sheets exactly as they'll be cut).
+- **Checks** (right, under the layers): every error and note in plain words; click one to go to its layer. Errors block export. Each note has an **Accept** box ("cut as is"), and there's an Accept all. The export waits until every note is accepted.
+- **Changed the wood after making the piece?** "Thicken walls to N mm for this wood" appears under the material when the walls are too thin for it.
 
 ### On the command line
 
