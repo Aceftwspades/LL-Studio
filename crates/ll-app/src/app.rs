@@ -55,6 +55,8 @@ enum View {
     Exploded,
     /// The sheets as they will be cut.
     Sheets,
+    /// The cutting guide: settings and steps (UI_DESIGN §4.6).
+    CutIt,
 }
 
 /// Which screen the window shows.
@@ -201,6 +203,11 @@ pub(crate) struct App {
     view: View,
     /// Copies of a one-layer piece to export (an ornament set).
     copies: usize,
+    /// The laser software the files are for.
+    software: LaserSoftware,
+    /// The last export: (file, contents, time), and the total time.
+    last_export: Vec<(String, String, String)>,
+    last_total: String,
 }
 
 impl App {
@@ -254,6 +261,9 @@ impl App {
             finish: None,
             view: View::Stack,
             copies: 1,
+            software: LaserSoftware::LightBurn,
+            last_export: Vec::new(),
+            last_total: String::new(),
         };
         let now = io::now_ms();
         let me = io::pid();
@@ -565,59 +575,69 @@ impl App {
         }
     }
 
+    /// A sheet's file name and its contents in words (shared by the export
+    /// and the Cut it steps, so they always agree).
+    fn sheet_name(&self, k: usize, parts: &[PartKind]) -> (String, String) {
+        let layers = &self.doc.project.piece.layers;
+        let n = layers.len();
+        if n == 1 {
+            return (
+                format!("{:02}_ornaments.svg", k + 1),
+                format!("{} ornament(s)", parts.len()),
+            );
+        }
+        let what: Vec<String> = parts
+            .iter()
+            .filter_map(|p| match p {
+                PartKind::Layer(i) => Some(format!(
+                    "L{}of{n}-{}",
+                    i + 1,
+                    role_word(layers[*i].role).to_uppercase()
+                )),
+                PartKind::Spacer | PartKind::Fence(_) => None,
+            })
+            .collect();
+        let what = if what.is_empty() {
+            "spacers".to_owned()
+        } else {
+            what.join("+")
+        };
+        let spacers = parts.iter().filter(|p| **p == PartKind::Spacer).count();
+        let fences = parts
+            .iter()
+            .filter(|p| matches!(p, PartKind::Fence(_)))
+            .count();
+        let mut contents = what.replace('+', ", ");
+        if fences > 0 {
+            contents.push_str(", with its fence ring");
+        }
+        if spacers > 0 && contents != "spacers" {
+            contents.push_str(&format!(", {spacers} spacers"));
+        }
+        (format!("{:02}_mandala_{what}.svg", k + 1), contents)
+    }
+
     fn write_sheets(
         &mut self,
         sheets: &[NestedSheet],
         glue_maps: Vec<ll_export::assembly::GlueMap>,
         steps: Vec<String>,
     ) {
-        let layers = &self.doc.project.piece.layers;
-        let n = layers.len();
         let mut written = 0;
         let mut files = Vec::new();
         let (cut, motion) = self.time_model();
         let mut estimates = Vec::new();
         for (k, s) in sheets.iter().enumerate() {
-            let what: Vec<String> = s
-                .parts
-                .iter()
-                .filter_map(|p| match p {
-                    PartKind::Layer(i) => Some(format!(
-                        "L{}of{n}-{}",
-                        i + 1,
-                        role_word(layers[*i].role).to_uppercase()
-                    )),
-                    PartKind::Spacer | PartKind::Fence(_) => None,
-                })
-                .collect();
-            let what = if what.is_empty() {
-                "spacers".to_owned()
-            } else {
-                what.join("+")
-            };
-            let ornaments = n == 1;
-            let name = if ornaments {
-                format!("{:02}_ornaments.svg", k + 1)
-            } else {
-                format!("{:02}_mandala_{what}.svg", k + 1)
-            };
-            match io::write_sheet(&self.export_dir, &name, &s.doc) {
+            let (name, contents) = self.sheet_name(k, &s.parts);
+            let doc = ll_export::adapter::adapt(&s.doc, self.software);
+            match io::write_sheet(&self.export_dir, &name, &doc) {
                 Ok(_) => written += 1,
                 Err(e) => {
                     self.message = e;
                     return;
                 }
             }
-            let spacers = s.parts.iter().filter(|p| **p == PartKind::Spacer).count();
-            let mut contents = if ornaments {
-                format!("{} ornament(s)", s.parts.len())
-            } else {
-                what.replace('+', ", ")
-            };
-            if spacers > 0 && contents != "spacers" {
-                contents.push_str(&format!(", {spacers} spacers"));
-            }
-            let e = ll_export::time::estimate(&s.doc, cut, &motion);
+            let e = ll_export::time::estimate(&doc, cut, &motion);
             files.push(ll_export::assembly::CutFile {
                 name,
                 contents,
@@ -626,7 +646,15 @@ impl App {
             estimates.push(e);
         }
         let total = ll_export::time::sum(&estimates).words();
-        let html = self.assembly_sheet(files, glue_maps, steps, total.clone());
+        let mut steps = steps;
+        let mut all = ll_export::adapter::notes(self.software);
+        all.append(&mut steps);
+        self.last_export = files
+            .iter()
+            .map(|f| (f.name.clone(), f.contents.clone(), f.time.clone()))
+            .collect();
+        self.last_total = total.clone();
+        let html = self.assembly_sheet(files, glue_maps, all, total.clone());
         let sheet_msg = match io::write_text(&self.export_dir, "00_mandala_assembly.html", &html) {
             Ok(_) => "; the assembly sheet is 00_mandala_assembly.html",
             Err(_) => "; the assembly sheet couldn't be written",
@@ -693,6 +721,13 @@ impl App {
                 .finish
                 .and_then(|f| ll_export::assembly::finish_plan(f, n))
                 .unwrap_or_default(),
+            settings: m.map_or_else(Vec::new, |m| {
+                ll_export::assembly::layer_settings(
+                    m.speed_um_s,
+                    m.passes,
+                    matches!(m.calibration, ll_model::profiles::Calibration::Tested(_)),
+                )
+            }),
             spaced: matches!(piece.assembly, ll_model::project::Assembly::Spaced { .. }),
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             engine: ll_engine::fingerprint::fingerprint_hex8(),
@@ -1314,11 +1349,15 @@ impl App {
             ui.selectable_value(&mut self.view, View::Stack, "Stack");
             ui.selectable_value(&mut self.view, View::Exploded, "Exploded");
             ui.selectable_value(&mut self.view, View::Sheets, "Sheets");
+            ui.selectable_value(&mut self.view, View::CutIt, "Cut it");
         });
         match self.view {
             View::Stack => self.canvas_stack(ui),
             View::Exploded => self.canvas_exploded(ui),
             View::Sheets => self.canvas_sheets(ui),
+            View::CutIt => {
+                egui::ScrollArea::vertical().show(ui, |ui| self.cut_it(ui));
+            }
         }
     }
 
@@ -1467,6 +1506,144 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The cutting guide (UI_DESIGN §4.6): what blocks the export, the laser
+    /// software, the sheets, and the steps with each LightBurn layer's
+    /// settings from the material (the SVG carries no speeds).
+    fn cut_it(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Cut it");
+        if let Some((_, _, e)) = &self.eval {
+            let errs = e
+                .issues
+                .iter()
+                .filter(|i| i.finding.code.severity() == Severity::Hard)
+                .count();
+            let open = e
+                .issues
+                .iter()
+                .filter(|i| {
+                    i.finding.code.severity() == Severity::Advisory
+                        && !self.doc.acks.contains_key(&i.id)
+                })
+                .count();
+            if errs > 0 {
+                ui.colored_label(
+                    Color32::from_rgb(0xd0, 0x30, 0x30),
+                    format!("{errs} error(s) to fix first: see Checks (right)."),
+                );
+            } else if open > 0 {
+                ui.colored_label(
+                    Color32::from_rgb(0xc0, 0x80, 0x10),
+                    format!(
+                        "{open} note(s) to check: accept them under Checks (right) to cut as is."
+                    ),
+                );
+            }
+        }
+        let sw = ui.label("Laser software").id;
+        egui::ComboBox::from_id_salt("software")
+            .selected_text(match self.software {
+                LaserSoftware::K40Whisperer => "K40 Whisperer",
+                _ => "LightBurn",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.software, LaserSoftware::LightBurn, "LightBurn");
+                ui.selectable_value(
+                    &mut self.software,
+                    LaserSoftware::K40Whisperer,
+                    "K40 Whisperer",
+                );
+            })
+            .response
+            .labelled_by(sw);
+        for n in ll_export::adapter::notes(self.software) {
+            ui.label(n);
+        }
+        ui.separator();
+        let piece = &self.doc.project.piece;
+        let plan = if piece.layers.len() == 1 {
+            ll_engine::export::plan_copies(piece, STOCK, self.copies)
+        } else {
+            ll_engine::export::plan_sheets(piece, THICKNESS, STOCK)
+        };
+        let Ok(plan) = plan else {
+            ui.label("The parts don't fit a 12 in sheet.");
+            return;
+        };
+        let sheets = plan.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
+        let m = self
+            .profiles
+            .as_ref()
+            .and_then(|b| b.material(&self.material))
+            .cloned();
+        let wood = m
+            .as_ref()
+            .map_or_else(|| self.material.clone(), |m| m.name.clone());
+        ui.strong("0 Before you start");
+        let mut safety = "LightBurn kerf offset 0 on every layer · air assist on · laser glasses OD5+ for 445–455 nm · exhaust on, vented outdoors · extinguisher within reach · honeycomb or metal tray · stay with the laser".to_owned();
+        if m.as_ref().is_some_and(|m| m.sensitiser) {
+            safety.push_str(&format!(
+                " · {wood} dust and smoke can cause allergic reactions"
+            ));
+        }
+        ui.label(safety);
+        ui.strong("1 In LightBurn, once");
+        ui.label("Optimize cut path off (the file order is the cut order); layer 00 on Fill. Then set each layer:");
+        if let Some(m) = &m {
+            for l in ll_export::assembly::layer_settings(
+                m.speed_um_s,
+                m.passes,
+                matches!(m.calibration, ll_model::profiles::Calibration::Tested(_)),
+            ) {
+                ui.label(format!("    {l}"));
+            }
+        }
+        for k in 0..sheets {
+            let parts: Vec<PartKind> = plan
+                .iter()
+                .filter(|p| p.sheet == k)
+                .map(|p| p.kind)
+                .collect();
+            let (name, contents) = self.sheet_name(k, &parts);
+            let time = self
+                .last_export
+                .iter()
+                .find(|(n, _, _)| *n == name)
+                .map(|(_, _, t)| format!(" · {t}"))
+                .unwrap_or_default();
+            ui.strong(format!("{} Sheet {}", k + 2, k + 1));
+            let hold = if matches!(piece.outline, Outline::Circle { .. }) {
+                "pins or magnets on the scored crosses"
+            } else {
+                "pins or magnets near each part"
+            };
+            ui.label(format!(
+                "Load a 12 in sheet of {wood} → {hold} → open {name} ({contents}{time}) → Start."
+            ));
+        }
+        ui.separator();
+        if !self.last_total.is_empty() {
+            ui.label(format!(
+                "Cutting time in all: {} (an estimate until a sheet is timed).",
+                self.last_total
+            ));
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Export sheets").clicked() {
+                let copies = if self.doc.project.piece.layers.len() == 1 {
+                    self.copies
+                } else {
+                    1
+                };
+                self.engine.send(Msg::ExportSheets {
+                    stock: STOCK,
+                    copies,
+                });
+            }
+            ui.label(format!("to {}", self.export_dir));
+        });
+        ui.label(&self.message);
     }
 
     fn canvas_stack(&mut self, ui: &mut egui::Ui) {

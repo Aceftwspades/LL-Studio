@@ -340,6 +340,14 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             .and_then(|f| ll_export::assembly::finish_plan(f, n))
             .unwrap_or_default(),
         spaced: !o.glued,
+        settings: ll_export::assembly::layer_settings(
+            material.speed_um_s,
+            material.passes,
+            matches!(
+                material.calibration,
+                ll_model::profiles::Calibration::Tested(_)
+            ),
+        ),
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
         engine: ll_engine::fingerprint::fingerprint_hex8(),
     });

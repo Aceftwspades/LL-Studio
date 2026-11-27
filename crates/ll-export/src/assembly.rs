@@ -73,6 +73,9 @@ pub struct Sheet {
     pub finish: Vec<String>,
     /// Spaced (seal both faces of each layer) rather than glued.
     pub spaced: bool,
+    /// LightBurn layer settings from the material, one line per layer (the
+    /// SVG carries no speeds: this is how they reach LightBurn).
+    pub settings: Vec<String>,
     /// App version.
     pub app_version: String,
     /// Engine fingerprint (8 hex characters).
@@ -111,6 +114,27 @@ pub fn finish_plan(preset: &str, n: usize) -> Option<Vec<String>> {
             .collect(),
         _ => return None,
     })
+}
+
+/// LightBurn layer settings for a material cutting through at `speed_um_s`
+/// in `passes` (outlines get one more), in words; `tested` says whether the
+/// values come from a test cut.
+pub fn layer_settings(speed_um_s: u32, passes: u8, tested: bool) -> Vec<String> {
+    let v = crate::svg::write::mm(i32::try_from(speed_um_s).unwrap_or(0));
+    let mark = if tested {
+        ""
+    } else {
+        " (estimated: a test cut firms these up)"
+    };
+    vec![
+        format!("02 Holes (red): {v} mm/s × {passes} pass(es), full power, air assist on{mark}."),
+        format!(
+            "03 Outlines (green): {v} mm/s × {} passes: the extra pass frees the part cleanly.",
+            u32::from(passes) + 1
+        ),
+        "01 Score (blue): one fast, low-power pass that only marks the surface (about 4× the cut speed at 20–30% power to start).".to_owned(),
+        "00 Engrave (black, Fill): only on glued pieces' glue zones: low power, just enough to bare the wood through the sealer.".to_owned(),
+    ]
 }
 
 fn esc(s: &str) -> String {
@@ -172,6 +196,14 @@ order is the cut order); set kerf offset <code>0</code> on every layer (kerf is 
 file); layers run 00 → 01 → 02 → 03: score (blue) first, then holes (red), then outlines (green, \
 your extra release pass goes on this layer).</div>\n",
     );
+
+    if !s.settings.is_empty() {
+        o.push_str("<h2>LightBurn layer settings</h2>\n<ul>\n");
+        for l in &s.settings {
+            let _ = writeln!(o, "<li>{}</li>", esc(l));
+        }
+        o.push_str("</ul>\n");
+    }
 
     o.push_str("<h2>Cut, in this order</h2>\n<table><tr><th>#</th><th>File</th><th>On the sheet</th><th>Time</th></tr>\n");
     for (k, f) in s.files.iter().enumerate() {
@@ -302,6 +334,7 @@ mod tests {
             glue_maps: Vec::new(),
             finish: vec!["100%".into()],
             spaced: true,
+            settings: layer_settings(4_000, 2, false),
             app_version: "0.0.0".into(),
             engine: "abcd1234".into(),
         }
@@ -328,6 +361,8 @@ mod tests {
         );
         assert!(h.contains("engine abcd1234"));
         assert!(h.contains("Seal both faces") && h.contains("<td>100%</td>"));
+        assert!(h.contains("02 Holes (red): 4 mm/s × 2 pass(es)"));
+        assert!(h.contains("03 Outlines (green): 4 mm/s × 3 passes"));
         assert!(h.contains("<td>about 14 min</td>") && h.contains("<strong>about 1.6 h</strong>"));
     }
 
