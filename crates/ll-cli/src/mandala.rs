@@ -55,6 +55,8 @@ pub(crate) struct SheetFile {
     pub(crate) name: String,
     pub(crate) doc: Document,
     pub(crate) contents: String,
+    /// Estimated cutting time, in words.
+    pub(crate) time: String,
 }
 
 /// What the run produced.
@@ -62,6 +64,8 @@ pub(crate) struct Outcome {
     pub(crate) sheets: Vec<SheetFile>,
     pub(crate) report: Vec<String>,
     pub(crate) assembly: Vec<String>,
+    /// Estimated total cutting time, in words.
+    pub(crate) total_time: String,
     /// The printable assembly sheet (HTML), written next to the SVGs.
     pub(crate) assembly_html: String,
 }
@@ -154,6 +158,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 sheets: Vec::new(),
                 report,
                 assembly: Vec::new(),
+                total_time: String::new(),
                 assembly_html: String::new(),
             });
         }
@@ -163,6 +168,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 sheets: Vec::new(),
                 report,
                 assembly: Vec::new(),
+                total_time: String::new(),
                 assembly_html: String::new(),
             });
         }
@@ -205,11 +211,28 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 name: format!("{:02}_mandala_{what}.svg", k + 1),
                 doc: s.doc,
                 contents,
+                time: String::new(),
             }
         })
         .collect();
     let assembly = ll_engine::export::assembly_steps(&p, files.len(), o.stock, o.thickness);
     let material = o.rules.material()?;
+    let motion = ll_export::time::Motion::for_controller(
+        crate::catalog::get()?
+            .profiles
+            .machine(&material.machine)
+            .map_or(ll_model::profiles::Controller::Grbl, |m| m.controller),
+    );
+    let cut = ll_export::time::CutSettings::of(&material);
+    let estimates: Vec<_> = files
+        .iter()
+        .map(|f| ll_export::time::estimate(&f.doc, cut, &motion))
+        .collect();
+    let mut files = files;
+    for (f, e) in files.iter_mut().zip(&estimates) {
+        f.time = e.words();
+    }
+    let total_time = ll_export::time::sum(&estimates).words();
     let html = ll_export::assembly::html(&ll_export::assembly::Sheet {
         title: format!(
             "{} {}",
@@ -234,8 +257,10 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             .map(|f| ll_export::assembly::CutFile {
                 name: f.name.clone(),
                 contents: f.contents.clone(),
+                time: f.time.clone(),
             })
             .collect(),
+        total_time: total_time.clone(),
         layers: p
             .layers
             .iter()
@@ -265,6 +290,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         sheets: files,
         report,
         assembly,
+        total_time,
         assembly_html: html,
     })
 }
@@ -350,6 +376,8 @@ mod tests {
         );
         assert_eq!(out.sheets.len(), 5);
         assert!(out.assembly_html.contains("vortex"));
+        assert!(out.sheets.iter().all(|s| s.time.starts_with("about")));
+        assert!(out.total_time.starts_with("about"));
     }
 
     #[test]

@@ -31,6 +31,8 @@ pub struct CutFile {
     pub name: String,
     /// What is on it, in words.
     pub contents: String,
+    /// Estimated cutting time, in words ("about 14 min"; empty: unknown).
+    pub time: String,
 }
 
 /// One layer, back to front.
@@ -59,6 +61,8 @@ pub struct Sheet {
     pub sensitiser: bool,
     /// Cut files in cut order.
     pub files: Vec<CutFile>,
+    /// Estimated total cutting time, in words (empty: not shown).
+    pub total_time: String,
     /// Layers, back to front.
     pub layers: Vec<StackLayer>,
     /// Assembly steps.
@@ -131,17 +135,28 @@ file); layers run 00 → 01 → 02 → 03: score (blue) first, then holes (red),
 your extra release pass goes on this layer).</div>\n",
     );
 
-    o.push_str("<h2>Cut, in this order</h2>\n<table><tr><th>#</th><th>File</th><th>On the sheet</th></tr>\n");
+    o.push_str("<h2>Cut, in this order</h2>\n<table><tr><th>#</th><th>File</th><th>On the sheet</th><th>Time</th></tr>\n");
     for (k, f) in s.files.iter().enumerate() {
         let _ = writeln!(
             o,
-            "<tr><td>{}</td><td><code>{}</code></td><td>{}</td></tr>",
+            "<tr><td>{}</td><td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
             k + 1,
             esc(&f.name),
-            esc(&f.contents)
+            esc(&f.contents),
+            esc(&f.time)
         );
     }
-    o.push_str("</table>\n<p>The front layer comes first: it is the most detailed, so a failed cut wastes only one sheet.</p>\n");
+    o.push_str("</table>\n");
+    if !s.total_time.is_empty() {
+        let _ = writeln!(
+            o,
+            "<p>Cutting time in all: <strong>{}</strong>, plus loading and focusing each sheet. \
+These are estimates from default motion settings until a test cut has been timed; \
+LightBurn's preview gives its own estimate to compare.</p>",
+            esc(&s.total_time)
+        );
+    }
+    o.push_str("<p>The front layer comes first: it is the most detailed, so a failed cut wastes only one sheet.</p>\n");
 
     if !s.layers.is_empty() {
         o.push_str("<h2>Stack, back to front</h2>\n<table><tr><th>Layer</th><th></th><th>Pattern</th></tr>\n");
@@ -221,7 +236,9 @@ mod tests {
             files: vec![CutFile {
                 name: "01_mandala_L7of7-FRONT.svg".into(),
                 contents: "L7of7-FRONT".into(),
+                time: "about 14 min".into(),
             }],
+            total_time: "about 1.6 h".into(),
             layers: vec![StackLayer {
                 number: 1,
                 role: "Back".into(),
@@ -254,6 +271,7 @@ mod tests {
             "step numbers aren't doubled"
         );
         assert!(h.contains("engine abcd1234"));
+        assert!(h.contains("<td>about 14 min</td>") && h.contains("<strong>about 1.6 h</strong>"));
     }
 
     #[test]

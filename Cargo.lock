@@ -2214,6 +2214,7 @@ name = "ll-export"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "libm",
  "ll-core",
  "ll-model",
  "ron",

@@ -360,6 +360,25 @@ impl App {
             });
     }
 
+    /// The cut-time model for the current material and laser.
+    fn time_model(&self) -> (ll_export::time::CutSettings, ll_export::time::Motion) {
+        let b = self.profiles.as_ref();
+        let m = b.and_then(|b| b.material(&self.material));
+        let controller = m
+            .and_then(|m| b.and_then(|b| b.machine(&m.machine)))
+            .map_or(ll_model::profiles::Controller::Grbl, |x| x.controller);
+        (
+            m.map_or(
+                ll_export::time::CutSettings {
+                    speed_um_s: 8_000,
+                    passes: 2,
+                },
+                ll_export::time::CutSettings::of,
+            ),
+            ll_export::time::Motion::for_controller(controller),
+        )
+    }
+
     fn send_profiles(&mut self) {
         let m = self
             .profiles
@@ -467,6 +486,8 @@ impl App {
         let n = layers.len();
         let mut written = 0;
         let mut files = Vec::new();
+        let (cut, motion) = self.time_model();
+        let mut estimates = Vec::new();
         for (k, s) in sheets.iter().enumerate() {
             let what: Vec<String> = s
                 .parts
@@ -498,15 +519,22 @@ impl App {
             if spacers > 0 && contents != "spacers" {
                 contents.push_str(&format!(", {spacers} spacers"));
             }
-            files.push(ll_export::assembly::CutFile { name, contents });
+            let e = ll_export::time::estimate(&s.doc, cut, &motion);
+            files.push(ll_export::assembly::CutFile {
+                name,
+                contents,
+                time: e.words(),
+            });
+            estimates.push(e);
         }
-        let html = self.assembly_sheet(files, glue_maps, steps);
+        let total = ll_export::time::sum(&estimates).words();
+        let html = self.assembly_sheet(files, glue_maps, steps, total.clone());
         let sheet_msg = match io::write_text(&self.export_dir, "00_mandala_assembly.html", &html) {
             Ok(_) => "; the assembly sheet is 00_mandala_assembly.html",
             Err(_) => "; the assembly sheet couldn't be written",
         };
         self.message = format!(
-            "Exported {written} sheet(s) to {}{sheet_msg}. Cut them in file order (front first).",
+            "Exported {written} sheet(s) to {}{sheet_msg}. Cut them in file order (front first): {total} of cutting.",
             self.export_dir
         );
     }
@@ -516,6 +544,7 @@ impl App {
         files: Vec<ll_export::assembly::CutFile>,
         glue_maps: Vec<ll_export::assembly::GlueMap>,
         steps: Vec<String>,
+        total_time: String,
     ) -> String {
         let piece = &self.doc.project.piece;
         let m = self
@@ -542,6 +571,7 @@ impl App {
             }),
             sensitiser: m.is_some_and(|m| m.sensitiser),
             files,
+            total_time,
             layers: piece
                 .layers
                 .iter()

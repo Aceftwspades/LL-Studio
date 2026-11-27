@@ -445,8 +445,12 @@ fn run(args: &[String]) -> ExitCode {
                             if code != ExitCode::SUCCESS {
                                 return code;
                             }
-                            out::line(&format!("    {}", sheet.contents));
+                            out::line(&format!("    {} · {}", sheet.contents, sheet.time));
                         }
+                        out::line(&format!(
+                            "Cutting time in all: {} (an estimate until a test cut is timed).",
+                            outcome.total_time
+                        ));
                         let html = format!("{dir}/00_mandala_assembly.html");
                         if let Err(e) = out::write_file(&html, &outcome.assembly_html) {
                             out::err_line(&format!("couldn't write {html}: {e}"));
