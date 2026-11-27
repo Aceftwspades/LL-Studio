@@ -3,12 +3,12 @@
 use ll_core::geom::{Contour, Point, Seg};
 
 /// mm (whole or with up to 3 decimals, given as µm) → µm, for readability.
-pub(crate) const fn mm(v: i32) -> i32 {
+pub const fn mm(v: i32) -> i32 {
     v * 1000
 }
 
 /// An axis-aligned rectangle with its top-left corner at (x, y).
-pub(crate) fn rect(x: i32, y: i32, w: i32, h: i32) -> Contour {
+pub fn rect(x: i32, y: i32, w: i32, h: i32) -> Contour {
     Contour {
         start: Point::new(x, y),
         segs: vec![
@@ -30,7 +30,7 @@ pub(crate) fn rect(x: i32, y: i32, w: i32, h: i32) -> Contour {
 }
 
 /// A circle of diameter `d` centred on (cx, cy), as two SVG arcs (ADR-0007).
-pub(crate) fn circle(cx: i32, cy: i32, d: i32) -> Contour {
+pub fn circle(cx: i32, cy: i32, d: i32) -> Contour {
     let r = d / 2;
     let arc = |to| Seg::Arc {
         to,
@@ -46,7 +46,7 @@ pub(crate) fn circle(cx: i32, cy: i32, d: i32) -> Contour {
 }
 
 /// An open zig-zag (for the serpentine): `rows` horizontal runs of width `w`, `pitch` apart.
-pub(crate) fn serpentine(x: i32, y: i32, w: i32, rows: i32, pitch: i32) -> Contour {
+pub fn serpentine(x: i32, y: i32, w: i32, rows: i32, pitch: i32) -> Contour {
     let mut segs = Vec::new();
     for i in 0..rows {
         let yy = y + i * pitch;
@@ -68,7 +68,7 @@ pub(crate) fn serpentine(x: i32, y: i32, w: i32, rows: i32, pitch: i32) -> Conto
 }
 
 /// A rounded rectangle (corner radius `r` ≥ 0), clockwise on screen, arcs per ADR-0007.
-pub(crate) fn rounded_rect(x: i32, y: i32, w: i32, h: i32, r: i32) -> Contour {
+pub fn rounded_rect(x: i32, y: i32, w: i32, h: i32, r: i32) -> Contour {
     if r <= 0 {
         return rect(x, y, w, h);
     }
@@ -97,7 +97,7 @@ pub(crate) fn rounded_rect(x: i32, y: i32, w: i32, h: i32, r: i32) -> Contour {
 
 /// A bending former: a circular cap of radius `r` (chord at most `max_chord`)
 /// standing on a `base`-high strip, with its chord centre at (cx, chord_y).
-pub(crate) fn former(cx: i32, chord_y: i32, r: i32, max_chord: i32, base: i32) -> Contour {
+pub fn former(cx: i32, chord_y: i32, r: i32, max_chord: i32, base: i32) -> Contour {
     let half = (max_chord / 2).min(r);
     // Cap height h = r − √(r² − half²), from integers.
     let inner = i64::from(r) * i64::from(r) - i64::from(half) * i64::from(half);
@@ -133,7 +133,7 @@ pub(crate) fn former(cx: i32, chord_y: i32, r: i32, max_chord: i32, base: i32) -
 }
 
 /// Integer square root (floor).
-pub(crate) fn isqrt(n: i64) -> i64 {
+pub fn isqrt(n: i64) -> i64 {
     if n < 2 {
         return n.max(0);
     }
@@ -147,7 +147,7 @@ pub(crate) fn isqrt(n: i64) -> i64 {
 }
 
 /// Swaps x and y about the origin (x0, y0): turns a vertical pattern horizontal.
-pub(crate) fn transpose(c: &Contour, x0: i32, y0: i32) -> Contour {
+pub fn transpose(c: &Contour, x0: i32, y0: i32) -> Contour {
     let t = |p: Point| Point::new(x0 + (p.y - y0), y0 + (p.x - x0));
     Contour {
         start: t(c.start),

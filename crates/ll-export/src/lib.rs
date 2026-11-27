@@ -6,4 +6,6 @@
 pub mod assembly;
 pub mod builtins;
 pub mod order;
+pub mod shapes;
 pub mod svg;
+pub mod testcut;

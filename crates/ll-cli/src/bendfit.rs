@@ -1,8 +1,8 @@
 //! M0 T8b bend test and T8c inlay fit ladder (temporary geometry; `ll-gen`
 //! replaces it in M2f). Measuring steps: docs/M0_TASKS.md.
 
-use crate::shapes::{former, mm, rect, rounded_rect, transpose};
 use ll_core::geom::Contour;
+use ll_export::shapes::{former, mm, rect, rounded_rect, transpose};
 use ll_export::svg::Op;
 use ll_export::svg::write::{Document, PathItem};
 

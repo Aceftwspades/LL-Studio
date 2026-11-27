@@ -9,9 +9,7 @@ mod mandala;
 mod ornament;
 mod out;
 mod piece;
-mod shapes;
 mod stack;
-mod testfiles;
 
 use ll_export::svg::lint::lint;
 use ll_export::svg::write::{Document, write};
@@ -336,14 +334,14 @@ fn run(args: &[String]) -> ExitCode {
         }
         [a, b, rest @ ..] if a == "spike" && b == "sheet" => {
             match out_path(rest, "ll-spike-sheet.svg") {
-                Ok(path) => write_checked(&testfiles::spike_sheet(), &path),
+                Ok(path) => write_checked(&ll_export::testcut::spike_sheet(), &path),
                 Err(e) => usage(&e),
             }
         }
         [a, b, rest @ ..] if a == "test-cut" && b == "mini" => {
             match out_path(rest, "ll-test-cut-mini.svg") {
                 Ok(path) => {
-                    let (doc, key) = testfiles::test_cut_mini();
+                    let (doc, key) = ll_export::testcut::test_cut_mini();
                     let code = write_checked(&doc, &path);
                     if code == ExitCode::SUCCESS {
                         out::line(

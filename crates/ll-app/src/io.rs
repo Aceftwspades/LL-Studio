@@ -141,3 +141,99 @@ pub(crate) fn recovery_root() -> Option<PathBuf> {
 pub(crate) fn pid() -> u32 {
     std::process::id()
 }
+
+/// Home-screen state that outlives a session (UI_DESIGN §3.5).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ShellState {
+    /// The Your first cut card was dismissed.
+    #[serde(default)]
+    pub(crate) first_cut_dismissed: bool,
+    /// Test files saved but not yet entered: (material id, date saved).
+    #[serde(default)]
+    pub(crate) pending_tests: Vec<(String, String)>,
+}
+
+fn shell_path() -> Option<PathBuf> {
+    recovery_root().and_then(|r| r.parent().map(|p| p.join("shell.ron")))
+}
+
+/// The saved Home state (default when missing or unreadable).
+pub(crate) fn load_shell() -> ShellState {
+    shell_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| ron::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Saves the Home state, best effort.
+pub(crate) fn save_shell(s: &ShellState) {
+    let Some(p) = shell_path() else { return };
+    if let (Some(dir), Ok(text)) = (p.parent(), ron::to_string(s)) {
+        let _ignored = std::fs::create_dir_all(dir);
+        let _ignored = write_atomic(&p, text.as_bytes());
+    }
+}
+
+/// A project file found in a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Found {
+    /// File name without `.llproj`.
+    pub(crate) name: String,
+    /// Full path.
+    pub(crate) path: String,
+    /// Minutes since it was last saved.
+    pub(crate) age_min: u64,
+}
+
+/// Project files in `dir`, newest first (at most `max`).
+pub(crate) fn list_projects(dir: &str, max: usize) -> Vec<Found> {
+    if cfg!(test) {
+        return Vec::new(); // tests never read the user's folders
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let now = std::time::SystemTime::now();
+    let mut found: Vec<(std::time::SystemTime, Found)> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension().and_then(|x| x.to_str()) != Some("llproj") {
+                return None;
+            }
+            let modified = e.metadata().ok()?.modified().ok()?;
+            let age = now.duration_since(modified).map_or(0, |d| d.as_secs() / 60);
+            Some((
+                modified,
+                Found {
+                    name: path.file_stem()?.to_string_lossy().into_owned(),
+                    path: path.display().to_string(),
+                    age_min: age,
+                },
+            ))
+        })
+        .collect();
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
+    found.into_iter().take(max).map(|(_, f)| f).collect()
+}
+
+/// Opens a project file.
+pub(crate) fn open_project(path: &str) -> Result<ll_io::project_file::Loaded, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("couldn't read {path}: {e}"))?;
+    ll_io::project_file::from_bytes(&bytes).map_err(|e| e.to_string())
+}
+
+/// Writes the mini test-cut file (and its key as a text file) into `dir`;
+/// returns the SVG's path.
+pub(crate) fn write_test_cut(dir: &str) -> Result<String, String> {
+    let (doc, key) = ll_export::testcut::test_cut_mini();
+    let path = write_sheet(dir, "ll-test-cut-mini.svg", &doc)?;
+    let mut text = String::from(
+        "LL Studio mini test cut: cut it twice, piece A with the grain left <-> right, piece B turned 90 degrees.\nWhat to measure:\n",
+    );
+    for k in key {
+        text.push_str(&format!("  {} - {}\n", k.what, k.measure));
+    }
+    write_text(dir, "ll-test-cut-mini.txt", &text)?;
+    Ok(path)
+}

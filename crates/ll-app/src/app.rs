@@ -43,6 +43,17 @@ const STOCK: (i32, i32) = (304_800, 304_800);
 /// Stock thickness until Job setup lands, µm.
 const THICKNESS: i32 = 3_000;
 
+mod home;
+
+/// Which screen the window shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+    /// Home (UI_DESIGN §3.5).
+    Home,
+    /// The open piece.
+    Editor,
+}
+
 /// A new piece's design style.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Style {
@@ -126,6 +137,11 @@ pub(crate) struct App {
     offers: Vec<Recoverable>,
     /// The open test-cut results form, if any.
     results: Option<crate::results_form::ResultsForm>,
+    screen: Screen,
+    shell: io::ShellState,
+    open_text: String,
+    /// "Save changes?" before going Home.
+    confirm_home: bool,
 }
 
 impl App {
@@ -165,6 +181,10 @@ impl App {
             last_tick: 0,
             offers: Vec::new(),
             results: None,
+            screen: Screen::Home,
+            shell: io::load_shell(),
+            open_text: String::new(),
+            confirm_home: false,
         };
         let now = io::now_ms();
         let me = io::pid();
@@ -294,6 +314,9 @@ impl App {
                 match io::save_material(&p) {
                     Ok(path) => {
                         self.message = format!("Saved the test-cut results to {path}.");
+                        let id = p.id.clone();
+                        self.shell.pending_tests.retain(|(m, _)| *m != id);
+                        io::save_shell(&self.shell);
                         match io::profiles() {
                             Ok(b) => self.profiles = Some(b),
                             Err(e) => self.message = format!("Profiles couldn't reload: {e}"),
@@ -305,6 +328,36 @@ impl App {
                 self.results = None;
             }
         }
+    }
+
+    fn home_confirm(&mut self, ctx: &egui::Context) {
+        if !self.confirm_home {
+            return;
+        }
+        egui::Window::new("Save changes?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "Save changes to {} before going Home?",
+                    self.doc.project.name
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() {
+                        self.engine.send(Msg::Save);
+                        self.confirm_home = false;
+                        self.screen = Screen::Home;
+                    }
+                    if ui.button("Don't save").clicked() {
+                        self.confirm_home = false;
+                        self.screen = Screen::Home;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_home = false;
+                    }
+                });
+            });
     }
 
     fn send_profiles(&mut self) {
@@ -514,6 +567,13 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let dirty = self.saved_rev != Some(self.rev);
+            if ui.button("Home").on_hover_text("Close this piece and go to Home").clicked() {
+                if dirty {
+                    self.confirm_home = true;
+                } else {
+                    self.screen = Screen::Home;
+                }
+            }
             ui.heading(format!(
                 "{}{}",
                 self.doc.project.name,
@@ -901,7 +961,14 @@ impl eframe::App for App {
         self.tick(&ctx);
         self.recovery_dialog(&ctx);
         self.results_window(&ctx);
+        self.home_confirm(&ctx);
         self.poll();
+        if self.screen == Screen::Home {
+            egui::CentralPanel::default().show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.home(ui));
+            });
+            return;
+        }
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::Panel::left("design")
@@ -980,6 +1047,18 @@ mod tests {
         let mut h = Harness::builder()
             .with_size(Vec2::new(1440.0, 900.0))
             .build_eframe(|cc| App::new(&cc.egui_ctx));
+        // It opens on Home.
+        h.run_steps(2);
+        for name in [
+            "YOUR FIRST CUT",
+            "SAMPLES",
+            "YOUR SETUP",
+            "7-layer spaced mandala",
+        ] {
+            let _found = h.get_by_label(name);
+        }
+        h.get_by_label("New piece").click();
+        h.run_steps(2);
         for _ in 0..3_000 {
             h.step();
             if h.query_by_label("Checked").is_some() {
@@ -1014,5 +1093,21 @@ mod tests {
             h.query_by_label("Pattern: flower").is_some(),
             "the back is a Flower of Life"
         );
+        // Unsaved: Home asks first; Cancel stays.
+        assert!(h.query_by_label_contains("(unsaved)").is_some());
+        h.get_by_label("Home").click();
+        h.run_steps(5);
+        h.get_by_label("Cancel").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Export sheets").is_some());
+        h.get_by_label("Home").click();
+        h.run_steps(5);
+        h.get_by_label("Don't save").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("SAMPLES").is_some(), "back on Home");
+        // A sample opens as its own piece.
+        h.get_by_label("5-layer vortex").click();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("5-layer vortex").is_some());
     }
 }

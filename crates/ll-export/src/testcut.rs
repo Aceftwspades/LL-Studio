@@ -5,16 +5,16 @@
 //! (T7) and docs/UI_DESIGN.md §3.6.
 
 use crate::shapes::{circle, mm, rect, serpentine};
+use crate::svg::Op;
+use crate::svg::write::{Document, PathItem};
 use ll_core::geom::Contour;
-use ll_export::svg::Op;
-use ll_export::svg::write::{Document, PathItem};
 
 fn item(op: Op, contours: Vec<Contour>) -> PathItem {
     PathItem { op, contours }
 }
 
 /// The 3-part spike sheet on layers 00–03 (100 × 40 mm).
-pub(crate) fn spike_sheet() -> Document {
+pub fn spike_sheet() -> Document {
     let mut engrave = Vec::new();
     let mut score = Vec::new();
     let mut cut = Vec::new();
@@ -39,16 +39,16 @@ pub(crate) fn spike_sheet() -> Document {
 }
 
 /// One element of the mini test cut, for the printed key.
-pub(crate) struct KeyEntry {
+pub struct KeyEntry {
     /// What to look for.
-    pub(crate) what: &'static str,
+    pub what: &'static str,
     /// What to measure or note.
-    pub(crate) measure: &'static str,
+    pub measure: &'static str,
 }
 
 /// The mini test cut (120 × 95 mm). Cut it once with the grain left ↔ right
 /// (piece A) and once turned 90° (piece B).
-pub(crate) fn test_cut_mini() -> (Document, Vec<KeyEntry>) {
+pub fn test_cut_mini() -> (Document, Vec<KeyEntry>) {
     let mut engrave = Vec::new();
     let mut score = Vec::new();
     let mut cut = Vec::new();
@@ -196,8 +196,8 @@ pub(crate) fn test_cut_mini() -> (Document, Vec<KeyEntry>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ll_export::svg::lint::lint;
-    use ll_export::svg::write::write;
+    use crate::svg::lint::lint;
+    use crate::svg::write::write;
 
     #[test]
     fn spike_sheet_passes_the_linter() {

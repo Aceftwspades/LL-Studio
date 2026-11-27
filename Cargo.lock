@@ -2161,6 +2161,8 @@ dependencies = [
  "ll-gen",
  "ll-io",
  "ll-model",
+ "ron",
+ "serde",
 ]
 
 [[package]]
