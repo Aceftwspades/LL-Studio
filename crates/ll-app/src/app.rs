@@ -45,6 +45,18 @@ const THICKNESS: i32 = 3_000;
 
 mod home;
 
+/// How the canvas shows the piece (UI_DESIGN §3.4: 2D stack, exploded,
+/// sheet layout).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    /// The layers stacked, as seen from the front.
+    Stack,
+    /// Every layer side by side.
+    Exploded,
+    /// The sheets as they will be cut.
+    Sheets,
+}
+
 /// Which screen the window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
@@ -177,6 +189,8 @@ pub(crate) struct App {
     confirm_home: bool,
     /// Stain plan preset for the assembly sheet (`tunnel`, `ombre`, `alternate`).
     finish: Option<&'static str>,
+    /// Canvas mode.
+    view: View,
 }
 
 impl App {
@@ -228,6 +242,7 @@ impl App {
             open_text: String::new(),
             confirm_home: false,
             finish: None,
+            view: View::Stack,
         };
         let now = io::now_ms();
         let me = io::pid();
@@ -1100,6 +1115,162 @@ impl App {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.view, View::Stack, "Stack");
+            ui.selectable_value(&mut self.view, View::Exploded, "Exploded");
+            ui.selectable_value(&mut self.view, View::Sheets, "Sheets");
+        });
+        match self.view {
+            View::Stack => self.canvas_stack(ui),
+            View::Exploded => self.canvas_exploded(ui),
+            View::Sheets => self.canvas_sheets(ui),
+        }
+    }
+
+    /// One layer's mesh into `painter`, centred at `centre`, `scale` px/µm.
+    fn paint_layer(
+        painter: &egui::Painter,
+        m: &ll_mesh::Mesh2D,
+        centre: Pos2,
+        scale: f32,
+        color: Color32,
+    ) {
+        let em = egui::Mesh {
+            vertices: m
+                .vertices
+                .iter()
+                .map(|v| egui::epaint::Vertex {
+                    pos: centre + Vec2::new(v[0] as f32, v[1] as f32) * scale,
+                    uv: egui::epaint::WHITE_UV,
+                    color,
+                })
+                .collect(),
+            indices: m.indices.clone(),
+            ..Default::default()
+        };
+        painter.add(egui::Shape::mesh(em));
+    }
+
+    fn canvas_exploded(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, Color32::from_rgb(0xf4, 0xef, 0xe6));
+        let Some((_, _, e)) = &self.eval else {
+            return;
+        };
+        let n = e.layers.len().max(1);
+        let cols = (1..=n).find(|c| c * c >= n).unwrap_or(n);
+        let rows = n.div_ceil(cols);
+        let cell = Vec2::new(rect.width() / cols as f32, rect.height() / rows as f32);
+        let (ow, oh) = self.doc.project.piece.outline.size();
+        let scale = (cell.x / ow as f32).min((cell.y - 18.0) / oh as f32) * 0.9;
+        for (i, layer) in e.layers.iter().enumerate() {
+            let (c, r) = (i % cols, i / cols);
+            let centre = rect.min
+                + Vec2::new(
+                    cell.x * (c as f32 + 0.5),
+                    cell.y * r as f32 + (cell.y - 18.0) / 2.0,
+                );
+            if let Some(m) = &layer.mesh {
+                let color = SHADES[(i * (SHADES.len() - 1)) / (n - 1).max(1)];
+                Self::paint_layer(&painter, m.mesh(), centre, scale, color);
+            }
+            let label = format!(
+                "{} {}",
+                i + 1,
+                role_word(self.doc.project.piece.layers[i].role)
+            );
+            let at = Pos2::new(centre.x, rect.min.y + cell.y * (r as f32 + 1.0) - 10.0);
+            painter.text(
+                at,
+                egui::Align2::CENTER_CENTER,
+                label,
+                egui::FontId::proportional(14.0),
+                Color32::DARK_GRAY,
+            );
+        }
+    }
+
+    fn canvas_sheets(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, Color32::from_rgb(0xe8, 0xe4, 0xdc));
+        let Some((_, _, e)) = &self.eval else {
+            return;
+        };
+        let piece = &self.doc.project.piece;
+        let plan = match ll_engine::export::plan_sheets(piece, THICKNESS, STOCK) {
+            Ok(p) => p,
+            Err(why) => {
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("Doesn't fit the sheet: {why}"),
+                    egui::FontId::proportional(16.0),
+                    Color32::DARK_RED,
+                );
+                return;
+            }
+        };
+        let sheets = plan
+            .iter()
+            .map(|p| p.sheet)
+            .max()
+            .map_or(0, |m| m + 1)
+            .max(1);
+        let cols = (1..=sheets).find(|c| c * c >= sheets).unwrap_or(sheets);
+        let rows = sheets.div_ceil(cols);
+        let cell = Vec2::new(rect.width() / cols as f32, rect.height() / rows as f32);
+        let scale = (cell.x / STOCK.0 as f32).min((cell.y - 18.0) / STOCK.1 as f32) * 0.92;
+        let n = e.layers.len();
+        for k in 0..sheets {
+            let (c, r) = (k % cols, k / cols);
+            let origin = rect.min
+                + Vec2::new(
+                    cell.x * c as f32 + (cell.x - STOCK.0 as f32 * scale) / 2.0,
+                    cell.y * r as f32 + 4.0,
+                );
+            let sheet = egui::Rect::from_min_size(
+                origin,
+                Vec2::new(STOCK.0 as f32, STOCK.1 as f32) * scale,
+            );
+            painter.rect_filled(sheet, 0.0, Color32::from_rgb(0xfb, 0xf7, 0xf0));
+            painter.rect_stroke(
+                sheet,
+                0.0,
+                Stroke::new(1.0, Color32::GRAY),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                Pos2::new(sheet.center().x, sheet.max.y + 9.0),
+                egui::Align2::CENTER_CENTER,
+                format!("Sheet {}", k + 1),
+                egui::FontId::proportional(13.0),
+                Color32::DARK_GRAY,
+            );
+            for p in plan.iter().filter(|p| p.sheet == k) {
+                let centre =
+                    origin + Vec2::new((p.x + p.w / 2) as f32, (p.y + p.h / 2) as f32) * scale;
+                match p.kind {
+                    ll_engine::export::PartKind::Layer(i) => {
+                        if let Some(m) = &e.layers[i].mesh {
+                            let color = SHADES[(i * (SHADES.len() - 1)) / (n - 1).max(1)];
+                            Self::paint_layer(&painter, m.mesh(), centre, scale, color);
+                        }
+                    }
+                    ll_engine::export::PartKind::Spacer | ll_engine::export::PartKind::Fence(_) => {
+                        painter.circle_filled(
+                            centre,
+                            (p.w as f32 * scale / 2.0).max(1.5),
+                            SHADES[0],
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn canvas_stack(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::from_rgb(0xf4, 0xef, 0xe6));

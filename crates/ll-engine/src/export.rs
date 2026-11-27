@@ -714,28 +714,36 @@ pub enum NestBlocked {
     TooBig(String),
 }
 
-/// S13 for pieces bigger than one sheet: the gate, then the parts nested onto
-/// `stock`-sized sheets (shelf packing; PLAN §7.2) in **cut order**: layers
-/// front first (the most detailed and most likely to fail, so a failure
-/// wastes one sheet), then the spacers.
-pub fn export_sheets(
+/// One part's place on a sheet (the box's top-left corner and size, µm).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlannedPart {
+    /// What it is.
+    pub kind: PartKind,
+    /// Sheet, from 0.
+    pub sheet: usize,
+    /// Box left edge.
+    pub x: i32,
+    /// Box top edge.
+    pub y: i32,
+    /// Box width.
+    pub w: i32,
+    /// Box height.
+    pub h: i32,
+}
+
+/// The sheet plan [`export_sheets`] cuts: every part in cut order (layers
+/// front first, then spacers) placed on `stock`-sized sheets. Used for the
+/// sheet preview too, so the preview is the export. `Err` says why a part
+/// doesn't fit.
+pub fn plan_sheets(
     piece: &Piece,
-    eval: &Evaluation,
-    acks: &BTreeSet<IssueId>,
+    thickness: i32,
     stock: (i32, i32),
-) -> Result<Result<Vec<NestedSheet>, NestBlocked>, EvalError> {
-    if let Err(why) = gate(eval, acks) {
-        return Ok(Err(NestBlocked::Gate(why)));
-    }
-    let Some(layout) = layout(piece, eval.setup.thickness) else {
-        return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
-    };
+) -> Result<Vec<PlannedPart>, String> {
+    let layout = layout(piece, thickness).ok_or("this outline isn't supported yet")?;
     let (w, h) = piece.outline.size();
-    let round = matches!(piece.outline, Outline::Circle { .. });
-    let s = eval.setup;
     let fence = fenced(piece, stock);
-    let n = eval.layers.len();
-    // Parts in cut order.
+    let n = piece.layers.len();
     let mut kinds: Vec<PartKind> = (0..n).rev().map(PartKind::Layer).collect();
     kinds.extend(std::iter::repeat_n(
         PartKind::Spacer,
@@ -749,10 +757,57 @@ pub fn export_sheets(
             PartKind::Spacer => (SPACER.0, SPACER.0),
         })
         .collect();
-    let placed = match ll_gen::nest::shelf(&boxes, stock, MARGIN, SPACER_SPACING) {
+    let placed =
+        ll_gen::nest::shelf(&boxes, stock, MARGIN, SPACER_SPACING).map_err(|e| e.to_string())?;
+    Ok(kinds
+        .iter()
+        .zip(&boxes)
+        .zip(&placed)
+        .map(|((&kind, &(bw, bh)), p)| PlannedPart {
+            kind,
+            sheet: p.sheet,
+            x: p.x,
+            y: p.y,
+            w: bw,
+            h: bh,
+        })
+        .collect())
+}
+
+/// S13 for pieces bigger than one sheet: the gate, then the parts nested onto
+/// `stock`-sized sheets (shelf packing; PLAN §7.2) in **cut order**: layers
+/// front first (the most detailed and most likely to fail, so a failure
+/// wastes one sheet), then the spacers.
+pub fn export_sheets(
+    piece: &Piece,
+    eval: &Evaluation,
+    acks: &BTreeSet<IssueId>,
+    stock: (i32, i32),
+) -> Result<Result<Vec<NestedSheet>, NestBlocked>, EvalError> {
+    if let Err(why) = gate(eval, acks) {
+        return Ok(Err(NestBlocked::Gate(why)));
+    }
+    if layout(piece, eval.setup.thickness).is_none() {
+        return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
+    }
+    let (w, h) = piece.outline.size();
+    let round = matches!(piece.outline, Outline::Circle { .. });
+    let s = eval.setup;
+    let fence = fenced(piece, stock);
+    let n = eval.layers.len();
+    let plan = match plan_sheets(piece, s.thickness, stock) {
         Ok(p) => p,
-        Err(e) => return Ok(Err(NestBlocked::TooBig(e.to_string()))),
+        Err(e) => return Ok(Err(NestBlocked::TooBig(e))),
     };
+    let kinds: Vec<PartKind> = plan.iter().map(|p| p.kind).collect();
+    let placed: Vec<ll_gen::nest::Placement> = plan
+        .iter()
+        .map(|p| ll_gen::nest::Placement {
+            sheet: p.sheet,
+            x: p.x,
+            y: p.y,
+        })
+        .collect();
     let disc = cut_holes(&[spacer_disc(Point::new(0, 0))], &[], TOL_FULL, s.min_gap)?;
     let spacer = emit(&disc.material, s.kerf_inner, s.kerf_release)?;
     // The ring's outer edge: one release cut. Its inner edge is the layer's

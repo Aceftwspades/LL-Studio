@@ -1,0 +1,110 @@
+//! Acceptance suite (PLAN §13.1): every mandala style, at sizes across the
+//! range, on the built-in acceptance materials, must evaluate with **no Hard
+//! issues and no Advisory notes** (Info, such as cells too small to cut, is
+//! fine). The quick set runs with every test run; the full matrix
+//! (`cargo test -p ll-engine --test acceptance -- --ignored`) takes minutes.
+
+#![expect(
+    clippy::expect_used,
+    reason = "test setup: built-ins and the evaluation must exist"
+)]
+
+use ll_engine::key::Lod;
+use ll_engine::pipeline::{Evaluator, ProfilesIn};
+use ll_gen::recipe::{Wood, aligned_piece, mandala_piece, rosette_piece, vortex_piece};
+use ll_model::issue::Severity;
+use ll_model::project::{Assembly, Piece};
+
+const STYLES: [&str; 4] = ["lace", "rosette", "vortex", "aligned"];
+
+fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
+    let gap = 6_000;
+    match style {
+        "rosette" => rosette_piece(layers, diameter, gap, wood),
+        "vortex" => vortex_piece(layers, diameter, gap, wood),
+        "aligned" => {
+            let mut p = aligned_piece(layers, diameter, gap, wood);
+            p.assembly = Assembly::Glued;
+            p
+        }
+        _ => mandala_piece(layers, diameter, gap, wood),
+    }
+}
+
+/// Problems (Hard or Advisory) for one combination, in words.
+fn problems(material: &str, style: &str, layers: u32, diameter: i32) -> Vec<String> {
+    let b = ll_export::builtins::builtins().expect("built-in profiles");
+    let m = b.material(material).expect("material");
+    let wood = Wood::of(m.min_width.get(), m.min_gap.get(), m.grain_factor_milli);
+    let p = piece(style, layers, diameter, wood);
+    let e = Evaluator::new(1 << 30)
+        .evaluate(&p, &ProfilesIn::new(m, 3_000), Lod::Full)
+        .expect("evaluates");
+    e.issues
+        .iter()
+        .filter(|i| i.finding.code.severity() != Severity::Info)
+        .map(|i| {
+            format!(
+                "{material} {style} {layers}×{} mm: layer {} {:?} at {:?}",
+                diameter / 1_000,
+                i.index + 1,
+                i.finding.code,
+                i.finding.at
+            )
+        })
+        .collect()
+}
+
+fn run(materials: &[&str], sizes: &[i32], layers: &[u32]) {
+    let mut bad = Vec::new();
+    for m in materials {
+        for s in STYLES {
+            for &d in sizes {
+                for &n in layers {
+                    bad.extend(problems(m, s, n, d));
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} problem(s):\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}
+
+#[test]
+fn quick_set_is_clean() {
+    run(&["ply-3mm-20w"], &[120_000, 195_000, 260_000], &[3]);
+    run(&["walnut-3mm-20w"], &[120_000], &[3]);
+}
+
+fn full(material: &str) {
+    let sizes: Vec<i32> = (120..=290).step_by(10).map(|d| d * 1_000).collect();
+    run(&[material], &sizes, &[3, 5, 7]);
+}
+
+#[test]
+#[ignore = "full matrix: minutes; run with --ignored"]
+fn full_matrix_ply() {
+    full("ply-3mm-20w");
+}
+
+#[test]
+#[ignore = "full matrix: minutes; run with --ignored"]
+fn full_matrix_basswood() {
+    full("basswood-3mm-20w");
+}
+
+#[test]
+#[ignore = "full matrix: minutes; run with --ignored"]
+fn full_matrix_walnut() {
+    full("walnut-3mm-20w");
+}
+
+#[test]
+#[ignore = "full matrix: minutes; run with --ignored"]
+fn full_matrix_oak() {
+    full("oak-3mm-20w");
+}

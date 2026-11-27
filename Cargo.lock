@@ -2160,6 +2160,7 @@ dependencies = [
  "ll-export",
  "ll-gen",
  "ll-io",
+ "ll-mesh",
  "ll-model",
  "ron",
  "serde",
