@@ -27,6 +27,8 @@ pub(crate) struct Rules {
     pub(crate) min_width: Option<i32>,
     pub(crate) min_gap: Option<i32>,
     pub(crate) accept_notes: bool,
+    /// The grain runs left ↔ right on the bed (`--grain x`, the default).
+    pub(crate) grain_along_x: bool,
 }
 
 impl Default for Rules {
@@ -36,6 +38,7 @@ impl Default for Rules {
             kerf: None,
             min_width: None,
             min_gap: None,
+            grain_along_x: true,
             accept_notes: false,
         }
     }
@@ -67,6 +70,7 @@ impl Rules {
         }
         p.min_width = self.min_width.unwrap_or(p.min_width);
         p.min_gap = self.min_gap.unwrap_or(p.min_gap);
+        p.grain_along_x = self.grain_along_x;
         Ok(p)
     }
 
@@ -96,6 +100,16 @@ pub(crate) struct Made {
     pub(crate) report: Vec<String>,
     /// Sheet layout.
     pub(crate) layout: Layout,
+}
+
+/// Parses `--grain x|y` into `rules`.
+pub(crate) fn grain(rules: &mut Rules, val: Option<&String>) -> Result<(), String> {
+    rules.grain_along_x = match val.map(String::as_str) {
+        Some("x") => true,
+        Some("y") => false,
+        _ => return Err("--grain must be x (left-right on the bed) or y (front-back)".to_owned()),
+    };
+    Ok(())
 }
 
 /// One plain-language report line; `part` names the part ("" for a single part).

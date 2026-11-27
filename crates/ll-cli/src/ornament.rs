@@ -308,6 +308,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 }
             }
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
+            "--grain" => crate::piece::grain(&mut o.rules, val)?,
             "--thickness" => o.thickness = crate::piece::um(val, name)?,
             "--out" => out = Some(val.ok_or("--out needs a file name")?.clone()),
             "--accept-notes" => {

@@ -45,7 +45,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette] [--assembly spaced|glued] [--fence] [--tabs] [--layers N] [--diameter MM]
+    ll-cli mandala [--style lace|vortex|aligned|rosette] [--assembly spaced|glued] [--fence] [--tabs] [--sheet WxH] [--grain x|y] [--layers N] [--diameter MM]
                    [--spacers-high N] [--material ID] [--thickness MM] [--kerf MM] [--accept-notes] [--out-dir DIR]
                                         layered spaced mandala (default 7 layers, 260 mm): a Flower
                                         of Life back, web layers with growing windows in front
@@ -61,7 +61,10 @@ USAGE:
     ll-cli --version | --help
 
 Kerf, minimum width and minimum gap come from --material (default ply-3mm-20w);
---kerf, --min-width and --min-gap override it for one run.
+--kerf, --min-width and --min-gap override it for one run. On solid wood, walls that
+bridge across the grain must be wider (the material's grain factor); --grain x|y says
+which way the grain runs on the bed (x = left-right, the default). mandala --sheet WxH
+sets the sheet or board size in mm (default 304.8x304.8).
 
 In LightBurn: turn optimisation off and set kerf offset 0 on every layer.
 ";

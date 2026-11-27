@@ -156,6 +156,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
             "--min-width" => o.rules.min_width = Some(um(val, name)?),
             "--min-gap" => o.rules.min_gap = Some(um(val, name)?),
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
+            "--grain" => crate::piece::grain(&mut o.rules, val)?,
             "--out" => out = Some(val.ok_or("--out needs a file name")?.clone()),
             "--accept-notes" => {
                 o.rules.accept_notes = true;

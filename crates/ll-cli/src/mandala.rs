@@ -316,6 +316,19 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     })
 }
 
+/// `--sheet WxH` in mm (e.g. `304.8x304.8`, `600x140` for a board).
+fn sheet(val: Option<&String>) -> Result<(i32, i32), String> {
+    let bad = || "--sheet needs WIDTHxHEIGHT in mm, e.g. 600x140".to_owned();
+    let v = val.ok_or_else(bad)?;
+    let (w, h) = v.split_once(['x', 'X']).ok_or_else(bad)?;
+    let w = ll_model::calibration::parse_mm(w).map_err(|_| bad())?;
+    let h = ll_model::calibration::parse_mm(h).map_err(|_| bad())?;
+    if w < 50_000 || h < 50_000 {
+        return Err("--sheet: each side must be at least 50 mm".to_owned());
+    }
+    Ok((w, h))
+}
+
 /// Parses options over the defaults; returns (options, output folder).
 pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     let mut o = Options::default();
@@ -343,6 +356,8 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--min-width" => o.rules.min_width = Some(um(val, name)?),
             "--min-gap" => o.rules.min_gap = Some(um(val, name)?),
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
+            "--sheet" => o.stock = sheet(val)?,
+            "--grain" => crate::piece::grain(&mut o.rules, val)?,
             "--style" => match val.map(String::as_str) {
                 Some("lace") => (o.vortex, o.aligned, o.rosette) = (false, false, false),
                 Some("vortex") => (o.vortex, o.aligned, o.rosette) = (true, false, false),
@@ -532,6 +547,29 @@ mod tests {
             Some(ll_model::project::ParamValue::Len(
                 ll_model::units::Um::new_checked(3_500).unwrap()
             ))
+        );
+    }
+
+    #[test]
+    fn sheet_and_grain_options() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&["--sheet", "600x140", "--grain", "y"])).unwrap();
+        assert_eq!(o.stock, (600_000, 140_000));
+        assert!(!o.rules.grain_along_x);
+        assert!(parse(&args(&["--sheet", "600"])).is_err());
+        assert!(parse(&args(&["--grain", "z"])).is_err());
+        // A 120 mm piece on a 140 mm-wide board: one layer per board width.
+        let o = Options {
+            layers: 3,
+            diameter: 120_000,
+            stock: (600_000, 140_000),
+            ..Options::default()
+        };
+        let out = run(&o).unwrap();
+        assert_eq!(
+            out.sheets.len(),
+            1,
+            "three 120 mm layers in a row on a 600 mm board"
         );
     }
 
