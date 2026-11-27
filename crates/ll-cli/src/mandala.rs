@@ -3,12 +3,12 @@
 //! evaluates and checks every layer; export nests the layers and spacers onto
 //! stock-sized sheets, front layer first, one file per sheet.
 
-use crate::piece::{Rules, describe, describe_filled, um};
+use crate::piece::{Rules, describe_filled, um};
 use ll_engine::export::{NestBlocked, PartKind, export_sheets};
 use ll_engine::key::Lod;
 use ll_engine::pipeline::Evaluator;
 use ll_export::svg::write::{Document, mm};
-use ll_gen::recipe::mandala_piece;
+use ll_gen::recipe::{Wood, mandala_piece};
 use ll_model::issue::{IssueCode, IssueId, Severity};
 use ll_model::project::{LayerRole, Piece};
 use std::collections::BTreeSet;
@@ -91,14 +91,21 @@ fn layer_label(i: usize, n: usize, role: LayerRole) -> String {
 /// The mandala as a piece.
 pub(crate) fn piece(o: &Options) -> Piece {
     let gap = i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness;
+    let wood = o.rules.material().map_or(Wood::PLY, |m| {
+        Wood::of(
+            o.rules.min_width.unwrap_or(m.min_width.get()),
+            o.rules.min_gap.unwrap_or(m.min_gap.get()),
+            m.grain_factor_milli,
+        )
+    });
     let mut p = if o.rosette {
-        ll_gen::recipe::rosette_piece(o.layers, o.diameter, gap, 2_500)
+        ll_gen::recipe::rosette_piece(o.layers, o.diameter, gap, wood)
     } else if o.aligned {
-        ll_gen::recipe::aligned_piece(o.layers, o.diameter, gap)
+        ll_gen::recipe::aligned_piece(o.layers, o.diameter, gap, wood)
     } else if o.vortex {
-        ll_gen::recipe::vortex_piece(o.layers, o.diameter, gap, 2_500)
+        ll_gen::recipe::vortex_piece(o.layers, o.diameter, gap, wood)
     } else {
-        mandala_piece(o.layers, o.diameter, gap, 2_500)
+        mandala_piece(o.layers, o.diameter, gap, wood)
     };
     if o.glued {
         p.assembly = ll_model::project::Assembly::Glued;
@@ -134,14 +141,17 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         for failure in &layer.geom.layer().failures {
             report.push(format!("error: {name}: {failure}"));
         }
-        for issue in eval.issues.iter().filter(|x| x.index == i) {
-            if issue.finding.code != IssueCode::FeatureFailed {
-                report.push(format!(
-                    "{} (from the layer's centre)",
-                    describe(&issue.finding, &name)
-                ));
-            }
-        }
+        let found: Vec<_> = eval
+            .issues
+            .iter()
+            .filter(|x| x.index == i && x.finding.code != IssueCode::FeatureFailed)
+            .map(|x| x.finding.clone())
+            .collect();
+        report.extend(crate::piece::describe_all(
+            &found,
+            &name,
+            " (from the layer's centre)",
+        ));
         let solid = layer.geom.layer().filled.len();
         if solid > 0 {
             report.push(format!(
@@ -496,6 +506,33 @@ mod tests {
             })
             .collect();
         assert!(motifs.windows(2).all(|w| w[0] != w[1]), "{motifs:?}");
+    }
+
+    #[test]
+    fn hardwood_mandalas_thicken_their_walls_and_cut_clean() {
+        let mut o = Options {
+            layers: 4,
+            diameter: 200_000,
+            ..Options::default()
+        };
+        o.rules.material = "walnut-3mm-20w".to_owned();
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+        let p = piece(&o);
+        let wall = p.layers[1].bands[0]
+            .params
+            .get(&ll_model::project::ParamKey("wall".into()))
+            .cloned();
+        assert_eq!(
+            wall,
+            Some(ll_model::project::ParamValue::Len(
+                ll_model::units::Um::new_checked(3_500).unwrap()
+            ))
+        );
     }
 
     #[test]

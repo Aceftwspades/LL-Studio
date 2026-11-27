@@ -89,6 +89,56 @@ pub fn min_width(material: &[Shape], w: i32, tol: i32) -> Result<Vec<Finding>, O
     ))
 }
 
+/// Advisory: walls thinner than the grain-aware minimum (PLAN §6.3 neck
+/// rule without the length term): a wall bridging **across** the grain needs
+/// `a`·`w`, one running along it `w` (`a` = `grain_milli` / 1000; ply is 1).
+///
+/// Opening with an ellipse (semi-axes a·w/2 along the grain, w/2 across) is
+/// exactly a circular opening of radius w/2 in coordinates shrunk by 1/a
+/// along the grain, so the material is scaled, checked with
+/// [`min_width`], and the findings are mapped back.
+pub fn min_width_grain(
+    material: &[Shape],
+    w: i32,
+    grain_milli: u32,
+    grain_along_x: bool,
+    tol: i32,
+) -> Result<Vec<Finding>, OpError> {
+    if grain_milli <= 1_000 {
+        return min_width(material, w, tol);
+    }
+    let a = i64::from(grain_milli);
+    let shrink = |v: i32| i32::try_from(i64::from(v) * 1_000 / a).unwrap_or(v);
+    let grow = |v: i32| i32::try_from(i64::from(v) * a / 1_000).unwrap_or(v);
+    let map = |p: Point, f: &dyn Fn(i32) -> i32| {
+        if grain_along_x {
+            Point::new(f(p.x), p.y)
+        } else {
+            Point::new(p.x, f(p.y))
+        }
+    };
+    let scaled: Vec<Shape> = material
+        .iter()
+        .map(|sh| {
+            sh.iter()
+                .map(|ring| {
+                    let mut r: Vec<Point> = ring.iter().map(|&p| map(p, &shrink)).collect();
+                    r.dedup();
+                    r
+                })
+                .collect()
+        })
+        .collect();
+    Ok(min_width(&scaled, w, tol)?
+        .into_iter()
+        .map(|f| Finding {
+            at: map(f.at, &grow),
+            area: f.area * a / 1_000,
+            ..f
+        })
+        .collect())
+}
+
 /// Advisory: gaps narrower than `g` µm.
 pub fn min_gap(material: &[Shape], g: i32, tol: i32) -> Result<Vec<Finding>, OpError> {
     let half = g / 2;
@@ -424,6 +474,62 @@ mod tests {
         let codes: Vec<IssueCode> = f.iter().map(|x| x.code).collect();
         assert_eq!(codes, vec![IssueCode::GlueArea, IssueCode::GlueReach]);
         assert!(f[1].at.x > 100_000, "the far end is reported");
+    }
+
+    #[test]
+    fn walls_across_the_grain_need_more_width() {
+        // Two 10 mm squares joined by a 2.5 mm bar: one pair stacked in Y
+        // (a vertical bar), one side by side in X (a horizontal bar).
+        let vertical = boolean(
+            &[rect(0, 0, 10_000, 10_000), rect(0, 16_000, 10_000, 10_000)],
+            &[rect(3_750, 9_000, 2_500, 8_000)],
+            Bool::Union,
+        )
+        .unwrap();
+        let horizontal = boolean(
+            &[rect(0, 0, 10_000, 10_000), rect(16_000, 0, 10_000, 10_000)],
+            &[rect(9_000, 3_750, 8_000, 2_500)],
+            Bool::Union,
+        )
+        .unwrap();
+        // Ply (a = 1): both are fine at w = 2 mm.
+        assert!(
+            min_width_grain(&vertical, 2_000, 1_000, true, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            min_width_grain(&horizontal, 2_000, 1_000, true, 10)
+                .unwrap()
+                .is_empty()
+        );
+        // Walnut (a = 1.5) with the grain along X: the vertical bar's fibres
+        // run across it (short grain), so it needs 3 mm and 2.5 mm fails;
+        // the horizontal bar's fibres run along it and it passes.
+        let f = min_width_grain(&vertical, 2_000, 1_500, true, 10).unwrap();
+        assert_eq!(f.len(), 1, "the vertical bar is short grain");
+        assert!(
+            (f[0].at.x - 5_000).abs() < 500 && (f[0].at.y - 13_000).abs() < 1_500,
+            "{:?}",
+            f[0].at
+        );
+        assert!(
+            min_width_grain(&horizontal, 2_000, 1_500, true, 10)
+                .unwrap()
+                .is_empty()
+        );
+        // Grain along Y swaps them.
+        assert!(
+            min_width_grain(&vertical, 2_000, 1_500, false, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            min_width_grain(&horizontal, 2_000, 1_500, false, 10)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

@@ -42,12 +42,43 @@ fn band(id: u32, family: &str, params: Vec<(&str, ParamValue)>) -> Arc<Band> {
     })
 }
 
+/// What the material asks of a design, µm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wood {
+    /// Minimum gap g (the narrowest opening that cuts clean).
+    pub min_gap: i32,
+    /// Wall between cells.
+    pub wall: i32,
+}
+
+impl Wood {
+    /// 3 mm ply (no grain rule): 2.5 mm walls, 2.5 mm gaps.
+    pub const PLY: Self = Self {
+        min_gap: 2_500,
+        wall: MANDALA_WALL,
+    };
+
+    /// For a material with minimum width `min_width`, minimum gap `min_gap`
+    /// and grain factor `grain_milli` (thousandths; ply 1000). On solid
+    /// wood a wall that bridges across the grain needs a × w, so the walls
+    /// are max(2.5 mm, a·w + 0.2 mm), rounded up to 0.1 mm.
+    pub fn of(min_width: i32, min_gap: i32, grain_milli: u32) -> Self {
+        let across = i64::from(min_width) * i64::from(grain_milli.max(1_000)) / 1_000 + 200;
+        let wall = i32::try_from((across + 99) / 100 * 100).unwrap_or(MANDALA_WALL);
+        Self {
+            min_gap,
+            wall: wall.max(MANDALA_WALL),
+        }
+    }
+}
+
 /// One layer of a recipe: its role and bands.
 pub type LayerPlan = (LayerRole, Vec<Arc<Band>>);
 
 /// A spaced mandala of `layers` (2–9) layers on a round piece of `diameter`
 /// µm, back first. Band ids start at `first_id`.
-pub fn spaced_mandala(layers: u32, diameter: i32, min_gap: i32, first_id: u32) -> Vec<LayerPlan> {
+pub fn spaced_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+    let (min_gap, wall) = (wood.min_gap, wood.wall);
     let n = layers.clamp(2, 9);
     let inner = diameter / 2 - MANDALA_RIM;
     let hang = ("hang_hole", len(4_000));
@@ -60,7 +91,7 @@ pub fn spaced_mandala(layers: u32, diameter: i32, min_gap: i32, first_id: u32) -
                 diameter,
                 rim: MANDALA_RIM,
                 generations: g,
-                wall: MANDALA_WALL,
+                wall,
                 ..FlowerSpec::flower_120()
             };
             s.radius() >= s.min_radius(min_gap)
@@ -74,7 +105,7 @@ pub fn spaced_mandala(layers: u32, diameter: i32, min_gap: i32, first_id: u32) -
             vec![
                 ("generations", ParamValue::Int(i64::from(generations))),
                 ("rim", len(MANDALA_RIM)),
-                ("wall", len(MANDALA_WALL)),
+                ("wall", len(wall)),
                 hang.clone(),
             ],
         )],
@@ -116,7 +147,7 @@ pub fn spaced_mandala(layers: u32, diameter: i32, min_gap: i32, first_id: u32) -
                     ("spokes", ParamValue::Int(i64::from(spokes))),
                     ("rings", ParamValue::Int(i64::from(rings))),
                     ("twist", ParamValue::Int(i64::from(twist))),
-                    ("wall", len(MANDALA_WALL)),
+                    ("wall", len(wall)),
                     hang.clone(),
                 ],
             )],
@@ -133,11 +164,11 @@ pub fn spaced_vortex(
     diameter: i32,
     sides: u32,
     step_mdeg: i32,
-    min_gap: i32,
+    wood: Wood,
     first_id: u32,
 ) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
-    let mut out = spaced_mandala(2, diameter, min_gap, first_id);
+    let mut out = spaced_mandala(2, diameter, wood, first_id);
     out.truncate(1); // keep the Flower of Life back
     let inner = diameter / 2 - MANDALA_RIM;
     for i in 1..n {
@@ -181,7 +212,8 @@ pub const ALIGNED_WALL: i32 = 6_000;
 /// (odd layers add one between each pair), so each layer has glue lines
 /// across its whole face, not only at the rim. Windows grow toward the front
 /// as in [`spaced_mandala`]; the back has no window.
-pub fn aligned_mandala(layers: u32, diameter: i32, first_id: u32) -> Vec<LayerPlan> {
+pub fn aligned_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+    let wall = ALIGNED_WALL.max(wood.wall);
     let n = layers.clamp(2, 9);
     let inner = diameter / 2 - MANDALA_RIM;
     // Shared spokes about every 30 mm at the rim circle (reach 35 mm).
@@ -220,7 +252,7 @@ pub fn aligned_mandala(layers: u32, diameter: i32, first_id: u32) -> Vec<LayerPl
                     ("spokes", ParamValue::Int(i64::from(spokes))),
                     ("rings", ParamValue::Int(i64::from(rings))),
                     ("twist", ParamValue::Int(0)),
-                    ("wall", len(ALIGNED_WALL)),
+                    ("wall", len(wall)),
                     ("corner", len(2_000)),
                     hang.clone(),
                 ],
@@ -236,9 +268,9 @@ pub fn aligned_mandala(layers: u32, diameter: i32, first_id: u32) -> Vec<LayerPl
 /// outward); the motifs rotate through petals, zigzag, scallop and spokes
 /// from layer to layer, and each layer turns half a wedge (π/n) from its
 /// neighbour so the petals interleave.
-pub fn rosette_mandala(layers: u32, diameter: i32, min_gap: i32, first_id: u32) -> Vec<LayerPlan> {
+pub fn rosette_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
-    let mut out = spaced_mandala(2, diameter, min_gap, first_id);
+    let mut out = spaced_mandala(2, diameter, wood, first_id);
     out.truncate(1); // the Flower of Life back
     let inner = diameter / 2 - MANDALA_RIM;
     let order = ["petals", "zigzag", "scallop", "spokes"];
@@ -276,7 +308,7 @@ pub fn rosette_mandala(layers: u32, diameter: i32, min_gap: i32, first_id: u32) 
                         "phase",
                         ParamValue::Int(i64::from(half_wedge * i32::try_from(i % 2).unwrap_or(0))),
                     ),
-                    ("wall", len(MANDALA_WALL)),
+                    ("wall", len(wood.wall)),
                     ("hang_hole", len(4_000)),
                 ],
             )],
@@ -286,34 +318,26 @@ pub fn rosette_mandala(layers: u32, diameter: i32, min_gap: i32, first_id: u32) 
 }
 
 /// A rosette mandala as a whole piece (spacer gap `gap` µm).
-pub fn rosette_piece(layers: u32, diameter: i32, gap: i32, min_gap: i32) -> Piece {
-    piece_from(
-        rosette_mandala(layers, diameter, min_gap, 100),
-        diameter,
-        gap,
-    )
+pub fn rosette_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(rosette_mandala(layers, diameter, wood, 100), diameter, gap)
 }
 
 /// An aligned mandala as a whole piece (gap `gap` µm; set the assembly to
 /// glued for the glued stack).
-pub fn aligned_piece(layers: u32, diameter: i32, gap: i32) -> Piece {
-    piece_from(aligned_mandala(layers, diameter, 100), diameter, gap)
+pub fn aligned_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(aligned_mandala(layers, diameter, wood, 100), diameter, gap)
 }
 
 /// A spaced mandala as a whole piece: `layers` layers on a round outline of
 /// `diameter` µm with spacer gap `gap` µm.
-pub fn mandala_piece(layers: u32, diameter: i32, gap: i32, min_gap: i32) -> Piece {
-    piece_from(
-        spaced_mandala(layers, diameter, min_gap, 100),
-        diameter,
-        gap,
-    )
+pub fn mandala_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(spaced_mandala(layers, diameter, wood, 100), diameter, gap)
 }
 
 /// A spaced vortex as a whole piece (hexagon windows, 6° per layer).
-pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, min_gap: i32) -> Piece {
+pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     piece_from(
-        spaced_vortex(layers, diameter, 6, 6_000, min_gap, 100),
+        spaced_vortex(layers, diameter, 6, 6_000, wood, 100),
         diameter,
         gap,
     )
@@ -352,7 +376,7 @@ mod tests {
 
     #[test]
     fn aligned_layers_share_straight_spokes() {
-        let plan = aligned_mandala(7, 260_000, 10);
+        let plan = aligned_mandala(7, 260_000, Wood::PLY, 10);
         let int = |b: &Band, k: &str| match b.params.get(&ParamKey(k.into())) {
             Some(ParamValue::Int(v)) => *v,
             _ => -1,
@@ -375,8 +399,27 @@ mod tests {
     }
 
     #[test]
+    fn walls_follow_the_wood() {
+        assert_eq!(
+            Wood::of(2_000, 2_500, 1_000).wall,
+            2_500,
+            "ply keeps 2.5 mm"
+        );
+        assert_eq!(
+            Wood::of(2_200, 2_500, 1_500).wall,
+            3_500,
+            "walnut: 2.2 × 1.5 + 0.2"
+        );
+        assert_eq!(
+            Wood::of(2_500, 2_800, 1_800).wall,
+            4_700,
+            "oak: 2.5 × 1.8 + 0.2"
+        );
+    }
+
+    #[test]
     fn a_seven_layer_260mm_mandala_has_a_flower_back_and_growing_windows() {
-        let plan = spaced_mandala(7, 260_000, 2_500, 10);
+        let plan = spaced_mandala(7, 260_000, Wood::PLY, 10);
         assert_eq!(plan.len(), 7);
         assert_eq!(plan[0].0, LayerRole::Back);
         assert_eq!(plan[6].0, LayerRole::Front);

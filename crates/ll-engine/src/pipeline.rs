@@ -22,7 +22,8 @@ use ll_core::flatten::{area2, flatten};
 use ll_core::geom::{Contour, Point};
 use ll_core::ops::{Bool, OpError, Shape, boolean};
 use ll_core::validate::{
-    Finding, connectivity, erode_for_view, glue_coverage, glue_zone, min_gap, min_width, outside,
+    Finding, connectivity, erode_for_view, glue_coverage, glue_zone, min_gap, min_width_grain,
+    outside,
 };
 use ll_gen::family::{Ctx, holes};
 use ll_mesh::{Mesh2D, triangulate};
@@ -84,6 +85,10 @@ pub struct ResolvedSetup {
     pub min_gap: i32,
     /// Stock thickness (spacer counts, cover depths).
     pub thickness: i32,
+    /// Grain factor a, thousandths (1000 = no grain rule: ply).
+    pub grain_milli: u32,
+    /// The grain runs along the bed's X axis (left ↔ right).
+    pub grain_along_x: bool,
 }
 
 /// S1 inputs: the geometric fields of the material and stock.
@@ -99,6 +104,10 @@ pub struct ProfilesIn {
     pub min_gap: i32,
     /// Measured stock thickness.
     pub thickness: i32,
+    /// Grain factor a, thousandths.
+    pub grain_milli: u32,
+    /// The grain runs left ↔ right on the bed (the test cut's convention).
+    pub grain_along_x: bool,
 }
 
 impl ProfilesIn {
@@ -110,6 +119,8 @@ impl ProfilesIn {
             min_width: material.min_width.get(),
             min_gap: material.min_gap.get(),
             thickness,
+            grain_milli: material.grain_factor_milli,
+            grain_along_x: true,
         }
     }
 }
@@ -128,7 +139,9 @@ impl Canon for ProfilesIn {
         e.framed(|e| canon_axis(&self.release, e))?;
         e.field(&self.min_width)?;
         e.field(&self.min_gap)?;
-        e.field(&self.thickness)
+        e.field(&self.thickness)?;
+        e.field(&self.grain_milli)?;
+        e.field(&self.grain_along_x)
     }
 }
 
@@ -152,6 +165,8 @@ fn resolve_profiles(i: &ProfilesIn) -> ResolvedSetup {
         min_width: i.min_width,
         min_gap: i.min_gap,
         thickness: i.thickness,
+        grain_milli: i.grain_milli,
+        grain_along_x: i.grain_along_x,
     }
 }
 
@@ -747,7 +762,14 @@ fn validate_layer(i: &ValidateLayerIn) -> Result<Vec<Finding>, EvalError> {
     let m = &i.written.written().material;
     let s = i.setup.setup();
     let mut f = connectivity(m);
-    f.extend(min_width(m, s.min_width, TOL_FULL)?);
+    // Grain-aware: walls bridging across the grain need a × w on solid wood.
+    f.extend(min_width_grain(
+        m,
+        s.min_width,
+        s.grain_milli,
+        s.grain_along_x,
+        TOL_FULL,
+    )?);
     f.extend(min_gap(m, s.min_gap, TOL_FULL)?);
     Ok(f)
 }
@@ -1329,6 +1351,8 @@ pub(crate) mod tests {
             min_width: 2_000,
             min_gap: 2_500,
             thickness: 3_000,
+            grain_milli: 1_000,
+            grain_along_x: true,
         }
     }
 

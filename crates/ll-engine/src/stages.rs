@@ -71,7 +71,7 @@ pub const fn version(stage: StageId) -> u32 {
 }
 
 /// S1 ResolveProfiles.
-pub const STAGE_VERSION_PROFILES: u32 = 1;
+pub const STAGE_VERSION_PROFILES: u32 = 2;
 /// S2 Arrange.
 pub const STAGE_VERSION_ARRANGE: u32 = 1;
 /// S3 Compose.
@@ -91,7 +91,7 @@ pub const STAGE_VERSION_VALIDATE_QUICK: u32 = 1;
 /// S10 ValidateFull.
 pub const STAGE_VERSION_VALIDATE_FULL: u32 = 1;
 /// S10b ValidateLayer.
-pub const STAGE_VERSION_VALIDATE_LAYER: u32 = 1;
+pub const STAGE_VERSION_VALIDATE_LAYER: u32 = 2;
 /// S11 Glue.
 pub const STAGE_VERSION_GLUE: u32 = 1;
 /// S12 Nest.

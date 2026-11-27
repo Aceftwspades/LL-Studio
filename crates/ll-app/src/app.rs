@@ -78,13 +78,19 @@ impl Style {
     }
 }
 
-fn new_document(layers: u32, diameter_mm: i32, style: Style, glued: bool) -> Document {
+fn new_document(
+    layers: u32,
+    diameter_mm: i32,
+    style: Style,
+    glued: bool,
+    wood: ll_gen::recipe::Wood,
+) -> Document {
     let (d, gap) = (diameter_mm * 1_000, 2 * THICKNESS);
     let mut piece = match style {
-        Style::Vortex => ll_gen::recipe::vortex_piece(layers, d, gap, 2_500),
-        Style::Lace => ll_gen::recipe::mandala_piece(layers, d, gap, 2_500),
-        Style::Aligned => ll_gen::recipe::aligned_piece(layers, d, gap),
-        Style::Rosette => ll_gen::recipe::rosette_piece(layers, d, gap, 2_500),
+        Style::Vortex => ll_gen::recipe::vortex_piece(layers, d, gap, wood),
+        Style::Lace => ll_gen::recipe::mandala_piece(layers, d, gap, wood),
+        Style::Aligned => ll_gen::recipe::aligned_piece(layers, d, gap, wood),
+        Style::Rosette => ll_gen::recipe::rosette_piece(layers, d, gap, wood),
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
@@ -149,7 +155,7 @@ pub(crate) struct App {
 impl App {
     /// A new window with a 5-layer, 260 mm mandala.
     pub(crate) fn new(ctx: &egui::Context) -> Self {
-        let doc = new_document(5, 260, Style::Lace, false);
+        let doc = new_document(5, 260, Style::Lace, false, ll_gen::recipe::Wood::PLY);
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
             .saturating_sub(2);
@@ -361,6 +367,16 @@ impl App {
             });
     }
 
+    /// What the current material asks of a new design (walls, gaps).
+    fn wood(&self) -> ll_gen::recipe::Wood {
+        self.profiles
+            .as_ref()
+            .and_then(|b| b.material(&self.material))
+            .map_or(ll_gen::recipe::Wood::PLY, |m| {
+                ll_gen::recipe::Wood::of(m.min_width.get(), m.min_gap.get(), m.grain_factor_milli)
+            })
+    }
+
     /// The cut-time model for the current material and laser.
     fn time_model(&self) -> (ll_export::time::CutSettings, ll_export::time::Motion) {
         let b = self.profiles.as_ref();
@@ -400,6 +416,7 @@ impl App {
             self.new_diameter,
             self.new_style,
             self.new_glued,
+            self.wood(),
         );
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
@@ -1117,12 +1134,12 @@ mod tests {
     /// and drive it. The engine runs for real (threads, stage jobs).
     #[test]
     fn new_pieces_take_the_chosen_style_and_assembly() {
-        let d = new_document(4, 200, Style::Aligned, true);
+        let d = new_document(4, 200, Style::Aligned, true, ll_gen::recipe::Wood::PLY);
         let p = &d.project.piece;
         assert_eq!(p.assembly, ll_model::project::Assembly::Glued);
         assert_eq!(p.layers.len(), 4);
         assert!(p.layers.iter().all(|l| l.bands[0].family == "web"));
-        let spaced = new_document(3, 160, Style::Lace, false);
+        let spaced = new_document(3, 160, Style::Lace, false, ll_gen::recipe::Wood::PLY);
         assert!(matches!(
             spaced.project.piece.assembly,
             ll_model::project::Assembly::Spaced { .. }

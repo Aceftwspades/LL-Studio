@@ -146,6 +146,34 @@ pub(crate) fn describe(f: &Finding, part: &str) -> String {
     )
 }
 
+/// Report lines for many findings on one part: up to 6 of a kind are listed;
+/// more are one line, the first of them plus how many more there are.
+pub(crate) fn describe_all(findings: &[Finding], part: &str, suffix: &str) -> Vec<String> {
+    let mut codes: Vec<IssueCode> = Vec::new();
+    for f in findings {
+        if !codes.contains(&f.code) {
+            codes.push(f.code);
+        }
+    }
+    let mut out = Vec::new();
+    for c in codes {
+        let same: Vec<&Finding> = findings.iter().filter(|f| f.code == c).collect();
+        if same.len() <= 6 {
+            out.extend(
+                same.iter()
+                    .map(|f| format!("{}{suffix}", describe(f, part))),
+            );
+        } else {
+            out.push(format!(
+                "{}{suffix}, and {} more like it",
+                describe(same[0], part),
+                same.len() - 1
+            ));
+        }
+    }
+    out
+}
+
 /// The report line for a hole the hole rule left solid.
 pub(crate) fn describe_filled(p: Point) -> String {
     format!(
@@ -181,16 +209,16 @@ pub(crate) fn make(
             };
             report.push(format!("error: {on}{failure}"));
         }
-        for issue in eval.issues.iter().filter(|x| x.index == i) {
-            if issue.finding.code == IssueCode::FeatureFailed {
-                continue; // reported above, in words
-            }
-            let f = Finding {
+        let found: Vec<Finding> = eval
+            .issues
+            .iter()
+            .filter(|x| x.index == i && x.finding.code != IssueCode::FeatureFailed)
+            .map(|issue| Finding {
                 at: at(i, issue.finding.at),
                 ..issue.finding.clone()
-            };
-            report.push(describe(&f, name(i)));
-        }
+            })
+            .collect();
+        report.extend(describe_all(&found, name(i), ""));
         report.extend(
             layer
                 .geom
