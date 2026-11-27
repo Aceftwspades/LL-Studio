@@ -9,7 +9,7 @@
 //! **Layout (M1, until nesting in M2a):** layers left to right, back to front,
 //! with a 5 mm margin; spacers in a row underneath.
 
-use crate::pipeline::{EvalError, Evaluation, LayerResult, SPACER, TOL_FULL, spacer_disc};
+use crate::pipeline::{EvalError, Evaluation, Kerf, LayerResult, SPACER, TOL_FULL, spacer_disc};
 use ll_core::compose::cut_holes;
 use ll_core::finalize::refit;
 use ll_core::flatten::{area2, flatten};
@@ -139,12 +139,40 @@ pub fn gate(eval: &Evaluation, acks: &BTreeSet<IssueId>) -> Result<(), Vec<Block
 /// Kerf compensation and refit, per op class: holes are offset by the inner
 /// kerf, outlines by the release kerf (k/2 each side, so the cut part matches
 /// the design). Returns (inner cuts, release cuts).
-fn emit(
-    material: &[Shape],
-    kerf_inner: i32,
-    kerf_release: i32,
-) -> Result<(Vec<Contour>, Vec<Contour>), EvalError> {
-    emit_tabbed(material, kerf_inner, kerf_release, false)
+fn emit(material: &[Shape], kerf: Kerf) -> Result<(Vec<Contour>, Vec<Contour>), EvalError> {
+    emit_tabbed(material, kerf, false)
+}
+
+/// Offsets by `kx/2` across X and `ky/2` across Y: an elliptical offset,
+/// done exactly as a circular one in coordinates with Y scaled by kx/ky
+/// (a diode's spot is rectangular, so its kerf differs by axis).
+fn offset_xy(shapes: &[Shape], (kx, ky): (i32, i32)) -> Result<Vec<Shape>, EvalError> {
+    if kx == ky || kx <= 0 || ky <= 0 {
+        return Ok(offset(shapes, kx.max(ky) / 2, TOL_FULL)?);
+    }
+    let (a, b) = (i64::from(kx), i64::from(ky));
+    let scale = |shapes: &[Shape], num: i64, den: i64| -> Vec<Shape> {
+        shapes
+            .iter()
+            .map(|sh| {
+                sh.iter()
+                    .map(|ring| {
+                        let mut r: Vec<Point> = ring
+                            .iter()
+                            .map(|p| {
+                                let y = (i64::from(p.y) * num * 2 + den).div_euclid(den * 2);
+                                Point::new(p.x, i32::try_from(y).unwrap_or(p.y))
+                            })
+                            .collect();
+                        r.dedup();
+                        r
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let grown = offset(&scale(shapes, a, b), kx / 2, TOL_FULL)?;
+    Ok(scale(&grown, b, a))
 }
 
 /// Micro-tab width left uncut in a tabbed outline, µm (PLAN §7.1: 0.3–0.5 mm).
@@ -250,16 +278,16 @@ pub fn split_tabs(ring: &[Point], gap: i32) -> Vec<(Vec<Point>, bool)> {
 /// [`emit`], with micro-tabs in the outline when `tabs` is set.
 fn emit_tabbed(
     material: &[Shape],
-    kerf_inner: i32,
-    kerf_release: i32,
+    kerf: Kerf,
     tabs: bool,
 ) -> Result<(Vec<Contour>, Vec<Contour>), EvalError> {
-    let inner = offset(material, kerf_inner / 2, TOL_FULL)?;
-    let outer = if kerf_release == kerf_inner {
+    let inner = offset_xy(material, kerf.inner)?;
+    let outer = if kerf.release == kerf.inner {
         inner.clone()
     } else {
-        offset(material, kerf_release / 2, TOL_FULL)?
+        offset_xy(material, kerf.release)?
     };
+    let kerf_release = (kerf.release.0 + kerf.release.1) / 2;
     let pick = |shapes: &[Shape], holes: bool| -> Vec<Contour> {
         shapes
             .iter()
@@ -487,7 +515,7 @@ pub fn export(
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     if !layout.spacer_at.is_empty() {
         let disc = cut_holes(&[spacer_disc(Point::new(0, 0))], &[], TOL_FULL, s.min_gap)?;
-        let (sc, sr) = emit(&disc.material, s.kerf_inner, s.kerf_release)?;
+        let (sc, sr) = emit(&disc.material, s.kerf)?;
         for &at in &layout.spacer_at {
             cut.extend(place(&sc, at));
             release.extend(place(&sr, at));
@@ -496,7 +524,7 @@ pub fn export(
     for (i, (layer, &at)) in eval.layers.iter().zip(&layout.layer_at).enumerate() {
         let w = layer.written.written();
         let tabbed = piece.make.tabs && i + 1 < eval.layers.len();
-        let (c, r) = emit_tabbed(&w.material, s.kerf_inner, s.kerf_release, tabbed)?;
+        let (c, r) = emit_tabbed(&w.material, s.kerf, tabbed)?;
         cut.extend(place(&c, at));
         release.extend(place(&r, at));
         // Score lines are written at design size: a locator, not a cut.
@@ -612,6 +640,34 @@ mod tests {
     }
 
     const STACK_GOLDEN: &str = "1f2abe85af92843b";
+
+    #[test]
+    fn kerf_differs_by_axis() {
+        // A 20 mm square part: kerf 0.30 across X, 0.10 across Y. The cut
+        // path sits half a kerf outside: 20.30 wide, 20.10 tall.
+        let sq = vec![vec![
+            Point::new(0, 0),
+            Point::new(20_000, 0),
+            Point::new(20_000, 20_000),
+            Point::new(0, 20_000),
+        ]];
+        let k = Kerf {
+            inner: (300, 100),
+            release: (300, 100),
+        };
+        let (_, r) = emit(&[sq], k).unwrap();
+        let v: Vec<Point> = r[0].vertices().collect();
+        let (x0, x1) = (
+            v.iter().map(|p| p.x).min().unwrap(),
+            v.iter().map(|p| p.x).max().unwrap(),
+        );
+        let (y0, y1) = (
+            v.iter().map(|p| p.y).min().unwrap(),
+            v.iter().map(|p| p.y).max().unwrap(),
+        );
+        assert!((x1 - x0 - 20_300).abs() <= 2, "width {}", x1 - x0);
+        assert!((y1 - y0 - 20_100).abs() <= 2, "height {}", y1 - y0);
+    }
 
     #[test]
     fn coarse_evaluations_never_export() {
@@ -817,7 +873,7 @@ pub fn export_sheets(
         })
         .collect();
     let disc = cut_holes(&[spacer_disc(Point::new(0, 0))], &[], TOL_FULL, s.min_gap)?;
-    let spacer = emit(&disc.material, s.kerf_inner, s.kerf_release)?;
+    let spacer = emit(&disc.material, s.kerf)?;
     // The ring's outer edge: one release cut. Its inner edge is the layer's
     // own outline cut, one kerf clear of the layer (≈ the 0.2 mm fit).
     let ring = if !fence {
@@ -828,7 +884,7 @@ pub fn export_sheets(
         if area2(&outer) < 0 {
             outer.reverse(); // material: positive area
         }
-        emit(&[vec![outer]], s.kerf_inner, s.kerf_release)?.1
+        emit(&[vec![outer]], s.kerf)?.1
     } else {
         // Any other outline: the outline grown by a kerf plus the width.
         let Some(c) = crate::pipeline::outline_contour(&piece.outline) else {
@@ -839,7 +895,7 @@ pub fn export_sheets(
             o.reverse();
         }
         let grown = offset(&[vec![o]], s.kerf_release + FENCE_WIDTH, TOL_FULL)?;
-        emit(&grown, s.kerf_inner, s.kerf_release)?.1
+        emit(&grown, s.kerf)?.1
     };
     let sheets = placed.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
     let mut out = Vec::with_capacity(sheets);
@@ -857,7 +913,7 @@ pub fn export_sheets(
                     };
                     let wr = eval.layers[*i].written.written();
                     let tabbed = piece.make.tabs && *i + 1 < n;
-                    let (c, r) = emit_tabbed(&wr.material, s.kerf_inner, s.kerf_release, tabbed)?;
+                    let (c, r) = emit_tabbed(&wr.material, s.kerf, tabbed)?;
                     cut.extend(place(&c, at));
                     release.extend(place(&r, at));
                     score.extend(place(&wr.score, at));
@@ -965,7 +1021,7 @@ pub fn export_copies(
         Err(e) => return Ok(Err(NestBlocked::TooBig(e))),
     };
     let wr = layer.written.written();
-    let (c, r) = emit(&wr.material, s.kerf_inner, s.kerf_release)?;
+    let (c, r) = emit(&wr.material, s.kerf)?;
     let marks = if round {
         hold_down_marks(w / 2)
     } else {

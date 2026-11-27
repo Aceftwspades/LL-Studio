@@ -71,7 +71,7 @@ pub const fn version(stage: StageId) -> u32 {
 }
 
 /// S1 ResolveProfiles.
-pub const STAGE_VERSION_PROFILES: u32 = 2;
+pub const STAGE_VERSION_PROFILES: u32 = 3;
 /// S2 Arrange.
 pub const STAGE_VERSION_ARRANGE: u32 = 1;
 /// S3 Compose.
@@ -97,7 +97,7 @@ pub const STAGE_VERSION_GLUE: u32 = 1;
 /// S12 Nest.
 pub const STAGE_VERSION_NEST: u32 = 1;
 /// S13 Export.
-pub const STAGE_VERSION_EXPORT: u32 = 4;
+pub const STAGE_VERSION_EXPORT: u32 = 5;
 /// S14 Mesh2D.
 pub const STAGE_VERSION_MESH2D: u32 = 1;
 /// S15 Thumbs.

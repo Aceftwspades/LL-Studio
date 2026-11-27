@@ -79,6 +79,9 @@ pub struct ResolvedSetup {
     pub kerf_inner: i32,
     /// Kerf for release cuts.
     pub kerf_release: i32,
+    /// Kerf per axis (mean of top and bottom), for the anisotropic
+    /// compensation at export: a diode's spot isn't round.
+    pub kerf: Kerf,
     /// Minimum solid width w.
     pub min_width: i32,
     /// Minimum gap g.
@@ -89,6 +92,25 @@ pub struct ResolvedSetup {
     pub grain_milli: u32,
     /// The grain runs along the bed's X axis (left ↔ right).
     pub grain_along_x: bool,
+}
+
+/// Kerf per operation class and axis, µm (each the mean of top and bottom).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kerf {
+    /// Inner cuts: (across X, across Y).
+    pub inner: (i32, i32),
+    /// Release cuts: (across X, across Y).
+    pub release: (i32, i32),
+}
+
+impl Kerf {
+    /// The same kerf everywhere (tests, overrides).
+    pub const fn uniform(k: i32) -> Self {
+        Self {
+            inner: (k, k),
+            release: (k, k),
+        }
+    }
 }
 
 /// S1 inputs: the geometric fields of the material and stock.
@@ -158,10 +180,21 @@ fn mean_kerf(k: &AxisKerf) -> i32 {
     i32::try_from(sum / 4).unwrap_or(i32::MAX)
 }
 
+fn axis_kerf(k: &AxisKerf) -> (i32, i32) {
+    let m = |f: &ll_model::profiles::FaceKerf| {
+        i32::try_from((i64::from(f.top.get()) + i64::from(f.bottom.get())) / 2).unwrap_or(i32::MAX)
+    };
+    (m(&k.x), m(&k.y))
+}
+
 fn resolve_profiles(i: &ProfilesIn) -> ResolvedSetup {
     ResolvedSetup {
         kerf_inner: mean_kerf(&i.inner),
         kerf_release: mean_kerf(&i.release),
+        kerf: Kerf {
+            inner: axis_kerf(&i.inner),
+            release: axis_kerf(&i.release),
+        },
         min_width: i.min_width,
         min_gap: i.min_gap,
         thickness: i.thickness,
