@@ -335,9 +335,10 @@ pub fn assembly_steps(
         mm(stock.0),
         mm(stock.1)
     );
+    let hold = "Hold-down: the small crosses scored in the waste beside each layer mark where pins or magnets go. Put one on each before the cuts start, so the sheet can't lift as it is cut free.".to_owned();
     match piece.assembly {
         Assembly::Glued => {
-            let mut steps = vec![cut];
+            let mut steps = vec![cut, hold];
             let pinned = piece.make.pins && n > 1;
             if pinned {
                 steps.push(format!(
@@ -397,6 +398,7 @@ pub fn assembly_steps(
             let gaps = n.saturating_sub(1);
             vec![
                 cut,
+                hold,
                 format!(
                     "Spacers: {} discs = 4 stacks of {per} per gap × {gaps} gaps ({} mm each).",
                     4 * per as usize * gaps,
@@ -643,6 +645,32 @@ const fn fence_box(d: i32) -> i32 {
     d + 2 * (FENCE_WIDTH + FENCE_KERF_ROOM)
 }
 
+/// Hold-down mark: cross arm length and clearance outside the part, µm.
+const MARK: (i32, i32) = (2_000, 6_000);
+
+/// Four scored crosses on the diagonals, `MARK.1` outside a round part of
+/// radius `r` (in its box's waste corners, PLAN §7.1): where pins or magnets
+/// go, each within 20 mm of the outline.
+pub fn hold_down_marks(r: i32) -> Vec<Contour> {
+    let c = i64::from(r + MARK.1) * 707_107 / 1_000_000;
+    let c = i32::try_from(c).unwrap_or(0);
+    let line = |a: Point, b: Point| Contour {
+        start: a,
+        segs: vec![ll_core::geom::Seg::Line { to: b }],
+        closed: false,
+    };
+    let a = MARK.0;
+    [(c, c), (-c, c), (-c, -c), (c, -c)]
+        .into_iter()
+        .flat_map(|(x, y)| {
+            [
+                line(Point::new(x - a, y), Point::new(x + a, y)),
+                line(Point::new(x, y - a), Point::new(x, y + a)),
+            ]
+        })
+        .collect()
+}
+
 /// What a nested part is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PartKind {
@@ -745,11 +773,20 @@ pub fn export_sheets(
                     release.extend(place(&r, at));
                     score.extend(place(&w.score, at));
                     engrave.extend(place(&glue_engrave(piece, &eval.layers[*i]), at));
-                    if fence && *i + 1 < n {
+                    let fenced_here = fence && *i + 1 < n;
+                    if fenced_here {
                         // After the layer's outline: cut inside out.
                         release.extend(place(&ring, at));
                         parts.push(PartKind::Fence(*i));
                     }
+                    // Hold-down marks in the box corners, outside the part.
+                    let outer = d / 2
+                        + if fenced_here {
+                            s.kerf_release + FENCE_WIDTH
+                        } else {
+                            0
+                        };
+                    score.extend(place(&hold_down_marks(outer), at));
                 }
                 PartKind::Fence(_) => {}
                 PartKind::Spacer => {
@@ -833,6 +870,38 @@ mod nested_tests {
                 "{:?}",
                 lint(&write(&s.doc))
             );
+        }
+    }
+
+    #[test]
+    fn hold_down_marks_sit_in_the_waste_corners() {
+        let p = stack_piece(6_000);
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        let sheets = export_sheets(&p, &e, &BTreeSet::new(), (304_800, 304_800))
+            .unwrap()
+            .unwrap();
+        let score: usize = sheets
+            .iter()
+            .flat_map(|s| s.doc.paths.iter().filter(|x| x.op == Op::Score))
+            .map(|x| x.contours.len())
+            .sum();
+        // 2 layers × 4 crosses × 2 strokes, plus the back's locators and label.
+        assert!(score >= 16, "{score}");
+        let m = hold_down_marks(60_000);
+        for c in &m {
+            for v in c.vertices() {
+                let r2 = i64::from(v.x).pow(2) + i64::from(v.y).pow(2);
+                assert!(r2 > 63_000_i64.pow(2), "clear of the outline");
+                assert!(
+                    v.x.abs() <= 60_000 && v.y.abs() <= 60_000,
+                    "inside the part's box"
+                );
+            }
+        }
+        for s in &sheets {
+            assert!(lint(&write(&s.doc)).is_empty());
         }
     }
 
