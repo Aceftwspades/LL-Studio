@@ -606,6 +606,8 @@ impl App {
                 .collect(),
             steps,
             glue_maps,
+            finish: Vec::new(),
+            spaced: matches!(piece.assembly, ll_model::project::Assembly::Spaced { .. }),
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             engine: ll_engine::fingerprint::fingerprint_hex8(),
         })

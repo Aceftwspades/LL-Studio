@@ -35,6 +35,8 @@ pub(crate) struct Options {
     pub(crate) fence: bool,
     /// Micro-tabs in the outlines behind the front.
     pub(crate) tabs: bool,
+    /// Stain plan preset (`tunnel`, `ombre`, `alternate`), if any.
+    pub(crate) finish: Option<String>,
 }
 
 impl Default for Options {
@@ -52,6 +54,7 @@ impl Default for Options {
             glued: false,
             fence: false,
             tabs: false,
+            finish: None,
         }
     }
 }
@@ -304,6 +307,12 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             .collect(),
         steps: assembly.clone(),
         glue_maps: ll_engine::export::glue_maps(&p, &eval),
+        finish: o
+            .finish
+            .as_deref()
+            .and_then(|f| ll_export::assembly::finish_plan(f, n))
+            .unwrap_or_default(),
+        spaced: !o.glued,
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
         engine: ll_engine::fingerprint::fingerprint_hex8(),
     });
@@ -358,6 +367,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
             "--sheet" => o.stock = sheet(val)?,
             "--grain" => crate::piece::grain(&mut o.rules, val)?,
+            "--finish" => {
+                let v = val.ok_or("--finish needs tunnel, ombre or alternate")?;
+                if ll_export::assembly::finish_plan(v, 2).is_none() {
+                    return Err("--finish must be tunnel, ombre or alternate".to_owned());
+                }
+                o.finish = Some(v.clone());
+            }
             "--style" => match val.map(String::as_str) {
                 Some("lace") => (o.vortex, o.aligned, o.rosette) = (false, false, false),
                 Some("vortex") => (o.vortex, o.aligned, o.rosette) = (true, false, false),

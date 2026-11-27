@@ -30,6 +30,13 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 - **Arc fitting fix (finalize stage 1→2): regenerate any `ll-cli ornament` file made before this change, and don't cut the old one.** The arc fitter checked that each fitted arc passed through the polyline's points, but not what it did *between* them. Where points bunched at the ends of a stretch, it could fit a small arc that bulged outward. On the default ornament this left visible 1–1.5 mm bumps near the petal tips and many arcs 0.02–0.1 mm off. Each arc is now also checked against every edge it replaces: it must stay within 0.02 mm of the edge, or 2 × the 0.01 mm fitting tolerance. The ornament is now 412 segments with 143 arcs, up from 275; the extra segments are short straight lines where an arc wouldn't fit closely enough.
 
 ### Added
+- **Finishing on the assembly sheet (PLAN §7.4).** A Finish section on every sheet:
+  - seal or stain before cutting, with lacquer cured 24 h first, for fire safety;
+  - seal both faces of spaced layers alike so they don't cup; for glued, keep the glue zones bare;
+  - water stain warps 3 mm sheet, so weight it flat;
+  - spray only after cutting.
+
+  `ll-cli mandala --finish tunnel|ombre|alternate` adds a stain plan per layer, mixed as stain : clear base in even steps. Tunnel goes dark at the back to clear at the front, ombre the other way, and alternate goes dark and light by turns with the front light.
 - `--grain x|y` on `ornament`, `stack` and `mandala` says which way the grain runs on the bed (x = left ↔ right, the default) for the across-grain wall check. `mandala --sheet WxH` sets the sheet or board size in mm (default 304.8x304.8), e.g. `--sheet 600x140` for a hardwood board; the layers nest along it.
 - **Rosette: banded mandala layers (the band composer, PLAN §3.2–3.4).** A new pattern family. It fills concentric bands between the hub and the rim, each with its own motif: `spokes`, `zigzag` (triangles), `petals` (crossing arcs: petals and diamonds) or `scallop` (spokes plus an outward arc).
   - **Proportion rules:** band heights grow outward in a geometric progression (ratio 1.4 by default). Each band's fold count is the base (12) times a power of two, chosen so the cells stay close to square, so outer bands get more folds. Every other band turns half a wedge so cells interleave.

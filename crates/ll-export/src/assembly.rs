@@ -69,10 +69,48 @@ pub struct Sheet {
     pub steps: Vec<String>,
     /// Glue-dot maps, back to front (glued pieces; empty otherwise).
     pub glue_maps: Vec<GlueMap>,
+    /// The stain plan, one line per layer back to front (empty: none chosen).
+    pub finish: Vec<String>,
+    /// Spaced (seal both faces of each layer) rather than glued.
+    pub spaced: bool,
     /// App version.
     pub app_version: String,
     /// Engine fingerprint (8 hex characters).
     pub engine: String,
+}
+
+/// A stain plan for `n` layers (PLAN §7.4 presets), back to front:
+/// `tunnel` (dark back → light front), `ombre` (light back → dark front) or
+/// `alternate` (dark and light by turns, the front light). One stain, mixed
+/// to strengths (stain : clear base); `None` for an unknown preset.
+pub fn finish_plan(preset: &str, n: usize) -> Option<Vec<String>> {
+    if n == 0 {
+        return Some(Vec::new());
+    }
+    let step = |k: usize| -> u32 {
+        // Evenly from 100% to 0% over the layers (0% = clear finish).
+        let last = n.saturating_sub(1).max(1);
+        u32::try_from((100 * (last - k.min(last)) + last / 2) / last).unwrap_or(0)
+    };
+    let words = |pct: u32| match pct {
+        100 => "full-strength stain".to_owned(),
+        0 => "clear finish only".to_owned(),
+        p => format!("stain {p}% (stain {p} : clear base {})", 100 - p),
+    };
+    Some(match preset {
+        "tunnel" => (0..n).map(|k| words(step(k))).collect(),
+        "ombre" => (0..n).map(|k| words(step(n - 1 - k))).collect(),
+        "alternate" => (0..n)
+            .map(|k| {
+                if (n - 1 - k).is_multiple_of(2) {
+                    words(0)
+                } else {
+                    words(100)
+                }
+            })
+            .collect(),
+        _ => return None,
+    })
 }
 
 fn esc(s: &str) -> String {
@@ -172,6 +210,22 @@ LightBurn's preview gives its own estimate to compare.</p>",
         o.push_str("</table>\n");
     }
 
+    o.push_str("<h2>Finish</h2>\n<ul>\n");
+    o.push_str("<li><strong>Seal or stain before cutting</strong> (shellac or spray lacquer), not after: you can't sand or brush inside lace. Let lacquer cure at least 24 h before it goes under the laser, for fire safety. No masking tape on lace layers; wipe off smoke residue with alcohol afterwards.</li>\n");
+    if s.spaced {
+        o.push_str("<li><strong>Seal both faces of each layer the same way</strong>: one-sided sealing cups 3 mm lace once it hangs on spacers.</li>\n");
+    } else {
+        o.push_str("<li>Glued: seal the front faces, keep the glue zones bare (the engrave does that), and finish the exposed back of the back layer.</li>\n");
+    }
+    o.push_str("<li>Water-based stain warps 3 mm sheet: weight it flat while it dries, since the laser's focus depends on a flat sheet.</li>\n<li>After cutting, spray finish only. The cut edges stay dark; the design allows for it.</li>\n</ul>\n");
+    if !s.finish.is_empty() {
+        o.push_str("<table><tr><th>Layer</th><th>Stain</th></tr>\n");
+        for (k, f) in s.finish.iter().enumerate() {
+            let _ = writeln!(o, "<tr><td>{}</td><td>{}</td></tr>", k + 1, esc(f));
+        }
+        o.push_str("</table>\n");
+    }
+
     if !s.steps.is_empty() {
         o.push_str("<h2>Assemble</h2>\n<ol>\n");
         for step in &s.steps {
@@ -246,6 +300,8 @@ mod tests {
             }],
             steps: vec!["1. Glue the spacers.".into()],
             glue_maps: Vec::new(),
+            finish: vec!["100%".into()],
+            spaced: true,
             app_version: "0.0.0".into(),
             engine: "abcd1234".into(),
         }
@@ -271,6 +327,7 @@ mod tests {
             "step numbers aren't doubled"
         );
         assert!(h.contains("engine abcd1234"));
+        assert!(h.contains("Seal both faces") && h.contains("<td>100%</td>"));
         assert!(h.contains("<td>about 14 min</td>") && h.contains("<strong>about 1.6 h</strong>"));
     }
 
@@ -308,6 +365,19 @@ mod tests {
         assert!(h.contains("Layer 1: glue here, then layer 2"));
         assert!(!h.contains("http"), "inline SVG needs no namespace link");
         assert!(!html(&sheet()).contains("Glue map"));
+    }
+
+    #[test]
+    fn finish_presets() {
+        let t = finish_plan("tunnel", 5).unwrap();
+        assert_eq!(t[0], "full-strength stain");
+        assert_eq!(t[4], "clear finish only");
+        assert!(t[2].starts_with("stain 50%"), "{t:?}");
+        assert_eq!(finish_plan("ombre", 5).unwrap()[4], "full-strength stain");
+        let a = finish_plan("alternate", 4).unwrap();
+        assert_eq!(a[3], "clear finish only", "the front is light");
+        assert_eq!(a[2], "full-strength stain");
+        assert!(finish_plan("rainbow", 3).is_none());
     }
 
     #[test]
