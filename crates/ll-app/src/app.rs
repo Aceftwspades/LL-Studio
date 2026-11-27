@@ -63,6 +63,8 @@ enum Style {
     Vortex,
     /// Straight spokes shared by every layer (made for gluing).
     Aligned,
+    /// Banded rosettes, motifs changing layer to layer.
+    Rosette,
 }
 
 impl Style {
@@ -71,6 +73,7 @@ impl Style {
             Style::Lace => "Lace mandala",
             Style::Vortex => "Vortex",
             Style::Aligned => "Aligned (for gluing)",
+            Style::Rosette => "Rosette",
         }
     }
 }
@@ -81,6 +84,7 @@ fn new_document(layers: u32, diameter_mm: i32, style: Style, glued: bool) -> Doc
         Style::Vortex => ll_gen::recipe::vortex_piece(layers, d, gap, 2_500),
         Style::Lace => ll_gen::recipe::mandala_piece(layers, d, gap, 2_500),
         Style::Aligned => ll_gen::recipe::aligned_piece(layers, d, gap),
+        Style::Rosette => ll_gen::recipe::rosette_piece(layers, d, gap, 2_500),
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
@@ -622,7 +626,7 @@ impl App {
             egui::ComboBox::from_id_salt("style")
                 .selected_text(self.new_style.word())
                 .show_ui(ui, |ui| {
-                    for st in [Style::Lace, Style::Vortex, Style::Aligned] {
+                    for st in [Style::Lace, Style::Rosette, Style::Vortex, Style::Aligned] {
                         ui.selectable_value(&mut self.new_style, st, st.word());
                     }
                 })
@@ -806,7 +810,7 @@ impl App {
         let resp = match value {
             ParamValue::Int(v) => {
                 let mut x = *v;
-                let r = if key.0 == "twist" {
+                let r = if matches!(key.0.as_str(), "twist" | "phase" | "rotation") {
                     // Millidegrees, shown in degrees.
                     let mut deg = x as f64 / 1_000.0;
                     let r = ui.add(egui::DragValue::new(&mut deg).speed(0.5).suffix("°"));
@@ -830,6 +834,49 @@ impl App {
                     .ok()
                     .filter(|n| n != um)
                     .map(ParamValue::Len);
+                r
+            }
+            ParamValue::Text(t) if key.0 == "motifs" => {
+                // One drop-down per band (innermost first), plus add/remove.
+                const MOTIFS: [&str; 4] = ["petals", "zigzag", "scallop", "spokes"];
+                let mut list: Vec<String> = t.split(',').map(str::to_owned).collect();
+                let mut changed = false;
+                let r = ui
+                    .horizontal_wrapped(|ui| {
+                        for (k, m) in list.iter_mut().enumerate() {
+                            egui::ComboBox::from_id_salt(("motif", k))
+                                .selected_text(m.clone())
+                                .width(70.0)
+                                .show_ui(ui, |ui| {
+                                    for o in MOTIFS {
+                                        if ui.selectable_label(m == o, o).clicked() && m != o {
+                                            *m = o.to_owned();
+                                            changed = true;
+                                        }
+                                    }
+                                })
+                                .response
+                                .on_hover_text(format!("Band {} from the centre", k + 1));
+                        }
+                        if list.len() < 6
+                            && ui.small_button("+").on_hover_text("Add a band").clicked()
+                        {
+                            let next = MOTIFS[list.len() % MOTIFS.len()].to_owned();
+                            list.push(next);
+                            changed = true;
+                        }
+                        if list.len() > 1
+                            && ui
+                                .small_button("-")
+                                .on_hover_text("Remove the outer band")
+                                .clicked()
+                        {
+                            list.pop();
+                            changed = true;
+                        }
+                    })
+                    .response;
+                resp_value = changed.then(|| ParamValue::Text(list.join(",")));
                 r
             }
             ParamValue::Text(t) => {

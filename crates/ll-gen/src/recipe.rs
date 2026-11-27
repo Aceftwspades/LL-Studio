@@ -230,6 +230,70 @@ pub fn aligned_mandala(layers: u32, diameter: i32, first_id: u32) -> Vec<LayerPl
     out
 }
 
+/// A **rosette** mandala (PLAN §3.2 composer): a Flower of Life back, then
+/// banded rosettes around windows that grow toward the front. Each layer's
+/// bands follow the proportion rules (geometric heights, folds doubling
+/// outward); the motifs rotate through petals, zigzag, scallop and spokes
+/// from layer to layer, and each layer turns half a wedge (π/n) from its
+/// neighbour so the petals interleave.
+pub fn rosette_mandala(layers: u32, diameter: i32, min_gap: i32, first_id: u32) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let mut out = spaced_mandala(2, diameter, min_gap, first_id);
+    out.truncate(1); // the Flower of Life back
+    let inner = diameter / 2 - MANDALA_RIM;
+    let order = ["petals", "zigzag", "scallop", "spokes"];
+    let folds = 12_u32;
+    for i in 1..n {
+        let t = if n > 2 {
+            f64::from(i - 1) / f64::from(n - 2)
+        } else {
+            1.0
+        };
+        let window = round(f64::from(inner) * (0.2 + 0.5 * t));
+        let hub = window + HUB_RING;
+        let annulus = inner - hub;
+        let bands = usize::try_from((annulus / 24_000).clamp(1, 3)).unwrap_or(1);
+        let k = usize::try_from(i).unwrap_or(0);
+        let motifs: Vec<&str> = (0..bands).map(|b| order[(k + b) % order.len()]).collect();
+        let role = if i + 1 == n {
+            LayerRole::Front
+        } else {
+            LayerRole::Body
+        };
+        let half_wedge = i32::try_from(180_000 / folds).unwrap_or(15_000);
+        out.push((
+            role,
+            vec![band(
+                first_id + i,
+                "rosette",
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("hub", len(hub)),
+                    ("centre_hole", len(2 * window)),
+                    ("motifs", ParamValue::Text(motifs.join(","))),
+                    ("folds", ParamValue::Int(i64::from(folds))),
+                    (
+                        "phase",
+                        ParamValue::Int(i64::from(half_wedge * i32::try_from(i % 2).unwrap_or(0))),
+                    ),
+                    ("wall", len(MANDALA_WALL)),
+                    ("hang_hole", len(4_000)),
+                ],
+            )],
+        ));
+    }
+    out
+}
+
+/// A rosette mandala as a whole piece (spacer gap `gap` µm).
+pub fn rosette_piece(layers: u32, diameter: i32, gap: i32, min_gap: i32) -> Piece {
+    piece_from(
+        rosette_mandala(layers, diameter, min_gap, 100),
+        diameter,
+        gap,
+    )
+}
+
 /// An aligned mandala as a whole piece (gap `gap` µm; set the assembly to
 /// glued for the glued stack).
 pub fn aligned_piece(layers: u32, diameter: i32, gap: i32) -> Piece {

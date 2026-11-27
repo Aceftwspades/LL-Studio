@@ -27,6 +27,8 @@ pub(crate) struct Options {
     pub(crate) web: Option<WebParams>,
     /// `--pattern flower`: rings of circles (None = not a flower).
     pub(crate) flower: Option<FlowerParams>,
+    /// `--pattern rosette`: band motifs, innermost first (None = not a rosette).
+    pub(crate) rosette: Option<String>,
 }
 
 /// The flower options the CLI exposes.
@@ -78,6 +80,7 @@ impl Default for Options {
             thickness: 3_000,
             web: None,
             flower: None,
+            rosette: None,
         }
     }
 }
@@ -159,7 +162,22 @@ pub(crate) fn piece(spec: &LaceSpec) -> Result<Piece, String> {
 /// Runs the ornament through the engine: generate, check, gate, kerf, write.
 pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
     let mut p = piece(&opts.spec)?;
-    if let Some(f) = &opts.flower {
+    if let Some(motifs) = &opts.rosette {
+        let band = Arc::new(Band {
+            id: BandId::new(2),
+            family: "rosette".to_owned(),
+            params: [("motifs", ParamValue::Text(motifs.clone()))]
+                .into_iter()
+                .map(|(k, v)| (ParamKey(k.to_owned()), v))
+                .collect(),
+            seed: 0,
+        });
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if let Some(f) = &opts.flower {
         let band = Arc::new(Band {
             id: BandId::new(2),
             family: "flower".to_owned(),
@@ -218,11 +236,32 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                     .ok_or("--motif must be lens or drop")?;
             }
             "--pattern" => match val.map(String::as_str) {
-                Some("lace") => (o.web, o.flower) = (None, None),
-                Some("web") => (o.web, o.flower) = (Some(o.web.unwrap_or_default()), None),
-                Some("flower") => o.flower = Some(o.flower.take().unwrap_or_default()),
-                _ => return Err("--pattern must be lace, web or flower".to_owned()),
+                Some("lace") => (o.web, o.flower, o.rosette) = (None, None, None),
+                Some("web") => {
+                    (o.web, o.flower, o.rosette) = (Some(o.web.unwrap_or_default()), None, None);
+                }
+                Some("flower") => {
+                    o.flower = Some(o.flower.take().unwrap_or_default());
+                    o.rosette = None;
+                }
+                Some("rosette") => {
+                    o.rosette = Some(
+                        o.rosette
+                            .take()
+                            .unwrap_or_else(|| "petals,zigzag,scallop".to_owned()),
+                    );
+                }
+                _ => return Err("--pattern must be lace, web, flower or rosette".to_owned()),
             },
+            "--bands" => {
+                let v = val.ok_or("--bands needs motifs, e.g. petals,zigzag,scallop")?;
+                if v.split(',')
+                    .any(|m| ll_gen::rosette::Motif::parse(m).is_none())
+                {
+                    return Err("--bands: use spokes, zigzag, petals, scallop".to_owned());
+                }
+                o.rosette = Some(v.clone());
+            }
             "--generations" => {
                 let f = o.flower.get_or_insert_with(FlowerParams::default);
                 f.generations = val
@@ -473,6 +512,30 @@ mod tests {
         let svg = write(&out.doc.unwrap());
         assert!(ll_export::svg::lint::lint(&svg).is_empty());
         assert!(parse(&["--motif".to_owned(), "star".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn the_rosette_pattern_makes_a_clean_ornament() {
+        let args: Vec<String> = [
+            "--pattern",
+            "rosette",
+            "--diameter",
+            "160",
+            "--bands",
+            "petals,zigzag,scallop",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let (o, _) = parse(&args).unwrap();
+        let out = run(&o).unwrap();
+        assert!(out.doc.is_some(), "{:?}", out.report);
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+        assert!(parse(&["--bands".to_owned(), "petals,stars".to_owned()]).is_err());
     }
 
     #[test]

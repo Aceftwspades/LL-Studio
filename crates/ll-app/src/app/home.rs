@@ -8,8 +8,9 @@ use eframe::egui;
 use ll_model::profiles::Calibration;
 
 /// A sample piece: (title, style, layers, diameter mm, glued).
-const SAMPLES: [(&str, Style, u32, i32, bool); 3] = [
+const SAMPLES: [(&str, Style, u32, i32, bool); 4] = [
     ("7-layer spaced mandala", Style::Lace, 7, 260, false),
+    ("7-layer rosette mandala", Style::Rosette, 7, 260, false),
     (
         "7-layer glued aligned mandala",
         Style::Aligned,

@@ -27,6 +27,8 @@ pub(crate) struct Options {
     pub(crate) vortex: bool,
     /// `aligned`: webs with shared straight spokes, made for gluing.
     pub(crate) aligned: bool,
+    /// `rosette`: banded rosettes (the band composer).
+    pub(crate) rosette: bool,
     /// Glued flat (with registration pins) instead of spaced.
     pub(crate) glued: bool,
     /// Outline fence rings (glued).
@@ -46,6 +48,7 @@ impl Default for Options {
             rules: Rules::default(),
             vortex: false,
             aligned: false,
+            rosette: false,
             glued: false,
             fence: false,
             tabs: false,
@@ -88,7 +91,9 @@ fn layer_label(i: usize, n: usize, role: LayerRole) -> String {
 /// The mandala as a piece.
 pub(crate) fn piece(o: &Options) -> Piece {
     let gap = i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness;
-    let mut p = if o.aligned {
+    let mut p = if o.rosette {
+        ll_gen::recipe::rosette_piece(o.layers, o.diameter, gap, 2_500)
+    } else if o.aligned {
         ll_gen::recipe::aligned_piece(o.layers, o.diameter, gap)
     } else if o.vortex {
         ll_gen::recipe::vortex_piece(o.layers, o.diameter, gap, 2_500)
@@ -245,6 +250,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "vortex"
             } else if o.aligned {
                 "aligned mandala"
+            } else if o.rosette {
+                "rosette mandala"
             } else {
                 "mandala"
             }
@@ -327,10 +334,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--min-gap" => o.rules.min_gap = Some(um(val, name)?),
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
             "--style" => match val.map(String::as_str) {
-                Some("lace") => (o.vortex, o.aligned) = (false, false),
-                Some("vortex") => (o.vortex, o.aligned) = (true, false),
-                Some("aligned") => (o.vortex, o.aligned) = (false, true),
-                _ => return Err("--style must be lace, vortex or aligned".to_owned()),
+                Some("lace") => (o.vortex, o.aligned, o.rosette) = (false, false, false),
+                Some("vortex") => (o.vortex, o.aligned, o.rosette) = (true, false, false),
+                Some("aligned") => (o.vortex, o.aligned, o.rosette) = (false, true, false),
+                Some("rosette") => (o.vortex, o.aligned, o.rosette) = (false, false, true),
+                _ => return Err("--style must be lace, vortex, aligned or rosette".to_owned()),
             },
             "--assembly" => match val.map(String::as_str) {
                 Some("spaced") => o.glued = false,
@@ -457,6 +465,37 @@ mod tests {
             "a ring around every layer behind the front"
         );
         assert!(fenced.assembly.iter().any(|l| l.starts_with("Fence:")));
+    }
+
+    #[test]
+    fn a_rosette_mandala_cuts_clean_with_changing_motifs() {
+        let o = Options {
+            layers: 5,
+            diameter: 220_000,
+            rosette: true,
+            ..Options::default()
+        };
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+        assert_eq!(out.sheets.len(), 5);
+        let p = piece(&o);
+        let motifs: Vec<String> = p.layers[1..]
+            .iter()
+            .map(|l| {
+                match l.bands[0]
+                    .params
+                    .get(&ll_model::project::ParamKey("motifs".into()))
+                {
+                    Some(ll_model::project::ParamValue::Text(t)) => t.clone(),
+                    _ => String::new(),
+                }
+            })
+            .collect();
+        assert!(motifs.windows(2).all(|w| w[0] != w[1]), "{motifs:?}");
     }
 
     #[test]

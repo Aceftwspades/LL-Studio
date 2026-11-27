@@ -54,7 +54,7 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 5] = ["lace", "frame", "web", "flower", "vortex"];
+pub const FAMILIES: [&str; 6] = ["lace", "frame", "web", "flower", "vortex", "rosette"];
 
 struct Params<'a>(&'a BTreeMap<ParamKey, ParamValue>);
 
@@ -207,6 +207,49 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 hang_hole: p.len("hang_hole", base.hang_hole, any)?,
             };
             let (c, opened) = web(&spec, ctx.min_gap, ctx.tol)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                contours: c,
+                shapes: opened.holes,
+                solid: opened.solid,
+            })
+        }
+        "rosette" => {
+            let base = crate::rosette::RosetteSpec::rosette_160();
+            let motifs = match band.params.get(&ParamKey("motifs".to_owned())) {
+                None => base.motifs.clone(),
+                Some(ParamValue::Text(t)) => {
+                    let m: Option<Vec<_>> =
+                        t.split(',').map(crate::rosette::Motif::parse).collect();
+                    match m {
+                        Some(m) if (1..=6).contains(&m.len()) => m,
+                        _ => {
+                            return Err(bad(
+                                "motifs",
+                                "list 1–6 of spokes, zigzag, petals, scallop, separated by commas",
+                            ));
+                        }
+                    }
+                }
+                Some(_) => return Err(bad("motifs", "needs a list of motif names")),
+            };
+            let spec = crate::rosette::RosetteSpec {
+                diameter: d,
+                rim: p.len("rim", scaled(base.rim, d, 160_000), (1_000, d / 2))?,
+                hub: p.len("hub", scaled(base.hub, d, 160_000), (0, d / 2))?,
+                motifs,
+                ratio_milli: p.count("ratio", base.ratio_milli, (1_000, 2_000))?,
+                folds: p.count("folds", base.folds, (3, 96))?,
+                phase_mdeg: p.int("phase", 0, (-360_000, 360_000))?,
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                corner: p.len("corner", base.corner, (0, 20_000))?,
+                centre_hole: p.len("centre_hole", scaled(base.centre_hole, d, 160_000), any)?,
+                hang_hole: p.len("hang_hole", base.hang_hole, any)?,
+            };
+            if spec.hub >= spec.diameter / 2 - spec.rim {
+                return Err(bad("hub", "must be inside the rim"));
+            }
+            let (c, opened) = crate::rosette::rosette(&spec, ctx.min_gap, ctx.tol)
                 .map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
                 contours: c,

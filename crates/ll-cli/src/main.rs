@@ -34,7 +34,7 @@ USAGE:
                     [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
-                    [--pattern lace|web|flower] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
+                    [--pattern lace|web|flower|rosette] [--bands M,M,..] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
                     [--generations N] [--fill petals|all]
                                         web: rings crossed by spokes, every cell opened;
                                         defaults 16 spokes, 1 ring, 30° twist, 2.5 mm walls
@@ -45,12 +45,13 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned] [--assembly spaced|glued] [--fence] [--tabs] [--layers N] [--diameter MM]
+    ll-cli mandala [--style lace|vortex|aligned|rosette] [--assembly spaced|glued] [--fence] [--tabs] [--layers N] [--diameter MM]
                    [--spacers-high N] [--material ID] [--thickness MM] [--kerf MM] [--accept-notes] [--out-dir DIR]
                                         layered spaced mandala (default 7 layers, 260 mm): a Flower
                                         of Life back, web layers with growing windows in front
                                         (vortex: hexagon frames turning 6° per layer;
-                                        aligned: straight spokes shared by every layer, for gluing);
+                                        aligned: straight spokes shared by every layer, for gluing;
+                                        rosette: banded rosettes, motifs changing layer to layer);
                                         one file per 12″ sheet, front layer first, plus spacers;
                                         glued: no spacers, 2 registration pin holes per layer,
                                         glue zones; --fence adds an 8 mm ring around each layer;

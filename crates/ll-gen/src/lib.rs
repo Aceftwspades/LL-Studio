@@ -8,6 +8,7 @@ pub mod label;
 pub mod lace;
 pub mod nest;
 pub mod recipe;
+pub mod rosette;
 pub mod stack;
 pub mod vortex;
 pub mod web;
