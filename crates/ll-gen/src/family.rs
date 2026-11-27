@@ -233,9 +233,16 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 }
                 Some(_) => return Err(bad("motifs", "needs a list of motif names")),
             };
+            // Small rosettes keep an 8 mm rim, and the default hang hole
+            // leaves 2.5 mm of wood either side of it.
+            let rim = p.len(
+                "rim",
+                scaled(base.rim, d, 160_000).max(8_000),
+                (1_000, d / 2),
+            )?;
             let spec = crate::rosette::RosetteSpec {
                 diameter: d,
-                rim: p.len("rim", scaled(base.rim, d, 160_000), (1_000, d / 2))?,
+                rim,
                 hub: p.len("hub", scaled(base.hub, d, 160_000), (0, d / 2))?,
                 motifs,
                 ratio_milli: p.count("ratio", base.ratio_milli, (1_000, 2_000))?,
@@ -244,7 +251,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 wall: p.len("wall", base.wall, (500, 20_000))?,
                 corner: p.len("corner", base.corner, (0, 20_000))?,
                 centre_hole: p.len("centre_hole", scaled(base.centre_hole, d, 160_000), any)?,
-                hang_hole: p.len("hang_hole", base.hang_hole, any)?,
+                hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
             };
             if spec.hub >= spec.diameter / 2 - spec.rim {
                 return Err(bad("hub", "must be inside the rim"));

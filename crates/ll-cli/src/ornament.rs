@@ -5,7 +5,7 @@
 //! Errors block the file; notes to check block it unless `--accept-notes`
 //! (the command-line "Cut as is"), mirroring the export gate (ARCHITECTURE §4).
 
-use crate::piece::{Rules, make};
+use crate::piece::Rules;
 use ll_export::svg::write::Document;
 use ll_gen::lace::{LaceSpec, Motif};
 use ll_model::ids::{BandId, LayerId};
@@ -29,6 +29,10 @@ pub(crate) struct Options {
     pub(crate) flower: Option<FlowerParams>,
     /// `--pattern rosette`: band motifs, innermost first (None = not a rosette).
     pub(crate) rosette: Option<String>,
+    /// `--copies N`: nest N on stock-sized sheets (1 = one ornament).
+    pub(crate) copies: usize,
+    /// Sheet size for a set, µm.
+    pub(crate) stock: (i32, i32),
 }
 
 /// The flower options the CLI exposes.
@@ -81,6 +85,8 @@ impl Default for Options {
             web: None,
             flower: None,
             rosette: None,
+            copies: 1,
+            stock: (304_800, 304_800),
         }
     }
 }
@@ -109,6 +115,8 @@ pub(crate) struct Outcome {
     pub(crate) doc: Option<Document>,
     /// Plain-language report lines.
     pub(crate) report: Vec<String>,
+    /// A set's sheets (`--copies` > 1), in cut order.
+    pub(crate) sheets: Vec<Document>,
 }
 
 fn len(v: i32) -> Result<ParamValue, String> {
@@ -202,10 +210,12 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
             bands: vec![web_band(2, w)?],
         })];
     }
-    let made = make(&p, &opts.rules, opts.thickness, |_| "")?;
+    let set = (opts.copies > 1).then_some((opts.copies, opts.stock));
+    let made = crate::piece::make_set(&p, &opts.rules, opts.thickness, |_| "", set)?;
     Ok(Outcome {
         doc: made.doc,
         report: made.report,
+        sheets: made.sheets,
     })
 }
 
@@ -309,6 +319,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
             }
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
             "--grain" => crate::piece::grain(&mut o.rules, val)?,
+            "--copies" => {
+                o.copies = val
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n| (1..=200).contains(n))
+                    .ok_or("--copies needs a number from 1 to 200")?;
+            }
+            "--sheet" => o.stock = crate::mandala::sheet(val)?,
             "--thickness" => o.thickness = crate::piece::um(val, name)?,
             "--out" => out = Some(val.ok_or("--out needs a file name")?.clone()),
             "--accept-notes" => {
@@ -537,6 +554,23 @@ mod tests {
             out.report
         );
         assert!(parse(&["--bands".to_owned(), "petals,stars".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn a_set_of_sixteen_nests_on_one_sheet() {
+        let args: Vec<String> = ["--copies", "16"].iter().map(|s| (*s).to_owned()).collect();
+        let (o, _) = parse(&args).unwrap();
+        let out = run(&o).unwrap();
+        assert!(out.doc.is_none());
+        assert_eq!(out.sheets.len(), 1, "16 × 70 mm fit a 12 in sheet");
+        let svg = ll_export::svg::write::write(&out.sheets[0]);
+        assert!(ll_export::svg::lint::lint(&svg).is_empty());
+        let (o, _) = parse(&["--copies".to_owned(), "20".to_owned()]).unwrap();
+        assert_eq!(
+            run(&o).unwrap().sheets.len(),
+            2,
+            "the 17th starts a new sheet"
+        );
     }
 
     #[test]

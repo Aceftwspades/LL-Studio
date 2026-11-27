@@ -34,7 +34,8 @@ USAGE:
                     [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
-                    [--pattern lace|web|flower|rosette] [--bands M,M,..] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
+                    [--pattern lace|web|flower|rosette] [--bands M,M,..]
+                    [--copies N] [--sheet WxH] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
                     [--generations N] [--fill petals|all]
                                         web: rings crossed by spokes, every cell opened;
                                         defaults 16 spokes, 1 ring, 30° twist, 2.5 mm walls
@@ -485,6 +486,18 @@ fn run(args: &[String]) -> ExitCode {
                     Ok(outcome) => {
                         for line in &outcome.report {
                             out::line(line);
+                        }
+                        if !outcome.sheets.is_empty() {
+                            // A set: one file per sheet, NN appended to the name.
+                            let base = path.as_deref().unwrap_or("ll-ornament-set.svg");
+                            let stem = base.strip_suffix(".svg").unwrap_or(base);
+                            for (k, doc) in outcome.sheets.iter().enumerate() {
+                                let code = write_checked(doc, &format!("{stem}-{:02}.svg", k + 1));
+                                if code != ExitCode::SUCCESS {
+                                    return code;
+                                }
+                            }
+                            return ExitCode::SUCCESS;
                         }
                         match outcome.doc {
                             Some(doc) => {

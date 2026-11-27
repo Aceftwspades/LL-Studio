@@ -326,7 +326,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
 }
 
 /// `--sheet WxH` in mm (e.g. `304.8x304.8`, `600x140` for a board).
-fn sheet(val: Option<&String>) -> Result<(i32, i32), String> {
+pub(crate) fn sheet(val: Option<&String>) -> Result<(i32, i32), String> {
     let bad = || "--sheet needs WIDTHxHEIGHT in mm, e.g. 600x140".to_owned();
     let v = val.ok_or_else(bad)?;
     let (w, h) = v.split_once(['x', 'X']).ok_or_else(bad)?;

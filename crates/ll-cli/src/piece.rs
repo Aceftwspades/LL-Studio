@@ -100,6 +100,8 @@ pub(crate) struct Made {
     pub(crate) report: Vec<String>,
     /// Sheet layout.
     pub(crate) layout: Layout,
+    /// A set's sheets (`copies` > 1), in cut order.
+    pub(crate) sheets: Vec<Document>,
 }
 
 /// Parses `--grain x|y` into `rules`.
@@ -204,6 +206,18 @@ pub(crate) fn make(
     thickness: i32,
     name: impl Fn(usize) -> &'static str,
 ) -> Result<Made, String> {
+    make_set(piece, rules, thickness, name, None)
+}
+
+/// [`make`], or with `set` = (copies, stock) a one-layer piece nested `copies`
+/// times onto stock-sized sheets.
+pub(crate) fn make_set(
+    piece: &Piece,
+    rules: &Rules,
+    thickness: i32,
+    name: impl Fn(usize) -> &'static str,
+    set: Option<(usize, (i32, i32))>,
+) -> Result<Made, String> {
     let profiles = rules.profiles(thickness)?;
     let eval = Evaluator::new(256 << 20)
         .evaluate(piece, &profiles, Lod::Full)
@@ -251,6 +265,27 @@ pub(crate) fn make(
     } else {
         BTreeSet::new()
     };
+    if let Some((copies, stock)) = set {
+        let sheets = match ll_engine::export::export_copies(piece, &eval, &acks, stock, copies)
+            .map_err(|e| e.to_string())?
+        {
+            Ok(s) => s.into_iter().map(|s| s.doc).collect(),
+            Err(ll_engine::export::NestBlocked::Gate(why)) => {
+                report.extend(why.iter().map(ToString::to_string));
+                Vec::new()
+            }
+            Err(ll_engine::export::NestBlocked::TooBig(why)) => {
+                report.push(format!("Not written: {why}."));
+                Vec::new()
+            }
+        };
+        return Ok(Made {
+            doc: None,
+            report,
+            layout,
+            sheets,
+        });
+    }
     let doc = match export(piece, &eval, &acks).map_err(|e| e.to_string())? {
         Ok(sheet) => Some(sheet.doc),
         Err(why) => {
@@ -262,6 +297,7 @@ pub(crate) fn make(
         doc,
         report,
         layout,
+        sheets: Vec::new(),
     })
 }
 

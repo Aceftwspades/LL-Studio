@@ -824,6 +824,69 @@ pub fn export_sheets(
     Ok(Ok(out))
 }
 
+/// S13 for a set: `copies` of a one-layer piece (an ornament) nested onto
+/// `stock`-sized sheets (PLAN §5.0 multi-copy nesting). The layer is checked
+/// once; its cut paths are placed at each copy, with heat-spread hole order
+/// across each sheet and hold-down marks beside every copy.
+pub fn export_copies(
+    piece: &Piece,
+    eval: &Evaluation,
+    acks: &BTreeSet<IssueId>,
+    stock: (i32, i32),
+    copies: usize,
+) -> Result<Result<Vec<NestedSheet>, NestBlocked>, EvalError> {
+    if let Err(why) = gate(eval, acks) {
+        return Ok(Err(NestBlocked::Gate(why)));
+    }
+    let (Outline::Circle { diameter }, Some(layer)) = (piece.outline, eval.layers.first()) else {
+        return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
+    };
+    let d = diameter.get();
+    let s = eval.setup;
+    let boxes = vec![(d, d); copies.max(1)];
+    let placed = match ll_gen::nest::shelf(&boxes, stock, MARGIN, SPACER_SPACING) {
+        Ok(p) => p,
+        Err(e) => return Ok(Err(NestBlocked::TooBig(e.to_string()))),
+    };
+    let w = layer.written.written();
+    let (c, r) = emit(&w.material, s.kerf_inner, s.kerf_release)?;
+    let marks = hold_down_marks(d / 2);
+    let sheets = placed.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
+    let mut out = Vec::with_capacity(sheets);
+    for sheet in 0..sheets {
+        let (mut score, mut cut, mut release, mut parts) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for p in placed.iter().filter(|p| p.sheet == sheet) {
+            let at = (p.x + d / 2, p.y + d / 2);
+            parts.push(PartKind::Layer(0));
+            cut.extend(place(&c, at));
+            release.extend(place(&r, at));
+            score.extend(place(&w.score, at));
+            score.extend(place(&marks, at));
+        }
+        let cut = heat_spread(
+            cut.into_iter().map(corner_start).collect(),
+            HEAT_DIST,
+            HEAT_RECENT,
+        );
+        let release: Vec<Contour> = release.into_iter().map(corner_start).collect();
+        let paths = [(Op::Score, score), (Op::Cut, cut), (Op::Release, release)]
+            .into_iter()
+            .filter(|(_, c)| !c.is_empty())
+            .map(|(op, contours)| PathItem { op, contours })
+            .collect();
+        out.push(NestedSheet {
+            doc: Document {
+                width_um: stock.0,
+                height_um: stock.1,
+                paths,
+            },
+            parts,
+        });
+    }
+    Ok(Ok(out))
+}
+
 #[cfg(test)]
 mod nested_tests {
     use super::*;
