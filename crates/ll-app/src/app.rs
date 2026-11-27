@@ -512,9 +512,18 @@ impl App {
                     ..
                 } => self.write_sheets(&sheets, glue_maps, steps),
                 Update::ExportBlocked(why) => {
+                    use ll_engine::export::Blocked;
                     self.message = why
                         .iter()
-                        .map(ToString::to_string)
+                        .map(|b| match b {
+                            Blocked::Unacked(n) => format!(
+                                "Not exported: {n} note(s) to check. Accept them under Checks (right) to cut as is."
+                            ),
+                            Blocked::Errors(_) => {
+                                "Not exported: fix the errors listed under Checks (right).".to_owned()
+                            }
+                            other => other.to_string(),
+                        })
                         .collect::<Vec<_>>()
                         .join(" ");
                 }
@@ -1060,6 +1069,92 @@ impl App {
             }
         };
         ui.label(format!("{n} layers, {how}"));
+        self.issues_panel(ui);
+    }
+
+    /// Errors and notes in plain words, worst first. Clicking one selects its
+    /// layer; a note is accepted ("cut as is") with its checkbox, which the
+    /// export needs for every note (an undoable edit, saved with the project).
+    fn issues_panel(&mut self, ui: &mut egui::Ui) {
+        let Some((_, _, e)) = &self.eval else {
+            return;
+        };
+        let mut list: Vec<_> = e
+            .issues
+            .iter()
+            .filter(|i| i.finding.code.severity() != Severity::Info)
+            .cloned()
+            .collect();
+        if list.is_empty() {
+            return;
+        }
+        list.sort_by_key(|i| (i.finding.code.severity() != Severity::Hard, i.index));
+        ui.separator();
+        ui.heading("Checks");
+        let notes: Vec<_> = list
+            .iter()
+            .filter(|i| i.finding.code.severity() == Severity::Advisory)
+            .map(|i| i.id)
+            .collect();
+        let unacked = notes
+            .iter()
+            .filter(|id| !self.doc.acks.contains_key(id))
+            .count();
+        if unacked > 0 {
+            ui.label(format!(
+                "{unacked} note(s) to look at. Accept each one you're happy to cut as is."
+            ));
+            if ui
+                .button("Accept all notes")
+                .on_hover_text("Cut as is: every note on this piece")
+                .clicked()
+            {
+                for id in notes.iter().filter(|id| !self.doc.acks.contains_key(id)) {
+                    self.engine.send(Msg::Ack {
+                        issue: *id,
+                        at: io::now_iso(),
+                    });
+                }
+            }
+        }
+        egui::ScrollArea::vertical()
+            .max_height(360.0)
+            .show(ui, |ui| {
+                for issue in &list {
+                    let hard = issue.finding.code.severity() == Severity::Hard;
+                    let (x, y) = (issue.finding.at.x, issue.finding.at.y);
+                    let text = format!(
+                        "Layer {}: {} (near {}, {} mm)",
+                        issue.index + 1,
+                        issue.finding.code.words(),
+                        ll_export::svg::write::mm(x),
+                        ll_export::svg::write::mm(y)
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        if hard {
+                            ui.colored_label(Color32::from_rgb(0xd0, 0x30, 0x30), "Error");
+                        } else {
+                            let mut ok = self.doc.acks.contains_key(&issue.id);
+                            let before = ok;
+                            ui.checkbox(&mut ok, "Accept")
+                                .on_hover_text("Cut as is: this note won't block the export");
+                            if ok != before {
+                                if ok {
+                                    self.engine.send(Msg::Ack {
+                                        issue: issue.id,
+                                        at: io::now_iso(),
+                                    });
+                                } else {
+                                    self.engine.send(Msg::Unack(issue.id));
+                                }
+                            }
+                        }
+                        if ui.link(text).clicked() {
+                            self.selected = issue.index;
+                        }
+                    });
+                }
+            });
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
@@ -1347,7 +1442,7 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical().show(ui, |ui| self.design_panel(ui));
             });
         egui::Panel::right("layers")
-            .default_size(220.0)
+            .default_size(300.0)
             .show(ui, |ui| self.layers_panel(ui));
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
     }
@@ -1418,6 +1513,41 @@ mod tests {
         assert_eq!(a.profile.kerf.inner.x.top.get(), 250);
         f.set("peg_slot", "Q");
         assert!(f.preview(ply).is_err(), "bad readings block the save");
+    }
+
+    #[test]
+    fn notes_can_be_read_and_accepted() {
+        // A glued lace mandala: its layers get glue-reach notes.
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(1600.0, 900.0))
+            .build_eframe(|cc| {
+                let mut app = App::new(&cc.egui_ctx);
+                let doc = new_document(4, 200, Style::Lace, true, ll_gen::recipe::Wood::PLY);
+                app.start_with(&cc.egui_ctx, doc);
+                app.screen = Screen::Editor;
+                app
+            });
+        for _ in 0..3_000 {
+            h.step();
+            if h.query_by_label("Checked").is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(h.query_by_label("Checks").is_some(), "the notes are listed");
+        assert!(h.query_by_label_contains("35 mm from any glue").is_some());
+        h.get_by_label("Accept all notes").click();
+        for _ in 0..200 {
+            h.step();
+            if h.query_by_label("Accept all notes").is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            h.query_by_label("Accept all notes").is_none(),
+            "every note is accepted"
+        );
     }
 
     #[test]

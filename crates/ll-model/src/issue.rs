@@ -101,6 +101,32 @@ impl IssueCode {
         }
     }
 
+    /// What it means, in plain words (for lists; reports may add numbers).
+    pub const fn words(self) -> &'static str {
+        match self {
+            IssueCode::NotConnected => "a piece would fall out (it isn't one connected sheet)",
+            IssueCode::OpenPath => "a cut path isn't closed",
+            IssueCode::ThinWall => {
+                "a wall is thinner than the minimum width (on solid wood, more across the grain)"
+            }
+            IssueCode::NarrowGap => "a gap is narrower than the minimum gap",
+            IssueCode::ThinBridge => "a bridge is thinner than it should be",
+            IssueCode::FeatureFailed => "a pattern or feature couldn't be made",
+            IssueCode::SheetsDontFit => "the parts don't fit the sheets",
+            IssueCode::UnsupportedOperation => "the laser can't do an operation this needs",
+            IssueCode::FaceFilled => "a cell too small to cut stays solid",
+            IssueCode::FeatureVisible => {
+                "a spacer, label or pin would show from the front at 30°, or sits over a hole"
+            }
+            IssueCode::GlueArea => {
+                "little glue area on the layer behind (under 8% of this layer): it may not hold"
+            }
+            IssueCode::GlueReach => {
+                "part of this layer is more than 35 mm from any glue: it may lift or rattle"
+            }
+        }
+    }
+
     /// The stage that produces this code; the export gate must include it.
     pub const fn producer(self) -> StageId {
         match self {

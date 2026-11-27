@@ -65,6 +65,13 @@ pub(crate) fn save_material(m: &ll_model::profiles::MaterialProfile) -> Result<S
         .map_err(|e| e.to_string())
 }
 
+/// Now (UTC) as `YYYY-MM-DDTHH:MMZ`, for acknowledgements.
+pub(crate) fn now_iso() -> String {
+    let ms = now_ms();
+    let min = (ms / 60_000) % 1_440;
+    format!("{}T{:02}:{:02}Z", today(), min / 60, min % 60)
+}
+
 /// Today's date (UTC), `YYYY-MM-DD`.
 pub(crate) fn today() -> String {
     ll_model::calibration::civil_date(i64::try_from(now_ms() / 86_400_000).unwrap_or(0))
