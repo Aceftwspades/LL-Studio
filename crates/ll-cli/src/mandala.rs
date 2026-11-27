@@ -676,6 +676,26 @@ mod tests {
     }
 
     #[test]
+    fn sizes_that_once_left_thin_walls_or_loose_specks_cut_clean() {
+        // Regressions: split wedge cells (aligned 195) and specks left
+        // inside a hole (lace 255).
+        for (aligned, d) in [(true, 195_000), (false, 255_000)] {
+            let o = Options {
+                layers: 3,
+                diameter: d,
+                aligned,
+                ..Options::default()
+            };
+            let out = run(&o).unwrap();
+            assert!(
+                out.report.iter().all(|l| l.starts_with("info")),
+                "{d}: {:?}",
+                out.report
+            );
+        }
+    }
+
+    #[test]
     fn a_three_layer_160mm_mandala_cuts_clean() {
         let o = Options {
             layers: 3,

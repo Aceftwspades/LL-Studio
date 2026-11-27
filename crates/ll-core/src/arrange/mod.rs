@@ -27,6 +27,11 @@ pub struct Opened {
 ///   can't take a circle of radius wall/2 + that radius retries with
 ///   rc' = g/2, and is left solid if even that fails (thin lobes, slivers).
 /// - `hole_min` (µm²) is tested on the resulting hole, not the face.
+/// - Holes are simple (outer ring only): nothing is left inside a hole to
+///   fall out.
+/// - If the inset splits a face at a neck, a piece closer than `wall` to a
+///   larger piece of the same face stays solid (both grown back would leave
+///   a wall thinner than `wall` between them).
 pub fn open_faces(
     faces: &[Face],
     wall: i32,
@@ -37,9 +42,11 @@ pub fn open_faces(
 ) -> Result<Opened, OpError> {
     let mut out = Opened::default();
     let half = wall / 2;
-    // The opening radius is the corner radius, never below g/2: a sharper
-    // hole corner would be a gap narrower than g.
-    let rc = rc.max(g / 2);
+    // The opening radius is the corner radius, never below g/2 (plus twice
+    // the flattening tolerance, so a hole tip exactly g wide can't come out
+    // a few µm under it): a sharper hole corner would be a gap narrower than g.
+    let rmin = g / 2 + 2 * tol;
+    let rc = rc.max(rmin);
     for f in faces {
         let shape = vec![f.shape()];
         let open = |r: i32| -> Result<Vec<Shape>, OpError> {
@@ -50,9 +57,42 @@ pub fn open_faces(
         } else {
             open(rc)?
         };
-        if hole.is_empty() && rc > g / 2 {
+        if hole.is_empty() && rc > rmin {
             // Too tight for the full corner radius: the smallest allowed one.
-            hole = open(g / 2)?;
+            hole = open(rmin)?;
+        }
+        if hole.len() > 1 {
+            // The erosion split the face at a neck. Pieces at least `wall`
+            // apart are fine; a piece closer than that to a larger one would
+            // leave a thin wall between them, so it stays solid.
+            let mut pieces: Vec<(i64, Shape)> = hole
+                .into_iter()
+                .map(|h| (total_area2(std::slice::from_ref(&h)), h))
+                .collect();
+            pieces.sort_by_key(|p| std::cmp::Reverse(p.0));
+            let mut kept: Vec<(Shape, Vec<Shape>)> = Vec::new();
+            for (_, h) in pieces {
+                let grown = offset(std::slice::from_ref(&h), half, tol)?;
+                let mut clear = true;
+                for (_, g) in &kept {
+                    if !crate::ops::boolean(&grown, g, crate::ops::Bool::Intersect)?.is_empty() {
+                        clear = false;
+                        break;
+                    }
+                }
+                if clear {
+                    kept.push((h, grown));
+                } else if let Some(p) = h.first().and_then(|r| r.first()) {
+                    out.solid.push(*p);
+                }
+            }
+            hole = kept.into_iter().map(|(h, _)| h).collect();
+        }
+        // A hole never holds material: specks the offsets leave inside one
+        // (from a degenerate spike in the face) would fall out. Keep each
+        // hole's outer ring only.
+        for h in &mut hole {
+            h.truncate(1);
         }
         if hole.is_empty() || total_area2(&hole) / 2 < hole_min {
             out.solid.push(f.outer[0]);
@@ -119,6 +159,42 @@ mod tests {
         assert!(gaps.is_empty(), "{gaps:?}");
         assert!(min_width(&material, 1_900, 10).unwrap().is_empty());
         assert!(!min_width(&material, 2_100, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_face_split_by_the_inset_keeps_pieces_that_are_a_wall_apart() {
+        // A dumbbell: two 12 mm squares joined by a 4 mm neck. The inset
+        // (wall/2 + rc) splits it; the two holes end up more than a wall
+        // apart, so both are cut and no wall is thin.
+        let p = |x: i32, y: i32| Point::new(x, y);
+        let outer = vec![
+            p(0, 0),
+            p(12_000, 0),
+            p(12_000, 4_000),
+            p(16_000, 4_000),
+            p(16_000, 0),
+            p(28_000, 0),
+            p(28_000, 12_000),
+            p(16_000, 12_000),
+            p(16_000, 8_000),
+            p(12_000, 8_000),
+            p(12_000, 12_000),
+            p(0, 12_000),
+        ];
+        let f = Face {
+            outer,
+            holes: Vec::new(),
+        };
+        let o = open_faces(&[f], 2_000, 1_000, 2_500, 1_000_000, 10).unwrap();
+        assert_eq!(o.holes.len(), 2);
+        let sheet = vec![vec![
+            p(-5_000, -5_000),
+            p(33_000, -5_000),
+            p(33_000, 17_000),
+            p(-5_000, 17_000),
+        ]];
+        let m = crate::ops::boolean(&[sheet], &o.holes, crate::ops::Bool::Difference).unwrap();
+        assert!(min_width(&m, 1_900, 10).unwrap().is_empty());
     }
 
     #[test]

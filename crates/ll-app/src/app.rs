@@ -85,7 +85,23 @@ fn new_document(
     glued: bool,
     wood: ll_gen::recipe::Wood,
 ) -> Document {
-    let (d, gap) = (diameter_mm * 1_000, 2 * THICKNESS);
+    new_document_shaped(layers, diameter_mm, style, glued, wood, false)
+}
+
+/// [`new_document`]; `rect` makes a 3:4 portrait rounded rectangle whose
+/// height is the size (so it fits wherever the round piece does), with the
+/// pattern in its inscribed circle.
+fn new_document_shaped(
+    layers: u32,
+    diameter_mm: i32,
+    style: Style,
+    glued: bool,
+    wood: ll_gen::recipe::Wood,
+    rect: bool,
+) -> Document {
+    let (size, gap) = (diameter_mm * 1_000, 2 * THICKNESS);
+    // A rectangle's pattern circle is its width.
+    let d = if rect { size * 3 / 4 } else { size };
     let mut piece = match style {
         Style::Vortex => ll_gen::recipe::vortex_piece(layers, d, gap, wood),
         Style::Lace => ll_gen::recipe::mandala_piece(layers, d, gap, wood),
@@ -94,6 +110,14 @@ fn new_document(
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
+    }
+    if rect {
+        let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
+        piece.outline = Outline::RoundedRect {
+            w: um(d),
+            h: um(size),
+            r: um(12_000),
+        };
     }
     Document {
         project: Arc::new(Project {
@@ -136,6 +160,7 @@ pub(crate) struct App {
     new_diameter: i32,
     new_style: Style,
     new_glued: bool,
+    new_rect: bool,
     export_dir: String,
     message: String,
     recovery: Option<Recovery>,
@@ -186,6 +211,7 @@ impl App {
             new_layers: 5,
             new_style: Style::Lace,
             new_glued: false,
+            new_rect: false,
             new_diameter: 260,
             export_dir: shell
                 .export_dir
@@ -421,12 +447,13 @@ impl App {
     }
 
     fn restart(&mut self, ctx: &egui::Context) {
-        let doc = new_document(
+        let doc = new_document_shaped(
             self.new_layers,
             self.new_diameter,
             self.new_style,
             self.new_glued,
             self.wood(),
+            self.new_rect,
         );
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
@@ -578,9 +605,11 @@ impl App {
             .profiles
             .as_ref()
             .and_then(|b| b.material(&self.material));
-        let diameter = match piece.outline {
-            Outline::Circle { diameter } => diameter.get() / 1_000,
-            Outline::RoundedRect { w, .. } => w.get() / 1_000,
+        let size = match piece.outline {
+            Outline::Circle { diameter } => format!("{} mm round", diameter.get() / 1_000),
+            Outline::RoundedRect { w, h, .. } => {
+                format!("{} × {} mm", w.get() / 1_000, h.get() / 1_000)
+            }
         };
         let gap = match piece.assembly {
             ll_model::project::Assembly::Spaced { gap } => {
@@ -591,7 +620,7 @@ impl App {
         let n = piece.layers.len();
         ll_export::assembly::html(&ll_export::assembly::Sheet {
             title: self.doc.project.name.clone(),
-            summary: format!("{diameter} mm, {n} layers, {gap}"),
+            summary: format!("{size}, {n} layers, {gap}"),
             material: m.map_or(self.material.clone(), |m| m.name.clone()),
             calibrated: m.is_some_and(|m| {
                 matches!(m.calibration, ll_model::profiles::Calibration::Tested(_))
@@ -676,6 +705,22 @@ impl App {
                     "Spaced: layers on spacer stacks. Glued: flat, with pins and glue zones.",
                 )
                 .labelled_by(asm);
+            let shape = ui.label("shape").id;
+            egui::ComboBox::from_id_salt("shape")
+                .selected_text(if self.new_rect {
+                    "Rectangle 3:4"
+                } else {
+                    "Round"
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.new_rect, false, "Round");
+                    ui.selectable_value(&mut self.new_rect, true, "Rectangle 3:4");
+                })
+                .response
+                .on_hover_text(
+                    "Rectangle: the size is its height (3:4, portrait); the pattern sits in its inscribed circle",
+                )
+                .labelled_by(shape);
             ui.add(
                 egui::DragValue::new(&mut self.new_layers)
                     .range(2..=9)
@@ -1068,10 +1113,8 @@ impl App {
             );
             return;
         };
-        let Outline::Circle { diameter } = self.doc.project.piece.outline else {
-            return;
-        };
-        let d = diameter.get() as f32;
+        let (ow, oh) = self.doc.project.piece.outline.size();
+        let d = ow.max(oh) as f32;
         let scale = rect.size().min_elem() * 0.9 / d;
         let centre = rect.center();
         let n = e.layers.len();
@@ -1166,6 +1209,19 @@ mod tests {
 
     /// UI_DESIGN §10: open the screen, find every main control by name,
     /// and drive it. The engine runs for real (threads, stage jobs).
+    #[test]
+    fn a_rectangle_is_three_by_four() {
+        let d = new_document_shaped(
+            3,
+            240,
+            Style::Rosette,
+            false,
+            ll_gen::recipe::Wood::PLY,
+            true,
+        );
+        assert_eq!(d.project.piece.outline.size(), (180_000, 240_000));
+    }
+
     #[test]
     fn new_pieces_take_the_chosen_style_and_assembly() {
         let d = new_document(4, 200, Style::Aligned, true, ll_gen::recipe::Wood::PLY);

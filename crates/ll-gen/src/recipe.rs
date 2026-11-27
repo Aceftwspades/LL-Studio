@@ -83,33 +83,55 @@ pub fn spaced_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> 
     let inner = diameter / 2 - MANDALA_RIM;
     let hang = ("hang_hole", len(4_000));
     let mut out = Vec::new();
-    // Back: the densest Flower of Life whose petals still open.
-    let generations = (1..=4u32)
-        .rev()
-        .find(|&g| {
-            let s = FlowerSpec {
-                diameter,
-                rim: MANDALA_RIM,
-                generations: g,
-                wall,
-                ..FlowerSpec::flower_120()
-            };
-            s.radius() >= s.min_radius(min_gap)
-        })
-        .unwrap_or(1);
-    out.push((
-        LayerRole::Back,
-        vec![band(
+    // Back: the densest Flower of Life whose petals still open; if none
+    // does (thick hardwood walls on a small piece), a web around a small hub.
+    let generations = (1..=4u32).rev().find(|&g| {
+        let s = FlowerSpec {
+            diameter,
+            rim: MANDALA_RIM,
+            generations: g,
+            wall,
+            ..FlowerSpec::flower_120()
+        };
+        s.radius() >= s.min_radius(min_gap)
+    });
+    let back = match generations {
+        Some(g) => band(
             first_id,
             "flower",
             vec![
-                ("generations", ParamValue::Int(i64::from(generations))),
+                ("generations", ParamValue::Int(i64::from(g))),
                 ("rim", len(MANDALA_RIM)),
                 ("wall", len(wall)),
                 hang.clone(),
             ],
-        )],
-    ));
+        ),
+        None => {
+            let hub = inner / 5;
+            let spokes = round(
+                2.0 * core::f64::consts::PI * f64::from(hub) / (9_000.0 + 2.0 * f64::from(wall)),
+            )
+            .clamp(6, 48);
+            band(
+                first_id,
+                "web",
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("hub", len(hub)),
+                    ("centre_hole", len(0)),
+                    ("spokes", ParamValue::Int(i64::from(spokes))),
+                    (
+                        "rings",
+                        ParamValue::Int(i64::from(((inner - hub) / 25_000).clamp(1, 3))),
+                    ),
+                    ("twist", ParamValue::Int(0)),
+                    ("wall", len(wall)),
+                    hang.clone(),
+                ],
+            )
+        }
+    };
+    out.push((LayerRole::Back, vec![back]));
     // Front layers: windows from 25% to 75% of the inner radius.
     for i in 1..n {
         let t = if n > 2 {
