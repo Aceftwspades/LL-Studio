@@ -150,6 +150,8 @@ pub(crate) struct App {
     open_text: String,
     /// "Save changes?" before going Home.
     confirm_home: bool,
+    /// Stain plan preset for the assembly sheet (`tunnel`, `ombre`, `alternate`).
+    finish: Option<&'static str>,
 }
 
 impl App {
@@ -199,6 +201,7 @@ impl App {
             shell,
             open_text: String::new(),
             confirm_home: false,
+            finish: None,
         };
         let now = io::now_ms();
         let me = io::pid();
@@ -613,7 +616,10 @@ impl App {
                 .collect(),
             steps,
             glue_maps,
-            finish: Vec::new(),
+            finish: self
+                .finish
+                .and_then(|f| ll_export::assembly::finish_plan(f, n))
+                .unwrap_or_default(),
             spaced: matches!(piece.assembly, ll_model::project::Assembly::Spaced { .. }),
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             engine: ll_engine::fingerprint::fingerprint_hex8(),
@@ -816,6 +822,18 @@ impl App {
             ui.checkbox(&mut m.fence, "Outline fence")
                 .on_hover_text("An 8 mm ring cut around each layer behind the front: stack the rings on a board to hold the outline while gluing");
         }
+        let stain = ui.label("Stain plan").id;
+        egui::ComboBox::from_id_salt("finish")
+            .selected_text(self.finish.unwrap_or("none"))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.finish, None, "none");
+                for f in ["tunnel", "ombre", "alternate"] {
+                    ui.selectable_value(&mut self.finish, Some(f), f);
+                }
+            })
+            .response
+            .on_hover_text("Printed on the assembly sheet: tunnel = dark back to light front, ombre = the reverse, alternate = dark and light by turns")
+            .labelled_by(stain);
         if m != piece.make {
             self.seq += 1;
             self.engine.send(Msg::Edit {

@@ -150,6 +150,7 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - **Listing:** `ll-cli profiles` marks your profiles with `*`. A file it can't use is listed with the reason and skipped, never fatal: broken text, an id that doesn't match the file name, or one saved by a newer LL Studio.
 
 ### Changed
+- App: Make → Stain plan (none, tunnel, ombre, alternate) puts the per-layer stain plan on the assembly sheet, as `--finish` does in the CLI.
 - The app remembers your export folder and material between sessions.
 - CLI reports group repeated notes: more than six of one kind on a layer print as one line ("…, and 41 more like it").
 - The SVG check now allows a release outline to be broken by micro-tab gaps of more than 0 and up to 1 mm. Any other open outline, and any open hole cut, is still refused.
