@@ -375,6 +375,20 @@ pub fn ornament_piece(diameter: i32, wood: Wood) -> Piece {
     p
 }
 
+/// Turns off every band's own hang hole (a rectangular outline gets one at
+/// the middle of its top edge instead).
+pub fn without_hang_holes(piece: &mut Piece) {
+    for layer in &mut piece.layers {
+        let mut l = (**layer).clone();
+        for b in &mut l.bands {
+            let mut band = (**b).clone();
+            band.params.insert(ParamKey("hang_hole".into()), len(0));
+            *b = Arc::new(band);
+        }
+        *layer = Arc::new(l);
+    }
+}
+
 /// An aligned mandala as a whole piece (gap `gap` µm; set the assembly to
 /// glued for the glued stack).
 pub fn aligned_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {

@@ -75,7 +75,7 @@ pub const STAGE_VERSION_PROFILES: u32 = 3;
 /// S2 Arrange.
 pub const STAGE_VERSION_ARRANGE: u32 = 1;
 /// S3 Compose.
-pub const STAGE_VERSION_COMPOSE: u32 = 2;
+pub const STAGE_VERSION_COMPOSE: u32 = 3;
 /// S4 Clean.
 pub const STAGE_VERSION_CLEAN: u32 = 1;
 /// S5 Cover.

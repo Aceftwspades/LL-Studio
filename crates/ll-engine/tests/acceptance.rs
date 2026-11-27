@@ -82,7 +82,7 @@ fn quick_set_is_clean() {
 
 fn full(material: &str) {
     let sizes: Vec<i32> = (120..=290).step_by(10).map(|d| d * 1_000).collect();
-    run(&[material], &sizes, &[3, 5, 7]);
+    run(&[material], &sizes, &[2, 3, 4, 5, 6, 7, 8, 9]);
 }
 
 #[test]

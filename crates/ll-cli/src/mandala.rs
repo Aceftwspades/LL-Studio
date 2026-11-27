@@ -126,6 +126,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
             h: um(h),
             r: um(r),
         };
+        ll_gen::recipe::without_hang_holes(&mut p);
     }
     p.make.fence = o.fence;
     p.make.tabs = o.tabs;

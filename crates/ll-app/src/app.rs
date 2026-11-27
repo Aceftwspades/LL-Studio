@@ -137,6 +137,7 @@ fn new_document_shaped(
             h: um(size),
             r: um(12_000),
         };
+        ll_gen::recipe::without_hang_holes(&mut piece);
     }
     Document {
         project: Arc::new(Project {

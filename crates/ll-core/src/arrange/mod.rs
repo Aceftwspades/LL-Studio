@@ -27,8 +27,9 @@ pub struct Opened {
 ///   can't take a circle of radius wall/2 + that radius retries with
 ///   rc' = g/2, and is left solid if even that fails (thin lobes, slivers).
 /// - `hole_min` (µm²) is tested on the resulting hole, not the face.
-/// - Holes are simple (outer ring only): nothing is left inside a hole to
-///   fall out.
+/// - No specks inside a hole: inner rings smaller than wall² (left by a
+///   degenerate spike in the face) are dropped; the wall around an island
+///   face stays.
 /// - If the inset splits a face at a neck, a piece closer than `wall` to a
 ///   larger piece of the same face stays solid (both grown back would leave
 ///   a wall thinner than `wall` between them).
@@ -88,11 +89,15 @@ pub fn open_faces(
             }
             hole = kept.into_iter().map(|(h, _)| h).collect();
         }
-        // A hole never holds material: specks the offsets leave inside one
-        // (from a degenerate spike in the face) would fall out. Keep each
-        // hole's outer ring only.
+        // Specks the offsets leave inside a hole (from a degenerate spike in
+        // the face) would fall out: drop inner rings smaller than wall². Real
+        // material inside a hole (the wall around an island face, which holds
+        // its own hole) is always bigger than that.
+        let speck = i64::from(wall) * i64::from(wall);
         for h in &mut hole {
-            h.truncate(1);
+            let outer = h.remove(0);
+            h.retain(|ring| crate::flatten::area2(ring).abs() / 2 >= speck);
+            h.insert(0, outer);
         }
         if hole.is_empty() || total_area2(&hole) / 2 < hole_min {
             out.solid.push(f.outer[0]);
@@ -100,7 +105,80 @@ pub fn open_faces(
         }
         out.holes.extend(hole);
     }
+    enforce_walls(&mut out, half, tol)?;
     Ok(out)
+}
+
+/// Bounding box of a shape.
+fn bbox(s: &Shape) -> (i32, i32, i32, i32) {
+    let mut b = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for p in s.iter().flatten() {
+        b = (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y));
+    }
+    b
+}
+
+/// The face filter's promise, checked: no two holes closer than a wall.
+/// Neighbours opened from adjacent faces sit exactly a wall apart; a pair
+/// closer than that (an edge case where faces overlap slightly, such as a
+/// curve ending just past a spoke) keeps the larger hole and leaves the
+/// smaller one solid. The margin of twice the tolerance keeps correctly
+/// spaced neighbours from ever counting.
+fn enforce_walls(out: &mut Opened, half: i32, tol: i32) -> Result<(), OpError> {
+    let r = half - 2 * tol;
+    if r <= 0 || out.holes.len() < 2 {
+        return Ok(());
+    }
+    let n = out.holes.len();
+    let boxes: Vec<_> = out.holes.iter().map(bbox).collect();
+    let area: Vec<i64> = out
+        .holes
+        .iter()
+        .map(|h| total_area2(std::slice::from_ref(h)))
+        .collect();
+    let mut grown: Vec<Option<Vec<Shape>>> = vec![None; n];
+    let mut dropped = vec![false; n];
+    // Largest first, so a large hole is never lost to a small one.
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(area[i]));
+    for (k, &i) in order.iter().enumerate() {
+        if dropped[i] {
+            continue;
+        }
+        for &j in &order[k + 1..] {
+            if dropped[j] {
+                continue;
+            }
+            let (a, b) = (boxes[i], boxes[j]);
+            let m = 2 * r;
+            if a.2 + m < b.0 || b.2 + m < a.0 || a.3 + m < b.1 || b.3 + m < a.1 {
+                continue;
+            }
+            for x in [i, j] {
+                if grown[x].is_none() {
+                    grown[x] = Some(offset(std::slice::from_ref(&out.holes[x]), r, tol)?);
+                }
+            }
+            let (Some(gi), Some(gj)) = (&grown[i], &grown[j]) else {
+                continue;
+            };
+            if !crate::ops::boolean(gi, gj, crate::ops::Bool::Intersect)?.is_empty() {
+                dropped[j] = true;
+            }
+        }
+    }
+    let mut kept = Vec::with_capacity(n);
+    for (i, h) in std::mem::take(&mut out.holes).into_iter().enumerate() {
+        if dropped[i] {
+            if let Some(p) = h.first().and_then(|r| r.first()) {
+                out.solid.push(*p);
+            }
+        } else {
+            kept.push(h);
+        }
+    }
+    out.holes = kept;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -195,6 +273,43 @@ mod tests {
         ]];
         let m = crate::ops::boolean(&[sheet], &o.holes, crate::ops::Bool::Difference).unwrap();
         assert!(min_width(&m, 1_900, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn holes_closer_than_a_wall_keep_the_larger() {
+        // Two faces that overlap by 1 mm (an arrangement edge case): their
+        // holes would be 1 mm apart instead of a 2 mm wall.
+        let sq = |x: i32, w: i32| Face {
+            outer: vec![
+                Point::new(x, 0),
+                Point::new(x + w, 0),
+                Point::new(x + w, 12_000),
+                Point::new(x, 12_000),
+            ],
+            holes: Vec::new(),
+        };
+        let o = open_faces(
+            &[sq(0, 14_000), sq(13_000, 10_000)],
+            2_000,
+            1_000,
+            2_500,
+            1_000_000,
+            10,
+        )
+        .unwrap();
+        assert_eq!(o.holes.len(), 1, "the smaller hole stays solid");
+        assert_eq!(o.solid.len(), 1);
+        // Correctly spaced neighbours are untouched.
+        let ok = open_faces(
+            &[sq(0, 12_000), sq(12_000, 12_000)],
+            2_000,
+            1_000,
+            2_500,
+            1_000_000,
+            10,
+        )
+        .unwrap();
+        assert_eq!(ok.holes.len(), 2);
     }
 
     #[test]

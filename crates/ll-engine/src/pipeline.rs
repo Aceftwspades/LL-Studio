@@ -460,6 +460,15 @@ fn rounded_rect(w: i32, h: i32, r: i32) -> Contour {
     }
 }
 
+/// Hang hole diameter for rectangular outlines, µm.
+pub const RECT_HANG_HOLE: i32 = 4_000;
+
+/// A rectangle's hang hole (counter-clockwise), centred `SPACER.1` below the
+/// top edge of an outline `h` µm tall.
+fn rect_hang_hole(h: i32) -> Contour {
+    disc(Point::new(0, -(h / 2 - SPACER.1)), RECT_HANG_HOLE / 2)
+}
+
 fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
     let setup = i.setup.setup();
     let mut failures = Vec::new();
@@ -484,6 +493,12 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
             }
             Err(e) => failures.push(format!("the {} pattern: {e}", b.family)),
         }
+    }
+    if let Outline::RoundedRect { h, .. } = i.outline {
+        // A rectangle hangs from the middle of its top edge, inset like the
+        // label at the bottom (the families' own hang holes sit at the top of
+        // the pattern circle, so the rectangle builders turn those off).
+        all.push(rect_hang_hole(h.get()));
     }
     let mut c = cut_holes(&[outline], &all, tol(lod), setup.min_gap)?;
     if !shapes.is_empty() {
