@@ -332,6 +332,14 @@ pub fn assembly_steps(
         mm(stock.1)
     );
     let hold = "Hold-down: the small crosses scored in the waste beside each layer mark where pins or magnets go. Put one on each before the cuts start, so the sheet can't lift as it is cut free.".to_owned();
+    if n == 1 {
+        // A single layer (an ornament or a set of them): nothing to stack.
+        return vec![
+            cut,
+            hold,
+            "Lift the parts out once the sheet is done; wipe off smoke residue with alcohol and spray-finish if you like. A ribbon or hook goes through the hang hole.".to_owned(),
+        ];
+    }
     match piece.assembly {
         Assembly::Glued => {
             let mut steps = vec![cut, hold];
@@ -908,6 +916,30 @@ pub fn export_sheets(
     Ok(Ok(out))
 }
 
+/// The sheet plan for `copies` of a one-layer piece (what
+/// [`export_copies`] cuts, and the app's set preview).
+pub fn plan_copies(
+    piece: &Piece,
+    stock: (i32, i32),
+    copies: usize,
+) -> Result<Vec<PlannedPart>, String> {
+    let (w, h) = piece.outline.size();
+    let boxes = vec![(w, h); copies.max(1)];
+    let placed =
+        ll_gen::nest::shelf(&boxes, stock, MARGIN, SPACER_SPACING).map_err(|e| e.to_string())?;
+    Ok(placed
+        .iter()
+        .map(|p| PlannedPart {
+            kind: PartKind::Layer(0),
+            sheet: p.sheet,
+            x: p.x,
+            y: p.y,
+            w,
+            h,
+        })
+        .collect())
+}
+
 /// S13 for a set: `copies` of a one-layer piece (an ornament) nested onto
 /// `stock`-sized sheets (PLAN §5.0 multi-copy nesting). The layer is checked
 /// once; its cut paths are placed at each copy, with heat-spread hole order
@@ -928,10 +960,9 @@ pub fn export_copies(
     let (w, h) = piece.outline.size();
     let round = matches!(piece.outline, Outline::Circle { .. });
     let s = eval.setup;
-    let boxes = vec![(w, h); copies.max(1)];
-    let placed = match ll_gen::nest::shelf(&boxes, stock, MARGIN, SPACER_SPACING) {
+    let placed = match plan_copies(piece, stock, copies) {
         Ok(p) => p,
-        Err(e) => return Ok(Err(NestBlocked::TooBig(e.to_string()))),
+        Err(e) => return Ok(Err(NestBlocked::TooBig(e))),
     };
     let wr = layer.written.written();
     let (c, r) = emit(&wr.material, s.kerf_inner, s.kerf_release)?;

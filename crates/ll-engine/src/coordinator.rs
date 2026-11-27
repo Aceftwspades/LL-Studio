@@ -86,6 +86,8 @@ pub enum Msg {
     ExportSheets {
         /// Sheet width and height.
         stock: (i32, i32),
+        /// Copies of a one-layer piece (an ornament set); 1 otherwise.
+        copies: usize,
     },
     /// Stop the coordinator thread (window closed, or a new project replaces
     /// this one). Workers hold senders to the inbox, so it never closes on its own.
@@ -346,7 +348,7 @@ impl Coordinator {
             }
             Msg::Export => self.export(),
             Msg::Shutdown => Vec::new(),
-            Msg::ExportSheets { stock } => self.export_sheets(stock),
+            Msg::ExportSheets { stock, copies } => self.export_sheets(stock, copies),
             Msg::Ack { issue, at } => {
                 self.timeline.ack(issue, at);
                 vec![self.committed()]
@@ -381,7 +383,7 @@ impl Coordinator {
         }
     }
 
-    fn export_sheets(&self, stock: (i32, i32)) -> Vec<Update> {
+    fn export_sheets(&self, stock: (i32, i32), copies: usize) -> Vec<Update> {
         let rev = self.timeline.rev();
         let Some((_, eval)) = self
             .latest
@@ -392,7 +394,13 @@ impl Coordinator {
         };
         let doc = self.timeline.document();
         let acks: BTreeSet<_> = doc.acks.keys().copied().collect();
-        match export_sheets(&doc.project.piece, eval, &acks, stock) {
+        let piece = &doc.project.piece;
+        let result = if copies > 1 && piece.layers.len() == 1 {
+            crate::export::export_copies(piece, eval, &acks, stock, copies)
+        } else {
+            export_sheets(piece, eval, &acks, stock)
+        };
+        match result {
             Ok(Ok(sheets)) => {
                 let piece = &doc.project.piece;
                 vec![Update::ExportedSheets {

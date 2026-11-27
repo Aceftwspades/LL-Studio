@@ -344,6 +344,37 @@ pub fn rosette_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece 
     piece_from(rosette_mandala(layers, diameter, wood, 100), diameter, gap)
 }
 
+/// A rosette **ornament**: one layer, a hang hole at the top, with more
+/// bands as the size allows (scallops under 90 mm; petals and scallops up
+/// to 130 mm; petals, zigzag and scallops above).
+pub fn ornament_piece(diameter: i32, wood: Wood) -> Piece {
+    let motifs = if diameter < 90_000 {
+        "scallop"
+    } else if diameter < 130_000 {
+        "petals,scallop"
+    } else {
+        "petals,zigzag,scallop"
+    };
+    let mut p = piece_from(
+        vec![(
+            LayerRole::Front,
+            vec![band(
+                100,
+                "rosette",
+                vec![
+                    ("motifs", ParamValue::Text(motifs.to_owned())),
+                    ("wall", len(wood.wall)),
+                ],
+            )],
+        )],
+        diameter,
+        0,
+    );
+    p.form = Form::Ornament;
+    p.assembly = Assembly::Glued;
+    p
+}
+
 /// An aligned mandala as a whole piece (gap `gap` µm; set the assembly to
 /// glued for the glued stack).
 pub fn aligned_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {

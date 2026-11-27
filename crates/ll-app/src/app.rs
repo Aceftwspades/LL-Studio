@@ -77,6 +77,8 @@ enum Style {
     Aligned,
     /// Banded rosettes, motifs changing layer to layer.
     Rosette,
+    /// A one-layer rosette ornament (cut as a set).
+    Ornament,
 }
 
 impl Style {
@@ -86,6 +88,7 @@ impl Style {
             Style::Vortex => "Vortex",
             Style::Aligned => "Aligned (for gluing)",
             Style::Rosette => "Rosette",
+            Style::Ornament => "Ornament",
         }
     }
 }
@@ -119,6 +122,7 @@ fn new_document_shaped(
         Style::Lace => ll_gen::recipe::mandala_piece(layers, d, gap, wood),
         Style::Aligned => ll_gen::recipe::aligned_piece(layers, d, gap, wood),
         Style::Rosette => ll_gen::recipe::rosette_piece(layers, d, gap, wood),
+        Style::Ornament => ll_gen::recipe::ornament_piece(d, wood),
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
@@ -134,7 +138,11 @@ fn new_document_shaped(
     Document {
         project: Arc::new(Project {
             format: ll_model::format::FileKind::Project.current(),
-            name: "Untitled mandala".to_owned(),
+            name: if style == Style::Ornament {
+                "Untitled ornament".to_owned()
+            } else {
+                "Untitled mandala".to_owned()
+            },
             piece: Arc::new(piece),
             setup: Arc::new(JobSetup {
                 machine: ll_export::builtins::DEFAULT_MACHINE.to_owned(),
@@ -191,6 +199,8 @@ pub(crate) struct App {
     finish: Option<&'static str>,
     /// Canvas mode.
     view: View,
+    /// Copies of a one-layer piece to export (an ornament set).
+    copies: usize,
 }
 
 impl App {
@@ -243,6 +253,7 @@ impl App {
             confirm_home: false,
             finish: None,
             view: View::Stack,
+            copies: 1,
         };
         let now = io::now_ms();
         let me = io::pid();
@@ -584,7 +595,12 @@ impl App {
             } else {
                 what.join("+")
             };
-            let name = format!("{:02}_mandala_{what}.svg", k + 1);
+            let ornaments = n == 1;
+            let name = if ornaments {
+                format!("{:02}_ornaments.svg", k + 1)
+            } else {
+                format!("{:02}_mandala_{what}.svg", k + 1)
+            };
             match io::write_sheet(&self.export_dir, &name, &s.doc) {
                 Ok(_) => written += 1,
                 Err(e) => {
@@ -593,7 +609,11 @@ impl App {
                 }
             }
             let spacers = s.parts.iter().filter(|p| **p == PartKind::Spacer).count();
-            let mut contents = what.replace('+', ", ");
+            let mut contents = if ornaments {
+                format!("{} ornament(s)", s.parts.len())
+            } else {
+                what.replace('+', ", ")
+            };
             if spacers > 0 && contents != "spacers" {
                 contents.push_str(&format!(", {spacers} spacers"));
             }
@@ -711,7 +731,13 @@ impl App {
             egui::ComboBox::from_id_salt("style")
                 .selected_text(self.new_style.word())
                 .show_ui(ui, |ui| {
-                    for st in [Style::Lace, Style::Rosette, Style::Vortex, Style::Aligned] {
+                    for st in [
+                        Style::Lace,
+                        Style::Rosette,
+                        Style::Vortex,
+                        Style::Aligned,
+                        Style::Ornament,
+                    ] {
                         ui.selectable_value(&mut self.new_style, st, st.word());
                     }
                 })
@@ -745,16 +771,21 @@ impl App {
                     "Rectangle: the size is its height (3:4, portrait); the pattern sits in its inscribed circle",
                 )
                 .labelled_by(shape);
-            ui.add(
-                egui::DragValue::new(&mut self.new_layers)
-                    .range(2..=9)
-                    .suffix(" layers"),
-            );
-            ui.add(
-                egui::DragValue::new(&mut self.new_diameter)
-                    .range(120..=290)
-                    .suffix(" mm"),
-            );
+            // Ornaments are small; layered pieces 120–290 mm.
+            let range = if self.new_style == Style::Ornament {
+                50..=150
+            } else {
+                120..=290
+            };
+            self.new_diameter = self.new_diameter.clamp(*range.start(), *range.end());
+            if self.new_style != Style::Ornament {
+                ui.add(
+                    egui::DragValue::new(&mut self.new_layers)
+                        .range(2..=9)
+                        .suffix(" layers"),
+                );
+            }
+            ui.add(egui::DragValue::new(&mut self.new_diameter).range(range).suffix(" mm"));
             if ui.button("Create").clicked() {
                 let ctx = ui.ctx().clone();
                 self.restart(&ctx);
@@ -929,11 +960,14 @@ impl App {
         let piece = &self.doc.project.piece;
         let glued = piece.assembly == ll_model::project::Assembly::Glued;
         let mut m = piece.make;
-        ui.checkbox(&mut m.labels, "Layer numbers")
-            .on_hover_text("Scored at the bottom of each rim, except the front (1 = back)");
-        ui.checkbox(&mut m.tabs, "Micro-tabs")
-            .on_hover_text("Each layer behind the front stays in its sheet by 4 small uncut tabs until you cut it free");
-        if glued {
+        let stacked = piece.layers.len() > 1;
+        if stacked {
+            ui.checkbox(&mut m.labels, "Layer numbers")
+                .on_hover_text("Scored at the bottom of each rim, except the front (1 = back)");
+            ui.checkbox(&mut m.tabs, "Micro-tabs")
+                .on_hover_text("Each layer behind the front stays in its sheet by 4 small uncut tabs until you cut it free");
+        }
+        if glued && stacked {
             ui.checkbox(&mut m.pins, "Registration pins")
                 .on_hover_text("2 holes for 3 mm dowel in every layer behind the front; they only fit one way round");
             ui.checkbox(&mut m.glue_map, "Glue zones and map")
@@ -1246,12 +1280,26 @@ impl App {
                 self.shell.export_dir = Some(self.export_dir.clone());
                 io::save_shell(&self.shell);
             }
+            if self.doc.project.piece.layers.len() == 1 {
+                let l = ui.label("copies").id;
+                ui.add(egui::DragValue::new(&mut self.copies).range(1..=200))
+                    .on_hover_text("How many to nest on the sheets (an ornament set)")
+                    .labelled_by(l);
+            }
             if ui
                 .button("Export sheets")
-                .on_hover_text("LightBurn SVGs, one per 12 in sheet, front layer first")
+                .on_hover_text("LightBurn SVGs, one per 12 in sheet, front layer first (a set: the copies nested)")
                 .clicked()
             {
-                self.engine.send(Msg::ExportSheets { stock: STOCK });
+                let copies = if self.doc.project.piece.layers.len() == 1 {
+                    self.copies
+                } else {
+                    1
+                };
+                self.engine.send(Msg::ExportSheets {
+                    stock: STOCK,
+                    copies,
+                });
             }
             if ui.button("Save project").clicked() {
                 self.engine.send(Msg::Save);
@@ -1346,7 +1394,11 @@ impl App {
             return;
         };
         let piece = &self.doc.project.piece;
-        let plan = match ll_engine::export::plan_sheets(piece, THICKNESS, STOCK) {
+        let plan = match if piece.layers.len() == 1 {
+            ll_engine::export::plan_copies(piece, STOCK, self.copies)
+        } else {
+            ll_engine::export::plan_sheets(piece, THICKNESS, STOCK)
+        } {
             Ok(p) => p,
             Err(why) => {
                 painter.text(
@@ -1527,6 +1579,15 @@ mod tests {
 
     /// UI_DESIGN §10: open the screen, find every main control by name,
     /// and drive it. The engine runs for real (threads, stage jobs).
+    #[test]
+    fn an_ornament_is_one_rosette_layer() {
+        let d = new_document(1, 80, Style::Ornament, false, ll_gen::recipe::Wood::PLY);
+        let p = &d.project.piece;
+        assert_eq!(p.layers.len(), 1);
+        assert_eq!(p.layers[0].bands[0].family, "rosette");
+        assert_eq!(p.form, ll_model::project::Form::Ornament);
+    }
+
     #[test]
     fn a_rectangle_is_three_by_four() {
         let d = new_document_shaped(
