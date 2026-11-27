@@ -16,7 +16,7 @@ use ll_engine::pipeline::{Evaluation, ProfilesIn};
 use ll_export::builtins::Builtins;
 use ll_io::recovery::{Held, Recoverable, Recovery};
 use ll_model::edit::Edit;
-use ll_model::ids::ModelRev;
+use ll_model::ids::{LayerId, ModelRev};
 use ll_model::issue::Severity;
 use ll_model::profiles::LaserSoftware;
 use ll_model::project::{
@@ -825,6 +825,7 @@ impl App {
             };
             ui.label(state);
         }
+        self.wall_hint(ui);
         if ui
             .button("Enter test-cut results")
             .on_hover_text("After `ll-cli test-cut mini`: type in what you measured")
@@ -867,6 +868,57 @@ impl App {
                         ui.end_row();
                     }
                 });
+        }
+    }
+
+    /// When the material asks for thicker walls than the piece has (solid
+    /// wood across the grain), one button thickens every layer's walls as a
+    /// single undo step.
+    fn wall_hint(&mut self, ui: &mut egui::Ui) {
+        let want = self.wood().wall;
+        let thin: Vec<(LayerId, ll_model::ids::BandId)> = self
+            .doc
+            .project
+            .piece
+            .layers
+            .iter()
+            .flat_map(|l| {
+                l.bands
+                    .iter()
+                    .filter_map(move |b| match b.params.get(&ParamKey("wall".into())) {
+                        Some(ParamValue::Len(w)) if w.get() < want => Some((l.id, b.id)),
+                        _ => None,
+                    })
+            })
+            .collect();
+        if thin.is_empty() {
+            return;
+        }
+        if ui
+            .button(format!(
+                "Thicken walls to {} mm for this wood",
+                ll_export::svg::write::mm(want)
+            ))
+            .on_hover_text("Walls that bridge across the grain need this much on solid wood")
+            .clicked()
+        {
+            let g = GestureId(self.next_gesture);
+            self.next_gesture += 1;
+            let v = ParamValue::Len(Um::new_checked(i64::from(want)).unwrap_or(Um::ZERO));
+            for (layer, band) in thin {
+                self.seq += 1;
+                self.engine.send(Msg::Edit {
+                    seq: self.seq,
+                    edit: Edit::SetParam {
+                        layer,
+                        band,
+                        key: ParamKey("wall".into()),
+                        value: v.clone(),
+                    },
+                    gesture: Some(g),
+                });
+            }
+            self.engine.send(Msg::GestureEnd(g));
         }
     }
 
@@ -1513,6 +1565,35 @@ mod tests {
         assert_eq!(a.profile.kerf.inner.x.top.get(), 250);
         f.set("peg_slot", "Q");
         assert!(f.preview(ply).is_err(), "bad readings block the save");
+    }
+
+    #[test]
+    fn switching_to_a_hardwood_offers_thicker_walls() {
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(1600.0, 900.0))
+            .build_eframe(|cc| {
+                let mut app = App::new(&cc.egui_ctx);
+                let doc = new_document(3, 160, Style::Lace, false, ll_gen::recipe::Wood::PLY);
+                app.start_with(&cc.egui_ctx, doc);
+                app.screen = Screen::Editor;
+                app.material = "walnut-3mm-20w".to_owned();
+                app.send_profiles();
+                app
+            });
+        h.run_steps(3);
+        h.get_by_label("Thicken walls to 3.5 mm for this wood")
+            .click();
+        for _ in 0..300 {
+            h.step();
+            if h.query_by_label_contains("Thicken walls").is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            h.query_by_label_contains("Thicken walls").is_none(),
+            "every wall is thick enough now"
+        );
     }
 
     #[test]
