@@ -1,0 +1,99 @@
+# LL Studio: workshop guide
+
+How to go from a sheet of wood to a finished layered piece with what LL Studio can do today. This guide covers the app (`ll-studio`) and the command line (`ll-cli`); `ll-cli --help` lists every option.
+
+Everything here is checked against the cut files the tools write. Values marked "estimated" are seeds: the test cut is what makes them yours.
+
+## 1. Before the first cut: the test cut (once per wood)
+
+1. **Write the test file.**
+   - App: on Home, Your first cut → 1 → **Save test file**. It lands in your export folder with a "what to measure" list next to it, and shows under Pending test cuts.
+   - CLI: `ll-cli test-cut mini`.
+2. **Cut it twice in LightBurn:** piece A with the grain left ↔ right, piece B turned 90°. LightBurn settings are in §5.
+3. **Measure** (calipers if you have them; there is a no-calipers path for the kerf):
+   - the two 10 mm kerf squares (the dropped square, the opening just below the top, and the opening from the back), left ↔ right (X) and front ↔ back (Y);
+   - or, without calipers, the kerf comb gaps (bottom and top face) or the tightest peg slot A–D;
+   - the serpentine's speed and passes where it cut through everywhere;
+   - the thinnest wall that survived along and across the grain, and the smallest hole that dropped out.
+4. **Enter the results.**
+   - App: **Enter results** (on Home, or under the material picker). It shows each value before → after as you type.
+   - CLI: `ll-cli test-cut form`, fill in the sheet (mm), then `ll-cli test-cut results ll-test-cut-results.txt --material ply-3mm-20w`. Add `--dry-run` to look first.
+
+   The material is saved to your profile folder, marked tested, and replaces the built-in from then on. Readings that don't make sense save nothing and say why.
+
+## 2. Make a piece
+
+### In the app
+
+- **Home**: New piece (with the New bar's style, layers, size and assembly), a sample, or one of your projects.
+- **Styles**:
+  - **Lace mandala**: a Flower of Life back, twisted web laces in front.
+  - **Rosette**: banded rosettes; the motifs change from layer to layer.
+  - **Vortex**: polygon windows turning layer by layer.
+  - **Aligned**: straight spokes shared by every layer, made for gluing.
+- **Material first**: pick the wood before making the piece. On solid wood the walls are made thicker (below).
+- **Design panel**: each layer's pattern settings. Rosette bands are one drop-down per band, with + and − to add or remove one.
+- **Make**: layer numbers, micro-tabs and the stain plan; for glued pieces also registration pins, glue zones and map, and the outline fence.
+- **Status bar**: Errors · Notes · Info. Errors block export. Notes are things to look at, and each must be accepted before export.
+
+### On the command line
+
+| Piece | Command |
+|---|---|
+| One ornament | `ll-cli ornament --pattern lace\|web\|flower\|rosette` (rosette: `--bands petals,zigzag,scallop`) |
+| A set of ornaments | `ll-cli ornament ... --copies 16 --out set.svg` → `set-01.svg`, … (16 × 70 mm fit a 12 in sheet) |
+| Layered mandala | `ll-cli mandala --style lace\|rosette\|vortex\|aligned --layers 7 --diameter 260 --out-dir DIR` |
+
+`mandala` writes one SVG per sheet (front layer first) and `00_mandala_assembly.html`, the printable assembly sheet.
+
+## 3. Wood: ply and solid hardwood
+
+- `--material ID` (or the app's material picker). `ll-cli profiles` lists them: ply, basswood, mahogany, cherry, walnut, oak, padauk, purpleheart.
+- **Solid wood and grain:** a wall that bridges across the grain is short grain and snaps easily, so the check asks for a × the minimum width there: a = 1.5 for walnut, cherry, mahogany and basswood, 1.8 for oak, padauk and purpleheart, 1 for ply.
+  - The designs follow the wood: their walls are max(2.5 mm, a·w + 0.2 mm). That's 3.5 mm on walnut, 4.7 mm on oak and 2.5 mm on ply.
+  - `--grain x|y` says which way the grain runs on the bed (x = left ↔ right, the default).
+- **Boards:** `mandala --sheet 600x140` nests the layers along a board instead of a 12 in sheet.
+- **Allergens:** mahogany, oak, padauk, purpleheart and walnut dust and smoke are known sensitisers; the assembly sheet warns for them. Vent outdoors.
+
+## 4. Spaced or glued
+
+### Spaced (default)
+- Layers stand apart on spacer stacks (2 × 3 mm by default, `--spacers-high N`). Each layer behind the front has its spacer spots and its number scored on it; the spacers are checked to stay hidden from the front, even tilted 30°.
+
+### Glued (`--assembly glued`, or Glued in the New bar)
+- **Pins:** two 3.1 mm holes per layer behind the front for 3 mm dowel or brass rod. They are 150° apart, so the stack only fits one way round.
+- **Glue zones:** where two layers share wood, kept 1.75 mm back from every opening. They are lightly engraved (black, layer 00, run first) to bare the wood through any sealer, and drawn on the assembly sheet's glue map.
+- **Glue checks:** a note if a layer's glue area is under 8% of it, or if part of it is more than 35 mm from any glue. The **aligned** style is the one that glues well; the lace and rosette styles are made for spacing.
+- **Fence** (`--fence`): an 8 mm ring around each layer behind the front. Stack the rings on a board to hold the outline while gluing.
+
+## 5. LightBurn
+
+- Open each SVG. Turn **Optimize cut path off** (the file order is the cut order) and set **kerf offset 0** on every layer (kerf is already in the file).
+- **Layers:**
+  - 00 (black) engrave, light: glue zones only;
+  - 01 (blue) score: spacer spots, layer numbers, hold-down crosses;
+  - 02 (red) holes;
+  - 03 (green) outlines. Your extra release pass goes on this layer.
+- **Hold-down:** the small crosses in the waste beside each layer mark where pins or magnets go. Put one on each before you start.
+- **Micro-tabs** (`--tabs`): each layer behind the front stays held by four 0.4 mm tabs. Lift the sheet out whole, cut the tabs from the back with a knife, and sand the nubs.
+- **Front layer first:** it's the most detailed, so a failed cut wastes one sheet.
+- **Time:** the assembly sheet estimates each sheet's cutting time. The estimate uses default motion settings until a sheet has been timed (see `docs/TESTS_TODO.md`).
+- **Safety on every job:** vent outdoors; wear laser glasses rated OD5+ for 445–455 nm; keep an extinguisher at hand; cut on a honeycomb or metal tray; never leave the laser running.
+
+## 6. Finish
+
+- **Seal or stain before cutting**, not after: you can't sand or brush inside lace. Let lacquer cure 24 h before lasering. Don't mask lace layers.
+- **Seal both faces of spaced layers alike** so they don't cup.
+- Water-based stain warps 3 mm sheet: weight it flat.
+- After cutting, spray finish only.
+- **Stain plans** (`--finish tunnel|ombre|alternate`, or Make → Stain plan) print a per-layer strength table on the assembly sheet.
+
+## 7. Where things live
+
+| What | Where |
+|---|---|
+| Exports and projects | `Documents\LL Studio` (the app's Folder box; remembered) |
+| Your profiles (tested materials) | `%APPDATA%\LL Studio\profiles` (or `LL_STUDIO_PROFILES`) |
+| Recovery and Home state | `%APPDATA%\LL Studio\recovery` and `shell.ron` beside it |
+
+The changelog (`CHANGELOG.md`) lists every change to the cut files, and when to regenerate a file.

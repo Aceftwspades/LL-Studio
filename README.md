@@ -2,9 +2,10 @@
 
 A layered geometric pattern generator for laser cutting. It makes mandalas, sacred geometry, vortices, Islamic stars, Voronoi lace, Truchet, fractals, shader-style shapes and moiré, optionally clipped into silhouettes, plus backlit and edge-lit LED pieces with WLED export. Output is LightBurn-ready SVG (with adapters for other laser software) that cuts and assembles correctly on diode and CO₂ lasers, on any sheet size.
 
-**Status:** planning complete. The documents froze after review round 17 (versions in `docs/REVIEW_LOG.md`); next is M0, the repo skeleton and spikes (`docs/M0_TASKS.md`). A detailed `CHANGELOG.md` starts with the first code commit. Repo: `aceftwspades/LL-Studio` (crates use the `ll-` prefix).
+**Status:** M2a in progress. Layered mandalas (lace, rosette, vortex, aligned), spaced or glued, cut on 12 in sheets or boards, with the desktop app and the CLI. **Start with [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md)** (the workshop guide). `CHANGELOG.md` lists every change, and `docs/TESTS_TODO.md` the workshop tests still to do. Repo: `aceftwspades/LL-Studio` (crates use the `ll-` prefix).
 
 Docs:
+- [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md): the workshop guide, from test cut to finished piece
 - [`docs/PLAN.md`](docs/PLAN.md): what we build and in which milestones
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): crate graph, pipeline stages, threads, cache, project file
 - [`docs/adr/`](docs/adr/): architecture decision records
@@ -16,7 +17,7 @@ Docs:
 - [`docs/RESEARCH.md`](docs/RESEARCH.md): sourced research, Parts 1–8
 - [`docs/REVIEW_LOG.md`](docs/REVIEW_LOG.md): every review finding and its disposition
 
-Written in Rust. It will ship as a desktop app (egui) plus a headless CLI.
+Written in Rust: a desktop app (egui, `ll-studio`) and a command line (`ll-cli`).
 
 ## License
 Licensed under either of
