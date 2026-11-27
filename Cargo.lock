@@ -2199,6 +2199,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "criterion",
+ "libm",
  "ll-core",
  "ll-export",
  "ll-gen",

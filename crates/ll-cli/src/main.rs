@@ -45,7 +45,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned] [--assembly spaced|glued] [--fence] [--layers N] [--diameter MM]
+    ll-cli mandala [--style lace|vortex|aligned] [--assembly spaced|glued] [--fence] [--tabs] [--layers N] [--diameter MM]
                    [--spacers-high N] [--material ID] [--thickness MM] [--kerf MM] [--accept-notes] [--out-dir DIR]
                                         layered spaced mandala (default 7 layers, 260 mm): a Flower
                                         of Life back, web layers with growing windows in front
@@ -53,7 +53,8 @@ USAGE:
                                         aligned: straight spokes shared by every layer, for gluing);
                                         one file per 12″ sheet, front layer first, plus spacers;
                                         glued: no spacers, 2 registration pin holes per layer,
-                                        glue zones; --fence adds an 8 mm ring around each layer
+                                        glue zones; --fence adds an 8 mm ring around each layer;
+                                        --tabs holds each layer behind the front in its sheet
     ll-cli profiles                     list the machine, material and stock profiles
     ll-cli profiles copy ID             copy one into your profile folder to edit (test-cut results)
     ll-cli --version | --help

@@ -58,6 +58,9 @@ fn attrs(body: &str) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
+/// Widest micro-tab gap in a release outline, µm.
+pub const TAB_GAP_MAX: i64 = 1_000;
+
 struct Ctx {
     errors: Vec<LintError>,
     w: i64,
@@ -101,8 +104,10 @@ impl Ctx {
         }
         let mut i = 0;
         let mut subpath_open = false;
-        let mut closed_any = true;
+        // Open subpaths of a cut or release path: (start, end), µm.
+        let mut open: Vec<((i64, i64), (i64, i64))> = Vec::new();
         let (mut cx, mut cy) = (0i64, 0i64);
+        let mut start = (0i64, 0i64);
         let take = |n: usize, i: &mut usize, ctx: &mut Ctx| -> Option<Vec<i64>> {
             let mut v = Vec::with_capacity(n);
             for _ in 0..n {
@@ -131,12 +136,13 @@ impl Ctx {
             match cmd.as_str() {
                 "M" => {
                     if subpath_open && op.is_some_and(Op::must_close) {
-                        closed_any = false;
+                        open.push((start, (cx, cy)));
                     }
                     let Some(v) = take(2, &mut i, self) else {
                         return;
                     };
                     (cx, cy) = (v[0], v[1]);
+                    start = (cx, cy);
                     self.check_point(line, cx, cy);
                     subpath_open = true;
                 }
@@ -201,12 +207,23 @@ impl Ctx {
             }
         }
         if subpath_open && op.is_some_and(Op::must_close) {
-            closed_any = false;
+            open.push((start, (cx, cy)));
         }
-        if !closed_any {
+        // Release outlines may be split by micro-tabs: open pieces whose every
+        // end is within TAB_GAP_MAX of the start of a piece (the next one, or
+        // itself with one tab). Anything else open is a broken outline.
+        let tabbed = op == Some(Op::Release)
+            && open.iter().all(|&(_, (ex, ey))| {
+                open.iter().any(|&((sx, sy), _)| {
+                    let (dx, dy) = (ex - sx, ey - sy);
+                    let d2 = dx * dx + dy * dy;
+                    d2 > 0 && d2 <= TAB_GAP_MAX * TAB_GAP_MAX
+                })
+            });
+        if !open.is_empty() && !tabbed {
             self.err(
                 line,
-                "cut and release paths must be closed (end every subpath with `Z`)",
+                "cut and release paths must be closed (end every subpath with `Z`; release outlines may only be broken by micro-tab gaps of at most 1 mm)",
             );
         }
     }
@@ -421,6 +438,23 @@ mod tests {
         assert!(lint(&score).is_empty(), "{}", errs(&score));
         let release = OK.replace("#FF0000", "#00E000").replace(" Z\"", "\"");
         assert!(errs(&release).contains("must be closed"));
+        // A release outline split by two 0.6 mm tab gaps passes; a 5 mm gap doesn't.
+        let tabbed = OK.replace("#FF0000", "#00E000").replace(
+            "M60,40 A25,25 0 0 1 10,40 A25,25 0 0 1 60,40 Z",
+            "M60,40.3 A25,25 0 0 1 10,40.3 M10,39.7 A25,25 0 0 1 60,39.7",
+        );
+        assert!(errs(&tabbed).is_empty(), "{}", errs(&tabbed));
+        let broken = OK.replace("#FF0000", "#00E000").replace(
+            "M60,40 A25,25 0 0 1 10,40 A25,25 0 0 1 60,40 Z",
+            "M60,42.5 A25,25 0 0 1 10,42.5 M10,37.5 A25,25 0 0 1 60,37.5",
+        );
+        assert!(errs(&broken).contains("must be closed"));
+        // Hole cuts never take tabs.
+        let cut_open = OK.replace(
+            "M60,40 A25,25 0 0 1 10,40 A25,25 0 0 1 60,40 Z",
+            "M60,40.3 A25,25 0 0 1 10,40.3 M10,39.7 A25,25 0 0 1 60,39.7",
+        );
+        assert!(errs(&cut_open).contains("must be closed"));
     }
 
     #[test]

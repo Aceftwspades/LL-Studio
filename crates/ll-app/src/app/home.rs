@@ -36,7 +36,7 @@ fn age(min: u64) -> String {
 impl App {
     /// Opens a sample as an untitled copy.
     fn open_sample(&mut self, ctx: &egui::Context, s: (&str, Style, u32, i32, bool)) {
-        let mut doc = new_document(s.2, s.3, s.1, s.4, false);
+        let mut doc = new_document(s.2, s.3, s.1, s.4);
         let mut project = (*doc.project).clone();
         project.name = s.0.to_owned();
         doc.project = std::sync::Arc::new(project);

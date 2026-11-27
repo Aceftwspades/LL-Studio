@@ -117,6 +117,11 @@ pub struct MakeOptions {
     /// Missing in older project files: off.
     #[serde(default)]
     pub fence: bool,
+    /// Micro-tabs: every layer except the front keeps four 0.4 mm uncut
+    /// bridges in its outline cut, so it stays in the sheet until cut free.
+    /// Missing in older project files: off.
+    #[serde(default)]
+    pub tabs: bool,
 }
 
 impl Default for MakeOptions {
@@ -126,6 +131,7 @@ impl Default for MakeOptions {
             labels: true,
             glue_map: true,
             fence: false,
+            tabs: false,
         }
     }
 }

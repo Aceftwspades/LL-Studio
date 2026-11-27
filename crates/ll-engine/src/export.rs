@@ -148,6 +148,116 @@ fn emit(
     kerf_inner: i32,
     kerf_release: i32,
 ) -> Result<(Vec<Contour>, Vec<Contour>), EvalError> {
+    emit_tabbed(material, kerf_inner, kerf_release, false)
+}
+
+/// Micro-tab width left uncut in a tabbed outline, µm (PLAN §7.1: 0.3–0.5 mm).
+pub const TAB_WIDTH: i32 = 400;
+/// Where the tabs go on the outline, degrees (y down: 90° is the bottom):
+/// clear of the hang hole (270°), the label (90°) and the pins (0°, 150°).
+pub const TAB_ANGLES: [f64; 4] = [45.0, 135.0, 225.0, 315.0];
+
+fn wrap(a: f64) -> f64 {
+    let t = core::f64::consts::TAU;
+    let r = a - t * libm::floor(a / t);
+    if r > core::f64::consts::PI { r - t } else { r }
+}
+
+/// Splits a closed ring (centred on the origin) at the tab windows into open
+/// pieces; a gap of `gap` µm along the outline is left at each tab angle.
+/// Returns the ring whole (one closed piece) when it can't be tabbed.
+pub fn split_tabs(ring: &[Point], gap: i32) -> Vec<(Vec<Point>, bool)> {
+    let n = ring.len();
+    if n < 3 {
+        return vec![(ring.to_vec(), true)];
+    }
+    let f = |p: Point| (f64::from(p.x), f64::from(p.y));
+    let r = ring
+        .iter()
+        .map(|&p| libm::hypot(f(p).0, f(p).1))
+        .sum::<f64>()
+        / f64::from(u32::try_from(n).unwrap_or(1));
+    if r <= f64::from(gap) {
+        return vec![(ring.to_vec(), true)];
+    }
+    let h = libm::asin(f64::from(gap) / 2.0 / r);
+    let centres: Vec<f64> = TAB_ANGLES.iter().map(|d| d.to_radians()).collect();
+    let in_window = |a: f64| centres.iter().any(|&c| wrap(a - c).abs() < h);
+    let bounds: Vec<f64> = centres.iter().flat_map(|&c| [c - h, c + h]).collect();
+    let ang = |p: (f64, f64)| libm::atan2(p.1, p.0);
+    // The ring with a vertex inserted wherever an edge crosses a window edge.
+    let mut pts: Vec<Point> = Vec::with_capacity(n + bounds.len());
+    for i in 0..n {
+        let (p, q) = (ring[i], ring[(i + 1) % n]);
+        pts.push(p);
+        let (fp, fq) = (f(p), f(q));
+        let (ap, d) = (ang(fp), wrap(ang(fq) - ang(fp)));
+        let mut cuts: Vec<f64> = bounds
+            .iter()
+            .filter_map(|&b| {
+                let e = wrap(b - ap);
+                if d == 0.0 || e * d <= 0.0 || e.abs() >= d.abs() {
+                    return None;
+                }
+                // p + t(q − p) on the ray at angle b.
+                let (bx, by) = (libm::cos(b), libm::sin(b));
+                let (dx, dy) = (fq.0 - fp.0, fq.1 - fp.1);
+                let den = bx * dy - by * dx;
+                (den != 0.0).then(|| -(bx * fp.1 - by * fp.0) / den)
+            })
+            .filter(|t| *t > 0.0 && *t < 1.0)
+            .collect();
+        cuts.sort_by(f64::total_cmp);
+        for t in cuts {
+            #[expect(clippy::cast_possible_truncation, reason = "between two i32 points")]
+            let c = Point::new(
+                libm::round(fp.0 + t * (fq.0 - fp.0)) as i32,
+                libm::round(fp.1 + t * (fq.1 - fp.1)) as i32,
+            );
+            if pts.last() != Some(&c) {
+                pts.push(c);
+            }
+        }
+    }
+    let m = pts.len();
+    let seg_in: Vec<bool> = (0..m)
+        .map(|i| {
+            let (a, b) = (f(pts[i]), f(pts[(i + 1) % m]));
+            in_window(ang(((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)))
+        })
+        .collect();
+    let Some(k) = (0..m).find(|&i| seg_in[i] && !seg_in[(i + 1) % m]) else {
+        return vec![(ring.to_vec(), true)];
+    };
+    let mut out = Vec::new();
+    let mut run: Vec<Point> = Vec::new();
+    for s in 1..=m {
+        let i = (k + s) % m;
+        if seg_in[i] {
+            if run.len() >= 2 {
+                out.push((std::mem::take(&mut run), false));
+            }
+            run.clear();
+        } else {
+            if run.is_empty() {
+                run.push(pts[i]);
+            }
+            run.push(pts[(i + 1) % m]);
+        }
+    }
+    if run.len() >= 2 {
+        out.push((run, false));
+    }
+    out
+}
+
+/// [`emit`], with micro-tabs in the outline when `tabs` is set.
+fn emit_tabbed(
+    material: &[Shape],
+    kerf_inner: i32,
+    kerf_release: i32,
+    tabs: bool,
+) -> Result<(Vec<Contour>, Vec<Contour>), EvalError> {
     let inner = offset(material, kerf_inner / 2, TOL_FULL)?;
     let outer = if kerf_release == kerf_inner {
         inner.clone()
@@ -163,7 +273,31 @@ fn emit(
             .filter_map(|p| refit(p, true, TOL_FULL))
             .collect()
     };
-    Ok((pick(&inner, true), pick(&outer, false)))
+    if !tabs {
+        return Ok((pick(&inner, true), pick(&outer, false)));
+    }
+    // The cut ends burn half a kerf further each: the wood left is TAB_WIDTH.
+    let gap = TAB_WIDTH + kerf_release;
+    // Only the outline (the largest outer ring) gets tabs; islands don't.
+    let rings: Vec<&Vec<Point>> = outer.iter().flatten().filter(|p| area2(p) >= 0).collect();
+    let outline = rings
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, p)| area2(p))
+        .map(|(k, _)| k);
+    let release = rings
+        .iter()
+        .enumerate()
+        .flat_map(|(k, p)| {
+            if Some(k) == outline {
+                split_tabs(p, gap)
+            } else {
+                vec![((*p).clone(), true)]
+            }
+        })
+        .filter_map(|(p, closed)| refit(&p, closed, TOL_FULL))
+        .collect();
+    Ok((pick(&inner, true), release))
 }
 
 /// The glue-zone engrave for a layer (op 00, on its top face, before its
@@ -182,6 +316,8 @@ fn glue_engrave(piece: &Piece, layer: &LayerResult) -> Vec<Contour> {
             .collect()
     })
 }
+
+const TAB_STEP: &str = "Tabs: each layer behind the front stays held in its sheet by 4 small uncut tabs (0.4 mm). Lift the sheet off the bed in one piece, cut the tabs with a craft knife from the back, and sand the nubs flush.";
 
 /// The assembly sheet's steps for `piece` (spaced or glued), with `sheets`
 /// cut files of `stock` µm and stock `thickness` µm. Shared by the CLI and
@@ -214,6 +350,9 @@ pub fn assembly_steps(
                     "Fence: each layer behind the front is cut with an 8 mm ring around it. Glue the {} rings in a stack on a flat base board (waxed paper on top of the board), then drop each layer into the fence as you glue it; the fence holds the outline while the glue sets.",
                     n - 1
                 ));
+            }
+            if piece.make.tabs {
+                steps.push(TAB_STEP.to_owned());
             }
             if piece.make.glue_map {
                 steps.push("Glue: small dots only on each layer's engraved glue zone (the glue map below), never near an opening; clamp with a flat board and weight.".to_owned());
@@ -263,10 +402,14 @@ pub fn assembly_steps(
                     4 * per as usize * gaps,
                     mm(gap.get())
                 ),
+                if piece.make.tabs { TAB_STEP.to_owned() } else { String::new() },
                 "1. Each layer except the front has its number scored at the bottom of its rim (1 = back). Start with layer 1 face up and glue a stack of spacers on each scored circle.".to_owned(),
                 format!("2. Add layers 2 to {n} in order, hang holes lined up at the top; glue spacers on each layer's scored circles before the next."),
                 "3. Seal both faces of each layer equally before assembly.".to_owned(),
             ]
+            .into_iter()
+            .filter(|l| !l.is_empty())
+            .collect()
         }
     }
 }
@@ -345,9 +488,10 @@ pub fn export(
             release.extend(place(&sr, at));
         }
     }
-    for (layer, &at) in eval.layers.iter().zip(&layout.layer_at) {
+    for (i, (layer, &at)) in eval.layers.iter().zip(&layout.layer_at).enumerate() {
         let w = layer.written.written();
-        let (c, r) = emit(&w.material, s.kerf_inner, s.kerf_release)?;
+        let tabbed = piece.make.tabs && i + 1 < eval.layers.len();
+        let (c, r) = emit_tabbed(&w.material, s.kerf_inner, s.kerf_release, tabbed)?;
         cut.extend(place(&c, at));
         release.extend(place(&r, at));
         // Score lines are written at design size: a locator, not a cut.
@@ -595,7 +739,8 @@ pub fn export_sheets(
                     let half = if fence && *i + 1 < n { fence_box(d) } else { d } / 2;
                     let at = (p.x + half, p.y + half);
                     let w = eval.layers[*i].written.written();
-                    let (c, r) = emit(&w.material, s.kerf_inner, s.kerf_release)?;
+                    let tabbed = piece.make.tabs && *i + 1 < n;
+                    let (c, r) = emit_tabbed(&w.material, s.kerf_inner, s.kerf_release, tabbed)?;
                     cut.extend(place(&c, at));
                     release.extend(place(&r, at));
                     score.extend(place(&w.score, at));
@@ -650,6 +795,46 @@ mod nested_tests {
     use crate::pipeline::tests::{profiles, stack_piece};
     use ll_export::svg::lint::lint;
     use ll_export::svg::write::write;
+
+    #[test]
+    fn tabs_leave_four_bridges_behind_the_front_only() {
+        let mut p = stack_piece(6_000);
+        p.make.tabs = true;
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        let sheets = export_sheets(&p, &e, &BTreeSet::new(), (140_000, 140_000))
+            .unwrap()
+            .unwrap();
+        let release = |sh: &NestedSheet| -> Vec<Contour> {
+            sh.doc
+                .paths
+                .iter()
+                .filter(|x| x.op == Op::Release)
+                .flat_map(|x| x.contours.clone())
+                .collect()
+        };
+        // Sheet 0 is the front: closed outline. Sheet 1, the back: 4 pieces.
+        assert!(release(&sheets[0]).iter().all(|c| c.closed));
+        let back = release(&sheets[1]);
+        let open: Vec<&Contour> = back.iter().filter(|c| !c.closed).collect();
+        assert_eq!(open.len(), 4, "four tab gaps");
+        // Each gap is TAB_WIDTH + kerf long (chord between consecutive pieces).
+        let k = e.setup.kerf_release;
+        for (a, b) in open.iter().zip(open.iter().cycle().skip(1)) {
+            let end = a.segs.last().unwrap().to();
+            let g2 = i64::from(end.x - b.start.x).pow(2) + i64::from(end.y - b.start.y).pow(2);
+            let want = i64::from(TAB_WIDTH + k);
+            assert!((g2 - want * want).abs() < 2 * 15 * want, "gap² {g2}");
+        }
+        for s in &sheets {
+            assert!(
+                lint(&write(&s.doc)).is_empty(),
+                "{:?}",
+                lint(&write(&s.doc))
+            );
+        }
+    }
 
     #[test]
     fn glued_fences_ring_each_layer_behind_the_front() {

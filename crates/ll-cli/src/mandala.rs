@@ -31,6 +31,8 @@ pub(crate) struct Options {
     pub(crate) glued: bool,
     /// Outline fence rings (glued).
     pub(crate) fence: bool,
+    /// Micro-tabs in the outlines behind the front.
+    pub(crate) tabs: bool,
 }
 
 impl Default for Options {
@@ -46,6 +48,7 @@ impl Default for Options {
             aligned: false,
             glued: false,
             fence: false,
+            tabs: false,
         }
     }
 }
@@ -96,6 +99,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
         p.assembly = ll_model::project::Assembly::Glued;
     }
     p.make.fence = o.fence;
+    p.make.tabs = o.tabs;
     p
 }
 
@@ -334,6 +338,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 _ => return Err("--assembly must be spaced or glued".to_owned()),
             },
             "--out-dir" => dir = val.ok_or("--out-dir needs a folder")?.clone(),
+            "--tabs" => {
+                o.tabs = true;
+                i += 1;
+                continue;
+            }
             "--fence" => {
                 o.fence = true;
                 i += 1;
@@ -377,6 +386,15 @@ mod tests {
         assert_eq!(out.sheets.len(), 5);
         assert!(out.assembly_html.contains("vortex"));
         assert!(out.sheets.iter().all(|s| s.time.starts_with("about")));
+        let tabbed = run(&Options {
+            tabs: true,
+            ..o.clone()
+        })
+        .unwrap();
+        assert!(tabbed.assembly.iter().any(|l| l.starts_with("Tabs:")));
+        for s in &tabbed.sheets {
+            assert!(ll_export::svg::lint::lint(&ll_export::svg::write::write(&s.doc)).is_empty());
+        }
         assert!(out.total_time.starts_with("about"));
     }
 
