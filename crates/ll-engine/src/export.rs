@@ -585,6 +585,26 @@ mod tests {
         assert!(off.doc.paths.iter().all(|p| p.op != Op::Engrave));
     }
 
+    /// LightBurn golden file (TESTS_TODO): the 2-layer test stack's sheet,
+    /// byte for byte. A change here is a change to the cut files: bump the
+    /// stage version that caused it, write the "Cut output" changelog line,
+    /// then update the hash.
+    #[test]
+    fn the_stack_sheet_bytes_are_pinned() {
+        let p = stack_piece(6_000);
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        let sheet = export(&p, &e, &BTreeSet::new()).unwrap().unwrap();
+        let svg = write(&sheet.doc);
+        assert_eq!(
+            blake3::hash(svg.as_bytes()).to_hex().to_string()[..16].to_owned(),
+            STACK_GOLDEN
+        );
+    }
+
+    const STACK_GOLDEN: &str = "1f2abe85af92843b";
+
     #[test]
     fn coarse_evaluations_never_export() {
         let p = stack_piece(6_000);
