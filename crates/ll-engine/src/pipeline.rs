@@ -366,9 +366,11 @@ impl StageInputs for ComposeIn {
     const STAGE: StageId = StageId::Compose;
 }
 
-fn outline_contour(outline: &Outline) -> Option<Contour> {
-    let Outline::Circle { diameter } = *outline else {
-        return None;
+/// The outline as a contour (clockwise on screen, like every outline).
+pub fn outline_contour(outline: &Outline) -> Option<Contour> {
+    let diameter = match *outline {
+        Outline::Circle { diameter } => diameter,
+        Outline::RoundedRect { w, h, r } => return Some(rounded_rect(w.get(), h.get(), r.get())),
     };
     let r = diameter.get() / 2;
     let arc = |to| ll_core::geom::Seg::Arc {
@@ -382,6 +384,47 @@ fn outline_contour(outline: &Outline) -> Option<Contour> {
         segs: vec![arc(Point::new(-r, 0)), arc(Point::new(r, 0))],
         closed: true,
     })
+}
+
+/// A `w` × `h` rectangle with corner radius `r`, centred on the origin,
+/// clockwise on screen (y down): right edge → bottom → left → top.
+fn rounded_rect(w: i32, h: i32, r: i32) -> Contour {
+    use ll_core::geom::Seg;
+    let r = r.clamp(0, w.min(h) / 2);
+    let (x, y) = (w / 2, h / 2);
+    let line = |to| Seg::Line { to };
+    let arc = |to| Seg::Arc {
+        to,
+        radius: r,
+        large: false,
+        clockwise: true,
+    };
+    let mut segs = Vec::new();
+    let corner = |a: Point, b: Point, segs: &mut Vec<Seg>| {
+        segs.push(line(a));
+        if r > 0 {
+            segs.push(arc(b));
+        }
+    };
+    corner(Point::new(x, y - r), Point::new(x - r, y), &mut segs);
+    corner(Point::new(-x + r, y), Point::new(-x, y - r), &mut segs);
+    corner(Point::new(-x, -y + r), Point::new(-x + r, -y), &mut segs);
+    corner(Point::new(x - r, -y), Point::new(x, -y + r), &mut segs);
+    segs.push(line(Point::new(x, 0)));
+    // Drop zero-length lines (r = h/2 or w/2).
+    let mut cur = Point::new(x, 0);
+    segs.retain(|s| {
+        let keep = s.to() != cur;
+        if keep {
+            cur = s.to();
+        }
+        keep
+    });
+    Contour {
+        start: Point::new(x, 0),
+        segs,
+        closed: true,
+    }
 }
 
 fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
@@ -526,10 +569,8 @@ pub const PIN_HOLE: i32 = 3_100;
 /// left), so the stack only fits together one way round (the rotational key,
 /// PLAN §6.5), clear of the hang hole at the top and the label at the bottom.
 pub fn pin_centres(outline: &Outline) -> Vec<Point> {
-    let Outline::Circle { diameter } = *outline else {
-        return Vec::new();
-    };
-    let r = f64::from(diameter.get() / 2 - SPACER.1);
+    // In the pattern circle's rim (inside a rectangle's frame too).
+    let r = f64::from(outline.pattern_diameter() / 2 - SPACER.1);
     // Exact unit vectors for 0° and 150° (y points down: 150° is lower left).
     let at = |cos: f64, sin: f64| {
         #[expect(clippy::cast_possible_truncation, reason = "inside the outline")]
@@ -565,32 +606,47 @@ fn disc(c: Point, r: i32) -> Contour {
 /// Where a layer's label goes: the bottom of the rim, opposite the hang hole
 /// and between the spacers, inset like the spacers.
 pub fn label_centre(outline: &Outline) -> Option<Point> {
-    let Outline::Circle { diameter } = *outline else {
-        return None;
-    };
-    Some(Point::new(0, diameter.get() / 2 - SPACER.1))
+    Some(Point::new(0, outline.size().1 / 2 - SPACER.1))
 }
 
 impl StageInputs for ConstructIn {
     const STAGE: StageId = StageId::Construct;
 }
 
-/// Spacer centres for a round outline: 4 at 45°, 135°, 225° and 315° from the top.
+/// Spacer centres: 4 at 45°, 135°, 225° and 315° from the top on a round
+/// outline; in the four corners of a rounded rectangle, the inset clear of
+/// the rounded edge.
 pub fn spacer_centres(outline: &Outline) -> Vec<Point> {
-    let Outline::Circle { diameter } = *outline else {
-        return Vec::new();
+    let inset = SPACER.1;
+    let (x, y) = match *outline {
+        Outline::Circle { diameter } => {
+            let r = f64::from(diameter.get() / 2 - inset) * core::f64::consts::FRAC_1_SQRT_2;
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "within the outline, far inside i32"
+            )]
+            let r = r.round_ties_even() as i32;
+            (r, r)
+        }
+        Outline::RoundedRect { w, h, r } => {
+            let (w, h) = (w.get() / 2, h.get() / 2);
+            let r = r.get().clamp(0, w.min(h));
+            if r > inset {
+                // On the corner arc's bisector, `inset` inside the arc.
+                #[expect(clippy::cast_possible_truncation, reason = "within the outline")]
+                let o = (f64::from(r - inset) * core::f64::consts::FRAC_1_SQRT_2).round_ties_even()
+                    as i32;
+                (w - r + o, h - r + o)
+            } else {
+                (w - inset, h - inset)
+            }
+        }
     };
-    let r = f64::from(diameter.get() / 2 - SPACER.1) * core::f64::consts::FRAC_1_SQRT_2;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "within the outline, far inside i32"
-    )]
-    let r = r.round_ties_even() as i32;
     vec![
-        Point::new(r, -r),
-        Point::new(r, r),
-        Point::new(-r, r),
-        Point::new(-r, -r),
+        Point::new(x, -y),
+        Point::new(x, y),
+        Point::new(-x, y),
+        Point::new(-x, -y),
     ]
 }
 

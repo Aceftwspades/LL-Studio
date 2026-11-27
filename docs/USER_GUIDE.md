@@ -44,7 +44,7 @@ Everything here is checked against the cut files the tools write. Values marked 
 | A set of ornaments | `ll-cli ornament ... --copies 16 --out set.svg` → `set-01.svg`, … (16 × 70 mm fit a 12 in sheet) |
 | Layered mandala | `ll-cli mandala --style lace\|rosette\|vortex\|aligned --layers 7 --diameter 260 --out-dir DIR` |
 
-`mandala` writes one SVG per sheet (front layer first) and `00_mandala_assembly.html`, the printable assembly sheet.
+Round by default (`--diameter`); `--outline rect --width 180 --height 240 [--corner 12]` makes a rectangular shadow box with the pattern in its inscribed circle and solid corners. `mandala` writes one SVG per sheet (front layer first) and `00_mandala_assembly.html`, the printable assembly sheet.
 
 ## 3. Wood: ply and solid hardwood
 

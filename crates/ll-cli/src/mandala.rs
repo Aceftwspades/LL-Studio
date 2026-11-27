@@ -37,6 +37,9 @@ pub(crate) struct Options {
     pub(crate) tabs: bool,
     /// Stain plan preset (`tunnel`, `ombre`, `alternate`), if any.
     pub(crate) finish: Option<String>,
+    /// A rounded-rectangle outline (width, height, corner radius), µm;
+    /// `None` = round (`--diameter`).
+    pub(crate) rect: Option<(i32, i32, i32)>,
 }
 
 impl Default for Options {
@@ -55,6 +58,7 @@ impl Default for Options {
             fence: false,
             tabs: false,
             finish: None,
+            rect: None,
         }
     }
 }
@@ -94,6 +98,8 @@ fn layer_label(i: usize, n: usize, role: LayerRole) -> String {
 /// The mandala as a piece.
 pub(crate) fn piece(o: &Options) -> Piece {
     let gap = i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness;
+    // A rectangle's pattern is drawn in its inscribed circle.
+    let d = o.rect.map_or(o.diameter, |(w, h, _)| w.min(h));
     let wood = o.rules.material().map_or(Wood::PLY, |m| {
         Wood::of(
             o.rules.min_width.unwrap_or(m.min_width.get()),
@@ -102,16 +108,24 @@ pub(crate) fn piece(o: &Options) -> Piece {
         )
     });
     let mut p = if o.rosette {
-        ll_gen::recipe::rosette_piece(o.layers, o.diameter, gap, wood)
+        ll_gen::recipe::rosette_piece(o.layers, d, gap, wood)
     } else if o.aligned {
-        ll_gen::recipe::aligned_piece(o.layers, o.diameter, gap, wood)
+        ll_gen::recipe::aligned_piece(o.layers, d, gap, wood)
     } else if o.vortex {
-        ll_gen::recipe::vortex_piece(o.layers, o.diameter, gap, wood)
+        ll_gen::recipe::vortex_piece(o.layers, d, gap, wood)
     } else {
-        mandala_piece(o.layers, o.diameter, gap, wood)
+        mandala_piece(o.layers, d, gap, wood)
     };
     if o.glued {
         p.assembly = ll_model::project::Assembly::Glued;
+    }
+    if let Some((w, h, r)) = o.rect {
+        let um = |v: i32| ll_model::units::Um::new_checked(i64::from(v)).unwrap_or_default();
+        p.outline = ll_model::project::Outline::RoundedRect {
+            w: um(w),
+            h: um(h),
+            r: um(r),
+        };
     }
     p.make.fence = o.fence;
     p.make.tabs = o.tabs;
@@ -269,7 +283,14 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "mandala"
             }
         ),
-        summary: format!("{} mm, {n} layers, {}", mm(o.diameter), assembly_words(o)),
+        summary: format!(
+            "{}, {n} layers, {}",
+            o.rect.map_or_else(
+                || format!("{} mm round", mm(o.diameter)),
+                |(w, h, _)| format!("{} × {} mm", mm(w), mm(h))
+            ),
+            assembly_words(o)
+        ),
         material: material.name.clone(),
         calibrated: matches!(
             material.calibration,
@@ -367,6 +388,26 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
             "--sheet" => o.stock = sheet(val)?,
             "--grain" => crate::piece::grain(&mut o.rules, val)?,
+            "--outline" => match val.map(String::as_str) {
+                Some("round") => o.rect = None,
+                Some("rect") => o.rect = Some(o.rect.unwrap_or((o.diameter, o.diameter, 10_000))),
+                _ => return Err("--outline must be round or rect".to_owned()),
+            },
+            "--width" => {
+                let v = um(val, name)?;
+                let r = o.rect.get_or_insert((v, v, 10_000));
+                r.0 = v;
+            }
+            "--height" => {
+                let v = um(val, name)?;
+                let r = o.rect.get_or_insert((v, v, 10_000));
+                r.1 = v;
+            }
+            "--corner" => {
+                let v = um(val, name)?;
+                let r = o.rect.get_or_insert((o.diameter, o.diameter, v));
+                r.2 = v;
+            }
             "--finish" => {
                 let v = val.ok_or("--finish needs tunnel, ombre or alternate")?;
                 if ll_export::assembly::finish_plan(v, 2).is_none() {
@@ -406,7 +447,18 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
         }
         i += 2;
     }
-    if !(120_000..=290_000).contains(&o.diameter) {
+    if let Some((w, h, r)) = o.rect {
+        if !(120_000..=290_000).contains(&w.min(h)) || w.max(h) > 400_000 {
+            return Err(
+                "--width and --height must be 120–400 mm, the shorter at most 290".to_owned(),
+            );
+        }
+        if r > w.min(h) / 2 {
+            return Err("--corner can be at most half the shorter side".to_owned());
+        }
+        // The pattern is drawn in the inscribed circle.
+        o.diameter = w.min(h);
+    } else if !(120_000..=290_000).contains(&o.diameter) {
         return Err("--diameter must be between 120 and 290 mm".to_owned());
     }
     Ok((o, dir))
@@ -587,6 +639,40 @@ mod tests {
             1,
             "three 120 mm layers in a row on a 600 mm board"
         );
+    }
+
+    #[test]
+    fn a_rectangular_shadow_box_cuts_clean() {
+        let o = Options {
+            layers: 3,
+            rect: Some((180_000, 240_000, 12_000)),
+            ..Options::default()
+        };
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+        assert!(out.assembly_html.contains("180 × 240 mm"));
+        for s in &out.sheets {
+            assert!(ll_export::svg::lint::lint(&ll_export::svg::write::write(&s.doc)).is_empty());
+        }
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (p, _) = parse(&args(&[
+            "--outline",
+            "rect",
+            "--width",
+            "200",
+            "--height",
+            "150",
+        ]))
+        .unwrap();
+        assert_eq!(
+            (p.rect, p.diameter),
+            (Some((200_000, 150_000, 10_000)), 150_000)
+        );
+        assert!(parse(&args(&["--outline", "rect", "--width", "100"])).is_err());
     }
 
     #[test]

@@ -159,10 +159,9 @@ fn contours(c: Vec<Contour>) -> BandHoles {
 
 /// The holes `band` cuts into `outline` (centred on (0, 0)).
 pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, FamilyError> {
-    let Outline::Circle { diameter } = *outline else {
-        return Err(FamilyError::Outline(band.family.clone()));
-    };
-    let d = diameter.get();
+    // Families draw in the outline's pattern circle (a rounded rectangle's
+    // inscribed circle; its corners stay solid frame).
+    let d = outline.pattern_diameter();
     let p = Params(&band.params);
     let any = (0, d);
     match band.family.as_str() {
@@ -431,14 +430,16 @@ mod tests {
             holes(&band("truchet", &[]), &circle(70), &CTX),
             Err(FamilyError::Unknown(_))
         ));
+        // A rectangle draws in its inscribed circle: a 70 × 90 rect makes
+        // the 70 mm circle's pattern (its corners stay solid frame).
         let rect = Outline::RoundedRect {
-            w: Um::new_checked(50_000).unwrap(),
-            h: Um::new_checked(50_000).unwrap(),
-            r: Um::ZERO,
+            w: Um::new_checked(70_000).unwrap(),
+            h: Um::new_checked(90_000).unwrap(),
+            r: Um::new_checked(5_000).unwrap(),
         };
-        assert!(matches!(
-            holes(&band("lace", &[]), &rect, &CTX),
-            Err(FamilyError::Outline(_))
-        ));
+        assert_eq!(
+            holes(&band("lace", &[]), &rect, &CTX).unwrap(),
+            holes(&band("lace", &[]), &circle(70), &CTX).unwrap()
+        );
     }
 }

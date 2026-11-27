@@ -68,6 +68,26 @@ pub enum Outline {
     },
 }
 
+impl Outline {
+    /// The circle the pattern families draw in, µm: the outline's own
+    /// diameter, or a rounded rectangle's inscribed circle (min(w, h)); a
+    /// rectangle's corners outside it stay solid frame.
+    pub fn pattern_diameter(&self) -> i32 {
+        match *self {
+            Outline::Circle { diameter } => diameter.get(),
+            Outline::RoundedRect { w, h, .. } => w.get().min(h.get()),
+        }
+    }
+
+    /// Bounding width and height, µm.
+    pub fn size(&self) -> (i32, i32) {
+        match *self {
+            Outline::Circle { diameter } => (diameter.get(), diameter.get()),
+            Outline::RoundedRect { w, h, .. } => (w.get(), h.get()),
+        }
+    }
+}
+
 /// A layer's role in the stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LayerRole {

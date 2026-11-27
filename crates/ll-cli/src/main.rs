@@ -48,6 +48,7 @@ USAGE:
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
     ll-cli mandala [--style lace|vortex|aligned|rosette] [--assembly spaced|glued] [--fence] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
+                   [--outline round|rect --width MM --height MM [--corner MM]]
                    [--spacers-high N] [--material ID] [--thickness MM] [--kerf MM] [--accept-notes] [--out-dir DIR]
                                         layered spaced mandala (default 7 layers, 260 mm): a Flower
                                         of Life back, web layers with growing windows in front

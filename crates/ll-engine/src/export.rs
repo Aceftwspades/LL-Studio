@@ -74,11 +74,7 @@ pub struct Layout {
 
 /// The layout for `piece` on stock `thickness` µm thick.
 pub fn layout(piece: &Piece, thickness: i32) -> Option<Layout> {
-    let Outline::Circle { diameter } = piece.outline else {
-        return None;
-    };
-    let d = diameter.get();
-    let r = d / 2;
+    let (w, h) = piece.outline.size();
     let n = i32::try_from(piece.layers.len()).ok()?;
     let per_gap = match piece.assembly {
         Assembly::Spaced { gap } if n > 1 && thickness > 0 => {
@@ -89,14 +85,14 @@ pub fn layout(piece: &Piece, thickness: i32) -> Option<Layout> {
     let count = i32::try_from(per_gap).ok()? * 4 * (n - 1).max(0);
     let s = SPACER.0;
     let row = count * (s + SPACER_SPACING) - SPACER_SPACING;
-    let width = (MARGIN * (n + 1) + n * d).max(2 * MARGIN + row);
-    let height = 2 * MARGIN + d + if count > 0 { MARGIN + s } else { 0 };
-    let row_y = 2 * MARGIN + d + s / 2;
+    let width = (MARGIN * (n + 1) + n * w).max(2 * MARGIN + row);
+    let height = 2 * MARGIN + h + if count > 0 { MARGIN + s } else { 0 };
+    let row_y = 2 * MARGIN + h + s / 2;
     Some(Layout {
         width,
         height,
         layer_at: (0..n)
-            .map(|i| (MARGIN * (i + 1) + d * i + r, MARGIN + r))
+            .map(|i| (MARGIN * (i + 1) + w * i + w / 2, MARGIN + h / 2))
             .collect(),
         spacer_at: (0..count)
             .map(|i| (MARGIN + s / 2 + i * (s + SPACER_SPACING), row_y))
@@ -423,9 +419,8 @@ const MAP_TOL: i32 = 100;
 /// The assembly sheet's glue-dot maps: one per glued layer that has a glue
 /// zone (every layer but the front), back to front. Empty for spaced pieces.
 pub fn glue_maps(piece: &Piece, eval: &Evaluation) -> Vec<GlueMap> {
-    let Outline::Circle { diameter } = piece.outline else {
-        return Vec::new();
-    };
+    let (w, h) = piece.outline.size();
+    let half = w.max(h) / 2;
     let contours = |shapes: &[Shape]| -> Vec<Contour> {
         shapes
             .iter()
@@ -440,7 +435,7 @@ pub fn glue_maps(piece: &Piece, eval: &Evaluation) -> Vec<GlueMap> {
             let g = l.glue.as_ref()?;
             Some(GlueMap {
                 number: u32::try_from(i + 1).ok()?,
-                radius: diameter.get() / 2,
+                radius: half,
                 material: contours(&l.written.written().material),
                 zone: contours(&g.glue().zone),
             })
@@ -632,13 +627,12 @@ const FENCE_KERF_ROOM: i32 = 500;
 /// outline is round, and a layer with its ring fits the stock. (Bigger
 /// pieces need a segmented fence, M2b.)
 pub fn fenced(piece: &Piece, stock: (i32, i32)) -> bool {
-    let Outline::Circle { diameter } = piece.outline else {
-        return false;
-    };
+    let (w, h) = piece.outline.size();
     piece.make.fence
         && piece.assembly == Assembly::Glued
         && piece.layers.len() > 1
-        && fence_box(diameter.get()) + 2 * MARGIN <= stock.0.min(stock.1)
+        && fence_box(w) + 2 * MARGIN <= stock.0
+        && fence_box(h) + 2 * MARGIN <= stock.1
 }
 
 const fn fence_box(d: i32) -> i32 {
@@ -716,10 +710,8 @@ pub fn export_sheets(
     let Some(layout) = layout(piece, eval.setup.thickness) else {
         return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
     };
-    let Outline::Circle { diameter } = piece.outline else {
-        return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
-    };
-    let d = diameter.get();
+    let (w, h) = piece.outline.size();
+    let round = matches!(piece.outline, Outline::Circle { .. });
     let s = eval.setup;
     let fence = fenced(piece, stock);
     let n = eval.layers.len();
@@ -732,8 +724,8 @@ pub fn export_sheets(
     let boxes: Vec<(i32, i32)> = kinds
         .iter()
         .map(|k| match k {
-            PartKind::Layer(i) if fence && *i + 1 < n => (fence_box(d), fence_box(d)),
-            PartKind::Layer(_) | PartKind::Fence(_) => (d, d),
+            PartKind::Layer(i) if fence && *i + 1 < n => (fence_box(w), fence_box(h)),
+            PartKind::Layer(_) | PartKind::Fence(_) => (w, h),
             PartKind::Spacer => (SPACER.0, SPACER.0),
         })
         .collect();
@@ -745,15 +737,26 @@ pub fn export_sheets(
     let spacer = emit(&disc.material, s.kerf_inner, s.kerf_release)?;
     // The ring's outer edge: one release cut. Its inner edge is the layer's
     // own outline cut, one kerf clear of the layer (≈ the 0.2 mm fit).
-    let ring = if fence {
-        let r = d / 2 + s.kerf_release + FENCE_WIDTH;
+    let ring = if !fence {
+        Vec::new()
+    } else if round {
+        let r = w / 2 + s.kerf_release + FENCE_WIDTH;
         let mut outer = flatten(&ring_circle(r), TOL_FULL);
         if area2(&outer) < 0 {
             outer.reverse(); // material: positive area
         }
         emit(&[vec![outer]], s.kerf_inner, s.kerf_release)?.1
     } else {
-        Vec::new()
+        // Any other outline: the outline grown by a kerf plus the width.
+        let Some(c) = crate::pipeline::outline_contour(&piece.outline) else {
+            return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
+        };
+        let mut o = flatten(&c, TOL_FULL);
+        if area2(&o) < 0 {
+            o.reverse();
+        }
+        let grown = offset(&[vec![o]], s.kerf_release + FENCE_WIDTH, TOL_FULL)?;
+        emit(&grown, s.kerf_inner, s.kerf_release)?.1
     };
     let sheets = placed.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
     let mut out = Vec::with_capacity(sheets);
@@ -764,14 +767,17 @@ pub fn export_sheets(
             parts.push(*kind);
             match kind {
                 PartKind::Layer(i) => {
-                    let half = if fence && *i + 1 < n { fence_box(d) } else { d } / 2;
-                    let at = (p.x + half, p.y + half);
-                    let w = eval.layers[*i].written.written();
+                    let at = if fence && *i + 1 < n {
+                        (p.x + fence_box(w) / 2, p.y + fence_box(h) / 2)
+                    } else {
+                        (p.x + w / 2, p.y + h / 2)
+                    };
+                    let wr = eval.layers[*i].written.written();
                     let tabbed = piece.make.tabs && *i + 1 < n;
-                    let (c, r) = emit_tabbed(&w.material, s.kerf_inner, s.kerf_release, tabbed)?;
+                    let (c, r) = emit_tabbed(&wr.material, s.kerf_inner, s.kerf_release, tabbed)?;
                     cut.extend(place(&c, at));
                     release.extend(place(&r, at));
-                    score.extend(place(&w.score, at));
+                    score.extend(place(&wr.score, at));
                     engrave.extend(place(&glue_engrave(piece, &eval.layers[*i]), at));
                     let fenced_here = fence && *i + 1 < n;
                     if fenced_here {
@@ -779,14 +785,17 @@ pub fn export_sheets(
                         release.extend(place(&ring, at));
                         parts.push(PartKind::Fence(*i));
                     }
-                    // Hold-down marks in the box corners, outside the part.
-                    let outer = d / 2
-                        + if fenced_here {
-                            s.kerf_release + FENCE_WIDTH
-                        } else {
-                            0
-                        };
-                    score.extend(place(&hold_down_marks(outer), at));
+                    // Hold-down marks in the box corners, outside the part
+                    // (round parts: a rectangle's box has no waste corners).
+                    if round {
+                        let outer = w / 2
+                            + if fenced_here {
+                                s.kerf_release + FENCE_WIDTH
+                            } else {
+                                0
+                            };
+                        score.extend(place(&hold_down_marks(outer), at));
+                    }
                 }
                 PartKind::Fence(_) => {}
                 PartKind::Spacer => {
@@ -838,30 +847,35 @@ pub fn export_copies(
     if let Err(why) = gate(eval, acks) {
         return Ok(Err(NestBlocked::Gate(why)));
     }
-    let (Outline::Circle { diameter }, Some(layer)) = (piece.outline, eval.layers.first()) else {
+    let Some(layer) = eval.layers.first() else {
         return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
     };
-    let d = diameter.get();
+    let (w, h) = piece.outline.size();
+    let round = matches!(piece.outline, Outline::Circle { .. });
     let s = eval.setup;
-    let boxes = vec![(d, d); copies.max(1)];
+    let boxes = vec![(w, h); copies.max(1)];
     let placed = match ll_gen::nest::shelf(&boxes, stock, MARGIN, SPACER_SPACING) {
         Ok(p) => p,
         Err(e) => return Ok(Err(NestBlocked::TooBig(e.to_string()))),
     };
-    let w = layer.written.written();
-    let (c, r) = emit(&w.material, s.kerf_inner, s.kerf_release)?;
-    let marks = hold_down_marks(d / 2);
+    let wr = layer.written.written();
+    let (c, r) = emit(&wr.material, s.kerf_inner, s.kerf_release)?;
+    let marks = if round {
+        hold_down_marks(w / 2)
+    } else {
+        Vec::new()
+    };
     let sheets = placed.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
     let mut out = Vec::with_capacity(sheets);
     for sheet in 0..sheets {
         let (mut score, mut cut, mut release, mut parts) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for p in placed.iter().filter(|p| p.sheet == sheet) {
-            let at = (p.x + d / 2, p.y + d / 2);
+            let at = (p.x + w / 2, p.y + h / 2);
             parts.push(PartKind::Layer(0));
             cut.extend(place(&c, at));
             release.extend(place(&r, at));
-            score.extend(place(&w.score, at));
+            score.extend(place(&wr.score, at));
             score.extend(place(&marks, at));
         }
         let cut = heat_spread(
