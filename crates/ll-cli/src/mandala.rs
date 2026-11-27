@@ -259,12 +259,13 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         o.thickness,
     ));
     let material = o.rules.material()?;
-    let motion = ll_export::time::Motion::for_controller(
-        crate::catalog::get()?
-            .profiles
-            .machine(&material.machine)
-            .map_or(ll_model::profiles::Controller::Grbl, |m| m.controller),
-    );
+    let motion = crate::catalog::get()?
+        .profiles
+        .machine(&material.machine)
+        .map_or_else(
+            || ll_export::time::Motion::for_controller(ll_model::profiles::Controller::Grbl),
+            ll_export::time::Motion::for_machine,
+        );
     let cut = ll_export::time::CutSettings::of(&material);
     let estimates: Vec<_> = files
         .iter()
@@ -274,7 +275,15 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     for (f, e) in files.iter_mut().zip(&estimates) {
         f.time = e.words();
     }
-    let total_time = ll_export::time::sum(&estimates).words();
+    let mut total_time = ll_export::time::sum(&estimates).words();
+    if (motion.factor - 1.0).abs() > 1e-9 {
+        total_time.push_str(&format!(
+            " (corrected × {:.2} from your timed sheet)",
+            motion.factor
+        ));
+    } else {
+        total_time.push_str(" (an estimate until a sheet is timed: `ll-cli time-calibrate`)");
+    }
     let html = ll_export::assembly::html(&ll_export::assembly::Sheet {
         title: format!(
             "{} {}",

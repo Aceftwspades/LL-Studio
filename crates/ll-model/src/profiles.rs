@@ -100,6 +100,14 @@ pub struct MachineProfile {
     pub air_assist: AirAssist,
     /// How air assist is switched.
     pub air_assist_control: AirAssistControl,
+    /// Cutting-time correction, thousandths: real time ÷ the estimate, from
+    /// timing a sheet (`ll-cli time-calibrate`). Missing in older files: 1000.
+    #[serde(default = "one_thousand")]
+    pub time_factor_milli: u32,
+}
+
+const fn one_thousand() -> u32 {
+    1_000
 }
 
 /// Kerf at the top and bottom faces (diode taper).
@@ -255,6 +263,7 @@ mod tests {
             target_software: LaserSoftware::LightBurn,
             air_assist: AirAssist::Strong,
             air_assist_control: AirAssistControl::Manual,
+            time_factor_milli: 1_000,
         }
     }
 

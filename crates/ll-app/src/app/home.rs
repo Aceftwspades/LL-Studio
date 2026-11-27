@@ -220,6 +220,12 @@ impl App {
             cols[1].label(material);
             cols[1].label("Sheets: 12 × 12 in");
             cols[1].label(format!("Files go to {}", self.export_dir));
+            if cols[1]
+                .horizontal(|ui| ui.button("Preferences").clicked())
+                .inner
+            {
+                self.prefs.open = true;
+            }
         });
         ui.add_space(8.0);
         ui.label(&self.message);

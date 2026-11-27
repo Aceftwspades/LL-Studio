@@ -31,6 +31,8 @@ pub struct Motion {
     pub score_factor: f64,
     /// Engrave (op 00) speed, mm/s, and line interval, mm.
     pub engrave: (f64, f64),
+    /// Correction from timing a sheet: real ÷ estimated (1 = none yet).
+    pub factor: f64,
 }
 
 impl Motion {
@@ -44,6 +46,7 @@ impl Motion {
             per_shape: 0.05,
             score_factor: 4.0,
             engrave: (100.0, 0.1),
+            factor: 1.0,
         };
         match c {
             Controller::Ruida | Controller::Trocen => Self {
@@ -57,6 +60,34 @@ impl Motion {
             _ => grbl,
         }
     }
+}
+
+impl Motion {
+    /// For a machine profile: its controller's defaults with its timing
+    /// correction.
+    pub fn for_machine(m: &ll_model::profiles::MachineProfile) -> Self {
+        Self {
+            factor: f64::from(m.time_factor_milli.max(1)) / 1000.0,
+            ..Self::for_controller(m.controller)
+        }
+    }
+}
+
+/// The new timing correction (thousandths) after a sheet estimated at
+/// `estimated_min` took `actual_min`, starting from `old_milli`. Clamped to
+/// 0.25–4, so one mistyped number can't wreck the estimates.
+pub fn recalibrate(old_milli: u32, estimated_min: f64, actual_min: f64) -> Option<u32> {
+    if !(estimated_min > 0.0 && actual_min > 0.0) {
+        return None;
+    }
+    let f = (f64::from(old_milli) * actual_min / estimated_min).clamp(250.0, 4_000.0);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped above"
+    )]
+    let v = libm::round(f) as u32;
+    Some(v)
 }
 
 /// Speed and passes for the cuts (from the material).
@@ -111,6 +142,17 @@ impl Estimate {
     /// Total seconds.
     pub fn total(&self) -> f64 {
         self.engrave + self.score + self.cut + self.release + self.travel
+    }
+
+    fn scaled(self, f: f64) -> Self {
+        Self {
+            engrave: self.engrave * f,
+            score: self.score * f,
+            cut: self.cut * f,
+            release: self.release * f,
+            travel: self.travel * f,
+            cut_mm: self.cut_mm,
+        }
     }
 
     /// "about 14 min" (rounded up to whole minutes; "under a minute").
@@ -334,7 +376,7 @@ pub fn estimate(doc: &Document, cut: CutSettings, m: &Motion) -> Estimate {
             }
         }
     }
-    e
+    e.scaled(m.factor)
 }
 
 #[cfg(test)]
@@ -414,6 +456,26 @@ mod tests {
         assert!((rel.release / cut.cut - 1.5).abs() < 0.01, "3 passes vs 2");
         let two = estimate(&doc(Op::Cut, vec![a, b]), PLY, &m);
         assert!(two.travel > 190.0 / 150.0, "{}", two.travel);
+    }
+
+    #[test]
+    fn timing_a_sheet_corrects_the_estimates() {
+        assert_eq!(recalibrate(1_000, 30.0, 39.0), Some(1_300));
+        assert_eq!(recalibrate(1_300, 39.0, 39.0), Some(1_300), "already right");
+        assert_eq!(recalibrate(1_000, 10.0, 100.0), Some(4_000), "clamped");
+        assert_eq!(recalibrate(1_000, 0.0, 10.0), None);
+        let mut m = Motion::for_controller(Controller::Grbl);
+        let line = Contour {
+            start: Point::new(0, 0),
+            segs: vec![Seg::Line {
+                to: Point::new(100_000, 0),
+            }],
+            closed: false,
+        };
+        let base = estimate(&doc(Op::Cut, vec![line.clone()]), PLY, &m).total();
+        m.factor = 1.5;
+        let slow = estimate(&doc(Op::Cut, vec![line]), PLY, &m).total();
+        assert!((slow / base - 1.5).abs() < 1e-9);
     }
 
     #[test]

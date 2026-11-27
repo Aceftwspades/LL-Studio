@@ -59,6 +59,9 @@ USAGE:
                                         glued: no spacers, 2 registration pin holes per layer,
                                         glue zones; --fence adds an 8 mm ring around each layer;
                                         --tabs holds each layer behind the front in its sheet
+    ll-cli time-calibrate --estimated MIN --actual MIN [--machine ID]
+                                        after timing a sheet: corrects every cutting-time estimate
+                                        for that laser (saved to your profile folder)
     ll-cli profiles                     list the machine, material and stock profiles
     ll-cli profiles copy ID             copy one into your profile folder to edit (test-cut results)
     ll-cli --version | --help
@@ -233,6 +236,66 @@ fn copy_profile(id: &str) -> ExitCode {
     }
 }
 
+fn time_calibrate(rest: &[String]) -> ExitCode {
+    let (mut est, mut act, mut machine) = (None, None, None);
+    let mut i = 0;
+    while i < rest.len() {
+        let v = rest.get(i + 1);
+        match rest[i].as_str() {
+            "--estimated" => est = v.and_then(|x| x.parse::<f64>().ok()),
+            "--actual" => act = v.and_then(|x| x.parse::<f64>().ok()),
+            "--machine" => machine = v.cloned(),
+            other => {
+                out::err_line(&format!("unknown option `{other}`; try --help"));
+                return ExitCode::from(2);
+            }
+        }
+        i += 2;
+    }
+    let (Some(est), Some(act)) = (est, act) else {
+        out::err_line(
+            "usage: ll-cli time-calibrate --estimated MIN --actual MIN [--machine ID]; try --help",
+        );
+        return ExitCode::from(2);
+    };
+    let cat = match catalog::get() {
+        Ok(c) => c,
+        Err(e) => {
+            out::err_line(&format!("internal error: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    let id = machine.unwrap_or_else(|| ll_export::builtins::DEFAULT_MACHINE.to_owned());
+    let Some(m) = cat.profiles.machine(&id) else {
+        out::err_line(&format!("no laser `{id}`; `ll-cli profiles` lists them"));
+        return ExitCode::from(2);
+    };
+    let Some(f) = ll_export::time::recalibrate(m.time_factor_milli, est, act) else {
+        out::err_line("--estimated and --actual must both be more than 0 minutes");
+        return ExitCode::from(2);
+    };
+    let mut m = m.clone();
+    let old = m.time_factor_milli;
+    m.time_factor_milli = f;
+    out::line(&format!(
+        "{}: time estimates × {:.2} (was × {:.2})",
+        m.name,
+        f64::from(f) / 1000.0,
+        f64::from(old) / 1000.0
+    ));
+    let Some(dir) = &cat.dir else {
+        out::err_line("no profile folder found: set LL_STUDIO_PROFILES to a folder");
+        return ExitCode::FAILURE;
+    };
+    match ll_io::user_profiles::save(dir, &m) {
+        Ok(path) => out::line(&format!("saved {}", path.display())),
+        Err(e) => {
+            out::err_line(&format!("couldn't save: {e}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn test_results(rest: &[String]) -> ExitCode {
     let (mut file, mut material, mut date, mut dry) = (None, None, None, false);
     let mut i = 0;
@@ -381,6 +444,7 @@ fn run(args: &[String]) -> ExitCode {
             }
         }
         [a, b, rest @ ..] if a == "test-cut" && b == "results" => test_results(rest),
+        [a, rest @ ..] if a == "time-calibrate" => time_calibrate(rest),
         [a, b, rest @ ..] if a == "test-cut" && b == "bend" => {
             match out_path(rest, "ll-test-cut-bend.svg") {
                 Ok(path) => {
@@ -456,10 +520,7 @@ fn run(args: &[String]) -> ExitCode {
                             }
                             out::line(&format!("    {} · {}", sheet.contents, sheet.time));
                         }
-                        out::line(&format!(
-                            "Cutting time in all: {} (an estimate until a test cut is timed).",
-                            outcome.total_time
-                        ));
+                        out::line(&format!("Cutting time in all: {}.", outcome.total_time));
                         let html = format!("{dir}/00_mandala_assembly.html");
                         if let Err(e) = out::write_file(&html, &outcome.assembly_html) {
                             out::err_line(&format!("couldn't write {html}: {e}"));

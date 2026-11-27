@@ -221,7 +221,6 @@ your extra release pass goes on this layer).</div>\n",
         let _ = writeln!(
             o,
             "<p>Cutting time in all: <strong>{}</strong>, plus loading and focusing each sheet. \
-These are estimates from default motion settings until a test cut has been timed; \
 LightBurn's preview gives its own estimate to compare.</p>",
             esc(&s.total_time)
         );

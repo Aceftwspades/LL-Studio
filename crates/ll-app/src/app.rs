@@ -44,6 +44,7 @@ const STOCK: (i32, i32) = (304_800, 304_800);
 const THICKNESS: i32 = 3_000;
 
 mod home;
+mod prefs;
 
 /// How the canvas shows the piece (UI_DESIGN §3.4: 2D stack, exploded,
 /// sheet layout).
@@ -208,6 +209,17 @@ pub(crate) struct App {
     /// The last export: (file, contents, time), and the total time.
     last_export: Vec<(String, String, String)>,
     last_total: String,
+    /// The Preferences window.
+    prefs: Prefs,
+}
+
+/// Preferences window state.
+#[derive(Default)]
+struct Prefs {
+    open: bool,
+    estimated: String,
+    actual: String,
+    result: String,
 }
 
 impl App {
@@ -224,6 +236,7 @@ impl App {
             Err(e) => (None, format!("Profiles couldn't load: {e}")),
         };
         let shell = io::load_shell();
+        let k40 = shell.k40;
         let mut app = Self {
             engine,
             profiles,
@@ -261,9 +274,14 @@ impl App {
             finish: None,
             view: View::Stack,
             copies: 1,
-            software: LaserSoftware::LightBurn,
+            software: if k40 {
+                LaserSoftware::K40Whisperer
+            } else {
+                LaserSoftware::LightBurn
+            },
             last_export: Vec::new(),
             last_total: String::new(),
+            prefs: Prefs::default(),
         };
         let now = io::now_ms();
         let me = io::pid();
@@ -453,9 +471,12 @@ impl App {
     fn time_model(&self) -> (ll_export::time::CutSettings, ll_export::time::Motion) {
         let b = self.profiles.as_ref();
         let m = b.and_then(|b| b.material(&self.material));
-        let controller = m
+        let motion = m
             .and_then(|m| b.and_then(|b| b.machine(&m.machine)))
-            .map_or(ll_model::profiles::Controller::Grbl, |x| x.controller);
+            .map_or_else(
+                || ll_export::time::Motion::for_controller(ll_model::profiles::Controller::Grbl),
+                ll_export::time::Motion::for_machine,
+            );
         (
             m.map_or(
                 ll_export::time::CutSettings {
@@ -464,7 +485,7 @@ impl App {
                 },
                 ll_export::time::CutSettings::of,
             ),
-            ll_export::time::Motion::for_controller(controller),
+            motion,
         )
     }
 
@@ -1708,6 +1729,7 @@ impl eframe::App for App {
         self.recovery_dialog(&ctx);
         self.results_window(&ctx);
         self.home_confirm(&ctx);
+        self.prefs_window(&ctx);
         self.poll();
         if self.screen == Screen::Home {
             egui::CentralPanel::default().show(ui, |ui| {

@@ -72,6 +72,17 @@ pub(crate) fn now_iso() -> String {
     format!("{}T{:02}:{:02}Z", today(), min / 60, min % 60)
 }
 
+/// Saves a laser profile (the timing correction) to the user folder.
+pub(crate) fn save_machine(m: &ll_model::profiles::MachineProfile) -> Result<String, String> {
+    if cfg!(test) {
+        return Err("tests never write the profile folder".to_owned());
+    }
+    let dir = profile_dir().ok_or("no profile folder: set LL_STUDIO_PROFILES")?;
+    ll_io::user_profiles::save(&dir, m)
+        .map(|p| p.display().to_string())
+        .map_err(|e| e.to_string())
+}
+
 /// Today's date (UTC), `YYYY-MM-DD`.
 pub(crate) fn today() -> String {
     ll_model::calibration::civil_date(i64::try_from(now_ms() / 86_400_000).unwrap_or(0))
@@ -164,6 +175,9 @@ pub(crate) struct ShellState {
     /// The material last chosen.
     #[serde(default)]
     pub(crate) material: Option<String>,
+    /// Files for K40 Whisperer instead of LightBurn.
+    #[serde(default)]
+    pub(crate) k40: bool,
 }
 
 fn shell_path() -> Option<PathBuf> {
