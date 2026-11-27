@@ -151,6 +151,12 @@ pub(crate) struct ShellState {
     /// Test files saved but not yet entered: (material id, date saved).
     #[serde(default)]
     pub(crate) pending_tests: Vec<(String, String)>,
+    /// The export folder last used.
+    #[serde(default)]
+    pub(crate) export_dir: Option<String>,
+    /// The material last chosen.
+    #[serde(default)]
+    pub(crate) material: Option<String>,
 }
 
 fn shell_path() -> Option<PathBuf> {

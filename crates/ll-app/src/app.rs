@@ -165,10 +165,14 @@ impl App {
             Ok(p) => (Some(p), String::new()),
             Err(e) => (None, format!("Profiles couldn't load: {e}")),
         };
+        let shell = io::load_shell();
         let mut app = Self {
             engine,
             profiles,
-            material: "ply-3mm-20w".to_owned(),
+            material: shell
+                .material
+                .clone()
+                .unwrap_or_else(|| "ply-3mm-20w".to_owned()),
             doc: Arc::new(doc),
             rev: engine_rev,
             saved_rev: None,
@@ -181,7 +185,10 @@ impl App {
             new_style: Style::Lace,
             new_glued: false,
             new_diameter: 260,
-            export_dir: io::default_export_dir(),
+            export_dir: shell
+                .export_dir
+                .clone()
+                .unwrap_or_else(io::default_export_dir),
             message,
             recovery: io::recovery_root().map(Recovery::new),
             held: None,
@@ -189,7 +196,7 @@ impl App {
             offers: Vec::new(),
             results: None,
             screen: Screen::Home,
-            shell: io::load_shell(),
+            shell,
             open_text: String::new(),
             confirm_home: false,
         };
@@ -726,6 +733,8 @@ impl App {
             .labelled_by(material_label);
         if let Some(id) = chosen {
             self.material = id;
+            self.shell.material = Some(self.material.clone());
+            io::save_shell(&self.shell);
             self.send_profiles();
         }
         if let Some(m) = self
@@ -1005,8 +1014,13 @@ impl App {
             ui.label(state);
             ui.separator();
             let folder = ui.label("Folder").id;
-            ui.add(egui::TextEdit::singleline(&mut self.export_dir).desired_width(260.0))
+            let edit = ui
+                .add(egui::TextEdit::singleline(&mut self.export_dir).desired_width(260.0))
                 .labelled_by(folder);
+            if edit.lost_focus() {
+                self.shell.export_dir = Some(self.export_dir.clone());
+                io::save_shell(&self.shell);
+            }
             if ui
                 .button("Export sheets")
                 .on_hover_text("LightBurn SVGs, one per 12 in sheet, front layer first")
