@@ -2232,6 +2232,7 @@ dependencies = [
  "libm",
  "ll-core",
  "ll-model",
+ "spade",
  "thiserror 2.0.21",
 ]
 

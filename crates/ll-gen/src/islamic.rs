@@ -268,14 +268,15 @@ pub fn islamic(
     let all = faces(&node(&paths));
     let hi = i64::from(r_out);
     let lo = i64::from(r_in);
+    // Inside the rim and outside the hub: every vertex, not an average (a
+    // sliver hugging the rim circle from outside averages to inside it).
     let cells: Vec<_> = all
         .into_iter()
         .filter(|f| {
-            let n = i64::try_from(f.outer.len()).unwrap_or(1).max(1);
-            let cx = f.outer.iter().map(|p| i64::from(p.x)).sum::<i64>() / n;
-            let cy = f.outer.iter().map(|p| i64::from(p.y)).sum::<i64>() / n;
-            let r2 = cx * cx + cy * cy;
-            r2 < hi * hi && r2 >= lo * lo
+            f.outer.iter().all(|p| {
+                let r2 = i64::from(p.x).pow(2) + i64::from(p.y).pow(2);
+                r2 <= (hi + 10).pow(2) && r2 >= (lo - 10).max(0).pow(2)
+            })
         })
         .collect();
     let opened = open_faces(&cells, spec.wall, spec.corner, min_gap, HOLE_MIN, tol)?;

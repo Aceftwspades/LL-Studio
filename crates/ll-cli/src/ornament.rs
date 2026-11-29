@@ -31,6 +31,8 @@ pub(crate) struct Options {
     pub(crate) rosette: Option<String>,
     /// `--pattern islamic`: the tiling (None = not Islamic).
     pub(crate) islamic: Option<String>,
+    /// `--pattern voronoi`: the seed (None = not Voronoi).
+    pub(crate) voronoi: Option<u64>,
     /// `--copies N`: nest N on stock-sized sheets (1 = one ornament).
     pub(crate) copies: usize,
     /// Sheet size for a set, µm.
@@ -88,6 +90,7 @@ impl Default for Options {
             flower: None,
             rosette: None,
             islamic: None,
+            voronoi: None,
             copies: 1,
             stock: (304_800, 304_800),
         }
@@ -173,7 +176,19 @@ pub(crate) fn piece(spec: &LaceSpec) -> Result<Piece, String> {
 /// Runs the ornament through the engine: generate, check, gate, kerf, write.
 pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
     let mut p = piece(&opts.spec)?;
-    if let Some(tiling) = &opts.islamic {
+    if let Some(seed) = opts.voronoi {
+        let band = Arc::new(Band {
+            id: BandId::new(2),
+            family: "voronoi".to_owned(),
+            params: std::collections::BTreeMap::new(),
+            seed,
+        });
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if let Some(tiling) = &opts.islamic {
         let band = Arc::new(Band {
             id: BandId::new(2),
             family: "islamic".to_owned(),
@@ -285,15 +300,23 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                             .unwrap_or_else(|| "petals,zigzag,scallop".to_owned()),
                     );
                 }
+                Some("voronoi") => o.voronoi = Some(o.voronoi.unwrap_or(1)),
                 Some("islamic") => {
                     o.islamic = Some(o.islamic.take().unwrap_or_else(|| "octagon".to_owned()));
                 }
                 _ => {
                     return Err(
-                        "--pattern must be lace, web, flower, rosette or islamic".to_owned()
+                        "--pattern must be lace, web, flower, rosette, islamic or voronoi"
+                            .to_owned(),
                     );
                 }
             },
+            "--seed" => {
+                o.voronoi = Some(
+                    val.and_then(|v| v.parse().ok())
+                        .ok_or("--seed needs a whole number")?,
+                );
+            }
             "--tiling" => {
                 let v = val.ok_or("--tiling needs square, hex or octagon")?;
                 if ll_gen::islamic::Tiling::parse(v).is_none() {

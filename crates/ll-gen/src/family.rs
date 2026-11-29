@@ -54,8 +54,8 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 7] = [
-    "lace", "frame", "web", "flower", "vortex", "rosette", "islamic",
+pub const FAMILIES: [&str; 8] = [
+    "lace", "frame", "web", "flower", "vortex", "rosette", "islamic", "voronoi",
 ];
 
 struct Params<'a>(&'a BTreeMap<ParamKey, ParamValue>);
@@ -208,6 +208,34 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 hang_hole: p.len("hang_hole", base.hang_hole, any)?,
             };
             let (c, opened) = web(&spec, ctx.min_gap, ctx.tol)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                contours: c,
+                shapes: opened.holes,
+                solid: opened.solid,
+            })
+        }
+        "voronoi" => {
+            let base = crate::voronoi::VoronoiSpec::lace_160();
+            let rim = p.len(
+                "rim",
+                scaled(base.rim, d, 160_000).max(8_000),
+                (1_000, d / 2),
+            )?;
+            let spec = crate::voronoi::VoronoiSpec {
+                diameter: d,
+                rim,
+                cell: p.len("cell", base.cell, (5_000, d / 4))?,
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                corner: p.len("corner", base.corner, (0, 20_000))?,
+                centre_hole: p.len("centre_hole", 0, any)?,
+                hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
+                seed: band.seed,
+            };
+            if spec.centre_hole / 2 + 6_000 >= d / 2 - rim {
+                return Err(bad("centre_hole", "leaves no room for the pattern"));
+            }
+            let (c, opened) = crate::voronoi::voronoi(&spec, ctx.min_gap, ctx.tol)
                 .map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
                 contours: c,

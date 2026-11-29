@@ -11,5 +11,6 @@ pub mod nest;
 pub mod recipe;
 pub mod rosette;
 pub mod stack;
+pub mod voronoi;
 pub mod vortex;
 pub mod web;

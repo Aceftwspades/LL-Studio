@@ -386,6 +386,50 @@ pub fn islamic_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) ->
     out
 }
 
+/// A **Voronoi** mandala (PLAN §4, M2b): a Flower of Life back, then
+/// organic Voronoi lace around windows that grow toward the front, each layer
+/// with its own seed, the cells finer toward the front.
+pub fn voronoi_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let mut out = spaced_mandala(2, diameter, wood, first_id);
+    out.truncate(1);
+    let inner = diameter / 2 - MANDALA_RIM;
+    for i in 1..n {
+        let t = if n > 2 {
+            f64::from(i - 1) / f64::from(n - 2)
+        } else {
+            1.0
+        };
+        let window = round(f64::from(inner) * (0.15 + 0.55 * t));
+        let role = if i + 1 == n {
+            LayerRole::Front
+        } else {
+            LayerRole::Body
+        };
+        let cell = round(f64::from(diameter) * (0.075 - 0.03 * t)).max(8_000 + wood.wall);
+        let mut b = (*band(
+            first_id + i,
+            "voronoi",
+            vec![
+                ("rim", len(MANDALA_RIM)),
+                ("cell", len(cell)),
+                ("centre_hole", len(2 * window)),
+                ("wall", len(wood.wall)),
+                ("hang_hole", len(4_000)),
+            ],
+        ))
+        .clone();
+        b.seed = u64::from(i);
+        out.push((role, vec![Arc::new(b)]));
+    }
+    out
+}
+
+/// A Voronoi mandala as a whole piece (spacer gap `gap` µm).
+pub fn voronoi_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(voronoi_mandala(layers, diameter, wood, 100), diameter, gap)
+}
+
 /// An Islamic star mandala as a whole piece (spacer gap `gap` µm).
 pub fn islamic_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     piece_from(islamic_mandala(layers, diameter, wood, 100), diameter, gap)

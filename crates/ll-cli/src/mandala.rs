@@ -31,6 +31,8 @@ pub(crate) struct Options {
     pub(crate) rosette: bool,
     /// `islamic`: Hankin star lace layers.
     pub(crate) islamic: bool,
+    /// `voronoi`: organic Voronoi lace layers.
+    pub(crate) voronoi: bool,
     /// Glued flat (with registration pins) instead of spaced.
     pub(crate) glued: bool,
     /// Outline fence rings (glued).
@@ -57,6 +59,7 @@ impl Default for Options {
             aligned: false,
             rosette: false,
             islamic: false,
+            voronoi: false,
             glued: false,
             fence: false,
             tabs: false,
@@ -110,7 +113,9 @@ pub(crate) fn piece(o: &Options) -> Piece {
             m.grain_factor_milli,
         )
     });
-    let mut p = if o.islamic {
+    let mut p = if o.voronoi {
+        ll_gen::recipe::voronoi_piece(o.layers, d, gap, wood)
+    } else if o.islamic {
         ll_gen::recipe::islamic_piece(o.layers, d, gap, wood)
     } else if o.rosette {
         ll_gen::recipe::rosette_piece(o.layers, d, gap, wood)
@@ -302,6 +307,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "rosette mandala"
             } else if o.islamic {
                 "Islamic star mandala"
+            } else if o.voronoi {
+                "Voronoi mandala"
             } else {
                 "mandala"
             }
@@ -448,15 +455,17 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 o.finish = Some(v.clone());
             }
             "--style" => match val.map(String::as_str) {
-                Some(st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic")) => {
+                Some(st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic" | "voronoi")) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
                     o.rosette = st == "rosette";
                     o.islamic = st == "islamic";
+                    o.voronoi = st == "voronoi";
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette or islamic".to_owned()
+                        "--style must be lace, vortex, aligned, rosette, islamic or voronoi"
+                            .to_owned(),
                     );
                 }
             },
@@ -748,6 +757,22 @@ mod tests {
             assert!(ll_export::svg::lint::lint(&svg).is_empty());
         }
         assert!(out.assembly[0].starts_with("K40 Whisperer"));
+    }
+
+    #[test]
+    fn a_voronoi_mandala_cuts_clean() {
+        let o = Options {
+            layers: 4,
+            diameter: 220_000,
+            voronoi: true,
+            ..Options::default()
+        };
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
     }
 
     #[test]

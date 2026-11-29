@@ -86,6 +86,8 @@ enum Style {
     Ornament,
     /// Islamic star lace layers.
     Islamic,
+    /// Organic Voronoi lace layers.
+    Voronoi,
 }
 
 impl Style {
@@ -97,6 +99,7 @@ impl Style {
             Style::Rosette => "Rosette",
             Style::Ornament => "Ornament",
             Style::Islamic => "Islamic stars",
+            Style::Voronoi => "Voronoi",
         }
     }
 }
@@ -132,6 +135,7 @@ fn new_document_shaped(
         Style::Rosette => ll_gen::recipe::rosette_piece(layers, d, gap, wood),
         Style::Ornament => ll_gen::recipe::ornament_piece(d, wood),
         Style::Islamic => ll_gen::recipe::islamic_piece(layers, d, gap, wood),
+        Style::Voronoi => ll_gen::recipe::voronoi_piece(layers, d, gap, wood),
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
@@ -819,6 +823,7 @@ impl App {
                         Style::Lace,
                         Style::Rosette,
                         Style::Islamic,
+                        Style::Voronoi,
                         Style::Vortex,
                         Style::Aligned,
                         Style::Ornament,

@@ -34,8 +34,8 @@ USAGE:
                     [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
-                    [--pattern lace|web|flower|rosette|islamic] [--bands M,M,..]
-                    [--tiling square|hex|octagon]
+                    [--pattern lace|web|flower|rosette|islamic|voronoi] [--bands M,M,..]
+                    [--tiling square|hex|octagon] [--seed N]
                     [--copies N] [--sheet WxH] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
                     [--generations N] [--fill petals|all]
                                         web: rings crossed by spokes, every cell opened;
@@ -47,7 +47,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic] [--assembly spaced|glued] [--fence] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi] [--assembly spaced|glued] [--fence] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM]]
                    [--spacers-high N] [--material ID] [--thickness MM] [--kerf MM] [--accept-notes] [--out-dir DIR]
@@ -56,7 +56,8 @@ USAGE:
                                         (vortex: hexagon frames turning 6° per layer;
                                         aligned: straight spokes shared by every layer, for gluing;
                                         rosette: banded rosettes, motifs changing layer to layer;
-                                        islamic: Hankin star lace, the tiling changing per layer);
+                                        islamic: Hankin star lace, the tiling changing per layer;
+                                        voronoi: organic cells, finer toward the front);
                                         one file per 12″ sheet, front layer first, plus spacers;
                                         glued: no spacers, 2 registration pin holes per layer,
                                         glue zones; --fence adds an 8 mm ring around each layer;

@@ -11,6 +11,7 @@ license.workspace = true
 libm = "=0.2.16"
 ll-core.workspace = true
 ll-model.workspace = true
+spade = "=2.15.1"
 thiserror = "2.0.21"
 
 [dev-dependencies]
