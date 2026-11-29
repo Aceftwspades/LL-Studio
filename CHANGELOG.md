@@ -41,6 +41,7 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 - **Arc fitting fix (finalize stage 1→2): regenerate any `ll-cli ornament` file made before this change, and don't cut the old one.** The arc fitter checked that each fitted arc passed through the polyline's points, but not what it did *between* them. Where points bunched at the ends of a stretch, it could fit a small arc that bulged outward. On the default ornament this left visible 1–1.5 mm bumps near the petal tips and many arcs 0.02–0.1 mm off. Each arc is now also checked against every edge it replaces: it must stay within 0.02 mm of the edge, or 2 × the 0.01 mm fitting tolerance. The ornament is now 412 segments with 143 arcs, up from 275; the extra segments are short straight lines where an arc wouldn't fit closely enough.
 
 ### Added
+- **App: command palette (Ctrl K).** Type to find a command, Enter runs the first match, Esc closes. It covers new piece, Home, undo and redo, export, save, the four views, test-cut results, the test file, Preferences and the setup questions.
 - **App: first run** (UI_DESIGN §4.1). On the very first launch, five short screens, each with a "why we ask" line and Skip:
   1. the laser;
   2. the laser software;

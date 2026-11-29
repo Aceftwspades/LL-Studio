@@ -45,6 +45,7 @@ const THICKNESS: i32 = 3_000;
 
 mod first_run;
 mod home;
+mod palette;
 mod prefs;
 
 /// How the canvas shows the piece (UI_DESIGN §3.4: 2D stack, exploded,
@@ -216,6 +217,9 @@ pub(crate) struct App {
     /// First-run step (0 = done or skipped).
     first_run_step: u8,
     first_run_thickness: String,
+    /// The command palette (Ctrl K) and its filter text.
+    palette_open: bool,
+    palette: String,
 }
 
 /// Preferences window state.
@@ -289,6 +293,8 @@ impl App {
             prefs: Prefs::default(),
             first_run_step: 0,
             first_run_thickness: String::new(),
+            palette_open: false,
+            palette: String::new(),
         };
         let now = io::now_ms();
         let me = io::pid();
@@ -1756,6 +1762,7 @@ impl eframe::App for App {
         self.home_confirm(&ctx);
         self.prefs_window(&ctx);
         self.first_run_window(&ctx);
+        self.palette_window(&ctx);
         self.poll();
         if self.screen == Screen::Home {
             egui::CentralPanel::default().show(ui, |ui| {
