@@ -254,6 +254,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             });
         }
     };
+    let bom = ll_engine::export::bom(&p, &sheets, o.stock, o.thickness, &o.rules.material()?.name);
     let roles: Vec<LayerRole> = p.layers.iter().map(|l| l.role).collect();
     let files: Vec<SheetFile> = sheets
         .into_iter()
@@ -319,7 +320,13 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             }
         })
         .collect();
-    let mut assembly = ll_export::adapter::notes(o.rules.software);
+    let mut assembly = vec!["Materials and parts:".to_owned()];
+    assembly.extend(
+        ll_export::bom::text(&bom)
+            .into_iter()
+            .map(|l| format!("  {l}")),
+    );
+    assembly.extend(ll_export::adapter::notes(o.rules.software));
     assembly.extend(ll_engine::export::assembly_steps(
         &p,
         files.len(),
@@ -381,6 +388,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 )),
             assembly_words(o)
         ),
+        bom: bom.clone(),
+        software: ll_export::adapter::name(o.rules.software).to_owned(),
         material: material.name.clone(),
         calibrated: matches!(
             material.calibration,

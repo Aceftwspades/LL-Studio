@@ -76,6 +76,11 @@ pub struct Sheet {
     /// LightBurn layer settings from the material, one line per layer (the
     /// SVG carries no speeds: this is how they reach LightBurn).
     pub settings: Vec<String>,
+    /// Materials and parts (empty: not shown).
+    pub bom: Vec<crate::bom::Line>,
+    /// The laser program the files are for (its name; "LightBurn" gets the
+    /// LightBurn setup note).
+    pub software: String,
     /// App version.
     pub app_version: String,
     /// Engine fingerprint (8 hex characters).
@@ -190,15 +195,47 @@ Vent the laser outdoors or use an enclosure with an exhaust.</div>",
     o.push_str(
         "<div class=\"warn\">Vent smoke outdoors (every wood and ply glue). Wear laser glasses rated \
 OD5+ for 445–455 nm. Keep an extinguisher within reach. Cut on a honeycomb or metal tray, never \
-directly on a table. Never leave the laser running unattended.</div>\n\
-<div class=\"note\"><strong>LightBurn:</strong> turn <em>Optimize cut path</em> off (the file \
+directly on a table. Never leave the laser running unattended.</div>\n",
+    );
+    let lightburn = s.software.is_empty() || s.software == "LightBurn";
+    if lightburn {
+        o.push_str(
+            "<div class=\"note\"><strong>LightBurn:</strong> turn <em>Optimize cut path</em> off (the file \
 order is the cut order); set kerf offset <code>0</code> on every layer (kerf is already in the \
 file); layers run 00 → 01 → 02 → 03: score (blue) first, then holes (red), then outlines (green, \
 your extra release pass goes on this layer).</div>\n",
-    );
+        );
+    } else {
+        let _ = writeln!(
+            o,
+            "<div class=\"note\"><strong>{}:</strong> set kerf offset <code>0</code> (kerf is already in \
+the files) and run the operations in this order: score, holes, outlines last. The steps below say \
+how to import the files.</div>",
+            esc(&s.software)
+        );
+    }
+
+    if !s.bom.is_empty() {
+        o.push_str("<h2>Materials and parts</h2>\n<table><tr><th></th><th>Qty</th><th>Item</th><th>For</th></tr>\n");
+        for l in &s.bom {
+            let _ = writeln!(
+                o,
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                l.fab.word(),
+                esc(&l.qty),
+                esc(&l.item),
+                esc(&l.note)
+            );
+        }
+        o.push_str("</table>\n");
+    }
 
     if !s.settings.is_empty() {
-        o.push_str("<h2>LightBurn layer settings</h2>\n<ul>\n");
+        let _ = writeln!(
+            o,
+            "<h2>{} layer settings</h2>\n<ul>",
+            if lightburn { "LightBurn" } else { "Laser" }
+        );
         for l in &s.settings {
             let _ = writeln!(o, "<li>{}</li>", esc(l));
         }
@@ -334,6 +371,13 @@ mod tests {
             finish: vec!["100%".into()],
             spaced: true,
             settings: layer_settings(4_000, 2, false),
+            bom: vec![crate::bom::Line::new(
+                crate::bom::Fab::Buy,
+                "3 mm dowel",
+                "2 × 17 mm",
+                "pins",
+            )],
+            software: "LightBurn".into(),
             app_version: "0.0.0".into(),
             engine: "abcd1234".into(),
         }
@@ -363,6 +407,24 @@ mod tests {
         assert!(h.contains("02 Holes (red): 4 mm/s × 2 pass(es)"));
         assert!(h.contains("03 Outlines (green): 4 mm/s × 3 passes"));
         assert!(h.contains("<td>about 14 min</td>") && h.contains("<strong>about 1.6 h</strong>"));
+    }
+
+    #[test]
+    fn materials_and_the_program_note() {
+        let h = html(&sheet());
+        assert!(h.contains("<h2>Materials and parts</h2>"));
+        assert!(
+            h.contains("<td>Buy / have</td><td>2 × 17 mm</td><td>3 mm dowel</td><td>pins</td>")
+        );
+        assert!(h.contains("<strong>LightBurn:</strong>"));
+        let x = html(&Sheet {
+            software: "xTool Creative Space".into(),
+            bom: Vec::new(),
+            ..sheet()
+        });
+        assert!(!x.contains("<strong>LightBurn:</strong>") && !x.contains("Materials and parts"));
+        assert!(x.contains("<strong>xTool Creative Space:</strong> set kerf offset"));
+        assert!(x.contains("<h2>Laser layer settings</h2>"));
     }
 
     #[test]

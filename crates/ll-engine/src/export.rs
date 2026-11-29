@@ -711,6 +711,152 @@ mod tests {
     }
 }
 
+/// The bill of materials (PLAN §9, M2b: laser + buy) for `piece` cut as
+/// `sheets` from `stock` of `material` (its name) `thickness` µm thick.
+pub fn bom(
+    piece: &Piece,
+    sheets: &[NestedSheet],
+    stock: (i32, i32),
+    thickness: i32,
+    material: &str,
+) -> Vec<ll_export::bom::Line> {
+    use ll_export::bom::{Fab, Line};
+    use ll_export::svg::write::mm;
+    let count = |k: &dyn Fn(&PartKind) -> bool| {
+        sheets
+            .iter()
+            .flat_map(|s| &s.parts)
+            .filter(|p| k(p))
+            .count()
+    };
+    let n = piece.layers.len();
+    let fresh = sheets.iter().filter(|s| s.offcut.is_none()).count();
+    let leftovers = sheets.len() - fresh;
+    let mut out = vec![Line::new(
+        Fab::Laser,
+        format!(
+            "{material}, {} × {} mm sheet, {} mm thick",
+            mm(stock.0),
+            mm(stock.1),
+            mm(thickness)
+        ),
+        fresh.to_string(),
+        if leftovers > 0 {
+            format!("plus {leftovers} saved leftover(s) for the small parts")
+        } else {
+            String::new()
+        },
+    )];
+    let layers = count(&|p| matches!(p, PartKind::Layer(_)));
+    out.push(Line::new(
+        Fab::Laser,
+        if n == 1 { "ornament" } else { "layer" },
+        layers.to_string(),
+        if n == 1 { "" } else { "front first" },
+    ));
+    let rings = count(&|p| matches!(p, PartKind::Fence(_)));
+    if rings > 0 {
+        out.push(Line::new(
+            Fab::Laser,
+            "8 mm fence ring",
+            rings.to_string(),
+            "the gluing jig",
+        ));
+    }
+    let arcs = count(&|p| *p == PartKind::FenceSegment);
+    if arcs > 0 {
+        out.push(Line::new(
+            Fab::Laser,
+            "8 mm fence arc",
+            arcs.to_string(),
+            "the gluing jig, in courses like brickwork",
+        ));
+    }
+    let spacers = count(&|p| *p == PartKind::Spacer);
+    if spacers > 0 {
+        out.push(Line::new(
+            Fab::Laser,
+            "8 mm spacer disc",
+            spacers.to_string(),
+            "glued in stacks between the layers",
+        ));
+    }
+    if matches!(piece.outline, Outline::Circle { .. }) {
+        out.push(Line::new(
+            Fab::Buy,
+            "hold-down pins or magnets",
+            "4",
+            "on the scored crosses while cutting",
+        ));
+    }
+    out.push(Line::new(
+        Fab::Buy,
+        "clear sealer (spray lacquer or shellac)",
+        "1",
+        "seal the stock before cutting; let it cure 24 h",
+    ));
+    if n > 1 {
+        out.push(Line::new(
+            Fab::Buy,
+            "wood glue (PVA)",
+            "1",
+            if piece.assembly == Assembly::Glued {
+                "small dots on the glue zones"
+            } else {
+                "the spacer stacks"
+            },
+        ));
+    }
+    if piece.assembly == Assembly::Glued && n > 1 {
+        if piece.make.pins {
+            out.push(Line::new(
+                Fab::Buy,
+                "3 mm dowel or brass rod",
+                format!(
+                    "2 × {} mm",
+                    mm((i32::try_from(n).unwrap_or(2) - 1) * thickness - 1_000)
+                ),
+                "registration pins",
+            ));
+        }
+        if rings + arcs > 0 {
+            let (w, h) = piece.outline.size();
+            out.push(Line::new(
+                Fab::Buy,
+                format!(
+                    "flat base board, at least {} × {} mm, and waxed paper",
+                    mm(w + 2 * FENCE_WIDTH + 20_000),
+                    mm(h + 2 * FENCE_WIDTH + 20_000)
+                ),
+                "1",
+                "the fence is glued to it",
+            ));
+        }
+        out.push(Line::new(
+            Fab::Buy,
+            "flat board and weights (or clamps)",
+            "1",
+            "to press the stack while the glue sets",
+        ));
+    }
+    out.push(if n == 1 {
+        Line::new(
+            Fab::Buy,
+            "ribbon or cord",
+            layers.to_string(),
+            "through the hang hole",
+        )
+    } else {
+        Line::new(
+            Fab::Buy,
+            "picture hook or nail",
+            "1",
+            "through the hang hole",
+        )
+    });
+    out
+}
+
 /// Outline fence ring width, µm (PLAN §6.5).
 pub const FENCE_WIDTH: i32 = 8_000;
 /// Room allowed for the kerf around a fenced layer when nesting, µm.
@@ -1531,6 +1677,54 @@ mod nested_tests {
         assert!(!fenced(&p, (130_000, 130_000)));
         assert!(fenced(&p, (304_800, 304_800)));
         assert_eq!(fence_segments(&p, (304_800, 304_800)), None);
+    }
+
+    #[test]
+    fn the_bom_counts_what_was_nested_and_what_to_buy() {
+        let p = stack_piece(6_000);
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
+        let stock = (304_800, 304_800);
+        let sheets = export_sheets(&p, &e, &acks, stock).unwrap().unwrap();
+        let spaced = ll_export::bom::text(&bom(&p, &sheets, stock, 3_000, "Ply"));
+        let spacers = sheets
+            .iter()
+            .flat_map(|s| &s.parts)
+            .filter(|k| **k == PartKind::Spacer)
+            .count();
+        assert!(spaced[0].starts_with(&format!(
+            "Laser: {} × Ply, 304.8 × 304.8 mm sheet",
+            sheets.len()
+        )));
+        assert!(spaced.contains(&"Laser: 2 × layer (front first)".to_owned()));
+        assert!(spaced.contains(&format!(
+            "Laser: {spacers} × 8 mm spacer disc (glued in stacks between the layers)"
+        )));
+        assert!(
+            spaced
+                .iter()
+                .any(|l| l.contains("wood glue (PVA) (the spacer stacks)"))
+        );
+        assert!(!spaced.iter().any(|l| l.contains("dowel")));
+        let mut g = p.clone();
+        g.assembly = Assembly::Glued;
+        g.make.fence = true;
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&g, &profiles(), Lod::Full)
+            .unwrap();
+        let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
+        let sheets = export_sheets(&g, &e, &acks, stock).unwrap().unwrap();
+        let glued = ll_export::bom::text(&bom(&g, &sheets, stock, 3_000, "Ply"));
+        assert!(glued.contains(&"Laser: 1 × 8 mm fence ring (the gluing jig)".to_owned()));
+        assert!(
+            glued
+                .iter()
+                .any(|l| l.contains("3 mm dowel or brass rod") && l.contains("2 × 2 mm"))
+        );
+        assert!(glued.iter().any(|l| l.contains("flat base board")));
+        assert!(!glued.iter().any(|l| l.contains("spacer")));
     }
 
     #[test]

@@ -13,6 +13,11 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Materials and parts list (BOM) on the assembly sheet and in the `mandala` output.** It lists what the laser cuts and what to buy or have at hand, so nothing is missing at the bench.
+  - **Laser:** fresh sheets of the stock (plus any saved leftovers used), layers or ornaments, spacer discs, fence rings or arcs.
+  - **Buy / have:** hold-down pins or magnets for round pieces, clear sealer for the stock, wood glue, and registration-pin dowel with its length (glued). Also the fence's base board with its minimum size, a board and weights for pressing, and a picture hook, or ribbon for ornaments.
+  - Prices aren't tracked yet.
+- **The assembly sheet follows the laser program.** For XCS, LaserGRBL, Glowforge and K40 the LightBurn setup box is replaced by a short one for that program (kerf offset 0, run order), and "LightBurn layer settings" becomes "Laser layer settings".
 - **Offcuts: leftover sheet is kept and used for spacers and fence arcs (`mandala`, and Export sheets in the app; `--no-offcuts` turns it off).** After an export, the free areas each sheet leaves (the strip under the last row of parts and the space beside it, each at least 20 × 20 mm and 4 mm clear of the cuts) are saved with the material, thickness and file that cut them. They go in `offcuts.ron` in your profile folder.
   - **When they're used:** on a later export in the same material and thickness, the spacers and fence arcs that would need a fresh sheet of their own go into saved offcuts instead. That happens only if they all fit, so an offcut always saves a sheet. Spacers that fit beside a layer stay there, where they cost nothing, and layers always get fresh sheets. Example: a 5-layer 290 mm glued piece's 32 fence arcs go into the leftovers of two 160 mm mandala sheets instead of two new sheets.
   - **Cutting one:** the file is named `NN_mandala_in-offcut.svg` and has the full sheet's size. Put the leftover back on the bed in the corner it was cut in and run the file; the parts sit in the free areas only. The file list says which leftover it needs. What's left of it afterwards replaces it in the list.

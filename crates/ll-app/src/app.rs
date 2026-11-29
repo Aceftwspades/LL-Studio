@@ -851,7 +851,18 @@ impl App {
             .map(|f| (f.name.clone(), f.contents.clone(), f.time.clone()))
             .collect();
         self.last_total = total.clone();
-        let html = self.assembly_sheet(files, glue_maps, all, total.clone());
+        let bom = ll_engine::export::bom(
+            &self.doc.project.piece,
+            sheets,
+            STOCK,
+            self.thickness(),
+            &self
+                .profiles
+                .as_ref()
+                .and_then(|b| b.material(&self.material))
+                .map_or_else(|| self.material.clone(), |m| m.name.clone()),
+        );
+        let html = self.assembly_sheet(files, glue_maps, all, total.clone(), bom);
         let sheet_msg = match io::write_text(&self.export_dir, "00_mandala_assembly.html", &html) {
             Ok(_) => "; the assembly sheet is 00_mandala_assembly.html",
             Err(_) => "; the assembly sheet couldn't be written",
@@ -878,6 +889,7 @@ impl App {
         glue_maps: Vec<ll_export::assembly::GlueMap>,
         steps: Vec<String>,
         total_time: String,
+        bom: Vec<ll_export::bom::Line>,
     ) -> String {
         let piece = &self.doc.project.piece;
         let m = self
@@ -903,6 +915,8 @@ impl App {
         ll_export::assembly::html(&ll_export::assembly::Sheet {
             title: self.doc.project.name.clone(),
             summary: format!("{size}, {n} layers, {gap}"),
+            bom,
+            software: ll_export::adapter::name(self.software).to_owned(),
             material: m.map_or(self.material.clone(), |m| m.name.clone()),
             calibrated: m.is_some_and(|m| {
                 matches!(m.calibration, ll_model::profiles::Calibration::Tested(_))
