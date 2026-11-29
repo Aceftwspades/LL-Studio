@@ -111,12 +111,14 @@ fn new_document(
     glued: bool,
     wood: ll_gen::recipe::Wood,
 ) -> Document {
-    new_document_shaped(layers, diameter_mm, style, glued, wood, false)
+    new_document_shaped(layers, diameter_mm, style, glued, wood, false, None)
 }
 
 /// [`new_document`]; `rect` makes a 3:4 portrait rounded rectangle whose
 /// height is the size (so it fits wherever the round piece does), with the
-/// pattern in its inscribed circle.
+/// pattern in its inscribed circle. `silhouette` (an imported SVG shape,
+/// already scaled so its longer side is the size) wins over `rect`: the
+/// pattern is drawn in the circle covering it and clipped to it.
 fn new_document_shaped(
     layers: u32,
     diameter_mm: i32,
@@ -124,10 +126,20 @@ fn new_document_shaped(
     glued: bool,
     wood: ll_gen::recipe::Wood,
     rect: bool,
+    silhouette: Option<&ll_io::svg_import::Imported>,
 ) -> Document {
     let (size, gap) = (diameter_mm * 1_000, 2 * THICKNESS);
-    // A rectangle's pattern circle is its width.
-    let d = if rect { size * 3 / 4 } else { size };
+    // A rectangle's pattern circle is its width; a silhouette's covers it.
+    let d = if let Some((_, w, h)) = silhouette {
+        let (w, h) = (i64::from(*w), i64::from(*h));
+        i32::try_from((w * w + h * h).isqrt())
+            .unwrap_or(size)
+            .min(290_000)
+    } else if rect {
+        size * 3 / 4
+    } else {
+        size
+    };
     let mut piece = match style {
         Style::Vortex => ll_gen::recipe::vortex_piece(layers, d, gap, wood),
         Style::Lace => ll_gen::recipe::mandala_piece(layers, d, gap, wood),
@@ -140,7 +152,22 @@ fn new_document_shaped(
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
     }
-    if rect {
+    if let Some((pts, w, h)) = silhouette {
+        let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
+        // The frame hides the spacers on a layered piece (the mandalas' rim).
+        let frame = if style == Style::Ornament {
+            6_000
+        } else {
+            18_000
+        };
+        piece.outline = Outline::Silhouette {
+            w: um(*w),
+            h: um(*h),
+            frame: um(frame),
+            points: Arc::new(pts.clone()),
+        };
+        ll_gen::recipe::without_hang_holes(&mut piece);
+    } else if rect {
         let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
         piece.outline = Outline::RoundedRect {
             w: um(d),
@@ -195,6 +222,13 @@ pub(crate) struct App {
     new_style: Style,
     new_glued: bool,
     new_rect: bool,
+    /// The SVG shape for new pieces (its path, imported at the size it was
+    /// read at); `None`: round or rectangle.
+    new_svg: Option<(String, ll_io::svg_import::Imported)>,
+    /// The SVG path typed in the New bar.
+    new_svg_path: String,
+    /// "From an SVG…" is chosen in the New bar.
+    new_shape_svg: bool,
     export_dir: String,
     message: String,
     recovery: Option<Recovery>,
@@ -273,6 +307,9 @@ impl App {
             new_style: Style::Lace,
             new_glued: false,
             new_rect: false,
+            new_svg: None,
+            new_svg_path: String::new(),
+            new_shape_svg: false,
             new_diameter: 260,
             export_dir: shell
                 .export_dir
@@ -531,6 +568,62 @@ impl App {
         }
     }
 
+    /// An .svg dropped on the window becomes the New bar's shape.
+    fn take_dropped_svg(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")))
+        });
+        if let Some(p) = dropped {
+            self.new_svg_path = p.display().to_string();
+            self.new_shape_svg = true;
+            self.screen = Screen::Editor;
+            self.message = format!(
+                "Shape from {}: choose the style and size in the New bar, then Create.",
+                self.new_svg_path
+            );
+        }
+    }
+
+    /// Reads the New bar's SVG when "From an SVG…" is chosen (at the
+    /// current size); false, with a message, if it can't be used.
+    fn load_new_svg(&mut self) -> bool {
+        if !self.new_shape_svg {
+            self.new_svg = None;
+            return true;
+        }
+        let path = self.new_svg_path.trim().to_owned();
+        if path.is_empty() {
+            self.message = "Type or drop the path of an .svg file first.".to_owned();
+            return false;
+        }
+        let text = match io::read_text(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                self.message = e;
+                return false;
+            }
+        };
+        match ll_io::svg_import::silhouette(&text, self.new_diameter * 1_000) {
+            Ok(i) => {
+                self.message = format!(
+                    "Shape from {path}: {} × {} mm.",
+                    f64::from(i.1) / 1_000.0,
+                    f64::from(i.2) / 1_000.0
+                );
+                self.new_svg = Some((path, i));
+                true
+            }
+            Err(e) => {
+                self.message = format!("{path}: {e}");
+                false
+            }
+        }
+    }
+
     fn restart(&mut self, ctx: &egui::Context) {
         let doc = new_document_shaped(
             self.new_layers,
@@ -539,6 +632,7 @@ impl App {
             self.new_glued,
             self.wood(),
             self.new_rect,
+            self.new_svg.as_ref().map(|(_, i)| i),
         );
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
@@ -852,21 +946,39 @@ impl App {
                 )
                 .labelled_by(asm);
             let shape = ui.label("shape").id;
+            let mut from_svg = self.new_shape_svg;
             egui::ComboBox::from_id_salt("shape")
-                .selected_text(if self.new_rect {
+                .selected_text(if from_svg {
+                    "From an SVG…"
+                } else if self.new_rect {
                     "Rectangle 3:4"
                 } else {
                     "Round"
                 })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.new_rect, false, "Round");
-                    ui.selectable_value(&mut self.new_rect, true, "Rectangle 3:4");
+                    if ui.selectable_label(!from_svg && !self.new_rect, "Round").clicked() {
+                        (from_svg, self.new_rect) = (false, false);
+                    }
+                    if ui.selectable_label(!from_svg && self.new_rect, "Rectangle 3:4").clicked() {
+                        (from_svg, self.new_rect) = (false, true);
+                    }
+                    if ui.selectable_label(from_svg, "From an SVG…").clicked() {
+                        from_svg = true;
+                    }
                 })
                 .response
                 .on_hover_text(
-                    "Rectangle: the size is its height (3:4, portrait); the pattern sits in its inscribed circle",
+                    "Rectangle: the size is its height (3:4, portrait); the pattern sits in its inscribed circle. From an SVG: the largest closed shape in the file, its longer side the size; the pattern is clipped to it inside a solid frame. You can drop an .svg file on the window.",
                 )
                 .labelled_by(shape);
+            self.new_shape_svg = from_svg;
+            if from_svg {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_svg_path)
+                        .hint_text("path to an .svg")
+                        .desired_width(180.0),
+                );
+            }
             // Ornaments are small; layered pieces 120–290 mm.
             let range = if self.new_style == Style::Ornament {
                 50..=150
@@ -884,7 +996,9 @@ impl App {
             ui.add(egui::DragValue::new(&mut self.new_diameter).range(range).suffix(" mm"));
             if ui.button("Create").clicked() {
                 let ctx = ui.ctx().clone();
-                self.restart(&ctx);
+                if self.load_new_svg() {
+                    self.restart(&ctx);
+                }
             }
         });
         // Keyboard shortcuts.
@@ -1642,7 +1756,8 @@ impl App {
             _ => "switch air assist on by hand",
         };
         let mut safety = format!(
-            "LightBurn kerf offset 0 on every layer · {air} · laser glasses OD5+ for 445–455 nm · exhaust on, vented outdoors · extinguisher within reach · honeycomb or metal tray · stay with the laser"
+            "{} kerf offset 0 on every layer · {air} · laser glasses OD5+ for 445–455 nm · exhaust on, vented outdoors · extinguisher within reach · honeycomb or metal tray · stay with the laser",
+            ll_export::adapter::name(self.software)
         );
         if m.as_ref().is_some_and(|m| m.sensitiser) {
             safety.push_str(&format!(
@@ -1650,8 +1765,16 @@ impl App {
             ));
         }
         ui.label(safety);
-        ui.strong("1 In LightBurn, once");
-        ui.label("Optimize cut path off (the file order is the cut order); layer 00 on Fill. Then set each layer:");
+        ui.strong(format!(
+            "1 In {}, once",
+            ll_export::adapter::name(self.software)
+        ));
+        ui.label(match self.software {
+            LaserSoftware::LightBurn => "Optimize cut path off (the file order is the cut order); layer 00 on Fill. Then set each layer:",
+            LaserSoftware::Xcs | LaserSoftware::LaserGrbl => "Give each operation's file these settings (by its colour: 00 engrave, 01 score, 02 holes, 03 outlines):",
+            LaserSoftware::Glowforge => "Set the steps in this order, one per colour:",
+            LaserSoftware::K40Whisperer => "Red is one vector cut (holes, then outlines), blue a vector engrave, black a raster engrave:",
+        });
         if let Some(m) = &m {
             for l in ll_export::assembly::layer_settings(
                 m.speed_um_s,
@@ -1782,6 +1905,7 @@ impl eframe::App for App {
         self.first_run_window(&ctx);
         self.palette_window(&ctx);
         self.poll();
+        self.take_dropped_svg(&ctx);
         if self.screen == Screen::Home {
             egui::CentralPanel::default().show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.home(ui));
@@ -1839,6 +1963,44 @@ mod tests {
     }
 
     #[test]
+    fn an_svg_shape_makes_a_silhouette_that_checks_clean() {
+        let heart = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 90"><path d="M50 88 C20 65 0 45 0 25 A25 25 0 0 1 50 20 A25 25 0 0 1 100 25 C100 45 80 65 50 88 Z"/></svg>"#;
+        let shape = ll_io::svg_import::silhouette(heart, 200_000).unwrap();
+        for (style, frame) in [(Style::Lace, 18_000), (Style::Ornament, 6_000)] {
+            let d = new_document_shaped(
+                3,
+                200,
+                style,
+                false,
+                ll_gen::recipe::Wood::PLY,
+                false,
+                Some(&shape),
+            );
+            let piece = &d.project.piece;
+            let Outline::Silhouette { w, frame: f, .. } = &piece.outline else {
+                panic!("not a silhouette");
+            };
+            assert_eq!((w.get(), f.get()), (200_000, frame));
+            let b = ll_export::builtins::builtins().unwrap();
+            let m = b.material("ply-3mm-20w").unwrap();
+            let e = ll_engine::pipeline::Evaluator::new(1 << 30)
+                .evaluate(
+                    piece,
+                    &ll_engine::pipeline::ProfilesIn::new(m, 3_000),
+                    ll_engine::key::Lod::Full,
+                )
+                .unwrap();
+            assert!(
+                e.issues
+                    .iter()
+                    .all(|i| i.finding.code.severity() == ll_model::issue::Severity::Info),
+                "{style:?}: {:?}",
+                e.issues
+            );
+        }
+    }
+
+    #[test]
     fn a_rectangle_is_three_by_four() {
         let d = new_document_shaped(
             3,
@@ -1847,6 +2009,7 @@ mod tests {
             false,
             ll_gen::recipe::Wood::PLY,
             true,
+            None,
         );
         assert_eq!(d.project.piece.outline.size(), (180_000, 240_000));
     }

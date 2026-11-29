@@ -32,6 +32,7 @@ Everything here is checked against the cut files the tools write. Values marked 
   - **Vortex**: polygon windows turning layer by layer.
   - **Aligned**: straight spokes shared by every layer, made for gluing.
   - **Ornament**: one rosette layer, 50–150 mm. Set **copies** by Export sheets to cut a set; 16 × 70 mm fit a 12 in sheet.
+- **Shape** (New bar): Round, Rectangle 3:4, or **From an SVG…**: type the path of an .svg, or drop the file on the window. The size is the shape's longer side, and the pattern is clipped to the shape inside a solid frame (18 mm on layered pieces, 6 mm on ornaments).
 - **Material first**: pick the wood before making the piece. On solid wood the walls are made thicker (below).
 - **Design panel**: each layer's pattern settings. Rosette bands are one drop-down per band, with + and − to add or remove one.
 - **Make**: layer numbers, micro-tabs and the stain plan; for glued pieces also registration pins, glue zones and map, and the outline fence.

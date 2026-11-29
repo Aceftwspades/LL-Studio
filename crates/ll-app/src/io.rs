@@ -109,6 +109,11 @@ pub(crate) fn write_text(dir: &str, name: &str, text: &str) -> Result<String, St
     Ok(path.display().to_string())
 }
 
+/// Reads a text file (an SVG to import).
+pub(crate) fn read_text(path: &str) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("couldn't read {path}: {e}"))
+}
+
 /// Saves the project file; returns the path written.
 pub(crate) fn save_project(dir: &str, doc: &Document) -> Result<String, String> {
     let bytes = ll_io::project_file::to_bytes(doc, &BTreeMap::new()).map_err(|e| e.to_string())?;
