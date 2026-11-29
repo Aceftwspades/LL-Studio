@@ -4,7 +4,7 @@
 //! stock-sized sheets, front layer first, one file per sheet.
 
 use crate::piece::{Rules, describe_filled, um};
-use ll_engine::export::{NestBlocked, PartKind, export_sheets};
+use ll_engine::export::{NestBlocked, PartKind};
 use ll_engine::key::Lod;
 use ll_engine::pipeline::Evaluator;
 use ll_export::svg::write::{Document, mm};
@@ -46,6 +46,11 @@ pub(crate) struct Options {
     pub(crate) rect: Option<(i32, i32, i32)>,
     /// A silhouette from an SVG: (vertices, width, height, frame), µm.
     pub(crate) silhouette: Option<crate::piece::Silhouette>,
+    /// Saved offcuts of this material to cut spacers and fence arcs into
+    /// (loaded by the caller; empty with `--no-offcuts`).
+    pub(crate) offcuts: Vec<ll_model::offcut::Offcut>,
+    /// `--no-offcuts`: neither use nor save offcuts.
+    pub(crate) no_offcuts: bool,
 }
 
 impl Default for Options {
@@ -68,6 +73,8 @@ impl Default for Options {
             finish: None,
             rect: None,
             silhouette: None,
+            offcuts: Vec::new(),
+            no_offcuts: false,
         }
     }
 }
@@ -79,6 +86,10 @@ pub(crate) struct SheetFile {
     pub(crate) contents: String,
     /// Estimated cutting time, in words.
     pub(crate) time: String,
+    /// `Some(i)`: cut into `Options::offcuts[i]`.
+    pub(crate) offcut: Option<usize>,
+    /// The free rectangles the sheet leaves.
+    pub(crate) free: Vec<ll_model::offcut::Free>,
 }
 
 /// What the run produced.
@@ -218,7 +229,9 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     } else {
         BTreeSet::new()
     };
-    let sheets = match export_sheets(&p, &eval, &acks, o.stock).map_err(|e| e.to_string())? {
+    let sheets = match ll_engine::export::export_sheets_with(&p, &eval, &acks, o.stock, &o.offcuts)
+        .map_err(|e| e.to_string())?
+    {
         Ok(s) => s,
         Err(NestBlocked::Gate(why)) => {
             report.extend(why.iter().map(ToString::to_string));
@@ -267,6 +280,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 .count();
             let what = if !layers.is_empty() {
                 layers.join("+")
+            } else if s.offcut.is_some() {
+                "in-offcut".to_owned()
             } else if arcs > 0 {
                 "fence".to_owned()
             } else {
@@ -288,11 +303,19 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 }
                 contents.push_str(&format!("{spacers} spacers"));
             }
+            if let Some(off) = s.offcut.and_then(|i| o.offcuts.get(i)) {
+                contents.push_str(&format!(
+                    ", cut into the leftover of {} (put it back on the bed in the corner it was cut in)",
+                    off.from
+                ));
+            }
             SheetFile {
                 name: format!("{:02}_mandala_{what}.svg", k + 1),
                 doc: crate::piece::adapt(&o.rules, &s.doc),
                 contents,
                 time: String::new(),
+                offcut: s.offcut,
+                free: s.free,
             }
         })
         .collect();
@@ -532,6 +555,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             }
             "--accept-notes" => {
                 o.rules.accept_notes = true;
+                i += 1;
+                continue;
+            }
+            "--no-offcuts" => {
+                o.no_offcuts = true;
                 i += 1;
                 continue;
             }

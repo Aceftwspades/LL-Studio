@@ -10,6 +10,7 @@ pub mod edit;
 pub mod format;
 pub mod ids;
 pub mod issue;
+pub mod offcut;
 pub mod profiles;
 pub mod project;
 pub mod rng;

@@ -4,6 +4,7 @@
 //! (ARCHITECTURE §1). File access is confined to [`atomic`].
 
 pub mod atomic;
+pub mod offcuts;
 pub mod project_file;
 pub mod recovery;
 pub mod svg_import;

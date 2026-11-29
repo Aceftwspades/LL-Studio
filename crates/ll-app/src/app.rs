@@ -229,6 +229,8 @@ pub(crate) struct App {
     new_svg_path: String,
     /// "From an SVG…" is chosen in the New bar.
     new_shape_svg: bool,
+    /// The offcuts offered to the export in flight.
+    export_offcuts: Vec<ll_model::offcut::Offcut>,
     export_dir: String,
     message: String,
     recovery: Option<Recovery>,
@@ -310,6 +312,7 @@ impl App {
             new_svg: None,
             new_svg_path: String::new(),
             new_shape_svg: false,
+            export_offcuts: Vec::new(),
             new_diameter: 260,
             export_dir: shell
                 .export_dir
@@ -773,6 +776,22 @@ impl App {
         (format!("{:02}_mandala_{what}.svg", k + 1), contents)
     }
 
+    /// Asks the engine for the sheets: copies for a one-layer piece, the
+    /// saved offcuts of this material offered to spacers and fence arcs.
+    fn export_sheets(&mut self) {
+        let copies = if self.doc.project.piece.layers.len() == 1 {
+            self.copies
+        } else {
+            1
+        };
+        self.export_offcuts = io::offcuts_for(&self.material, self.thickness());
+        self.engine.send(Msg::ExportSheets {
+            stock: STOCK,
+            copies,
+            offcuts: self.export_offcuts.clone(),
+        });
+    }
+
     fn write_sheets(
         &mut self,
         sheets: &[NestedSheet],
@@ -783,8 +802,23 @@ impl App {
         let mut files = Vec::new();
         let (cut, motion) = self.time_model();
         let mut estimates = Vec::new();
+        let mut kept = Vec::new();
         for (k, s) in sheets.iter().enumerate() {
-            let (name, contents) = self.sheet_name(k, &s.parts);
+            let (mut name, mut contents) = self.sheet_name(k, &s.parts);
+            let offcut = s.offcut.and_then(|i| self.export_offcuts.get(i)).cloned();
+            if let Some(off) = &offcut {
+                name = format!("{:02}_mandala_in-offcut.svg", k + 1);
+                contents.push_str(&format!(
+                    ", cut into the leftover of {} (put it back on the bed in the corner it was cut in)",
+                    off.from
+                ));
+            }
+            kept.push(ll_io::offcuts::Written {
+                path: format!("{}/{name}", self.export_dir),
+                size: (s.doc.width_um, s.doc.height_um),
+                offcut,
+                free: s.free.clone(),
+            });
             let doc = ll_export::adapter::adapt(&s.doc, self.software);
             // LaserGRBL and XCS: one file per operation, NAME_1-score.svg ….
             let stem = name.strip_suffix(".svg").unwrap_or(&name).to_owned();
@@ -822,8 +856,18 @@ impl App {
             Ok(_) => "; the assembly sheet is 00_mandala_assembly.html",
             Err(_) => "; the assembly sheet couldn't be written",
         };
+        let (used, added) = io::save_offcuts(&kept, &self.material, self.thickness());
+        let offcut_msg = match (used, added) {
+            (0, 0) => String::new(),
+            (0, a) => format!(
+                " What's left of {a} sheet(s) is saved for later spacers and fence arcs: keep the leftovers."
+            ),
+            (u, _) => format!(
+                " {u} saved offcut(s) take the small parts, saving fresh sheets: the in-offcut files say which leftover goes back on the bed."
+            ),
+        };
         self.message = format!(
-            "Exported {written} sheet(s) to {}{sheet_msg}. Cut them in file order (front first): {total} of cutting.",
+            "Exported {written} sheet(s) to {}{sheet_msg}. Cut them in file order (front first): {total} of cutting.{offcut_msg}",
             self.export_dir
         );
     }
@@ -1514,15 +1558,7 @@ impl App {
                 .on_hover_text("LightBurn SVGs, one per 12 in sheet, front layer first (a set: the copies nested)")
                 .clicked()
             {
-                let copies = if self.doc.project.piece.layers.len() == 1 {
-                    self.copies
-                } else {
-                    1
-                };
-                self.engine.send(Msg::ExportSheets {
-                    stock: STOCK,
-                    copies,
-                });
+                self.export_sheets();
             }
             if ui.button("Save project").clicked() {
                 self.engine.send(Msg::Save);
@@ -1839,15 +1875,7 @@ impl App {
         }
         ui.horizontal(|ui| {
             if ui.button("Export sheets").clicked() {
-                let copies = if self.doc.project.piece.layers.len() == 1 {
-                    self.copies
-                } else {
-                    1
-                };
-                self.engine.send(Msg::ExportSheets {
-                    stock: STOCK,
-                    copies,
-                });
+                self.export_sheets();
             }
             ui.label(format!("to {}", self.export_dir));
         });

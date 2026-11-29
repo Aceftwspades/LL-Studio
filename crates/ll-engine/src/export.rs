@@ -20,6 +20,7 @@ use ll_export::order::{HEAT_DIST, HEAT_RECENT, corner_start, heat_spread};
 use ll_export::svg::Op;
 use ll_export::svg::write::{Document, PathItem};
 use ll_model::issue::{IssueId, Severity};
+use ll_model::offcut::{Free, Offcut};
 use ll_model::project::{Assembly, Outline, Piece};
 use std::collections::BTreeSet;
 
@@ -860,10 +861,15 @@ pub enum PartKind {
 /// One sheet of a nested export.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NestedSheet {
-    /// The document for this sheet (stock-sized).
+    /// The document for this sheet (the sheet's size).
     pub doc: Document,
     /// What is on it, in cut order.
     pub parts: Vec<PartKind>,
+    /// `Some(i)`: cut into the i-th offcut given, not a fresh sheet.
+    pub offcut: Option<usize>,
+    /// The free rectangles this sheet leaves, in its coordinates (worth
+    /// keeping as an offcut).
+    pub free: Vec<Free>,
 }
 
 /// Why nested export was refused.
@@ -892,6 +898,100 @@ pub struct PlannedPart {
     pub h: i32,
 }
 
+/// One sheet of a plan: fresh stock, or a saved offcut.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedSheet {
+    /// `Some(i)`: the i-th offcut given.
+    pub offcut: Option<usize>,
+    /// The sheet's size, µm.
+    pub size: (i32, i32),
+    /// The free rectangles it leaves afterwards.
+    pub free: Vec<Free>,
+}
+
+/// A plan: the parts, and the sheets they're on (fresh sheets first, in cut
+/// order, then offcuts).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SheetPlan {
+    /// Every part; within a sheet, in cut order.
+    pub parts: Vec<PlannedPart>,
+    /// Sheet `k` of `parts`.
+    pub sheets: Vec<PlannedSheet>,
+}
+
+/// The free rectangles a shelf-packed `area` leaves after `boxes` (x, y, w,
+/// h): the strip under the last shelf and the space right of the last
+/// shelf, each `gap` clear of the parts; only rectangles worth keeping.
+pub fn free_after(boxes: &[(i32, i32, i32, i32)], area: Free, gap: i32) -> Vec<Free> {
+    let Some(last_y) = boxes.iter().map(|b| b.1).max() else {
+        return vec![area].into_iter().filter(Free::useful).collect();
+    };
+    let bottom = boxes.iter().map(|b| b.1 + b.3).max().unwrap_or(area.y) + gap;
+    let x_end = boxes
+        .iter()
+        .filter(|b| b.1 == last_y)
+        .map(|b| b.0 + b.2)
+        .max()
+        .unwrap_or(area.x)
+        + gap;
+    [
+        Free {
+            x: x_end,
+            y: last_y,
+            w: area.x + area.w - x_end,
+            h: bottom - gap - last_y,
+        },
+        Free {
+            x: area.x,
+            y: bottom,
+            w: area.w,
+            h: area.y + area.h - bottom,
+        },
+    ]
+    .into_iter()
+    .filter(Free::useful)
+    .collect()
+}
+
+/// Shelf-packs as many of `parts` (index, (w, h)) as fit into `area`, in
+/// order, skipping parts too big for it: their places (index, x, y) and the
+/// free rectangles left.
+fn fill(
+    area: Free,
+    parts: &[(usize, (i32, i32))],
+    gap: i32,
+) -> (Vec<(usize, i32, i32)>, Vec<Free>) {
+    let (mut x, mut y, mut row_h) = (0, 0, 0);
+    let mut placed = Vec::new();
+    for &(index, (w, h)) in parts {
+        if w > area.w || h > area.h {
+            continue;
+        }
+        if x > 0 && x + w > area.w {
+            y += row_h + gap;
+            x = 0;
+            row_h = 0;
+        }
+        if y + h > area.h {
+            break;
+        }
+        placed.push((index, area.x + x, area.y + y));
+        x += w + gap;
+        row_h = row_h.max(h);
+    }
+    if placed.is_empty() {
+        return (placed, vec![area]);
+    }
+    let boxes: Vec<(i32, i32, i32, i32)> = placed
+        .iter()
+        .map(|&(i, px, py)| {
+            let (w, h) = parts.iter().find(|p| p.0 == i).map_or((0, 0), |p| p.1);
+            (px, py, w, h)
+        })
+        .collect();
+    (placed, free_after(&boxes, area, gap))
+}
+
 /// The sheet plan [`export_sheets`] cuts: every part in cut order (layers
 /// front first, then spacers) placed on `stock`-sized sheets. Used for the
 /// sheet preview too, so the preview is the export. `Err` says why a part
@@ -901,6 +1001,19 @@ pub fn plan_sheets(
     thickness: i32,
     stock: (i32, i32),
 ) -> Result<Vec<PlannedPart>, String> {
+    Ok(plan_sheets_with(piece, thickness, stock, &[])?.parts)
+}
+
+/// [`plan_sheets`], with saved `offcuts` (of this material) offered first
+/// to the small parts, spacers and fence arcs (PLAN §2.3): what fits in an
+/// offcut's free rectangles is cut there, on a sheet of the offcut's size,
+/// after the fresh sheets. Layers always get fresh sheets.
+pub fn plan_sheets_with(
+    piece: &Piece,
+    thickness: i32,
+    stock: (i32, i32),
+    offcuts: &[Offcut],
+) -> Result<SheetPlan, String> {
     let layout = layout(piece, thickness).ok_or("this outline isn't supported yet")?;
     let (w, h) = piece.outline.size();
     let fence = fenced(piece, stock);
@@ -928,21 +1041,110 @@ pub fn plan_sheets(
             PartKind::Spacer => (SPACER.0, SPACER.0),
         })
         .collect();
-    let placed =
+    // Everything on fresh sheets first; the offcuts are only used when the
+    // small parts on sheets of their own (no layer on them) all fit there,
+    // so an offcut always saves a fresh sheet and never moves a spacer off
+    // a layer's sheet, where it costs nothing.
+    let alone =
         ll_gen::nest::shelf(&boxes, stock, MARGIN, SPACER_SPACING).map_err(|e| e.to_string())?;
-    Ok(kinds
+    let layer_sheets: Vec<usize> = kinds
         .iter()
-        .zip(&boxes)
+        .zip(&alone)
+        .filter(|(k, _)| matches!(k, PartKind::Layer(_)))
+        .map(|(_, p)| p.sheet)
+        .collect();
+    let mut waiting: Vec<(usize, (i32, i32))> = kinds
+        .iter()
+        .enumerate()
+        .filter(|(i, k)| {
+            matches!(k, PartKind::Spacer | PartKind::FenceSegment)
+                && !layer_sheets.contains(&alone[*i].sheet)
+        })
+        .map(|(i, _)| (i, boxes[i]))
+        .collect();
+    let wanted = waiting.len();
+    // Per offcut used: (its index, the parts placed (part, x, y), what's left).
+    type Used = (usize, Vec<(usize, i32, i32)>, Vec<Free>);
+    let mut in_offcut: Vec<Used> = Vec::new();
+    for (oi, off) in offcuts.iter().enumerate() {
+        if waiting.is_empty() {
+            break;
+        }
+        let (mut here, mut free) = (Vec::new(), Vec::new());
+        for r in &off.free {
+            let (placed, left) = fill(*r, &waiting, SPACER_SPACING);
+            waiting.retain(|(i, _)| !placed.iter().any(|p| p.0 == *i));
+            here.extend(placed);
+            free.extend(left);
+        }
+        if !here.is_empty() {
+            in_offcut.push((oi, here, free));
+        }
+    }
+    if !waiting.is_empty() || wanted == 0 {
+        // Not all of them fit: no sheet saved, so no offcut used.
+        in_offcut.clear();
+    }
+    let taken: Vec<usize> = in_offcut
+        .iter()
+        .flat_map(|(_, here, _)| here.iter().map(|p| p.0))
+        .collect();
+    // Everything else on fresh sheets.
+    let main: Vec<usize> = (0..kinds.len()).filter(|i| !taken.contains(i)).collect();
+    let main_boxes: Vec<(i32, i32)> = main.iter().map(|&i| boxes[i]).collect();
+    let placed = ll_gen::nest::shelf(&main_boxes, stock, MARGIN, SPACER_SPACING)
+        .map_err(|e| e.to_string())?;
+    let fresh = placed.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
+    let mut parts: Vec<PlannedPart> = main
+        .iter()
         .zip(&placed)
-        .map(|((&kind, &(bw, bh)), p)| PlannedPart {
-            kind,
+        .map(|(&i, p)| PlannedPart {
+            kind: kinds[i],
             sheet: p.sheet,
             x: p.x,
             y: p.y,
-            w: bw,
-            h: bh,
+            w: boxes[i].0,
+            h: boxes[i].1,
         })
-        .collect())
+        .collect();
+    let usable = Free {
+        x: MARGIN,
+        y: MARGIN,
+        w: stock.0 - 2 * MARGIN,
+        h: stock.1 - 2 * MARGIN,
+    };
+    let mut sheets: Vec<PlannedSheet> = (0..fresh)
+        .map(|k| {
+            let on: Vec<(i32, i32, i32, i32)> = parts
+                .iter()
+                .filter(|p| p.sheet == k)
+                .map(|p| (p.x, p.y, p.w, p.h))
+                .collect();
+            PlannedSheet {
+                offcut: None,
+                size: stock,
+                free: free_after(&on, usable, SPACER_SPACING),
+            }
+        })
+        .collect();
+    for (j, (oi, here, free)) in in_offcut.into_iter().enumerate() {
+        for (i, x, y) in here {
+            parts.push(PlannedPart {
+                kind: kinds[i],
+                sheet: fresh + j,
+                x,
+                y,
+                w: boxes[i].0,
+                h: boxes[i].1,
+            });
+        }
+        sheets.push(PlannedSheet {
+            offcut: Some(oi),
+            size: offcuts[oi].sheet,
+            free,
+        });
+    }
+    Ok(SheetPlan { parts, sheets })
 }
 
 /// S13 for pieces bigger than one sheet: the gate, then the parts nested onto
@@ -955,6 +1157,18 @@ pub fn export_sheets(
     acks: &BTreeSet<IssueId>,
     stock: (i32, i32),
 ) -> Result<Result<Vec<NestedSheet>, NestBlocked>, EvalError> {
+    export_sheets_with(piece, eval, acks, stock, &[])
+}
+
+/// [`export_sheets`] with saved `offcuts` of this material offered first
+/// to the spacers and fence arcs ([`plan_sheets_with`]).
+pub fn export_sheets_with(
+    piece: &Piece,
+    eval: &Evaluation,
+    acks: &BTreeSet<IssueId>,
+    stock: (i32, i32),
+    offcuts: &[Offcut],
+) -> Result<Result<Vec<NestedSheet>, NestBlocked>, EvalError> {
     if let Err(why) = gate(eval, acks) {
         return Ok(Err(NestBlocked::Gate(why)));
     }
@@ -966,7 +1180,10 @@ pub fn export_sheets(
     let s = eval.setup;
     let fence = fenced(piece, stock);
     let n = eval.layers.len();
-    let plan = match plan_sheets(piece, s.thickness, stock) {
+    let SheetPlan {
+        parts: plan,
+        sheets: planned,
+    } = match plan_sheets_with(piece, s.thickness, stock, offcuts) {
         Ok(p) => p,
         Err(e) => return Ok(Err(NestBlocked::TooBig(e))),
     };
@@ -1011,9 +1228,8 @@ pub fn export_sheets(
         ),
         None => (Vec::new(), (0, 0)),
     };
-    let sheets = placed.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
-    let mut out = Vec::with_capacity(sheets);
-    for sheet in 0..sheets {
+    let mut out = Vec::with_capacity(planned.len());
+    for (sheet, this) in planned.iter().enumerate() {
         let (mut engrave, mut score, mut cut, mut release, mut parts) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (kind, p) in kinds.iter().zip(&placed).filter(|(_, p)| p.sheet == sheet) {
@@ -1081,11 +1297,13 @@ pub fn export_sheets(
         .collect();
         out.push(NestedSheet {
             doc: Document {
-                width_um: stock.0,
-                height_um: stock.1,
+                width_um: this.size.0,
+                height_um: this.size.1,
                 paths,
             },
             parts,
+            offcut: this.offcut,
+            free: this.free.clone(),
         });
     }
     Ok(Ok(out))
@@ -1170,6 +1388,17 @@ pub fn export_copies(
             .filter(|(_, c)| !c.is_empty())
             .map(|(op, contours)| PathItem { op, contours })
             .collect();
+        let on: Vec<(i32, i32, i32, i32)> = placed
+            .iter()
+            .filter(|p| p.sheet == sheet)
+            .map(|p| (p.x, p.y, p.w, p.h))
+            .collect();
+        let usable = Free {
+            x: MARGIN,
+            y: MARGIN,
+            w: stock.0 - 2 * MARGIN,
+            h: stock.1 - 2 * MARGIN,
+        };
         out.push(NestedSheet {
             doc: Document {
                 width_um: stock.0,
@@ -1177,6 +1406,8 @@ pub fn export_copies(
                 paths,
             },
             parts,
+            offcut: None,
+            free: free_after(&on, usable, SPACER_SPACING),
         });
     }
     Ok(Ok(out))
@@ -1300,6 +1531,104 @@ mod nested_tests {
         assert!(!fenced(&p, (130_000, 130_000)));
         assert!(fenced(&p, (304_800, 304_800)));
         assert_eq!(fence_segments(&p, (304_800, 304_800)), None);
+    }
+
+    #[test]
+    fn offcuts_take_the_small_parts_only_when_that_saves_a_sheet() {
+        let p = stack_piece(6_000);
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
+        let spacers = |v: &[NestedSheet]| {
+            v.iter()
+                .flat_map(|s| &s.parts)
+                .filter(|k| **k == PartKind::Spacer)
+                .count()
+        };
+        let offcut = |free: Vec<Free>| Offcut {
+            id: "t".to_owned(),
+            material: "ply".to_owned(),
+            thickness: 3_000,
+            sheet: (304_800, 304_800),
+            from: "old.svg".to_owned(),
+            free,
+        };
+        // A 12 in sheet: the spacers fit beside the layers, free; an offcut
+        // would only add a sheet to load, so it isn't used.
+        let stock = (304_800, 304_800);
+        let first = export_sheets(&p, &e, &acks, stock).unwrap().unwrap();
+        assert!(spacers(&first) > 0);
+        let big = Free {
+            x: 5_000,
+            y: 5_000,
+            w: 200_000,
+            h: 200_000,
+        };
+        let same = export_sheets_with(&p, &e, &acks, stock, &[offcut(vec![big])])
+            .unwrap()
+            .unwrap();
+        assert_eq!(same, first);
+        // Every free rectangle a sheet reports is clear of its parts.
+        let plan = plan_sheets(&p, 3_000, stock).unwrap();
+        for (k, s) in first.iter().enumerate() {
+            for f in &s.free {
+                assert!(f.useful());
+                for q in plan.iter().filter(|q| q.sheet == k) {
+                    let apart = q.x + q.w <= f.x
+                        || f.x + f.w <= q.x
+                        || q.y + q.h <= f.y
+                        || f.y + f.h <= q.y;
+                    assert!(apart, "{f:?} overlaps {q:?}");
+                }
+            }
+        }
+        // Stock just big enough for a layer: the spacers need a sheet of
+        // their own, and an offcut saves it.
+        let (w, _) = p.outline.size();
+        let tight = (w + 2 * MARGIN + 2_000, w + 2 * MARGIN + 2_000);
+        let alone = export_sheets(&p, &e, &acks, tight).unwrap().unwrap();
+        let small = Free {
+            x: 5_000,
+            y: 5_000,
+            w: 60_000,
+            h: 60_000,
+        };
+        let with = export_sheets_with(&p, &e, &acks, tight, &[offcut(vec![small])])
+            .unwrap()
+            .unwrap();
+        assert_eq!(with.len(), alone.len());
+        assert_eq!(spacers(&with), spacers(&alone));
+        let fresh: Vec<&NestedSheet> = with.iter().filter(|s| s.offcut.is_none()).collect();
+        assert_eq!(fresh.len(), alone.len() - 1, "one fresh sheet saved");
+        assert!(fresh.iter().all(|s| !s.parts.contains(&PartKind::Spacer)));
+        let last = with.last().unwrap();
+        assert_eq!(last.offcut, Some(0));
+        assert_eq!((last.doc.width_um, last.doc.height_um), (304_800, 304_800));
+        let planned = plan_sheets_with(&p, 3_000, tight, &[offcut(vec![small])]).unwrap();
+        for q in planned.parts.iter().filter(|q| q.kind == PartKind::Spacer) {
+            assert!(
+                q.x >= small.x
+                    && q.y >= small.y
+                    && q.x + q.w <= small.x + small.w
+                    && q.y + q.h <= small.y + small.h,
+                "{q:?} outside the offcut's free area"
+            );
+        }
+        for s in &with {
+            assert!(lint(&write(&s.doc)).is_empty());
+        }
+        // Too small for them all: not used.
+        let tiny = Free {
+            x: 5_000,
+            y: 5_000,
+            w: 20_000,
+            h: 20_000,
+        };
+        let none = export_sheets_with(&p, &e, &acks, tight, &[offcut(vec![tiny])])
+            .unwrap()
+            .unwrap();
+        assert_eq!(none, alone);
     }
 
     #[test]

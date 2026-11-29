@@ -6,6 +6,7 @@
 mod bendfit;
 mod catalog;
 mod mandala;
+mod offcuts;
 mod ornament;
 mod out;
 mod piece;
@@ -54,7 +55,7 @@ USAGE:
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM]]
                    [--outline-svg FILE [--size MM] [--frame MM]]
-                   [--spacers-high N] [--material ID] [--thickness MM] [--kerf MM] [--accept-notes] [--out-dir DIR]
+                   [--spacers-high N] [--material ID] [--thickness MM] [--kerf MM] [--accept-notes] [--no-offcuts] [--out-dir DIR]
                                         layered spaced mandala (default 7 layers, 260 mm): a Flower
                                         of Life back, web layers with growing windows in front
                                         (vortex: hexagon frames turning 6° per layer;
@@ -67,7 +68,11 @@ USAGE:
                                         glue zones; --fence adds an 8 mm ring around each layer;
                                         --tabs holds each layer behind the front in its sheet;
                                         --outline-svg cuts it in your own shape (largest closed
-                                        shape in the file, longer side --size, default 200 mm)
+                                        shape in the file, longer side --size, default 200 mm);
+                                        spacers and fence arcs go into saved offcuts of the same
+                                        material first, and what the sheets leave is saved
+                                        (--no-offcuts: neither)
+    ll-cli offcuts [clear | drop ID]    the saved offcuts (leftover sheet areas), or forget them
     ll-cli time-calibrate --estimated MIN --actual MIN [--machine ID]
                                         after timing a sheet: corrects every cutting-time estimate
                                         for that laser (saved to your profile folder)
@@ -531,8 +536,20 @@ fn run(args: &[String]) -> ExitCode {
             }
         }
         [a] if a == "profiles" => profiles(),
+        [a, rest @ ..] if a == "offcuts" => match offcuts::command(rest) {
+            Ok(lines) => {
+                for l in &lines {
+                    out::line(l);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => usage(&e),
+        },
         [a, rest @ ..] if a == "mandala" => match mandala::parse(rest) {
-            Ok((opts, dir)) => {
+            Ok((mut opts, dir)) => {
+                if !opts.no_offcuts {
+                    opts.offcuts = offcuts::load_for(&opts.rules.material, opts.thickness);
+                }
                 match material_line(&opts.rules).and_then(|()| mandala::run(&opts)) {
                     Ok(outcome) => {
                         for line in &outcome.report {
@@ -550,6 +567,17 @@ fn run(args: &[String]) -> ExitCode {
                             out::line(&format!("    {} · {}", sheet.contents, sheet.time));
                         }
                         out::line(&format!("Cutting time in all: {}.", outcome.total_time));
+                        if !opts.no_offcuts {
+                            for l in offcuts::after_run(
+                                &opts.offcuts,
+                                &outcome.sheets,
+                                &dir,
+                                &opts.rules.material,
+                                opts.thickness,
+                            ) {
+                                out::line(&l);
+                            }
+                        }
                         let html = format!("{dir}/00_mandala_assembly.html");
                         if let Err(e) = out::write_file(&html, &outcome.assembly_html) {
                             out::err_line(&format!("couldn't write {html}: {e}"));

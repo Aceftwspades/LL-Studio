@@ -19,7 +19,7 @@
 //!   the gate (ARCHITECTURE §4, S13).
 
 use crate::document::{EditAck, EditOutcome, GestureId, Timeline};
-use crate::export::{Blocked, NestBlocked, NestedSheet, export, export_sheets};
+use crate::export::{Blocked, NestBlocked, NestedSheet, export};
 use crate::key::{Lod, StageKey};
 use crate::pipeline::{Done, EvalError, Evaluation, Evaluator, Job, ProfilesIn, Step};
 use ll_export::svg::write::Document as SvgDocument;
@@ -88,6 +88,8 @@ pub enum Msg {
         stock: (i32, i32),
         /// Copies of a one-layer piece (an ornament set); 1 otherwise.
         copies: usize,
+        /// Saved offcuts of this material, offered to spacers and fence arcs.
+        offcuts: Vec<ll_model::offcut::Offcut>,
     },
     /// Stop the coordinator thread (window closed, or a new project replaces
     /// this one). Workers hold senders to the inbox, so it never closes on its own.
@@ -348,7 +350,11 @@ impl Coordinator {
             }
             Msg::Export => self.export(),
             Msg::Shutdown => Vec::new(),
-            Msg::ExportSheets { stock, copies } => self.export_sheets(stock, copies),
+            Msg::ExportSheets {
+                stock,
+                copies,
+                offcuts,
+            } => self.export_sheets(stock, copies, &offcuts),
             Msg::Ack { issue, at } => {
                 self.timeline.ack(issue, at);
                 vec![self.committed()]
@@ -383,7 +389,12 @@ impl Coordinator {
         }
     }
 
-    fn export_sheets(&self, stock: (i32, i32), copies: usize) -> Vec<Update> {
+    fn export_sheets(
+        &self,
+        stock: (i32, i32),
+        copies: usize,
+        offcuts: &[ll_model::offcut::Offcut],
+    ) -> Vec<Update> {
         let rev = self.timeline.rev();
         let Some((_, eval)) = self
             .latest
@@ -398,7 +409,7 @@ impl Coordinator {
         let result = if copies > 1 && piece.layers.len() == 1 {
             crate::export::export_copies(piece, eval, &acks, stock, copies)
         } else {
-            export_sheets(piece, eval, &acks, stock)
+            crate::export::export_sheets_with(piece, eval, &acks, stock, offcuts)
         };
         match result {
             Ok(Ok(sheets)) => {

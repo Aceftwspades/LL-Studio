@@ -89,15 +89,7 @@ impl App {
             Cmd::Undo => self.engine.send(Msg::Undo),
             Cmd::Redo => self.engine.send(Msg::Redo),
             Cmd::Export => {
-                let copies = if self.doc.project.piece.layers.len() == 1 {
-                    self.copies
-                } else {
-                    1
-                };
-                self.engine.send(Msg::ExportSheets {
-                    stock: super::STOCK,
-                    copies,
-                });
+                self.export_sheets();
             }
             Cmd::Save => self.engine.send(Msg::Save),
             Cmd::Stack => self.view = View::Stack,

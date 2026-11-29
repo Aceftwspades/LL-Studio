@@ -109,6 +109,38 @@ pub(crate) fn write_text(dir: &str, name: &str, text: &str) -> Result<String, St
     Ok(path.display().to_string())
 }
 
+/// The saved offcuts of `material` at `thickness` (none in tests).
+pub(crate) fn offcuts_for(material: &str, thickness: i32) -> Vec<ll_model::offcut::Offcut> {
+    let Some(dir) = profile_dir().filter(|_| !cfg!(test)) else {
+        return Vec::new();
+    };
+    ll_io::offcuts::load(&dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|o| o.material == material && o.thickness == thickness)
+        .collect()
+}
+
+/// Records what the sheets just written leave and use (never in tests):
+/// (offcuts used, offcuts added).
+pub(crate) fn save_offcuts(
+    written: &[ll_io::offcuts::Written],
+    material: &str,
+    thickness: i32,
+) -> (usize, usize) {
+    let Some(dir) = profile_dir().filter(|_| !cfg!(test)) else {
+        return (0, 0);
+    };
+    let Ok(mut all) = ll_io::offcuts::load(&dir) else {
+        return (0, 0);
+    };
+    let r = ll_io::offcuts::update(&mut all, written, &today(), material, thickness);
+    match ll_io::offcuts::save(&dir, &all) {
+        Ok(()) => r,
+        Err(_) => (0, 0),
+    }
+}
+
 /// Reads a text file (an SVG to import).
 pub(crate) fn read_text(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("couldn't read {path}: {e}"))
