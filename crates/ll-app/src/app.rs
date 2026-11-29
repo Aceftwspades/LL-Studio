@@ -43,6 +43,7 @@ const STOCK: (i32, i32) = (304_800, 304_800);
 /// Stock thickness until Job setup lands, µm.
 const THICKNESS: i32 = 3_000;
 
+mod first_run;
 mod home;
 mod prefs;
 
@@ -212,6 +213,9 @@ pub(crate) struct App {
     last_total: String,
     /// The Preferences window.
     prefs: Prefs,
+    /// First-run step (0 = done or skipped).
+    first_run_step: u8,
+    first_run_thickness: String,
 }
 
 /// Preferences window state.
@@ -283,6 +287,8 @@ impl App {
             last_export: Vec::new(),
             last_total: String::new(),
             prefs: Prefs::default(),
+            first_run_step: 0,
+            first_run_thickness: String::new(),
         };
         let now = io::now_ms();
         let me = io::pid();
@@ -294,6 +300,10 @@ impl App {
         }
         app.claim_new(now);
         app.send_profiles();
+        // First launch: the setup questions (never in tests: no shell file).
+        if !app.shell.first_run_done && io::recovery_root().is_some() {
+            app.first_run_step = 1;
+        }
         app
     }
 
@@ -458,6 +468,11 @@ impl App {
             });
     }
 
+    /// The stock thickness from first run (3 mm until measured), µm.
+    fn thickness(&self) -> i32 {
+        self.shell.thickness_um.unwrap_or(THICKNESS)
+    }
+
     /// What the current material asks of a new design (walls, gaps).
     fn wood(&self) -> ll_gen::recipe::Wood {
         self.profiles
@@ -497,9 +512,11 @@ impl App {
             .and_then(|b| b.material(&self.material))
             .cloned();
         match m {
-            Some(m) => self
-                .engine
-                .send(Msg::SetProfiles(ProfilesIn::new(&m, THICKNESS))),
+            Some(m) => self.engine.send(Msg::SetProfiles({
+                let mut p = ProfilesIn::new(&m, self.thickness());
+                p.grain_along_x = !self.shell.grain_y;
+                p
+            })),
             None => self.message = format!("No material `{}`.", self.material),
         }
     }
@@ -1458,7 +1475,7 @@ impl App {
         let plan = match if piece.layers.len() == 1 {
             ll_engine::export::plan_copies(piece, STOCK, self.copies)
         } else {
-            ll_engine::export::plan_sheets(piece, THICKNESS, STOCK)
+            ll_engine::export::plan_sheets(piece, self.thickness(), STOCK)
         } {
             Ok(p) => p,
             Err(why) => {
@@ -1587,7 +1604,7 @@ impl App {
         let plan = if piece.layers.len() == 1 {
             ll_engine::export::plan_copies(piece, STOCK, self.copies)
         } else {
-            ll_engine::export::plan_sheets(piece, THICKNESS, STOCK)
+            ll_engine::export::plan_sheets(piece, self.thickness(), STOCK)
         };
         let Ok(plan) = plan else {
             ui.label("The parts don't fit a 12 in sheet.");
@@ -1603,7 +1620,14 @@ impl App {
             .as_ref()
             .map_or_else(|| self.material.clone(), |m| m.name.clone());
         ui.strong("0 Before you start");
-        let mut safety = "LightBurn kerf offset 0 on every layer · air assist on · laser glasses OD5+ for 445–455 nm · exhaust on, vented outdoors · extinguisher within reach · honeycomb or metal tray · stay with the laser".to_owned();
+        let air = match self.shell.air_assist.as_deref() {
+            Some("none") => "no air assist: expect more char, and watch for flare-ups",
+            Some("auto") => "air assist (the laser switches it)",
+            _ => "switch air assist on by hand",
+        };
+        let mut safety = format!(
+            "LightBurn kerf offset 0 on every layer · {air} · laser glasses OD5+ for 445–455 nm · exhaust on, vented outdoors · extinguisher within reach · honeycomb or metal tray · stay with the laser"
+        );
         if m.as_ref().is_some_and(|m| m.sensitiser) {
             safety.push_str(&format!(
                 " · {wood} dust and smoke can cause allergic reactions"
@@ -1731,6 +1755,7 @@ impl eframe::App for App {
         self.results_window(&ctx);
         self.home_confirm(&ctx);
         self.prefs_window(&ctx);
+        self.first_run_window(&ctx);
         self.poll();
         if self.screen == Screen::Home {
             egui::CentralPanel::default().show(ui, |ui| {

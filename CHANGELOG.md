@@ -41,6 +41,14 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 - **Arc fitting fix (finalize stage 1→2): regenerate any `ll-cli ornament` file made before this change, and don't cut the old one.** The arc fitter checked that each fitted arc passed through the polyline's points, but not what it did *between* them. Where points bunched at the ends of a stretch, it could fit a small arc that bulged outward. On the default ornament this left visible 1–1.5 mm bumps near the petal tips and many arcs 0.02–0.1 mm off. Each arc is now also checked against every edge it replaces: it must stay within 0.02 mm of the edge, or 2 × the 0.01 mm fitting tolerance. The ornament is now 412 segments with 143 arcs, up from 275; the extra segments are short straight lines where an arc wouldn't fit closely enough.
 
 ### Added
+- **App: first run** (UI_DESIGN §4.1). On the very first launch, five short screens, each with a "why we ask" line and Skip:
+  1. the laser;
+  2. the laser software;
+  3. how air assist is switched;
+  4. the GRBL laser-mode check (`$32=1`);
+  5. your board: the wood, its measured thickness and, for solid wood, the grain direction.
+
+  The thickness and grain now feed the checks instead of a fixed 3 mm and left ↔ right, and the air-assist answer shows up in the Cut it safety step.
 - **Correct the cutting-time estimates from one timed sheet: `ll-cli time-calibrate --estimated 31 --actual 38`**, or Preferences in the app. Every later estimate for that laser is multiplied by real ÷ estimated. Calibrations build on each other, the factor is kept between ×0.25 and ×4 so one mistyped number can't wreck it, and it's saved in the laser profile in your profile folder. Laser profiles gain `time_factor_milli`; older files load at 1.0.
 - **App: Preferences** (Home → Your setup). Export folder, laser software (LightBurn or K40 Whisperer, remembered), and the timing correction.
 - **LightBurn layer settings from your material.** The SVG carries no speeds, so the assembly sheet now lists each layer's settings from the material: 02 holes at its through-cut speed × passes, 03 outlines with one more pass, and guidance for 01 score and 00 engrave. They're marked "estimated" until the material has a test cut.

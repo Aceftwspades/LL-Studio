@@ -178,6 +178,18 @@ pub(crate) struct ShellState {
     /// Files for K40 Whisperer instead of LightBurn.
     #[serde(default)]
     pub(crate) k40: bool,
+    /// The first-run questions were answered or skipped.
+    #[serde(default)]
+    pub(crate) first_run_done: bool,
+    /// Measured stock thickness, µm (None: 3 mm).
+    #[serde(default)]
+    pub(crate) thickness_um: Option<i32>,
+    /// Solid wood's grain runs front ↔ back on the bed (default left ↔ right).
+    #[serde(default)]
+    pub(crate) grain_y: bool,
+    /// How air assist is switched (for the Cut it steps): "manual", "auto" or "none".
+    #[serde(default)]
+    pub(crate) air_assist: Option<String>,
 }
 
 fn shell_path() -> Option<PathBuf> {
