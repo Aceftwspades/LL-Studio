@@ -39,6 +39,8 @@ pub(crate) struct Options {
     pub(crate) copies: usize,
     /// Sheet size for a set, µm.
     pub(crate) stock: (i32, i32),
+    /// `--outline-svg`: (vertices, width, height, frame), µm.
+    pub(crate) silhouette: Option<crate::piece::Silhouette>,
 }
 
 /// The flower options the CLI exposes.
@@ -96,6 +98,7 @@ impl Default for Options {
             truchet: None,
             copies: 1,
             stock: (304_800, 304_800),
+            silhouette: None,
         }
     }
 }
@@ -263,6 +266,16 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
             bands: vec![web_band(2, w)?],
         })];
     }
+    if let Some((pts, w, h, frame)) = &opts.silhouette {
+        let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or_default();
+        p.outline = Outline::Silhouette {
+            w: um(*w),
+            h: um(*h),
+            frame: um(*frame),
+            points: Arc::new(pts.clone()),
+        };
+        ll_gen::recipe::without_hang_holes(&mut p);
+    }
     let set = (opts.copies > 1).then_some((opts.copies, opts.stock));
     let made = crate::piece::make_set(&p, &opts.rules, opts.thickness, |_| "", set)?;
     let mut report = made.report;
@@ -282,12 +295,20 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
 pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String> {
     let mut o = Options::default();
     let mut out = None;
+    let (mut svg, mut size, mut frame) = (None::<String>, 100_000, 6_000);
     let mut i = 0;
     while i < args.len() {
         let name = args[i].as_str();
         let val = args.get(i + 1);
         match name {
             "--diameter" => o.spec.diameter = crate::piece::um(val, name)?,
+            "--outline-svg" => {
+                let f = val.ok_or("--outline-svg needs an SVG file")?;
+                svg =
+                    Some(crate::out::read_file(f).map_err(|e| format!("couldn't read {f}: {e}"))?);
+            }
+            "--size" => size = crate::piece::um(val, name)?,
+            "--frame" => frame = crate::piece::um(val, name)?,
             "--petals" => {
                 o.spec.petals = val
                     .and_then(|v| v.parse().ok())
@@ -430,6 +451,21 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
         }
         i += 2;
     }
+    if let Some(text) = &svg {
+        if !(40_000..=290_000).contains(&size) {
+            return Err("--size must be 40–290 mm".to_owned());
+        }
+        if !(5_000..=40_000).contains(&frame) {
+            return Err("--frame must be 5–40 mm".to_owned());
+        }
+        let (pts, w, h) = ll_io::svg_import::silhouette(text, size).map_err(|e| e.to_string())?;
+        // The pattern is drawn in the circle covering the shape.
+        let (wl, hl) = (i64::from(w), i64::from(h));
+        o.spec.diameter = i32::try_from((wl * wl + hl * hl).isqrt())
+            .unwrap_or(290_000)
+            .min(290_000);
+        o.silhouette = Some((pts, w, h, frame));
+    }
     if !(20_000..=290_000).contains(&o.spec.diameter) {
         return Err("--diameter must be between 20 and 290 mm".to_owned());
     }
@@ -459,6 +495,41 @@ mod tests {
         assert!(out.report.is_empty(), "{:?}", out.report);
         let svg = write(&out.doc.unwrap());
         assert!(lint(&svg).is_empty(), "{:?}", lint(&svg));
+    }
+
+    #[test]
+    fn a_star_ornament_cuts_clean_with_rounded_tips() {
+        let star = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><polygon points="50,0 66.46,27.35 97.55,34.55 76.63,58.65 79.39,90.45 50,78 20.61,90.45 23.37,58.65 2.45,34.55 33.54,27.35"/></svg>"#;
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/ll-test-star.svg").to_owned();
+        crate::out::write_file(&path, star).unwrap();
+        for pattern in ["lace", "voronoi", "truchet"] {
+            let a = [
+                "--outline-svg",
+                &path,
+                "--size",
+                "100",
+                "--pattern",
+                pattern,
+            ];
+            let (o, _) = parse(&a.map(str::to_owned)).unwrap();
+            // The pattern circle covers the shape: the star is 95.1 × 90.45,
+            // scaled to 100 × 95.1 mm, so √(100² + 95.1²) ≈ 138 mm.
+            assert!(
+                (137_500..138_500).contains(&o.spec.diameter),
+                "{}",
+                o.spec.diameter
+            );
+            let out = run(&o).unwrap();
+            assert!(
+                out.report.iter().all(|l| l.starts_with("info")),
+                "{pattern}: {:?}",
+                out.report
+            );
+            let svg = write(&out.doc.unwrap());
+            assert!(lint(&svg).is_empty(), "{:?}", lint(&svg));
+        }
+        let bad = ["--outline-svg", &path, "--size", "20"].map(str::to_owned);
+        assert!(parse(&bad).is_err());
     }
 
     /// The whole pipeline (generate → compose → check → kerf → refit → write)

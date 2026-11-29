@@ -1,0 +1,516 @@
+//! SVG import for silhouettes (PLAN M2b): an SVG file's shapes as polygons,
+//! and the largest closed one fitted to a size as a piece outline.
+//!
+//! Reads `path` (every command, absolute and relative; curves and arcs are
+//! flattened), `polygon`, `rect`, `circle` and `ellipse`, with `transform`
+//! (`matrix`, `translate`, `scale`, `rotate`) on any element or group.
+//! Pure: callers read the file and pass the text.
+
+use roxmltree::{Document, Node};
+
+/// Why a file couldn't be used.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ImportError {
+    /// Not XML.
+    #[error("not a readable SVG: {0}")]
+    Xml(String),
+    /// No closed shape in it.
+    #[error("the SVG has no closed shape to use as an outline")]
+    NoShape,
+}
+
+type P = (f64, f64);
+/// An affine transform [a b c d e f]: x' = a·x + c·y + e, y' = b·x + d·y + f.
+type Tf = [f64; 6];
+
+const ID: Tf = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+/// Segments per curve.
+const STEPS: u32 = 24;
+
+fn mul(m: &Tf, n: &Tf) -> Tf {
+    [
+        m[0] * n[0] + m[2] * n[1],
+        m[1] * n[0] + m[3] * n[1],
+        m[0] * n[2] + m[2] * n[3],
+        m[1] * n[2] + m[3] * n[3],
+        m[0] * n[4] + m[2] * n[5] + m[4],
+        m[1] * n[4] + m[3] * n[5] + m[5],
+    ]
+}
+
+fn apply(m: &Tf, p: P) -> P {
+    (
+        m[0] * p.0 + m[2] * p.1 + m[4],
+        m[1] * p.0 + m[3] * p.1 + m[5],
+    )
+}
+
+fn numbers(s: &str) -> Vec<f64> {
+    // Numbers may run together ("1-2", "1.5.5"), as SVG allows.
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let flush = |cur: &mut String, out: &mut Vec<f64>| {
+        if let Ok(v) = cur.parse::<f64>() {
+            out.push(v);
+        }
+        cur.clear();
+    };
+    let mut prev = ' ';
+    for ch in s.chars() {
+        let starts_new = (ch == '-' || ch == '+') && !matches!(prev, 'e' | 'E')
+            || (ch == '.' && cur.contains('.') && !cur.contains(['e', 'E']));
+        if ch.is_ascii_digit() || ch == '.' || ch == 'e' || ch == 'E' || ch == '-' || ch == '+' {
+            if starts_new && !cur.is_empty() {
+                flush(&mut cur, &mut out);
+            }
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            flush(&mut cur, &mut out);
+        }
+        prev = ch;
+    }
+    if !cur.is_empty() {
+        flush(&mut cur, &mut out);
+    }
+    out
+}
+
+fn transform(s: &str) -> Tf {
+    let mut m = ID;
+    let mut rest = s;
+    while let Some(open) = rest.find('(') {
+        let name = rest[..open].trim().trim_start_matches(',').trim();
+        let Some(close) = rest[open..].find(')') else {
+            break;
+        };
+        let v = numbers(&rest[open + 1..open + close]);
+        let g = |i: usize, d: f64| v.get(i).copied().unwrap_or(d);
+        let t: Tf = match name {
+            "matrix" if v.len() == 6 => [v[0], v[1], v[2], v[3], v[4], v[5]],
+            "translate" => [1.0, 0.0, 0.0, 1.0, g(0, 0.0), g(1, 0.0)],
+            "scale" => [g(0, 1.0), 0.0, 0.0, g(1, g(0, 1.0)), 0.0, 0.0],
+            "rotate" => {
+                let a = g(0, 0.0).to_radians();
+                let (s, c) = (libm_sin(a), libm_cos(a));
+                let r = [c, s, -s, c, 0.0, 0.0];
+                let (cx, cy) = (g(1, 0.0), g(2, 0.0));
+                mul(
+                    &mul(&[1.0, 0.0, 0.0, 1.0, cx, cy], &r),
+                    &[1.0, 0.0, 0.0, 1.0, -cx, -cy],
+                )
+            }
+            _ => ID,
+        };
+        m = mul(&m, &t);
+        rest = &rest[open + close + 1..];
+    }
+    m
+}
+
+fn libm_sin(a: f64) -> f64 {
+    libm::sin(a)
+}
+fn libm_cos(a: f64) -> f64 {
+    libm::cos(a)
+}
+
+/// The closed subpaths of path data `d`.
+fn path(d: &str) -> Vec<Vec<P>> {
+    let mut out: Vec<Vec<P>> = Vec::new();
+    let mut cur: Vec<P> = Vec::new();
+    let (mut x, mut y) = (0.0, 0.0);
+    let mut start = (0.0, 0.0);
+    let mut last_ctrl: Option<P> = None;
+    let mut cmd = 'M';
+    let mut i = 0;
+    let chars: Vec<char> = d.chars().collect();
+    let mut args: Vec<f64>;
+    let close = |cur: &mut Vec<P>, out: &mut Vec<Vec<P>>| {
+        if cur.len() >= 3 {
+            out.push(std::mem::take(cur));
+        } else {
+            cur.clear();
+        }
+    };
+    while i < chars.len() {
+        if chars[i].is_ascii_alphabetic() {
+            cmd = chars[i];
+            i += 1;
+        }
+        let begin = i;
+        while i < chars.len() && !chars[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+        args = numbers(&chars[begin..i].iter().collect::<String>());
+        let rel = cmd.is_ascii_lowercase();
+        let n = match cmd.to_ascii_uppercase() {
+            'Z' => 0,
+            'H' | 'V' => 1,
+            'M' | 'L' | 'T' => 2,
+            'S' | 'Q' => 4,
+            'C' => 6,
+            'A' => 7,
+            _ => break,
+        };
+        if n == 0 {
+            if let Some(&f) = cur.first() {
+                (x, y) = f;
+            }
+            close(&mut cur, &mut out);
+            last_ctrl = None;
+            continue;
+        }
+        let mut k = 0;
+        while k + n <= args.len() {
+            let a = &args[k..k + n];
+            let (ox, oy) = if rel { (x, y) } else { (0.0, 0.0) };
+            match cmd.to_ascii_uppercase() {
+                'M' => {
+                    if k == 0 {
+                        close(&mut cur, &mut out);
+                        (x, y) = (ox + a[0], oy + a[1]);
+                        start = (x, y);
+                        cur.push((x, y));
+                    } else {
+                        (x, y) = (ox + a[0], oy + a[1]);
+                        cur.push((x, y));
+                    }
+                    last_ctrl = None;
+                }
+                'L' | 'T' => {
+                    (x, y) = (ox + a[0], oy + a[1]);
+                    cur.push((x, y));
+                    last_ctrl = None;
+                }
+                'H' => {
+                    x = if rel { x + a[0] } else { a[0] };
+                    cur.push((x, y));
+                    last_ctrl = None;
+                }
+                'V' => {
+                    y = if rel { y + a[0] } else { a[0] };
+                    cur.push((x, y));
+                    last_ctrl = None;
+                }
+                'C' | 'S' => {
+                    let (c1, c2, e) = if cmd.eq_ignore_ascii_case(&'C') {
+                        (
+                            (ox + a[0], oy + a[1]),
+                            (ox + a[2], oy + a[3]),
+                            (ox + a[4], oy + a[5]),
+                        )
+                    } else {
+                        let c1 = last_ctrl.map_or((x, y), |c| (2.0 * x - c.0, 2.0 * y - c.1));
+                        (c1, (ox + a[0], oy + a[1]), (ox + a[2], oy + a[3]))
+                    };
+                    let p0 = (x, y);
+                    for s in 1..=STEPS {
+                        let t = f64::from(s) / f64::from(STEPS);
+                        let u = 1.0 - t;
+                        cur.push((
+                            u * u * u * p0.0
+                                + 3.0 * u * u * t * c1.0
+                                + 3.0 * u * t * t * c2.0
+                                + t * t * t * e.0,
+                            u * u * u * p0.1
+                                + 3.0 * u * u * t * c1.1
+                                + 3.0 * u * t * t * c2.1
+                                + t * t * t * e.1,
+                        ));
+                    }
+                    last_ctrl = Some(c2);
+                    (x, y) = e;
+                }
+                'Q' => {
+                    let (c, e) = ((ox + a[0], oy + a[1]), (ox + a[2], oy + a[3]));
+                    let p0 = (x, y);
+                    for s in 1..=STEPS {
+                        let t = f64::from(s) / f64::from(STEPS);
+                        let u = 1.0 - t;
+                        cur.push((
+                            u * u * p0.0 + 2.0 * u * t * c.0 + t * t * e.0,
+                            u * u * p0.1 + 2.0 * u * t * c.1 + t * t * e.1,
+                        ));
+                    }
+                    last_ctrl = None;
+                    (x, y) = e;
+                }
+                'A' => {
+                    let e = (ox + a[5], oy + a[6]);
+                    arc(
+                        (x, y),
+                        e,
+                        a[0],
+                        a[1],
+                        a[2],
+                        a[3] != 0.0,
+                        a[4] != 0.0,
+                        &mut cur,
+                    );
+                    (x, y) = e;
+                    last_ctrl = None;
+                }
+                _ => {}
+            }
+            k += n;
+        }
+        let _ = start;
+    }
+    close(&mut cur, &mut out);
+    out
+}
+
+/// An SVG elliptical arc, flattened (SVG implementation notes F.6).
+#[expect(clippy::too_many_arguments, reason = "the SVG arc parameters")]
+fn arc(p0: P, p1: P, rx: f64, ry: f64, rot: f64, large: bool, sweep: bool, out: &mut Vec<P>) {
+    let (mut rx, mut ry) = (rx.abs(), ry.abs());
+    if rx == 0.0 || ry == 0.0 {
+        out.push(p1);
+        return;
+    }
+    let phi = rot.to_radians();
+    let (s, c) = (libm_sin(phi), libm_cos(phi));
+    let dx = (p0.0 - p1.0) / 2.0;
+    let dy = (p0.1 - p1.1) / 2.0;
+    let x1 = c * dx + s * dy;
+    let y1 = -s * dx + c * dy;
+    let lambda = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry);
+    if lambda > 1.0 {
+        rx *= libm::sqrt(lambda);
+        ry *= libm::sqrt(lambda);
+    }
+    let num = (rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1).max(0.0);
+    let den = rx * rx * y1 * y1 + ry * ry * x1 * x1;
+    let mut k = if den == 0.0 {
+        0.0
+    } else {
+        libm::sqrt(num / den)
+    };
+    if large == sweep {
+        k = -k;
+    }
+    let cx1 = k * rx * y1 / ry;
+    let cy1 = -k * ry * x1 / rx;
+    let cx = c * cx1 - s * cy1 + (p0.0 + p1.0) / 2.0;
+    let cy = s * cx1 + c * cy1 + (p0.1 + p1.1) / 2.0;
+    let ang = |ux: f64, uy: f64| libm::atan2(uy, ux);
+    let t1 = ang((x1 - cx1) / rx, (y1 - cy1) / ry);
+    let mut dt = ang((-x1 - cx1) / rx, (-y1 - cy1) / ry) - t1;
+    let tau = core::f64::consts::TAU;
+    if sweep && dt < 0.0 {
+        dt += tau;
+    } else if !sweep && dt > 0.0 {
+        dt -= tau;
+    }
+    for i in 1..=STEPS {
+        let t = t1 + dt * f64::from(i) / f64::from(STEPS);
+        let (st, ct) = (libm_sin(t), libm_cos(t));
+        out.push((
+            cx + c * rx * ct - s * ry * st,
+            cy + s * rx * ct + c * ry * st,
+        ));
+    }
+}
+
+fn attr(n: &Node<'_, '_>, name: &str) -> f64 {
+    n.attribute(name)
+        .and_then(|v| numbers(v).first().copied())
+        .unwrap_or(0.0)
+}
+
+fn walk(n: Node<'_, '_>, m: Tf, out: &mut Vec<Vec<P>>) {
+    let m = n
+        .attribute("transform")
+        .map_or(m, |t| mul(&m, &transform(t)));
+    let ell = |cx: f64, cy: f64, rx: f64, ry: f64| -> Vec<P> {
+        (0..96)
+            .map(|k| {
+                let a = core::f64::consts::TAU * f64::from(k) / 96.0;
+                (cx + rx * libm_cos(a), cy + ry * libm_sin(a))
+            })
+            .collect()
+    };
+    let shapes: Vec<Vec<P>> = match n.tag_name().name() {
+        "path" => n.attribute("d").map(path).unwrap_or_default(),
+        "polygon" => {
+            let v = numbers(n.attribute("points").unwrap_or(""));
+            vec![v.chunks_exact(2).map(|c| (c[0], c[1])).collect()]
+        }
+        "rect" => {
+            let (x, y, w, h) = (
+                attr(&n, "x"),
+                attr(&n, "y"),
+                attr(&n, "width"),
+                attr(&n, "height"),
+            );
+            vec![vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)]]
+        }
+        "circle" => {
+            let r = attr(&n, "r");
+            vec![ell(attr(&n, "cx"), attr(&n, "cy"), r, r)]
+        }
+        "ellipse" => vec![ell(
+            attr(&n, "cx"),
+            attr(&n, "cy"),
+            attr(&n, "rx"),
+            attr(&n, "ry"),
+        )],
+        "defs" | "clipPath" | "mask" | "symbol" | "pattern" => return,
+        _ => Vec::new(),
+    };
+    for s in shapes {
+        if s.len() >= 3 {
+            out.push(s.into_iter().map(|p| apply(&m, p)).collect());
+        }
+    }
+    for c in n.children().filter(Node::is_element) {
+        walk(c, m, out);
+    }
+}
+
+/// The file's closed shapes, in mm (from width/height and viewBox when the
+/// file says; user units are taken as mm otherwise).
+pub fn shapes(text: &str) -> Result<Vec<Vec<(f64, f64)>>, ImportError> {
+    let doc = Document::parse(text).map_err(|e| ImportError::Xml(e.to_string()))?;
+    let root = doc.root_element();
+    let unit = |v: &str| -> Option<f64> {
+        let n = numbers(v).first().copied()?;
+        Some(if v.ends_with("mm") {
+            n
+        } else if v.ends_with("cm") {
+            n * 10.0
+        } else if v.ends_with("in") {
+            n * 25.4
+        } else if v.ends_with("pt") {
+            n * 25.4 / 72.0
+        } else {
+            n * 25.4 / 96.0 // px
+        })
+    };
+    let vb: Vec<f64> = root.attribute("viewBox").map(numbers).unwrap_or_default();
+    let mut m = ID;
+    if vb.len() == 4 && vb[2] > 0.0 && vb[3] > 0.0 {
+        let w = root.attribute("width").and_then(unit).unwrap_or(vb[2]);
+        let h = root.attribute("height").and_then(unit).unwrap_or(vb[3]);
+        m = [
+            w / vb[2],
+            0.0,
+            0.0,
+            h / vb[3],
+            -vb[0] * w / vb[2],
+            -vb[1] * h / vb[3],
+        ];
+    }
+    let mut out = Vec::new();
+    walk(root, m, &mut out);
+    if out.is_empty() {
+        return Err(ImportError::NoShape);
+    }
+    Ok(out)
+}
+
+fn area(p: &[P]) -> f64 {
+    let n = p.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % n]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum::<f64>()
+        / 2.0
+}
+
+/// A silhouette: vertices (µm, centred), width and height (µm).
+pub type Imported = (Vec<(i32, i32)>, i32, i32);
+
+/// The file's largest closed shape, scaled so its longer side is `size_um`
+/// and centred on its bounding box: (vertices in µm, width, height).
+/// Points closer than 0.2 mm are merged.
+pub fn silhouette(text: &str, size_um: i32) -> Result<Imported, ImportError> {
+    let all = shapes(text)?;
+    let best = all
+        .into_iter()
+        .max_by(|a, b| area(a).abs().total_cmp(&area(b).abs()))
+        .ok_or(ImportError::NoShape)?;
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for &(x, y) in &best {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    }
+    let span = (x1 - x0).max(y1 - y0);
+    if span <= 0.0 {
+        return Err(ImportError::NoShape);
+    }
+    let k = f64::from(size_um) / span;
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let mut pts: Vec<(i32, i32)> = Vec::new();
+    #[expect(clippy::cast_possible_truncation, reason = "scaled to the piece size")]
+    for &(x, y) in &best {
+        let p = (
+            libm::round((x - cx) * k) as i32,
+            libm::round((y - cy) * k) as i32,
+        );
+        if pts.last().is_none_or(|q: &(i32, i32)| {
+            i64::from(q.0 - p.0).pow(2) + i64::from(q.1 - p.1).pow(2) >= 200 * 200
+        }) {
+            pts.push(p);
+        }
+    }
+    #[expect(clippy::cast_possible_truncation, reason = "scaled to the piece size")]
+    let (w, h) = (
+        libm::round((x1 - x0) * k) as i32,
+        libm::round((y1 - y0) * k) as i32,
+    );
+    if pts.len() < 3 {
+        return Err(ImportError::NoShape);
+    }
+    Ok((pts, w, h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEART: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="90mm" viewBox="0 0 100 90">
+<g transform="translate(0,0)"><path d="M50 85 C 10 60 0 40 0 25 A 25 25 0 0 1 50 20 A 25 25 0 0 1 100 25 C 100 40 90 60 50 85 Z"/></g>
+<circle cx="5" cy="5" r="1"/></svg>"#;
+
+    #[test]
+    fn a_heart_is_read_scaled_and_centred() {
+        let (pts, w, h) = silhouette(HEART, 200_000).unwrap();
+        assert_eq!(w, 200_000, "the longer side is the size");
+        assert!((h - 180_000).abs() < 6_000, "{h}");
+        let xs: Vec<i32> = pts.iter().map(|p| p.0).collect();
+        assert!(
+            xs.iter().min().unwrap().abs() - xs.iter().max().unwrap().abs() < 2,
+            "centred"
+        );
+        assert!(pts.len() > 40, "curves are flattened");
+    }
+
+    #[test]
+    fn transforms_and_units_apply() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="2in" height="2in" viewBox="0 0 200 200">
+<rect x="0" y="0" width="100" height="50" transform="rotate(90 50 50) scale(1)"/></svg>"#;
+        let s = shapes(svg).unwrap();
+        let p = &s[0];
+        // 100 × 50 user units, rotated 90° → 50 wide, 100 tall; 1 unit = 0.254 mm.
+        let w = p.iter().map(|q| q.0).fold(f64::MIN, f64::max)
+            - p.iter().map(|q| q.0).fold(f64::MAX, f64::min);
+        assert!((w - 12.7).abs() < 0.01, "{w}");
+    }
+
+    #[test]
+    fn numbers_run_together_like_svg_allows() {
+        assert_eq!(numbers("1-2.5.5e1,3"), vec![1.0, -2.5, 5.0, 3.0]);
+        assert!(shapes("<nope").is_err());
+        assert_eq!(
+            shapes(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><line x1="0" y1="0" x2="1" y2="1"/></svg>"#
+            ),
+            Err(ImportError::NoShape)
+        );
+    }
+}

@@ -401,9 +401,10 @@ impl StageInputs for ComposeIn {
 
 /// The outline as a contour (clockwise on screen, like every outline).
 pub fn outline_contour(outline: &Outline) -> Option<Contour> {
-    let diameter = match *outline {
-        Outline::Circle { diameter } => diameter,
+    let diameter = match outline {
+        Outline::Circle { diameter } => *diameter,
         Outline::RoundedRect { w, h, r } => return Some(rounded_rect(w.get(), h.get(), r.get())),
+        Outline::Silhouette { points, .. } => return silhouette_contour(points),
     };
     let r = diameter.get() / 2;
     let arc = |to| ll_core::geom::Seg::Arc {
@@ -417,6 +418,50 @@ pub fn outline_contour(outline: &Outline) -> Option<Contour> {
         segs: vec![arc(Point::new(-r, 0)), arc(Point::new(r, 0))],
         closed: true,
     })
+}
+
+/// A silhouette's polygon as a contour, oriented like every outline
+/// (clockwise on screen: the same sign as the circle's).
+fn silhouette_contour(points: &[(i32, i32)]) -> Option<Contour> {
+    if points.len() < 3 {
+        return None;
+    }
+    let mut pts: Vec<Point> = points.iter().map(|&(x, y)| Point::new(x, y)).collect();
+    let reference = flatten(&rounded_rect(2_000, 2_000, 0), TOL_FULL);
+    if (area2(&pts) < 0) != (area2(&reference) < 0) {
+        pts.reverse();
+    }
+    let segs = pts[1..]
+        .iter()
+        .chain(std::iter::once(&pts[0]))
+        .map(|&to| ll_core::geom::Seg::Line { to })
+        .collect();
+    Some(Contour {
+        start: pts[0],
+        segs,
+        closed: true,
+    })
+}
+
+/// The silhouette inset by `by` µm, as one polygon (the largest piece).
+fn silhouette_inset(outline: &Outline, by: i32) -> Option<Vec<Point>> {
+    let c = outline_contour(outline)?;
+    let mut ring = flatten(&c, TOL_FULL);
+    if area2(&ring) < 0 {
+        ring.reverse();
+    }
+    ll_core::ops::offset(&[vec![ring]], -by, TOL_FULL)
+        .ok()?
+        .into_iter()
+        .filter_map(|s| s.into_iter().next())
+        .max_by_key(|r| area2(r).abs())
+}
+
+/// The vertex of `ring` furthest along direction `d`.
+fn extreme(ring: &[Point], d: (i64, i64)) -> Option<Point> {
+    ring.iter()
+        .copied()
+        .max_by_key(|p| i64::from(p.x) * d.0 + i64::from(p.y) * d.1)
 }
 
 /// A `w` × `h` rectangle with corner radius `r`, centred on the origin,
@@ -469,6 +514,149 @@ fn rect_hang_hole(h: i32) -> Contour {
     disc(Point::new(0, -(h / 2 - SPACER.1)), RECT_HANG_HOLE / 2)
 }
 
+/// Compose for a silhouette: the families' holes (drawn in a circle
+/// covering the shape) clipped to the shape inset by `frame`, opened by g/2
+/// again so no clipped tip is narrower than the minimum gap, and a hang hole
+/// at the top of the shape inside the frame.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call site, all of compose's state"
+)]
+fn compose_silhouette(
+    outline: &Contour,
+    round_holes: &[Contour],
+    shapes: Vec<Shape>,
+    mut solid: Vec<Point>,
+    failures: Vec<String>,
+    frame: i32,
+    o: &Outline,
+    lod: Lod,
+    setup: ResolvedSetup,
+) -> Result<LayerGeom, EvalError> {
+    let t = tol(lod);
+    let g = setup.min_gap;
+    let mut ring = flatten(outline, t);
+    if area2(&ring) < 0 {
+        ring.reverse();
+    }
+    // Close the shape by g/2 so no notch in it (a heart's cleft) is
+    // narrower than the minimum gap, and open it by w/2 so no point of it
+    // (a star's tip) is thinner than the minimum width.
+    let close = g / 2 + 2 * t;
+    let open = setup.min_width / 2 + 2 * t;
+    let off = |s: &[Shape], by: i32| ll_core::ops::offset(s, by, t);
+    let body = off(
+        &off(&off(&off(&[vec![ring]], close)?, -close)?, -open)?,
+        open,
+    )?;
+    let wall = ll_gen::recipe::Wood::of(setup.min_width, g, setup.grain_milli).wall;
+    // Hang hole: a wall inside the top of the shape (deeper if the frame
+    // allows), with the pattern kept a wall away from it.
+    let hang = silhouette_inset(o, (frame / 2).max(RECT_HANG_HOLE / 2 + wall))
+        .and_then(|r| extreme(&r, (0, -1)));
+    let ring_of = |c: &Contour| {
+        let mut p = flatten(c, t);
+        if area2(&p) < 0 {
+            p.reverse();
+        }
+        vec![p]
+    };
+    // The pattern's area, closed by a wall so the frame never pokes into
+    // the pattern with a point thinner than a wall (a star's inner corners).
+    let fillet = wall / 2 + 2 * t;
+    let mut inner = off(&off(&off(&body, -frame)?, fillet)?, -fillet)?;
+    if let Some(c) = hang {
+        let keep_out = ring_of(&disc(c, RECT_HANG_HOLE / 2 + wall));
+        inner = boolean(&inner, &[keep_out], Bool::Difference)?;
+    }
+    let mut holes: Vec<Shape> = shapes;
+    for c in round_holes {
+        let mut p = flatten(c, t);
+        if area2(&p) < 0 {
+            p.reverse();
+        }
+        holes.push(vec![p]);
+    }
+    // Holes inside the frame stay as they are. A hole the frame cuts is
+    // cleaned up like any arrangement cell: grown back to its cell (by
+    // wall/2), clipped to the frame grown the same, and opened again, so a
+    // clipped tip or sliver is never narrower than g, a split leaves no thin
+    // wall, and a piece too small to cut stays solid.
+    let grown_inner = ll_core::ops::offset(&inner, wall / 2, t)?;
+    let mut opened: Vec<Shape> = Vec::new();
+    let mut faces: Vec<ll_core::arrange::faces::Face> = Vec::new();
+    for h in boolean(&holes, &[], Bool::Union)? {
+        let one = std::slice::from_ref(&h);
+        if boolean(one, &inner, Bool::Difference)?.is_empty() {
+            opened.push(h);
+            continue;
+        }
+        let cells = boolean(
+            &ll_core::ops::offset(one, wall / 2, t)?,
+            &grown_inner,
+            Bool::Intersect,
+        )?;
+        faces.extend(cells.into_iter().filter_map(|mut c| {
+            let outer = c.first()?.clone();
+            Some(ll_core::arrange::faces::Face {
+                outer,
+                holes: c.drain(1..).collect(),
+            })
+        }));
+    }
+    // All at once, so two clipped cells can't end up closer than a wall.
+    let mut res = ll_core::arrange::open_faces(&faces, wall, g / 2, g, ll_gen::web::HOLE_MIN, t)?;
+    solid.extend(res.solid);
+    // Guard: a reopened hole stays inside its cell less half a wall. The
+    // offsets can, rarely, leave a lobe outside it (a cloud's frame cutting
+    // a rosette ring); such a hole stays solid, like any cell that can't be
+    // opened cleanly.
+    if !res.holes.is_empty() {
+        let shapes: Vec<Shape> = faces
+            .iter()
+            .map(ll_core::arrange::faces::Face::shape)
+            .collect();
+        let bound = off(&shapes, -(wall / 2 - 2 * t))?;
+        let mut inside = Vec::with_capacity(res.holes.len());
+        for h in std::mem::take(&mut res.holes) {
+            let out = boolean(std::slice::from_ref(&h), &bound, Bool::Difference)?;
+            if ll_core::ops::total_area2(&out) / 2 > i64::from(t) * i64::from(t) * 100 {
+                if let Some(p) = h.first().and_then(|r| r.first()) {
+                    solid.push(*p);
+                }
+            } else {
+                inside.push(h);
+            }
+        }
+        res.holes = inside;
+    }
+    // A reopened piece closer than the minimum width to a hole kept as it
+    // was (a sliver of a cell cut where it meets its neighbour) stays solid.
+    let kept = ll_core::ops::offset(&opened, setup.min_width / 2, t)?;
+    for h in res.holes {
+        let one = std::slice::from_ref(&h);
+        let grown = ll_core::ops::offset(one, setup.min_width / 2, t)?;
+        if boolean(&grown, &kept, Bool::Intersect)?.is_empty() {
+            opened.push(h);
+        } else if let Some(p) = h.first().and_then(|r| r.first()) {
+            solid.push(*p);
+        }
+    }
+    let mut material = boolean(&body, &opened, Bool::Difference)?;
+    if let Some(c) = hang {
+        material = boolean(
+            &material,
+            &[ring_of(&disc(c, RECT_HANG_HOLE / 2))],
+            Bool::Difference,
+        )?;
+    }
+    Ok(LayerGeom {
+        material,
+        filled: solid,
+        failures,
+    })
+}
+
 fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
     let setup = i.setup.setup();
     let mut failures = Vec::new();
@@ -493,6 +681,19 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
             }
             Err(e) => failures.push(format!("the {} pattern: {e}", b.family)),
         }
+    }
+    if let Outline::Silhouette { frame, .. } = &i.outline {
+        return compose_silhouette(
+            &outline,
+            &all,
+            shapes,
+            solid,
+            failures,
+            frame.get(),
+            &i.outline,
+            lod,
+            setup,
+        );
     }
     if let Outline::RoundedRect { h, .. } = i.outline {
         // A rectangle hangs from the middle of its top edge, inset like the
@@ -617,6 +818,16 @@ pub const PIN_HOLE: i32 = 3_100;
 /// left), so the stack only fits together one way round (the rotational key,
 /// PLAN §6.5), clear of the hang hole at the top and the label at the bottom.
 pub fn pin_centres(outline: &Outline) -> Vec<Point> {
+    if matches!(outline, Outline::Silhouette { .. }) {
+        // Inside the frame, toward 0° and 150° (lower left).
+        let Some(ring) = silhouette_inset(outline, SPACER.1) else {
+            return Vec::new();
+        };
+        return [(1_000, 0), (-866, 500)]
+            .into_iter()
+            .filter_map(|d| extreme(&ring, d))
+            .collect();
+    }
     // In the pattern circle's rim (inside a rectangle's frame too).
     let r = f64::from(outline.pattern_diameter() / 2 - SPACER.1);
     // Exact unit vectors for 0° and 150° (y points down: 150° is lower left).
@@ -654,6 +865,9 @@ fn disc(c: Point, r: i32) -> Contour {
 /// Where a layer's label goes: the bottom of the rim, opposite the hang hole
 /// and between the spacers, inset like the spacers.
 pub fn label_centre(outline: &Outline) -> Option<Point> {
+    if matches!(outline, Outline::Silhouette { .. }) {
+        return silhouette_inset(outline, SPACER.1).and_then(|r| extreme(&r, (0, 1)));
+    }
     Some(Point::new(0, outline.size().1 / 2 - SPACER.1))
 }
 
@@ -666,6 +880,16 @@ impl StageInputs for ConstructIn {
 /// the rounded edge.
 pub fn spacer_centres(outline: &Outline) -> Vec<Point> {
     let inset = SPACER.1;
+    if matches!(outline, Outline::Silhouette { .. }) {
+        // The inset shape's extreme points toward the four diagonals.
+        let Some(ring) = silhouette_inset(outline, inset) else {
+            return Vec::new();
+        };
+        return [(1, -1), (1, 1), (-1, 1), (-1, -1)]
+            .into_iter()
+            .filter_map(|d| extreme(&ring, d))
+            .collect();
+    }
     let (x, y) = match *outline {
         Outline::Circle { diameter } => {
             let r = f64::from(diameter.get() / 2 - inset) * core::f64::consts::FRAC_1_SQRT_2;
@@ -689,6 +913,7 @@ pub fn spacer_centres(outline: &Outline) -> Vec<Point> {
                 (w - inset, h - inset)
             }
         }
+        Outline::Silhouette { .. } => return Vec::new(),
     };
     vec![
         Point::new(x, -y),
@@ -1223,7 +1448,7 @@ impl Evaluator {
         for layer in &piece.layers {
             let input = ComposeIn {
                 setup: setup.clone(),
-                outline: piece.outline,
+                outline: piece.outline.clone(),
                 bands: layer.bands.clone(),
             };
             geoms.push(self.need(w, Scope::Layer(geoms.len()), input, s_compose)?);
@@ -1266,7 +1491,7 @@ impl Evaluator {
             let con_in = ConstructIn {
                 layer: geom.clone(),
                 cover: cov,
-                outline: piece.outline,
+                outline: piece.outline.clone(),
                 spacers: gap.is_some() && i + 1 < n,
                 label: (piece.make.labels && i + 1 < n).then(|| u32::try_from(i + 1).unwrap_or(0)),
                 pins: gap.is_none() && piece.make.pins && i + 1 < n,

@@ -50,7 +50,7 @@ pub enum Assembly {
 }
 
 /// The piece outline.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outline {
     /// A circle.
     Circle {
@@ -66,6 +66,18 @@ pub enum Outline {
         /// Corner radius.
         r: Um,
     },
+    /// A silhouette (imported shape): a simple polygon, µm, centred on its
+    /// bounding box. The pattern is clipped to it inset by `frame`.
+    Silhouette {
+        /// Bounding width.
+        w: Um,
+        /// Bounding height.
+        h: Um,
+        /// Solid frame inside the edge.
+        frame: Um,
+        /// Vertices (x, y), µm.
+        points: Arc<Vec<(i32, i32)>>,
+    },
 }
 
 impl Outline {
@@ -73,17 +85,25 @@ impl Outline {
     /// diameter, or a rounded rectangle's inscribed circle (min(w, h)); a
     /// rectangle's corners outside it stay solid frame.
     pub fn pattern_diameter(&self) -> i32 {
-        match *self {
+        match self {
             Outline::Circle { diameter } => diameter.get(),
             Outline::RoundedRect { w, h, .. } => w.get().min(h.get()),
+            // A circle covering the whole shape; the shape clips it.
+            Outline::Silhouette { w, h, .. } => {
+                let (w, h) = (i64::from(w.get()), i64::from(h.get()));
+                let d = (w * w + h * h).isqrt() + 2;
+                i32::try_from(d).unwrap_or(i32::MAX)
+            }
         }
     }
 
     /// Bounding width and height, µm.
     pub fn size(&self) -> (i32, i32) {
-        match *self {
+        match self {
             Outline::Circle { diameter } => (diameter.get(), diameter.get()),
-            Outline::RoundedRect { w, h, .. } => (w.get(), h.get()),
+            Outline::RoundedRect { w, h, .. } | Outline::Silhouette { w, h, .. } => {
+                (w.get(), h.get())
+            }
         }
     }
 }
@@ -320,6 +340,23 @@ mod canon_impls {
                     e.field(w)?;
                     e.field(h)?;
                     e.field(r)
+                }
+                Outline::Silhouette {
+                    w,
+                    h,
+                    frame,
+                    points,
+                } => {
+                    e.tag(3);
+                    e.field(w)?;
+                    e.field(h)?;
+                    e.field(frame)?;
+                    e.u32(Encoder::len_u32(points.len())?);
+                    for &(x, y) in points.iter() {
+                        e.i32(x);
+                        e.i32(y);
+                    }
+                    Ok(())
                 }
             }
         }

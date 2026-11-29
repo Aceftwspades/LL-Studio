@@ -327,3 +327,6 @@ pub(crate) fn um(v: Option<&String>, name: &str) -> Result<i32, String> {
         .map(ll_model::units::Um::get)
         .map_err(|e| format!("{name}: {e}"))
 }
+
+/// A silhouette from `--outline-svg`: (vertices, width, height, frame), µm.
+pub(crate) type Silhouette = (Vec<(i32, i32)>, i32, i32, i32);

@@ -523,7 +523,9 @@ pub fn export(
     }
     for (i, (layer, &at)) in eval.layers.iter().zip(&layout.layer_at).enumerate() {
         let w = layer.written.written();
-        let tabbed = piece.make.tabs && i + 1 < eval.layers.len();
+        let tabbed = piece.make.tabs
+            && !matches!(piece.outline, Outline::Silhouette { .. })
+            && i + 1 < eval.layers.len();
         let (c, r) = emit_tabbed(&w.material, s.kerf, tabbed)?;
         cut.extend(place(&c, at));
         release.extend(place(&r, at));
@@ -912,7 +914,9 @@ pub fn export_sheets(
                         (p.x + w / 2, p.y + h / 2)
                     };
                     let wr = eval.layers[*i].written.written();
-                    let tabbed = piece.make.tabs && *i + 1 < n;
+                    let tabbed = piece.make.tabs
+                        && !matches!(piece.outline, Outline::Silhouette { .. })
+                        && *i + 1 < n;
                     let (c, r) = emit_tabbed(&wr.material, s.kerf, tabbed)?;
                     cut.extend(place(&c, at));
                     release.extend(place(&r, at));

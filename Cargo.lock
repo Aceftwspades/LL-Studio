@@ -2241,8 +2241,10 @@ name = "ll-io"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "libm",
  "ll-model",
  "ron",
+ "roxmltree",
  "serde",
  "thiserror 2.0.21",
  "zip",

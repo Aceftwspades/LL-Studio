@@ -730,10 +730,13 @@ impl App {
             .profiles
             .as_ref()
             .and_then(|b| b.material(&self.material));
-        let size = match piece.outline {
+        let size = match &piece.outline {
             Outline::Circle { diameter } => format!("{} mm round", diameter.get() / 1_000),
             Outline::RoundedRect { w, h, .. } => {
                 format!("{} × {} mm", w.get() / 1_000, h.get() / 1_000)
+            }
+            Outline::Silhouette { w, h, .. } => {
+                format!("{} × {} mm shape", w.get() / 1_000, h.get() / 1_000)
             }
         };
         let gap = match piece.assembly {

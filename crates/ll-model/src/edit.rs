@@ -254,7 +254,7 @@ pub fn apply(p: &Arc<Project>, edit: &Edit) -> Result<Applied, EditError> {
             Ok(())
         })?,
         Edit::SetOutline(o) => with_piece(p, |piece| {
-            piece.outline = *o;
+            piece.outline = o.clone();
             Ok(())
         })?,
         Edit::SetMake(m) => with_piece(p, |piece| {

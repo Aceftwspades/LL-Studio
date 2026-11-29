@@ -8,8 +8,10 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+libm = "=0.2.16"
 ll-model.workspace = true
 ron = "0.12.3"
+roxmltree = "=0.21.2"
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2.0.21"
 zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }

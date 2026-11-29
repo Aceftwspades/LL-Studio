@@ -38,6 +38,9 @@ USAGE:
                     [--tiling square|hex|octagon] [--seed N] [--two-colour]
                     [--copies N] [--sheet WxH] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
                     [--generations N] [--fill petals|all]
+                    [--outline-svg FILE [--size MM] [--frame MM]]
+                                        your own shape (largest closed shape in the file, longer
+                                        side --size, default 100 mm; solid frame default 6 mm)
                                         web: rings crossed by spokes, every cell opened;
                                         defaults 16 spokes, 1 ring, 30° twist, 2.5 mm walls
                                         flower: Seed (1 ring) / Flower of Life (2+ rings);
@@ -50,6 +53,7 @@ USAGE:
     ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi] [--assembly spaced|glued] [--fence] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM]]
+                   [--outline-svg FILE [--size MM] [--frame MM]]
                    [--spacers-high N] [--material ID] [--thickness MM] [--kerf MM] [--accept-notes] [--out-dir DIR]
                                         layered spaced mandala (default 7 layers, 260 mm): a Flower
                                         of Life back, web layers with growing windows in front
@@ -61,7 +65,9 @@ USAGE:
                                         one file per 12″ sheet, front layer first, plus spacers;
                                         glued: no spacers, 2 registration pin holes per layer,
                                         glue zones; --fence adds an 8 mm ring around each layer;
-                                        --tabs holds each layer behind the front in its sheet
+                                        --tabs holds each layer behind the front in its sheet;
+                                        --outline-svg cuts it in your own shape (largest closed
+                                        shape in the file, longer side --size, default 200 mm)
     ll-cli time-calibrate --estimated MIN --actual MIN [--machine ID]
                                         after timing a sheet: corrects every cutting-time estimate
                                         for that laser (saved to your profile folder)

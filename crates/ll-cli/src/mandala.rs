@@ -44,6 +44,8 @@ pub(crate) struct Options {
     /// A rounded-rectangle outline (width, height, corner radius), µm;
     /// `None` = round (`--diameter`).
     pub(crate) rect: Option<(i32, i32, i32)>,
+    /// A silhouette from an SVG: (vertices, width, height, frame), µm.
+    pub(crate) silhouette: Option<crate::piece::Silhouette>,
 }
 
 impl Default for Options {
@@ -65,6 +67,7 @@ impl Default for Options {
             tabs: false,
             finish: None,
             rect: None,
+            silhouette: None,
         }
     }
 }
@@ -104,8 +107,16 @@ fn layer_label(i: usize, n: usize, role: LayerRole) -> String {
 /// The mandala as a piece.
 pub(crate) fn piece(o: &Options) -> Piece {
     let gap = i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness;
-    // A rectangle's pattern is drawn in its inscribed circle.
-    let d = o.rect.map_or(o.diameter, |(w, h, _)| w.min(h));
+    // A rectangle's pattern is drawn in its inscribed circle; a
+    // silhouette's in the circle covering it (then clipped to the shape).
+    let d = if let Some((_, w, h, _)) = &o.silhouette {
+        let (w, h) = (i64::from(*w), i64::from(*h));
+        i32::try_from((w * w + h * h).isqrt())
+            .unwrap_or(o.diameter)
+            .min(290_000)
+    } else {
+        o.rect.map_or(o.diameter, |(w, h, _)| w.min(h))
+    };
     let wood = o.rules.material().map_or(Wood::PLY, |m| {
         Wood::of(
             o.rules.min_width.unwrap_or(m.min_width.get()),
@@ -135,6 +146,16 @@ pub(crate) fn piece(o: &Options) -> Piece {
             w: um(w),
             h: um(h),
             r: um(r),
+        };
+        ll_gen::recipe::without_hang_holes(&mut p);
+    }
+    if let Some((pts, w, h, frame)) = &o.silhouette {
+        let um = |v: i32| ll_model::units::Um::new_checked(i64::from(v)).unwrap_or_default();
+        p.outline = ll_model::project::Outline::Silhouette {
+            w: um(*w),
+            h: um(*h),
+            frame: um(*frame),
+            points: std::sync::Arc::new(pts.clone()),
         };
         ll_gen::recipe::without_hang_holes(&mut p);
     }
@@ -315,10 +336,13 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         ),
         summary: format!(
             "{}, {n} layers, {}",
-            o.rect.map_or_else(
-                || format!("{} mm round", mm(o.diameter)),
-                |(w, h, _)| format!("{} × {} mm", mm(w), mm(h))
-            ),
+            o.silhouette
+                .as_ref()
+                .map(|(_, w, h, _)| format!("{} × {} mm shape", mm(*w), mm(*h)))
+                .unwrap_or_else(|| o.rect.map_or_else(
+                    || format!("{} mm round", mm(o.diameter)),
+                    |(w, h, _)| format!("{} × {} mm", mm(w), mm(h))
+                )),
             assembly_words(o)
         ),
         material: material.name.clone(),
@@ -401,6 +425,7 @@ pub(crate) fn sheet(val: Option<&String>) -> Result<(i32, i32), String> {
 pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     let mut o = Options::default();
     let mut dir = ".".to_owned();
+    let (mut svg, mut size, mut frame) = (None::<String>, None::<i32>, 18_000);
     let mut i = 0;
     while i < args.len() {
         let name = args[i].as_str();
@@ -427,6 +452,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--sheet" => o.stock = sheet(val)?,
             "--grain" => crate::piece::grain(&mut o.rules, val)?,
             "--software" => crate::piece::software(&mut o.rules, val)?,
+            "--outline-svg" => {
+                let f = val.ok_or("--outline-svg needs an SVG file")?;
+                svg =
+                    Some(crate::out::read_file(f).map_err(|e| format!("couldn't read {f}: {e}"))?);
+            }
+            "--size" => size = Some(um(val, name)?),
+            "--frame" => frame = um(val, name)?,
             "--outline" => match val.map(String::as_str) {
                 Some("round") => o.rect = None,
                 Some("rect") => o.rect = Some(o.rect.unwrap_or((o.diameter, o.diameter, 10_000))),
@@ -493,6 +525,18 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
+    }
+    if let Some(text) = &svg {
+        let size = size.unwrap_or(200_000);
+        if !(80_000..=400_000).contains(&size) {
+            return Err("--size must be 80–400 mm".to_owned());
+        }
+        if !(18_000..=40_000).contains(&frame) {
+            return Err("--frame must be 18–40 mm (it hides the spacers)".to_owned());
+        }
+        let (pts, w, h) = ll_io::svg_import::silhouette(text, size).map_err(|e| e.to_string())?;
+        o.silhouette = Some((pts, w, h, frame));
+        return Ok((o, dir));
     }
     if let Some((w, h, r)) = o.rect {
         if !(120_000..=290_000).contains(&w.min(h)) || w.max(h) > 400_000 {
@@ -686,6 +730,41 @@ mod tests {
             1,
             "three 120 mm layers in a row on a 600 mm board"
         );
+    }
+
+    const HEART: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="90mm" viewBox="0 0 100 90"><path d="M50 88 C20 65 0 45 0 25 A25 25 0 0 1 50 20 A25 25 0 0 1 100 25 C100 45 80 65 50 88 Z"/></svg>"#;
+
+    #[test]
+    fn a_heart_silhouette_cuts_clean_in_every_style() {
+        let (pts, w, h) = ll_io::svg_import::silhouette(HEART, 220_000).unwrap();
+        for (vortex, islamic, voronoi) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let o = Options {
+                layers: 4,
+                vortex,
+                islamic,
+                voronoi,
+                silhouette: Some((pts.clone(), w, h, 18_000)),
+                ..Options::default()
+            };
+            let out = run(&o).unwrap();
+            assert!(
+                out.report
+                    .iter()
+                    .all(|l| !l.starts_with("note") && !l.starts_with("error")),
+                "{:?}",
+                out.report
+            );
+            assert!(
+                out.assembly_html
+                    .contains(&format!("220 × {} mm shape", mm(h)))
+            );
+            assert_eq!(out.sheets.len(), 4);
+        }
     }
 
     #[test]
