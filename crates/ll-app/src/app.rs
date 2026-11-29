@@ -84,6 +84,8 @@ enum Style {
     Rosette,
     /// A one-layer rosette ornament (cut as a set).
     Ornament,
+    /// Islamic star lace layers.
+    Islamic,
 }
 
 impl Style {
@@ -94,6 +96,7 @@ impl Style {
             Style::Aligned => "Aligned (for gluing)",
             Style::Rosette => "Rosette",
             Style::Ornament => "Ornament",
+            Style::Islamic => "Islamic stars",
         }
     }
 }
@@ -128,6 +131,7 @@ fn new_document_shaped(
         Style::Aligned => ll_gen::recipe::aligned_piece(layers, d, gap, wood),
         Style::Rosette => ll_gen::recipe::rosette_piece(layers, d, gap, wood),
         Style::Ornament => ll_gen::recipe::ornament_piece(d, wood),
+        Style::Islamic => ll_gen::recipe::islamic_piece(layers, d, gap, wood),
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
@@ -814,6 +818,7 @@ impl App {
                     for st in [
                         Style::Lace,
                         Style::Rosette,
+                        Style::Islamic,
                         Style::Vortex,
                         Style::Aligned,
                         Style::Ornament,

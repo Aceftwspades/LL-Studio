@@ -29,6 +29,8 @@ pub(crate) struct Options {
     pub(crate) flower: Option<FlowerParams>,
     /// `--pattern rosette`: band motifs, innermost first (None = not a rosette).
     pub(crate) rosette: Option<String>,
+    /// `--pattern islamic`: the tiling (None = not Islamic).
+    pub(crate) islamic: Option<String>,
     /// `--copies N`: nest N on stock-sized sheets (1 = one ornament).
     pub(crate) copies: usize,
     /// Sheet size for a set, µm.
@@ -85,6 +87,7 @@ impl Default for Options {
             web: None,
             flower: None,
             rosette: None,
+            islamic: None,
             copies: 1,
             stock: (304_800, 304_800),
         }
@@ -170,7 +173,22 @@ pub(crate) fn piece(spec: &LaceSpec) -> Result<Piece, String> {
 /// Runs the ornament through the engine: generate, check, gate, kerf, write.
 pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
     let mut p = piece(&opts.spec)?;
-    if let Some(motifs) = &opts.rosette {
+    if let Some(tiling) = &opts.islamic {
+        let band = Arc::new(Band {
+            id: BandId::new(2),
+            family: "islamic".to_owned(),
+            params: [("tiling", ParamValue::Text(tiling.clone()))]
+                .into_iter()
+                .map(|(k, v)| (ParamKey(k.to_owned()), v))
+                .collect(),
+            seed: 0,
+        });
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if let Some(motifs) = &opts.rosette {
         let band = Arc::new(Band {
             id: BandId::new(2),
             family: "rosette".to_owned(),
@@ -267,8 +285,22 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                             .unwrap_or_else(|| "petals,zigzag,scallop".to_owned()),
                     );
                 }
-                _ => return Err("--pattern must be lace, web, flower or rosette".to_owned()),
+                Some("islamic") => {
+                    o.islamic = Some(o.islamic.take().unwrap_or_else(|| "octagon".to_owned()));
+                }
+                _ => {
+                    return Err(
+                        "--pattern must be lace, web, flower, rosette or islamic".to_owned()
+                    );
+                }
             },
+            "--tiling" => {
+                let v = val.ok_or("--tiling needs square, hex or octagon")?;
+                if ll_gen::islamic::Tiling::parse(v).is_none() {
+                    return Err("--tiling must be square, hex or octagon".to_owned());
+                }
+                o.islamic = Some(v.clone());
+            }
             "--bands" => {
                 let v = val.ok_or("--bands needs motifs, e.g. petals,zigzag,scallop")?;
                 if v.split(',')

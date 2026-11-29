@@ -29,6 +29,8 @@ pub(crate) struct Options {
     pub(crate) aligned: bool,
     /// `rosette`: banded rosettes (the band composer).
     pub(crate) rosette: bool,
+    /// `islamic`: Hankin star lace layers.
+    pub(crate) islamic: bool,
     /// Glued flat (with registration pins) instead of spaced.
     pub(crate) glued: bool,
     /// Outline fence rings (glued).
@@ -54,6 +56,7 @@ impl Default for Options {
             vortex: false,
             aligned: false,
             rosette: false,
+            islamic: false,
             glued: false,
             fence: false,
             tabs: false,
@@ -107,7 +110,9 @@ pub(crate) fn piece(o: &Options) -> Piece {
             m.grain_factor_milli,
         )
     });
-    let mut p = if o.rosette {
+    let mut p = if o.islamic {
+        ll_gen::recipe::islamic_piece(o.layers, d, gap, wood)
+    } else if o.rosette {
         ll_gen::recipe::rosette_piece(o.layers, d, gap, wood)
     } else if o.aligned {
         ll_gen::recipe::aligned_piece(o.layers, d, gap, wood)
@@ -295,6 +300,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "aligned mandala"
             } else if o.rosette {
                 "rosette mandala"
+            } else if o.islamic {
+                "Islamic star mandala"
             } else {
                 "mandala"
             }
@@ -441,11 +448,17 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 o.finish = Some(v.clone());
             }
             "--style" => match val.map(String::as_str) {
-                Some("lace") => (o.vortex, o.aligned, o.rosette) = (false, false, false),
-                Some("vortex") => (o.vortex, o.aligned, o.rosette) = (true, false, false),
-                Some("aligned") => (o.vortex, o.aligned, o.rosette) = (false, true, false),
-                Some("rosette") => (o.vortex, o.aligned, o.rosette) = (false, false, true),
-                _ => return Err("--style must be lace, vortex, aligned or rosette".to_owned()),
+                Some(st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic")) => {
+                    o.vortex = st == "vortex";
+                    o.aligned = st == "aligned";
+                    o.rosette = st == "rosette";
+                    o.islamic = st == "islamic";
+                }
+                _ => {
+                    return Err(
+                        "--style must be lace, vortex, aligned, rosette or islamic".to_owned()
+                    );
+                }
             },
             "--assembly" => match val.map(String::as_str) {
                 Some("spaced") => o.glued = false,
@@ -735,6 +748,23 @@ mod tests {
             assert!(ll_export::svg::lint::lint(&svg).is_empty());
         }
         assert!(out.assembly[0].starts_with("K40 Whisperer"));
+    }
+
+    #[test]
+    fn an_islamic_star_mandala_cuts_clean() {
+        let o = Options {
+            layers: 4,
+            diameter: 200_000,
+            islamic: true,
+            ..Options::default()
+        };
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+        assert!(out.assembly_html.contains("Islamic star mandala"));
     }
 
     #[test]

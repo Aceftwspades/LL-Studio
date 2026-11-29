@@ -54,7 +54,9 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 6] = ["lace", "frame", "web", "flower", "vortex", "rosette"];
+pub const FAMILIES: [&str; 7] = [
+    "lace", "frame", "web", "flower", "vortex", "rosette", "islamic",
+];
 
 struct Params<'a>(&'a BTreeMap<ParamKey, ParamValue>);
 
@@ -206,6 +208,41 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 hang_hole: p.len("hang_hole", base.hang_hole, any)?,
             };
             let (c, opened) = web(&spec, ctx.min_gap, ctx.tol)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                contours: c,
+                shapes: opened.holes,
+                solid: opened.solid,
+            })
+        }
+        "islamic" => {
+            let base = crate::islamic::IslamicSpec::star_160();
+            let tiling = match band.params.get(&ParamKey("tiling".to_owned())) {
+                None => base.tiling,
+                Some(ParamValue::Text(t)) => crate::islamic::Tiling::parse(t)
+                    .ok_or_else(|| bad("tiling", "must be square, hex or octagon"))?,
+                Some(_) => return Err(bad("tiling", "must be square, hex or octagon")),
+            };
+            let rim = p.len(
+                "rim",
+                scaled(base.rim, d, 160_000).max(8_000),
+                (1_000, d / 2),
+            )?;
+            let spec = crate::islamic::IslamicSpec {
+                diameter: d,
+                rim,
+                tiling,
+                edge: p.len("edge", scaled(base.edge, d, 160_000), (4_000, d / 2))?,
+                angle_mdeg: p.int("angle", i64::from(tiling.classic_mdeg()), (10_000, 85_000))?,
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                corner: p.len("corner", base.corner, (0, 20_000))?,
+                centre_hole: p.len("centre_hole", 0, any)?,
+                hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
+            };
+            if spec.centre_hole / 2 + 6_000 >= d / 2 - rim {
+                return Err(bad("centre_hole", "leaves no room for the pattern"));
+            }
+            let (c, opened) = crate::islamic::islamic(&spec, ctx.min_gap, ctx.tol)
                 .map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
                 contours: c,
