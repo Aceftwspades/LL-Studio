@@ -799,6 +799,17 @@ mod tests {
             (Some((200_000, 150_000, 10_000)), 150_000)
         );
         assert!(parse(&args(&["--outline", "rect", "--width", "100"])).is_err());
+        for (v, sw) in [
+            ("xcs", ll_model::profiles::LaserSoftware::Xcs),
+            ("lasergrbl", ll_model::profiles::LaserSoftware::LaserGrbl),
+            ("glowforge", ll_model::profiles::LaserSoftware::Glowforge),
+        ] {
+            assert_eq!(
+                parse(&args(&["--software", v])).unwrap().0.rules.software,
+                sw
+            );
+        }
+        assert!(parse(&args(&["--software", "ezcad"])).is_err());
     }
 
     #[test]

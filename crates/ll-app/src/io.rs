@@ -175,9 +175,13 @@ pub(crate) struct ShellState {
     /// The material last chosen.
     #[serde(default)]
     pub(crate) material: Option<String>,
-    /// Files for K40 Whisperer instead of LightBurn.
+    /// Files for K40 Whisperer instead of LightBurn (older shell files;
+    /// `software` wins when set).
     #[serde(default)]
     pub(crate) k40: bool,
+    /// The laser software files are written for.
+    #[serde(default)]
+    pub(crate) software: Option<ll_model::profiles::LaserSoftware>,
     /// The first-run questions were answered or skipped.
     #[serde(default)]
     pub(crate) first_run_done: bool,
@@ -275,4 +279,41 @@ pub(crate) fn write_test_cut(dir: &str) -> Result<String, String> {
     }
     write_text(dir, "ll-test-cut-mini.txt", &text)?;
     Ok(path)
+}
+
+impl ShellState {
+    /// The laser software chosen (LightBurn unless set).
+    pub(crate) fn laser_software(&self) -> ll_model::profiles::LaserSoftware {
+        use ll_model::profiles::LaserSoftware;
+        self.software.unwrap_or(if self.k40 {
+            LaserSoftware::K40Whisperer
+        } else {
+            LaserSoftware::LightBurn
+        })
+    }
+
+    /// Records the laser software choice.
+    pub(crate) fn set_laser_software(&mut self, sw: ll_model::profiles::LaserSoftware) {
+        self.software = Some(sw);
+        self.k40 = sw == ll_model::profiles::LaserSoftware::K40Whisperer;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ll_model::profiles::LaserSoftware;
+
+    #[test]
+    fn older_shell_files_keep_their_k40_choice() {
+        let old: ShellState = ron::from_str("(k40: true)").unwrap_or_default();
+        assert_eq!(old.laser_software(), LaserSoftware::K40Whisperer);
+        let mut s = ShellState::default();
+        assert_eq!(s.laser_software(), LaserSoftware::LightBurn);
+        s.set_laser_software(LaserSoftware::Xcs);
+        let back: ShellState =
+            ron::from_str(&ron::to_string(&s).unwrap_or_default()).unwrap_or_default();
+        assert_eq!(back.laser_software(), LaserSoftware::Xcs);
+        assert!(!back.k40);
+    }
 }

@@ -117,13 +117,20 @@ pub(crate) fn grain(rules: &mut Rules, val: Option<&String>) -> Result<(), Strin
     Ok(())
 }
 
-/// Parses `--software lightburn|k40` into `rules`.
+/// Parses `--software lightburn|k40|lasergrbl|xcs|glowforge` into `rules`.
 pub(crate) fn software(rules: &mut Rules, val: Option<&String>) -> Result<(), String> {
     use ll_model::profiles::LaserSoftware;
     rules.software = match val.map(String::as_str) {
         Some("lightburn") => LaserSoftware::LightBurn,
         Some("k40") => LaserSoftware::K40Whisperer,
-        _ => return Err("--software must be lightburn or k40".to_owned()),
+        Some("lasergrbl") => LaserSoftware::LaserGrbl,
+        Some("xcs") => LaserSoftware::Xcs,
+        Some("glowforge") => LaserSoftware::Glowforge,
+        _ => {
+            return Err(
+                "--software must be lightburn, k40, lasergrbl, xcs or glowforge".to_owned(),
+            );
+        }
     };
     Ok(())
 }

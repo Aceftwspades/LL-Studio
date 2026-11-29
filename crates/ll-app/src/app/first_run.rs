@@ -5,7 +5,6 @@
 use super::App;
 use crate::io;
 use eframe::egui;
-use ll_model::profiles::LaserSoftware;
 
 const STEPS: u8 = 5;
 
@@ -47,8 +46,9 @@ impl App {
                     }
                     2 => {
                         ui.strong("Which program sends the files to the laser?");
-                        ui.radio_value(&mut self.software, LaserSoftware::LightBurn, "LightBurn");
-                        ui.radio_value(&mut self.software, LaserSoftware::K40Whisperer, "K40 Whisperer");
+                        for (s, n) in ll_export::adapter::ALL {
+                            ui.radio_value(&mut self.software, s, n);
+                        }
                         ui.small("Why we ask: the files and the cutting steps are written for it.");
                     }
                     3 => {
@@ -122,7 +122,7 @@ impl App {
             self.finish_first_run();
         } else if next {
             if step == 2 {
-                self.shell.k40 = self.software == LaserSoftware::K40Whisperer;
+                self.shell.set_laser_software(self.software);
             }
             if step == STEPS {
                 if let Ok(t) = ll_model::calibration::parse_mm(&self.first_run_thickness)

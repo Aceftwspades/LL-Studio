@@ -253,7 +253,7 @@ impl App {
             Err(e) => (None, format!("Profiles couldn't load: {e}")),
         };
         let shell = io::load_shell();
-        let k40 = shell.k40;
+        let software = shell.laser_software();
         let mut app = Self {
             engine,
             profiles,
@@ -291,11 +291,7 @@ impl App {
             finish: None,
             view: View::Stack,
             copies: 1,
-            software: if k40 {
-                LaserSoftware::K40Whisperer
-            } else {
-                LaserSoftware::LightBurn
-            },
+            software,
             last_export: Vec::new(),
             last_total: String::new(),
             prefs: Prefs::default(),
@@ -683,13 +679,20 @@ impl App {
         for (k, s) in sheets.iter().enumerate() {
             let (name, contents) = self.sheet_name(k, &s.parts);
             let doc = ll_export::adapter::adapt(&s.doc, self.software);
-            match io::write_sheet(&self.export_dir, &name, &doc) {
-                Ok(_) => written += 1,
-                Err(e) => {
+            // LaserGRBL and XCS: one file per operation, NAME_1-score.svg ….
+            let stem = name.strip_suffix(".svg").unwrap_or(&name).to_owned();
+            for (suffix, d) in ll_export::adapter::files(&s.doc, self.software) {
+                let file = if suffix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{stem}_{suffix}.svg")
+                };
+                if let Err(e) = io::write_sheet(&self.export_dir, &file, &d) {
                     self.message = e;
                     return;
                 }
             }
+            written += 1;
             let e = ll_export::time::estimate(&doc, cut, &motion);
             files.push(ll_export::assembly::CutFile {
                 name,
@@ -1601,17 +1604,11 @@ impl App {
         }
         let sw = ui.label("Laser software").id;
         egui::ComboBox::from_id_salt("software")
-            .selected_text(match self.software {
-                LaserSoftware::K40Whisperer => "K40 Whisperer",
-                _ => "LightBurn",
-            })
+            .selected_text(ll_export::adapter::name(self.software))
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.software, LaserSoftware::LightBurn, "LightBurn");
-                ui.selectable_value(
-                    &mut self.software,
-                    LaserSoftware::K40Whisperer,
-                    "K40 Whisperer",
-                );
+                for (s, n) in ll_export::adapter::ALL {
+                    ui.selectable_value(&mut self.software, s, n);
+                }
             })
             .response
             .labelled_by(sw);
@@ -1683,8 +1680,16 @@ impl App {
             } else {
                 "pins or magnets near each part"
             };
+            let open = if matches!(self.software, LaserSoftware::LaserGrbl | LaserSoftware::Xcs) {
+                let stem = name.strip_suffix(".svg").unwrap_or(&name);
+                format!(
+                    "open {stem}_1-…, _2-… in number order ({contents}{time}), one operation each"
+                )
+            } else {
+                format!("open {name} ({contents}{time})")
+            };
             ui.label(format!(
-                "Load a 12 in sheet of {wood} → {hold} → open {name} ({contents}{time}) → Start."
+                "Load a 12 in sheet of {wood} → {hold} → {open} → Start."
             ));
         }
         ui.separator();

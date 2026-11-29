@@ -4,7 +4,6 @@
 use super::App;
 use crate::io;
 use eframe::egui;
-use ll_model::profiles::LaserSoftware;
 
 impl App {
     pub(super) fn prefs_window(&mut self, ctx: &egui::Context) {
@@ -32,22 +31,16 @@ impl App {
                     let l = ui.label("Laser software").id;
                     let before = self.software;
                     egui::ComboBox::from_id_salt("pref_software")
-                        .selected_text(match self.software {
-                            LaserSoftware::K40Whisperer => "K40 Whisperer",
-                            _ => "LightBurn",
-                        })
+                        .selected_text(ll_export::adapter::name(self.software))
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.software, LaserSoftware::LightBurn, "LightBurn");
-                            ui.selectable_value(
-                                &mut self.software,
-                                LaserSoftware::K40Whisperer,
-                                "K40 Whisperer",
-                            );
+                            for (s, n) in ll_export::adapter::ALL {
+                                ui.selectable_value(&mut self.software, s, n);
+                            }
                         })
                         .response
                         .labelled_by(l);
                     if self.software != before {
-                        self.shell.k40 = self.software == LaserSoftware::K40Whisperer;
+                        self.shell.set_laser_software(self.software);
                         io::save_shell(&self.shell);
                     }
                 });

@@ -81,6 +81,10 @@ Round by default (`--diameter`); `--outline rect --width 180 --height 240 [--cor
 - **Micro-tabs** (`--tabs`): each layer behind the front stays held by four 0.4 mm tabs. Lift the sheet out whole, cut the tabs from the back with a knife, and sand the nubs.
 - **Front layer first:** it's the most detailed, so a failed cut wastes one sheet.
 - **Time:** the assembly sheet estimates each sheet's cutting time. The estimate uses default motion settings until a sheet has been timed (see `docs/TESTS_TODO.md`).
+- **Other programs** (`--software`, or Laser software in Preferences or the Cut it view; the assembly sheet repeats these steps):
+  - **xTool Creative Space** (`xcs`) and **LaserGRBL** (`lasergrbl`): one SVG per operation, `NAME_1-score.svg`, `NAME_2-holes.svg`, `NAME_3-outlines.svg` (plus `_engrave` for glue zones), numbered in run order. Every file is the full sheet size, so they line up. In XCS, import them all at the same position and give each its own processing. In LaserGRBL, run them as separate jobs in number order without moving the sheet. Set speed, power and passes yourself from the layer settings on the assembly sheet, and set kerf offset 0.
+  - **Glowforge** (`glowforge`): one file; the colours are the steps. Order them black, blue, red, green, with kerf offset off. The app orders paths within a step itself, so the heat-spreading order is lost. Give LL Studio its cut area as the sheet size (about 279 × 495 mm; measure yours).
+  - **K40 Whisperer** (`k40`): the outlines are merged into red, after the holes.
 - **Safety on every job:** vent outdoors; wear laser glasses rated OD5+ for 445–455 nm; keep an extinguisher at hand; cut on a honeycomb or metal tray; never leave the laser running.
 
 ## 6. Finish

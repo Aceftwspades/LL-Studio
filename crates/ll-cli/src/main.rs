@@ -79,8 +79,10 @@ Kerf, minimum width and minimum gap come from --material (default ply-3mm-20w);
 --kerf, --min-width and --min-gap override it for one run. On solid wood, walls that
 bridge across the grain must be wider (the material's grain factor); --grain x|y says
 which way the grain runs on the bed (x = left-right, the default). mandala --sheet WxH
-sets the sheet or board size in mm (default 304.8x304.8). --software lightburn|k40 (on
-ornament, stack and mandala) writes files for LightBurn (default) or K40 Whisperer.
+sets the sheet or board size in mm (default 304.8x304.8). --software (on ornament, stack
+and mandala) writes files for lightburn (default), k40 (K40 Whisperer: outlines merged into
+red), lasergrbl or xcs (one SVG per operation, NAME_1-score.svg … in run order) or
+glowforge (colours are the steps); the notes say how to run them.
 
 In LightBurn: turn optimisation off and set kerf offset 0 on every layer.
 ";
@@ -101,6 +103,24 @@ fn write_checked(doc: &Document, path: &str) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Writes `doc` at `path` as `software` wants it: one file, or (LaserGRBL,
+/// XCS) one per operation, `NAME_1-score.svg`, `NAME_2-holes.svg`, ….
+fn write_for(doc: &Document, path: &str, software: ll_model::profiles::LaserSoftware) -> ExitCode {
+    let stem = path.strip_suffix(".svg").unwrap_or(path);
+    for (suffix, d) in ll_export::adapter::files(doc, software) {
+        let p = if suffix.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{stem}_{suffix}.svg")
+        };
+        let code = write_checked(&d, &p);
+        if code != ExitCode::SUCCESS {
+            return code;
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn out_path(args: &[String], default: &str) -> Result<String, String> {
@@ -523,7 +543,7 @@ fn run(args: &[String]) -> ExitCode {
                         }
                         for sheet in &outcome.sheets {
                             let path = format!("{dir}/{}", sheet.name);
-                            let code = write_checked(&sheet.doc, &path);
+                            let code = write_for(&sheet.doc, &path, opts.rules.software);
                             if code != ExitCode::SUCCESS {
                                 return code;
                             }
@@ -564,7 +584,11 @@ fn run(args: &[String]) -> ExitCode {
                             let base = path.as_deref().unwrap_or("ll-ornament-set.svg");
                             let stem = base.strip_suffix(".svg").unwrap_or(base);
                             for (k, doc) in outcome.sheets.iter().enumerate() {
-                                let code = write_checked(doc, &format!("{stem}-{:02}.svg", k + 1));
+                                let code = write_for(
+                                    doc,
+                                    &format!("{stem}-{:02}.svg", k + 1),
+                                    opts.rules.software,
+                                );
                                 if code != ExitCode::SUCCESS {
                                     return code;
                                 }
@@ -572,9 +596,11 @@ fn run(args: &[String]) -> ExitCode {
                             return ExitCode::SUCCESS;
                         }
                         match outcome.doc {
-                            Some(doc) => {
-                                write_checked(&doc, path.as_deref().unwrap_or("ll-ornament.svg"))
-                            }
+                            Some(doc) => write_for(
+                                &doc,
+                                path.as_deref().unwrap_or("ll-ornament.svg"),
+                                opts.rules.software,
+                            ),
                             None => ExitCode::FAILURE,
                         }
                     }
@@ -594,8 +620,11 @@ fn run(args: &[String]) -> ExitCode {
                     }
                     match outcome.doc {
                         Some(doc) => {
-                            let code =
-                                write_checked(&doc, path.as_deref().unwrap_or("ll-stack.svg"));
+                            let code = write_for(
+                                &doc,
+                                path.as_deref().unwrap_or("ll-stack.svg"),
+                                opts.rules.software,
+                            );
                             if code == ExitCode::SUCCESS {
                                 for line in &outcome.assembly {
                                     out::line(line);
