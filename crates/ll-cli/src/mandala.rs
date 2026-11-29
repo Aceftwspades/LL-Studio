@@ -320,13 +320,13 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             }
         })
         .collect();
-    let mut assembly = vec!["Materials and parts:".to_owned()];
+    let mut assembly = ll_export::adapter::notes(o.rules.software);
+    assembly.push("Materials and parts:".to_owned());
     assembly.extend(
         ll_export::bom::text(&bom)
             .into_iter()
             .map(|l| format!("  {l}")),
     );
-    assembly.extend(ll_export::adapter::notes(o.rules.software));
     assembly.extend(ll_engine::export::assembly_steps(
         &p,
         files.len(),
