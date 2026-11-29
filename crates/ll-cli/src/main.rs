@@ -34,8 +34,8 @@ USAGE:
                     [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
-                    [--pattern lace|web|flower|rosette|islamic|voronoi] [--bands M,M,..]
-                    [--tiling square|hex|octagon] [--seed N]
+                    [--pattern lace|web|flower|rosette|islamic|voronoi|truchet] [--bands M,M,..]
+                    [--tiling square|hex|octagon] [--seed N] [--two-colour]
                     [--copies N] [--sheet WxH] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
                     [--generations N] [--fill petals|all]
                                         web: rings crossed by spokes, every cell opened;

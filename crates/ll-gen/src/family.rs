@@ -54,8 +54,8 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 8] = [
-    "lace", "frame", "web", "flower", "vortex", "rosette", "islamic", "voronoi",
+pub const FAMILIES: [&str; 9] = [
+    "lace", "frame", "web", "flower", "vortex", "rosette", "islamic", "voronoi", "truchet",
 ];
 
 struct Params<'a>(&'a BTreeMap<ParamKey, ParamValue>);
@@ -208,6 +208,41 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 hang_hole: p.len("hang_hole", base.hang_hole, any)?,
             };
             let (c, opened) = web(&spec, ctx.min_gap, ctx.tol)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                contours: c,
+                shapes: opened.holes,
+                solid: opened.solid,
+            })
+        }
+        "truchet" => {
+            let base = crate::truchet::TruchetSpec::lace_160();
+            let rim = p.len(
+                "rim",
+                scaled(base.rim, d, 160_000).max(8_000),
+                (1_000, d / 2),
+            )?;
+            let two_colour = match band.params.get(&ParamKey("fill".to_owned())) {
+                None => base.two_colour,
+                Some(ParamValue::Text(t)) if t == "all" => false,
+                Some(ParamValue::Text(t)) if t == "two-colour" => true,
+                Some(_) => return Err(bad("fill", "must be all or two-colour")),
+            };
+            let spec = crate::truchet::TruchetSpec {
+                diameter: d,
+                rim,
+                tile: p.len("tile", base.tile, (8_000, d / 3))?,
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                corner: p.len("corner", base.corner, (0, 20_000))?,
+                two_colour,
+                centre_hole: p.len("centre_hole", 0, any)?,
+                hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
+                seed: band.seed,
+            };
+            if spec.centre_hole / 2 + 6_000 >= d / 2 - rim {
+                return Err(bad("centre_hole", "leaves no room for the pattern"));
+            }
+            let (c, opened) = crate::truchet::truchet(&spec, ctx.min_gap, ctx.tol)
                 .map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
                 contours: c,
@@ -492,7 +527,7 @@ mod tests {
         .unwrap();
         assert_ne!(drop, holes(&band("lace", &[]), &circle(70), &CTX).unwrap());
         assert!(matches!(
-            holes(&band("truchet", &[]), &circle(70), &CTX),
+            holes(&band("penrose", &[]), &circle(70), &CTX),
             Err(FamilyError::Unknown(_))
         ));
         // A rectangle draws in its inscribed circle: a 70 × 90 rect makes

@@ -33,6 +33,8 @@ pub(crate) struct Options {
     pub(crate) islamic: Option<String>,
     /// `--pattern voronoi`: the seed (None = not Voronoi).
     pub(crate) voronoi: Option<u64>,
+    /// `--pattern truchet`: (seed, two-colour) (None = not Truchet).
+    pub(crate) truchet: Option<(u64, bool)>,
     /// `--copies N`: nest N on stock-sized sheets (1 = one ornament).
     pub(crate) copies: usize,
     /// Sheet size for a set, µm.
@@ -91,6 +93,7 @@ impl Default for Options {
             rosette: None,
             islamic: None,
             voronoi: None,
+            truchet: None,
             copies: 1,
             stock: (304_800, 304_800),
         }
@@ -176,7 +179,24 @@ pub(crate) fn piece(spec: &LaceSpec) -> Result<Piece, String> {
 /// Runs the ornament through the engine: generate, check, gate, kerf, write.
 pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
     let mut p = piece(&opts.spec)?;
-    if let Some(seed) = opts.voronoi {
+    if let Some((seed, two)) = opts.truchet {
+        let band = Arc::new(Band {
+            id: BandId::new(2),
+            family: "truchet".to_owned(),
+            params: [(
+                ParamKey("fill".to_owned()),
+                ParamValue::Text(if two { "two-colour" } else { "all" }.to_owned()),
+            )]
+            .into_iter()
+            .collect(),
+            seed,
+        });
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if let Some(seed) = opts.voronoi {
         let band = Arc::new(Band {
             id: BandId::new(2),
             family: "voronoi".to_owned(),
@@ -301,21 +321,32 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                     );
                 }
                 Some("voronoi") => o.voronoi = Some(o.voronoi.unwrap_or(1)),
+                Some("truchet") => o.truchet = Some(o.truchet.unwrap_or((1, false))),
                 Some("islamic") => {
                     o.islamic = Some(o.islamic.take().unwrap_or_else(|| "octagon".to_owned()));
                 }
                 _ => {
                     return Err(
-                        "--pattern must be lace, web, flower, rosette, islamic or voronoi"
+                        "--pattern must be lace, web, flower, rosette, islamic, voronoi or truchet"
                             .to_owned(),
                     );
                 }
             },
             "--seed" => {
-                o.voronoi = Some(
-                    val.and_then(|v| v.parse().ok())
-                        .ok_or("--seed needs a whole number")?,
-                );
+                let seed: u64 = val
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("--seed needs a whole number")?;
+                if let Some(t) = &mut o.truchet {
+                    t.0 = seed;
+                } else {
+                    o.voronoi = Some(seed);
+                }
+            }
+            "--two-colour" => {
+                let t = o.truchet.get_or_insert((1, false));
+                t.1 = true;
+                i += 1;
+                continue;
             }
             "--tiling" => {
                 let v = val.ok_or("--tiling needs square, hex or octagon")?;
