@@ -251,7 +251,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 .iter()
                 .filter_map(|part| match part {
                     PartKind::Layer(i) => Some(layer_label(*i, n, roles[*i])),
-                    PartKind::Spacer | PartKind::Fence(_) => None,
+                    PartKind::Spacer | PartKind::Fence(_) | PartKind::FenceSegment => None,
                 })
                 .collect();
             let fences = s
@@ -260,14 +260,27 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 .filter(|x| matches!(x, PartKind::Fence(_)))
                 .count();
             let spacers = s.parts.iter().filter(|x| **x == PartKind::Spacer).count();
-            let what = if layers.is_empty() {
-                "spacers".to_owned()
-            } else {
+            let arcs = s
+                .parts
+                .iter()
+                .filter(|x| **x == PartKind::FenceSegment)
+                .count();
+            let what = if !layers.is_empty() {
                 layers.join("+")
+            } else if arcs > 0 {
+                "fence".to_owned()
+            } else {
+                "spacers".to_owned()
             };
             let mut contents = layers.join(", ");
             if fences > 0 {
                 contents.push_str(", with its fence ring");
+            }
+            if arcs > 0 {
+                if !contents.is_empty() {
+                    contents.push_str(", ");
+                }
+                contents.push_str(&format!("{arcs} fence arcs"));
             }
             if spacers > 0 {
                 if !contents.is_empty() {

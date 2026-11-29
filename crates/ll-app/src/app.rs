@@ -737,13 +737,19 @@ impl App {
                     i + 1,
                     role_word(layers[*i].role).to_uppercase()
                 )),
-                PartKind::Spacer | PartKind::Fence(_) => None,
+                PartKind::Spacer | PartKind::Fence(_) | PartKind::FenceSegment => None,
             })
             .collect();
-        let what = if what.is_empty() {
-            "spacers".to_owned()
-        } else {
+        let arcs = parts
+            .iter()
+            .filter(|p| **p == PartKind::FenceSegment)
+            .count();
+        let what = if !what.is_empty() {
             what.join("+")
+        } else if arcs > 0 {
+            "fence".to_owned()
+        } else {
+            "spacers".to_owned()
         };
         let spacers = parts.iter().filter(|p| **p == PartKind::Spacer).count();
         let fences = parts
@@ -753,6 +759,13 @@ impl App {
         let mut contents = what.replace('+', ", ");
         if fences > 0 {
             contents.push_str(", with its fence ring");
+        }
+        if arcs > 0 {
+            contents = if what == "fence" {
+                format!("{arcs} fence arcs")
+            } else {
+                format!("{contents}, {arcs} fence arcs")
+            };
         }
         if spacers > 0 && contents != "spacers" {
             contents.push_str(&format!(", {spacers} spacers"));
@@ -1185,7 +1198,7 @@ impl App {
                     "Engraves where the glue goes and prints a glue map on the assembly sheet",
                 );
             ui.checkbox(&mut m.fence, "Outline fence")
-                .on_hover_text("An 8 mm ring cut around each layer behind the front: stack the rings on a board to hold the outline while gluing");
+                .on_hover_text("An 8 mm ring cut around each layer behind the front: stack the rings on a board to hold the outline while gluing. A round piece too big for a whole ring on the sheet gets it in arcs, glued in courses like brickwork");
         }
         let stain = ui.label("Stain plan").id;
         egui::ComboBox::from_id_salt("finish")
@@ -1671,7 +1684,9 @@ impl App {
                             Self::paint_layer(&painter, m.mesh(), centre, scale, color);
                         }
                     }
-                    ll_engine::export::PartKind::Spacer | ll_engine::export::PartKind::Fence(_) => {
+                    ll_engine::export::PartKind::Spacer
+                    | ll_engine::export::PartKind::Fence(_)
+                    | ll_engine::export::PartKind::FenceSegment => {
                         painter.circle_filled(
                             centre,
                             (p.w as f32 * scale / 2.0).max(1.5),

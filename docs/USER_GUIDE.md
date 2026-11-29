@@ -68,7 +68,7 @@ Round by default (`--diameter`); `--outline rect --width 180 --height 240 [--cor
 - **Pins:** two 3.1 mm holes per layer behind the front for 3 mm dowel or brass rod. They are 150° apart, so the stack only fits one way round.
 - **Glue zones:** where two layers share wood, kept 1.75 mm back from every opening. They are lightly engraved (black, layer 00, run first) to bare the wood through any sealer, and drawn on the assembly sheet's glue map.
 - **Glue checks:** a note if a layer's glue area is under 8% of it, or if part of it is more than 35 mm from any glue. The **aligned** style is the one that glues well; the lace and rosette styles are made for spacing.
-- **Fence** (`--fence`): an 8 mm ring around each layer behind the front. Stack the rings on a board to hold the outline while gluing.
+- **Fence** (`--fence`): an 8 mm ring around each layer behind the front. Stack the rings on a board to hold the outline while gluing. A round piece too big for a whole ring on the sheet (290 mm on 12 in) gets each ring as arcs on their own sheets, 0.2 mm clear of the layer. Glue the first course to the board around layer 1, then each next course with its joints over the middle of the arcs below, like brickwork.
 
 ## 5. LightBurn
 

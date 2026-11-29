@@ -384,6 +384,12 @@ pub fn assembly_steps(
                     n - 1
                 ));
             }
+            if let Some(k) = fence_segments(piece, stock) {
+                steps.push(format!(
+                    "Fence: the whole ring doesn't fit the sheet, so each ring is cut as {k} arcs ({} in all, 8 mm wide, 0.2 mm clear of the layer). On a flat base board (waxed paper on top), set layer 1 down, lay {k} arcs end to end around it as the first course and glue them to the board. Glue each next course on top with its joints over the middle of the arcs below, like brickwork, so the courses lock together; drop each layer in as you glue it. Glue the arcs to each other, never to the layers.",
+                    k * u32::try_from(n - 1).unwrap_or(1)
+                ));
+            }
             if piece.make.tabs {
                 steps.push(TAB_STEP.to_owned());
             }
@@ -725,6 +731,92 @@ const fn fence_box(d: i32) -> i32 {
     d + 2 * (FENCE_WIDTH + FENCE_KERF_ROOM)
 }
 
+/// Clearance between a layer and its segmented fence, µm: the segments are
+/// cut apart from the layer, so their inner edge sits this far out (the
+/// planned 0.2 mm fit, PLAN §6.5).
+pub const SEGMENT_FIT: i32 = 200;
+
+/// Segments per ring tried, fewest first.
+const SEGMENT_COUNTS: [u32; 4] = [4, 6, 8, 12];
+
+/// The segmented fence for glued `piece` on `stock`, as segments per ring:
+/// when the fence is on, the outline is round, and the whole ring doesn't
+/// fit ([`fenced`] is false), the ring is cut as the fewest equal arcs
+/// (4, 6, 8 or 12) that nest two to a row on the stock. `None`: no
+/// segmented fence (a whole ring, no fence, or not round).
+pub fn fence_segments(piece: &Piece, stock: (i32, i32)) -> Option<u32> {
+    let Outline::Circle { diameter } = piece.outline else {
+        return None;
+    };
+    if !piece.make.fence
+        || piece.assembly != Assembly::Glued
+        || piece.layers.len() < 2
+        || fenced(piece, stock)
+    {
+        return None;
+    }
+    let r = diameter.get() / 2;
+    let usable = (stock.0 - 2 * MARGIN, stock.1 - 2 * MARGIN);
+    SEGMENT_COUNTS.into_iter().find(|&k| {
+        let (w, h) = segment_box(r, k);
+        2 * w + SPACER_SPACING <= usable.0 && h <= usable.1
+    })
+}
+
+/// A segment's inner and outer radius for a layer of radius `r`, µm.
+const fn segment_radii(r: i32) -> (i32, i32) {
+    (r + SEGMENT_FIT, r + SEGMENT_FIT + FENCE_WIDTH)
+}
+
+/// The box (width, height) of one of `k` arcs of the fence around a round
+/// layer of radius `r`, µm (chord horizontal).
+fn segment_box(r: i32, k: u32) -> (i32, i32) {
+    let (ri, ro) = segment_radii(r);
+    let half = core::f64::consts::PI / f64::from(k.max(2));
+    let w = 2.0 * f64::from(ro) * libm::sin(half);
+    let h = f64::from(ro) - f64::from(ri) * libm::cos(half);
+    #[expect(clippy::cast_possible_truncation, reason = "a few hundred mm")]
+    let b = (
+        libm::ceil(w) as i32 + 2 * FENCE_KERF_ROOM,
+        libm::ceil(h) as i32 + 2 * FENCE_KERF_ROOM,
+    );
+    b
+}
+
+/// One of `k` fence arcs around a round layer of radius `r`, as material
+/// (positive area), centred on its box: the arc spans 360°/k about the
+/// downward axis, chord horizontal.
+fn fence_segment(r: i32, k: u32) -> Vec<Shape> {
+    let (ri, ro) = segment_radii(r);
+    let half = core::f64::consts::PI / f64::from(k.max(2));
+    let mid = core::f64::consts::FRAC_PI_2;
+    let steps = 96 / k.max(1) + 8;
+    // Box centre in ring coordinates: x 0, y halfway between the chord of
+    // the inner arc's ends and the outer arc's lowest point.
+    let cy = (f64::from(ri) * libm::cos(half) + f64::from(ro)) / 2.0;
+    let pt = |rad: i32, a: f64| {
+        #[expect(clippy::cast_possible_truncation, reason = "within the box")]
+        let p = Point::new(
+            libm::round(f64::from(rad) * libm::cos(a)) as i32,
+            libm::round(f64::from(rad) * libm::sin(a) - cy) as i32,
+        );
+        p
+    };
+    let mut ring = Vec::new();
+    for j in 0..=steps {
+        let a = mid - half + 2.0 * half * f64::from(j) / f64::from(steps);
+        ring.push(pt(ro, a));
+    }
+    for j in (0..=steps).rev() {
+        let a = mid - half + 2.0 * half * f64::from(j) / f64::from(steps);
+        ring.push(pt(ri, a));
+    }
+    if area2(&ring) < 0 {
+        ring.reverse();
+    }
+    vec![vec![ring]]
+}
+
 /// Hold-down mark: cross arm length and clearance outside the part, µm.
 const MARK: (i32, i32) = (2_000, 6_000);
 
@@ -758,6 +850,9 @@ pub enum PartKind {
     Layer(usize),
     /// A fence ring cut around layer i (its inner edge is that layer's outline cut).
     Fence(usize),
+    /// One arc of a segmented fence ring (a round piece whose whole ring
+    /// doesn't fit the stock; every segment is the same).
+    FenceSegment,
     /// A spacer disc.
     Spacer,
 }
@@ -811,15 +906,25 @@ pub fn plan_sheets(
     let fence = fenced(piece, stock);
     let n = piece.layers.len();
     let mut kinds: Vec<PartKind> = (0..n).rev().map(PartKind::Layer).collect();
+    let segments = fence_segments(piece, stock);
+    if let Some(k) = segments {
+        // One ring per layer behind the front, after the layers.
+        kinds.extend(std::iter::repeat_n(
+            PartKind::FenceSegment,
+            (n - 1) * usize::try_from(k).unwrap_or(0),
+        ));
+    }
     kinds.extend(std::iter::repeat_n(
         PartKind::Spacer,
         layout.spacer_at.len(),
     ));
+    let seg_box = segments.map_or((0, 0), |k| segment_box(w / 2, k));
     let boxes: Vec<(i32, i32)> = kinds
         .iter()
         .map(|k| match k {
             PartKind::Layer(i) if fence && *i + 1 < n => (fence_box(w), fence_box(h)),
             PartKind::Layer(_) | PartKind::Fence(_) => (w, h),
+            PartKind::FenceSegment => seg_box,
             PartKind::Spacer => (SPACER.0, SPACER.0),
         })
         .collect();
@@ -899,6 +1004,13 @@ pub fn export_sheets(
         let grown = offset(&[vec![o]], s.kerf_release + FENCE_WIDTH, TOL_FULL)?;
         emit(&grown, s.kerf)?.1
     };
+    let (segment, seg_box) = match fence_segments(piece, stock) {
+        Some(k) => (
+            emit(&fence_segment(w / 2, k), s.kerf)?.1,
+            segment_box(w / 2, k),
+        ),
+        None => (Vec::new(), (0, 0)),
+    };
     let sheets = placed.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
     let mut out = Vec::with_capacity(sheets);
     for sheet in 0..sheets {
@@ -941,6 +1053,9 @@ pub fn export_sheets(
                     }
                 }
                 PartKind::Fence(_) => {}
+                PartKind::FenceSegment => {
+                    release.extend(place(&segment, (p.x + seg_box.0 / 2, p.y + seg_box.1 / 2)));
+                }
                 PartKind::Spacer => {
                     let at = (p.x + SPACER.0 / 2, p.y + SPACER.0 / 2);
                     cut.extend(place(&spacer.0, at));
@@ -1180,10 +1295,56 @@ mod nested_tests {
             .unwrap();
         let total = |v: &[NestedSheet]| v.iter().map(releases).sum::<usize>();
         assert_eq!(total(&sheets), total(&plain) + 1);
-        // Too big for the stock: no fence (a segmented fence is M2b).
+        // Too big for the stock: no whole ring, a segmented one instead.
         p.make.fence = true;
         assert!(!fenced(&p, (130_000, 130_000)));
         assert!(fenced(&p, (304_800, 304_800)));
+        assert_eq!(fence_segments(&p, (304_800, 304_800)), None);
+    }
+
+    #[test]
+    fn too_big_for_a_whole_ring_gets_a_segmented_fence() {
+        let mut p = stack_piece(6_000);
+        p.assembly = Assembly::Glued;
+        p.make.fence = true;
+        let (w, _) = p.outline.size();
+        let stock = (w + 2 * MARGIN + 4_000, w + 2 * MARGIN + 4_000);
+        assert!(!fenced(&p, stock));
+        let k = fence_segments(&p, stock).unwrap();
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        let acks = e.issues.iter().map(|i| i.id).collect();
+        let sheets = export_sheets(&p, &e, &acks, stock).unwrap().unwrap();
+        let parts: Vec<PartKind> = sheets.iter().flat_map(|s| s.parts.clone()).collect();
+        let arcs = parts
+            .iter()
+            .filter(|x| **x == PartKind::FenceSegment)
+            .count();
+        // One ring of k arcs per layer behind the front, after the layers.
+        assert_eq!(arcs, usize::try_from(k).unwrap() * (p.layers.len() - 1));
+        assert_eq!(parts[..2], [PartKind::Layer(1), PartKind::Layer(0)]);
+        for sh in &sheets {
+            assert!(lint(&write(&sh.doc)).is_empty());
+        }
+        // An arc is the ring's 1/k: 8 mm wide, 0.2 mm clear of the layer.
+        let (ri, ro) = segment_radii(w / 2);
+        let arc = fence_segment(w / 2, k);
+        let area = f64::from(u32::try_from(ll_core::ops::total_area2(&arc) / 2).unwrap());
+        let want = core::f64::consts::PI
+            * (f64::from(ro) * f64::from(ro) - f64::from(ri) * f64::from(ri))
+            / f64::from(k);
+        assert!((area / want - 1.0).abs() < 0.01, "{area} vs {want}");
+        let (bw, bh) = segment_box(w / 2, k);
+        for pt in arc.iter().flatten().flatten() {
+            assert!(
+                2 * pt.x.abs() <= bw && 2 * pt.y.abs() <= bh,
+                "{pt:?} outside its box"
+            );
+        }
+        // Not round, or spaced, or fence off: none.
+        p.make.fence = false;
+        assert_eq!(fence_segments(&p, stock), None);
     }
 
     #[test]
