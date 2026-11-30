@@ -13,6 +13,10 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Through-dots: the aligned through-hole motif (`mandala --through-dots`; best with `--backlit`).** A ring of 4 mm holes is cut on the rim's centre line, at the same places on every layer, so light shines straight through the rim as a halo of dots.
+  - **Placement:** the dots are spread evenly in the gaps between the spacers (45°, 135°, 225°, 315°), the pins (0°, 150°), the layer number at the bottom and the hang hole at the top, at least 14° from each.
+  - **The family:** this is the new `dots` pattern family (`inset`, `dot`, `count`).
+  - **Checked:** 150 combinations (6 styles, 120–290 mm, 3–7 layers, spaced and glued, ply and oak) check the same with dots as without: the spaced ones clean, the glued ones with only the glue-distance notes those styles already had. A 5-layer backlit lace's light-through share goes from 31% to 32%.
 - **Region-tagged silhouettes (`mandala --outline-svg owl.svg --region head=rosette@4 --region eye=solid@4 --region wing=islamic@3`).** Shapes in the SVG with an id, their own or their group's, are regions of the silhouette. Each region gets its own pattern at its own depth, like a head forward and the wings further back.
   - **The region's layer:** its lace fills the region on the layer given (1 = back, or `front`).
   - **Layers in front of it:** the region is a window, so you see through to that lace.

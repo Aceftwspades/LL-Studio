@@ -486,6 +486,18 @@ pub fn without_hang_holes(piece: &mut Piece) {
     }
 }
 
+/// The aligned through-hole motif (PLAN §5.0, backlit): a `dots` band on
+/// every layer, a ring of round holes in the rim at the same places, so
+/// light shines straight through the rim too.
+pub fn with_through_dots(piece: &mut Piece) {
+    for layer in &mut piece.layers {
+        let mut l = (**layer).clone();
+        l.bands.push(band(piece.next_id, "dots", Vec::new()));
+        piece.next_id += 1;
+        *layer = Arc::new(l);
+    }
+}
+
 /// Region bands for a silhouette with tagged regions (PLAN §8): each
 /// `(region, family, layer)` puts `family`'s lace in that region on
 /// `layer` (0 = back), opens it as a window on every layer in front (so

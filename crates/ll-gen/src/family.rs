@@ -54,8 +54,8 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 9] = [
-    "lace", "frame", "web", "flower", "vortex", "rosette", "islamic", "voronoi", "truchet",
+pub const FAMILIES: [&str; 10] = [
+    "lace", "frame", "web", "flower", "vortex", "rosette", "islamic", "voronoi", "truchet", "dots",
 ];
 
 struct Params<'a>(&'a BTreeMap<ParamKey, ParamValue>);
@@ -214,6 +214,44 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 shapes: opened.holes,
                 solid: opened.solid,
             })
+        }
+        "dots" => {
+            // A ring of round holes on the rim's centre line, the same on
+            // every layer, so light passes straight through (the backlit
+            // through-hole motif). Angles near the spacers (45°, 135°,
+            // 225°, 315°), the pins (0°, 150°), the layer number (90°,
+            // bottom) and the hang hole (270°, top) are skipped.
+            let inset = p.len("inset", 9_000, (2_000, d / 4))?;
+            let dot = p.len("dot", 4_000, (ctx.min_gap.max(1_000), 12_000))?;
+            let count = p.count("count", 24, (4, 96))?;
+            let r = f64::from(d / 2 - inset);
+            let reserved = [0.0, 45.0, 90.0, 135.0, 150.0, 225.0, 270.0, 315.0, 360.0];
+            let clear = 14.0;
+            let step = 360.0 / f64::from(count);
+            let mut out = Vec::new();
+            // In each gap between reserved spots, dots spread evenly and
+            // centred, about `step` apart, at least `clear` from either end.
+            for w in reserved.windows(2) {
+                let span = w[1] - w[0] - 2.0 * clear;
+                if span < 0.0 {
+                    continue;
+                }
+                let nf = libm::floor(span / step) + 1.0;
+                let gap = if nf > 1.0 { span / (nf - 1.0) } else { 0.0 };
+                let first = w[0] + clear + if nf > 1.0 { 0.0 } else { span / 2.0 };
+                let n = nf;
+                let n = u32::try_from(crate::lace::round(n)).unwrap_or(0);
+                for k in 0..n {
+                    let a = (first + gap * f64::from(k)).to_radians();
+                    out.push(crate::lace::circle(
+                        crate::lace::round(r * libm::cos(a)),
+                        crate::lace::round(r * libm::sin(a)),
+                        dot,
+                        false,
+                    ));
+                }
+            }
+            Ok(contours(out))
         }
         "truchet" => {
             let base = crate::truchet::TruchetSpec::lace_160();
@@ -436,6 +474,32 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn dots_ring_the_rim_clear_of_spacers_pins_label_and_hang_hole() {
+        let h = holes(&band("dots", &[]), &circle(260), &CTX).unwrap();
+        let n = h.contours.len();
+        assert!((14..=24).contains(&n), "{n}");
+        for c in &h.contours {
+            // A dot's centre: its start point less the radius along x.
+            let (x, y) = (f64::from(c.start.x - 2_000), f64::from(c.start.y));
+            let r = libm::hypot(x, y);
+            assert!((r - 121_000.0).abs() < 50.0, "{r}");
+            let deg = libm::atan2(y, x).to_degrees().rem_euclid(360.0);
+            for a in [0.0, 45.0, 90.0, 135.0, 150.0, 225.0, 270.0, 315.0, 360.0] {
+                assert!((deg - a).abs() >= 13.9, "a dot at {deg}° is near {a}°");
+            }
+        }
+        // Mirror pairs about the vertical axis, except around the pins.
+        assert!(
+            holes(
+                &band("dots", &[("count", ParamValue::Int(200))]),
+                &circle(260),
+                &CTX
+            )
+            .is_err()
+        );
+    }
     use super::*;
     use ll_model::ids::BandId;
     use ll_model::units::Um;

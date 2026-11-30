@@ -51,7 +51,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi] [--assembly spaced|glued] [--fence] [--ring-frame] [--backlit] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi] [--assembly spaced|glued] [--fence] [--ring-frame] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM]]
                    [--outline-svg FILE [--size MM] [--frame MM] [--region NAME=FAMILY@LAYER]...]
@@ -70,6 +70,8 @@ USAGE:
                                         around every layer, plain rings to the stack's depth, a lip);
                                         --backlit leaves out the back layer for a diffuser and light
                                         behind (spacers for the diffuser; says how much light passes);
+                                        --through-dots cuts a ring of small holes through every
+                                        layer's rim, lined up, so backlight shines through the rim;
                                         --tabs holds each layer behind the front in its sheet;
                                         --outline-svg cuts it in your own shape (largest closed
                                         shape in the file, longer side --size, default 200 mm);

@@ -59,6 +59,8 @@ pub(crate) struct Options {
     /// `--layer-material N=ID`: layers cut from another wood (layer number,
     /// 1 = back; 0 = the front), each on that wood's own sheets.
     pub(crate) layer_materials: Vec<(usize, String)>,
+    /// `--through-dots`: a ring of holes through every layer's rim.
+    pub(crate) through_dots: bool,
     /// The silhouette's tagged regions (from `--outline-svg`).
     pub(crate) regions: Vec<ll_model::project::Region>,
     /// `--region NAME=FAMILY@LAYER`: (region, family, layer number, 1 =
@@ -93,6 +95,7 @@ impl Default for Options {
             layer_materials: Vec::new(),
             regions: Vec::new(),
             region_fills: Vec::new(),
+            through_dots: false,
         }
     }
 }
@@ -198,6 +201,9 @@ pub(crate) fn piece(o: &Options) -> Piece {
     p.make.frame = o.frame;
     if o.backlit {
         ll_gen::recipe::backlit(&mut p);
+    }
+    if o.through_dots {
+        ll_gen::recipe::with_through_dots(&mut p);
     }
     if !o.region_fills.is_empty() {
         let n = p.layers.len();
@@ -768,6 +774,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                         .ok_or("--layer-material: N is a layer number (1 = back) or `front`")?
                 };
                 o.layer_materials.push((n, id.to_owned()));
+            }
+            "--through-dots" => {
+                o.through_dots = true;
+                i += 1;
+                continue;
             }
             "--backlit" => {
                 o.backlit = true;
