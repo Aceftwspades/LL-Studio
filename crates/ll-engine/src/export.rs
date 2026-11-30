@@ -14,7 +14,7 @@ use ll_core::compose::cut_holes;
 use ll_core::finalize::refit;
 use ll_core::flatten::{area2, flatten};
 use ll_core::geom::{Contour, Point};
-use ll_core::ops::{Shape, offset};
+use ll_core::ops::{Bool, Shape, boolean, offset};
 use ll_export::assembly::GlueMap;
 use ll_export::order::{HEAT_DIST, HEAT_RECENT, corner_start, heat_spread};
 use ll_export::svg::Op;
@@ -353,6 +353,23 @@ pub fn assembly_steps(
     stock: (i32, i32),
     thickness: i32,
 ) -> Vec<String> {
+    let mut steps = assembly_steps_without_frame(piece, sheets, stock, thickness);
+    if let Some(extra) = frame_rings(piece, stock, thickness) {
+        let n = piece.layers.len();
+        steps.push(format!(
+            "Frame: {} rings ({n} cut around the layers, {extra} on their own) and a front lip. Glue the rings in a flat stack under a board and weight. Once the stack of layers is done, set it into the frame from the front, back layer first and hang hole at the top, and glue the lip on top, its inner edge 3 mm over the front layer's rim. A few dots of glue where the back layer's edge meets the bottom ring hold the stack. Hang it from the back layer's hang hole as before.",
+            n + extra
+        ));
+    }
+    steps
+}
+
+fn assembly_steps_without_frame(
+    piece: &Piece,
+    sheets: usize,
+    stock: (i32, i32),
+    thickness: i32,
+) -> Vec<String> {
     use ll_export::svg::write::mm;
     let n = piece.layers.len();
     let cut = format!(
@@ -379,7 +396,7 @@ pub fn assembly_steps(
                     mm((i32::try_from(n).unwrap_or(2) - 1) * thickness - 1_000)
                 ));
             }
-            if fenced(piece, stock) {
+            if fenced(piece, stock) && frame_rings(piece, stock, thickness).is_none() {
                 steps.push(format!(
                     "Fence: each layer behind the front is cut with an 8 mm ring around it. Glue the {} rings in a stack on a flat base board (waxed paper on top of the board), then drop each layer into the fence as you glue it; the fence holds the outline while the glue sets.",
                     n - 1
@@ -755,7 +772,21 @@ pub fn bom(
         if n == 1 { "" } else { "front first" },
     ));
     let rings = count(&|p| matches!(p, PartKind::Fence(_)));
-    if rings > 0 {
+    let plain = count(&|p| *p == PartKind::FrameRing);
+    if count(&|p| *p == PartKind::FrameLip) > 0 {
+        out.push(Line::new(
+            Fab::Laser,
+            "8 mm frame ring",
+            (rings + plain).to_string(),
+            format!("{rings} cut around the layers, {plain} on their own"),
+        ));
+        out.push(Line::new(
+            Fab::Laser,
+            "frame front lip",
+            "1",
+            "holds the stack in the frame",
+        ));
+    } else if rings > 0 {
         out.push(Line::new(
             Fab::Laser,
             "8 mm fence ring",
@@ -876,6 +907,39 @@ pub fn fenced(piece: &Piece, stock: (i32, i32)) -> bool {
 
 const fn fence_box(d: i32) -> i32 {
     d + 2 * (FENCE_WIDTH + FENCE_KERF_ROOM)
+}
+
+/// How far the frame's front lip overlaps the front layer's rim, µm.
+pub const FRAME_LIP: i32 = 3_000;
+
+/// The stacked-ring frame for `piece` on `stock` (PLAN §7.2, M2b): the
+/// number of plain rings beyond the rings cut around the layers, when the
+/// frame is on and a layer with its ring fits the stock; `None` otherwise.
+/// The rings reach the stack's depth: every layer, plus the spacer gaps of
+/// a spaced piece.
+pub fn frame_rings(piece: &Piece, stock: (i32, i32), thickness: i32) -> Option<usize> {
+    let (w, h) = piece.outline.size();
+    if !piece.make.frame
+        || piece.layers.len() < 2
+        || thickness <= 0
+        || fence_box(w) + 2 * MARGIN > stock.0
+        || fence_box(h) + 2 * MARGIN > stock.1
+    {
+        return None;
+    }
+    let n = i32::try_from(piece.layers.len()).ok()?;
+    let gaps = match piece.assembly {
+        Assembly::Spaced { gap } => (n - 1) * gap.get(),
+        Assembly::Glued => 0,
+    };
+    let rings = (n * thickness + gaps + thickness - 1) / thickness;
+    usize::try_from(rings - n).ok()
+}
+
+/// Whether layer `i` of `n` gets a ring cut around it: every layer with
+/// the frame on, every layer behind the front with the fence.
+fn ringed(fence: bool, frame: bool, i: usize, n: usize) -> bool {
+    frame || (fence && i + 1 < n)
 }
 
 /// Clearance between a layer and its segmented fence, µm: the segments are
@@ -1002,6 +1066,11 @@ pub enum PartKind {
     FenceSegment,
     /// A spacer disc.
     Spacer,
+    /// A plain ring of the stacked-ring frame (the rings around the layers
+    /// are [`PartKind::Fence`] parts of their layers).
+    FrameRing,
+    /// The frame's front lip: a ring overlapping the front layer's rim.
+    FrameLip,
 }
 
 /// One sheet of a nested export.
@@ -1165,7 +1234,17 @@ pub fn plan_sheets_with(
     let fence = fenced(piece, stock);
     let n = piece.layers.len();
     let mut kinds: Vec<PartKind> = (0..n).rev().map(PartKind::Layer).collect();
-    let segments = fence_segments(piece, stock);
+    let frame = frame_rings(piece, stock, thickness);
+    if let Some(extra) = frame {
+        // After the layers: the plain rings, then the lip.
+        kinds.extend(std::iter::repeat_n(PartKind::FrameRing, extra));
+        kinds.push(PartKind::FrameLip);
+    }
+    let segments = if frame.is_some() {
+        None
+    } else {
+        fence_segments(piece, stock)
+    };
     if let Some(k) = segments {
         // One ring per layer behind the front, after the layers.
         kinds.extend(std::iter::repeat_n(
@@ -1181,7 +1260,10 @@ pub fn plan_sheets_with(
     let boxes: Vec<(i32, i32)> = kinds
         .iter()
         .map(|k| match k {
-            PartKind::Layer(i) if fence && *i + 1 < n => (fence_box(w), fence_box(h)),
+            PartKind::Layer(i) if ringed(fence, frame.is_some(), *i, n) => {
+                (fence_box(w), fence_box(h))
+            }
+            PartKind::FrameRing | PartKind::FrameLip => (fence_box(w), fence_box(h)),
             PartKind::Layer(_) | PartKind::Fence(_) => (w, h),
             PartKind::FenceSegment => seg_box,
             PartKind::Spacer => (SPACER.0, SPACER.0),
@@ -1346,7 +1428,8 @@ pub fn export_sheets_with(
     let spacer = emit(&disc.material, s.kerf)?;
     // The ring's outer edge: one release cut. Its inner edge is the layer's
     // own outline cut, one kerf clear of the layer (≈ the 0.2 mm fit).
-    let ring = if !fence {
+    let frame = frame_rings(piece, stock, s.thickness).is_some();
+    let ring = if !fence && !frame {
         Vec::new()
     } else if round {
         let r = w / 2 + s.kerf_release + FENCE_WIDTH;
@@ -1367,7 +1450,28 @@ pub fn export_sheets_with(
         let grown = offset(&[vec![o]], s.kerf_release + FENCE_WIDTH, TOL_FULL)?;
         emit(&grown, s.kerf)?.1
     };
-    let (segment, seg_box) = match fence_segments(piece, stock) {
+    // The frame's plain rings and lip, cut on their own: the ring between
+    // the layer's slot (outline + a kerf, as if cut around a layer) and the
+    // fence width beyond; the lip from 3 mm inside the outline.
+    let (plain_ring, lip) = if frame {
+        let Some(c) = crate::pipeline::outline_contour(&piece.outline) else {
+            return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
+        };
+        let mut o = flatten(&c, TOL_FULL);
+        if area2(&o) < 0 {
+            o.reverse();
+        }
+        let o = vec![vec![o]];
+        let outer = offset(&o, s.kerf_release + FENCE_WIDTH, TOL_FULL)?;
+        let slot = offset(&o, s.kerf_release, TOL_FULL)?;
+        let window = offset(&o, -FRAME_LIP, TOL_FULL)?;
+        let ring_m = boolean(&outer, &slot, Bool::Difference)?;
+        let lip_m = boolean(&outer, &window, Bool::Difference)?;
+        (emit(&ring_m, s.kerf)?, emit(&lip_m, s.kerf)?)
+    } else {
+        ((Vec::new(), Vec::new()), (Vec::new(), Vec::new()))
+    };
+    let (segment, seg_box) = match fence_segments(piece, stock).filter(|_| !frame) {
         Some(k) => (
             emit(&fence_segment(w / 2, k), s.kerf)?.1,
             segment_box(w / 2, k),
@@ -1382,7 +1486,7 @@ pub fn export_sheets_with(
             parts.push(*kind);
             match kind {
                 PartKind::Layer(i) => {
-                    let at = if fence && *i + 1 < n {
+                    let at = if ringed(fence, frame, *i, n) {
                         (p.x + fence_box(w) / 2, p.y + fence_box(h) / 2)
                     } else {
                         (p.x + w / 2, p.y + h / 2)
@@ -1396,7 +1500,7 @@ pub fn export_sheets_with(
                     release.extend(place(&r, at));
                     score.extend(place(&wr.score, at));
                     engrave.extend(place(&glue_engrave(piece, &eval.layers[*i]), at));
-                    let fenced_here = fence && *i + 1 < n;
+                    let fenced_here = ringed(fence, frame, *i, n);
                     if fenced_here {
                         // After the layer's outline: cut inside out.
                         release.extend(place(&ring, at));
@@ -1415,6 +1519,16 @@ pub fn export_sheets_with(
                     }
                 }
                 PartKind::Fence(_) => {}
+                PartKind::FrameRing | PartKind::FrameLip => {
+                    let (c, r) = if *kind == PartKind::FrameLip {
+                        &lip
+                    } else {
+                        &plain_ring
+                    };
+                    let at = (p.x + fence_box(w) / 2, p.y + fence_box(h) / 2);
+                    cut.extend(place(c, at));
+                    release.extend(place(r, at));
+                }
                 PartKind::FenceSegment => {
                     release.extend(place(&segment, (p.x + seg_box.0 / 2, p.y + seg_box.1 / 2)));
                 }
@@ -1677,6 +1791,60 @@ mod nested_tests {
         assert!(!fenced(&p, (130_000, 130_000)));
         assert!(fenced(&p, (304_800, 304_800)));
         assert_eq!(fence_segments(&p, (304_800, 304_800)), None);
+    }
+
+    #[test]
+    fn a_ring_frame_reaches_the_stacks_depth() {
+        let mut p = stack_piece(6_000);
+        p.make.frame = true;
+        let stock = (304_800, 304_800);
+        // 2 layers of 3 mm and one 6 mm gap: 12 mm, 4 rings, 2 of them plain.
+        assert_eq!(frame_rings(&p, stock, 3_000), Some(2));
+        let (w, _) = p.outline.size();
+        assert_eq!(
+            frame_rings(&p, (w + 2 * MARGIN, w + 2 * MARGIN), 3_000),
+            None
+        );
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
+        let sheets = export_sheets(&p, &e, &acks, stock).unwrap().unwrap();
+        let parts: Vec<PartKind> = sheets.iter().flat_map(|s| s.parts.clone()).collect();
+        let n = |k: PartKind| parts.iter().filter(|x| **x == k).count();
+        // Both layers ringed (the front too), 2 plain rings, 1 lip.
+        assert_eq!(n(PartKind::Fence(0)) + n(PartKind::Fence(1)), 2);
+        assert_eq!((n(PartKind::FrameRing), n(PartKind::FrameLip)), (2, 1));
+        for s in &sheets {
+            assert!(lint(&write(&s.doc)).is_empty());
+        }
+        // A plain ring on a sheet of its own is one hole (the slot) and one
+        // outline.
+        let ops = |s: &NestedSheet, op: Op| {
+            s.doc
+                .paths
+                .iter()
+                .find(|x| x.op == op)
+                .map_or(0, |x| x.contours.len())
+        };
+        if let Some(ring) = sheets.iter().find(|s| s.parts == [PartKind::FrameRing]) {
+            assert_eq!((ops(ring, Op::Cut), ops(ring, Op::Release)), (1, 1));
+        }
+        let steps = assembly_steps(&p, sheets.len(), stock, 3_000);
+        assert!(
+            steps
+                .iter()
+                .any(|l| l.starts_with("Frame: 4 rings (2 cut around the layers, 2 on their own)"))
+        );
+        let b = ll_export::bom::text(&bom(&p, &sheets, stock, 3_000, "Ply"));
+        assert!(b.iter().any(|l| l.contains("4 × 8 mm frame ring")));
+        // Glued: as deep as the layers, so no plain rings, and the fence
+        // step gives way to the frame.
+        p.assembly = Assembly::Glued;
+        p.make.fence = true;
+        assert_eq!(frame_rings(&p, stock, 3_000), Some(0));
+        let steps = assembly_steps(&p, 3, stock, 3_000);
+        assert!(!steps.iter().any(|l| l.starts_with("Fence:")));
     }
 
     #[test]

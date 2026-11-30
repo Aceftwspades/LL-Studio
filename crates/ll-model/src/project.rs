@@ -162,6 +162,12 @@ pub struct MakeOptions {
     /// Missing in older project files: off.
     #[serde(default)]
     pub tabs: bool,
+    /// Stacked-ring frame: an 8 mm ring around every layer, plain rings to
+    /// the stack's depth and a front lip, glued into a frame that stays on
+    /// the finished piece. Missing in older project files: off; not
+    /// written when off, so files without a frame keep their bytes.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub frame: bool,
 }
 
 impl Default for MakeOptions {
@@ -172,6 +178,7 @@ impl Default for MakeOptions {
             glue_map: true,
             fence: false,
             tabs: false,
+            frame: false,
         }
     }
 }

@@ -13,6 +13,11 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Stacked-ring frame (`mandala --ring-frame`, or Make → Stacked-ring frame in the app).** This frame stays on the finished piece, spaced or glued. Every layer is cut with an 8 mm ring around it on its own sheet, sharing the layer's outline cut, so the layer drops into its ring with a kerf of play (about 0.2 mm a side on ply).
+  - **Depth:** plain rings make up the stack's full depth: every layer plus the spacer gaps, ceil(depth / thickness) rings in all. A 3-layer 200 mm spaced piece takes 7 rings, 3 with the layers and 4 on their own sheets; a glued piece needs no plain rings.
+  - **Front lip:** a ring whose opening is 3 mm inside the outline overlaps the front layer's rim and holds the stack in.
+  - **Assembly:** glue the rings in a stack, set the finished stack in from the front, back layer first, and glue the lip on. It hangs from the back layer's hang hole as before. A back panel is planned; a keyhole in it would need clearance the rings don't leave yet.
+  - **Limits:** the frame replaces the fence on glued pieces (the rings do both jobs) and needs a layer with its ring to fit the sheet: up to 274 mm on 12 in sheets. Spaced frames take a sheet per plain ring, which the materials list shows.
 - **Cairo tiling for the Islamic lace (`--tiling cairo` on `ornament --pattern islamic`; a band's `tiling` setting).** The tiling uses Cairo pentagons with angles 120°, 120°, 90°, 120°, 90°, in pairs that form hexagons crossing at right angles. The Hankin straps turn them into four-point stars and hexagons. Its default edge is half again as long as the other tilings', because the pentagons are smaller than octagons of the same edge. Ornaments at 60–150 mm check clean.
   - **The Islamic mandala's fifth layer and up change.** The layers now cycle octagon, hex, square, then Cairo, instead of repeating octagon after square. Pieces of 5 to 9 layers made after this change get Cairo on layer 5 (and 9); saved projects keep their tilings. 270 combinations (120–290 mm, 5–9 layers, ply, walnut and oak) check clean.
 - **Materials and parts list (BOM) on the assembly sheet and in the `mandala` output.** It lists what the laser cuts and what to buy or have at hand, so nothing is missing at the bench.

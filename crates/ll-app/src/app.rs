@@ -740,17 +740,27 @@ impl App {
                     i + 1,
                     role_word(layers[*i].role).to_uppercase()
                 )),
-                PartKind::Spacer | PartKind::Fence(_) | PartKind::FenceSegment => None,
+                PartKind::Spacer
+                | PartKind::Fence(_)
+                | PartKind::FenceSegment
+                | PartKind::FrameRing
+                | PartKind::FrameLip => None,
             })
             .collect();
         let arcs = parts
             .iter()
             .filter(|p| **p == PartKind::FenceSegment)
             .count();
+        let rings = parts
+            .iter()
+            .filter(|p| matches!(p, PartKind::FrameRing | PartKind::FrameLip))
+            .count();
         let what = if !what.is_empty() {
             what.join("+")
         } else if arcs > 0 {
             "fence".to_owned()
+        } else if rings > 0 {
+            "frame".to_owned()
         } else {
             "spacers".to_owned()
         };
@@ -761,7 +771,18 @@ impl App {
             .count();
         let mut contents = what.replace('+', ", ");
         if fences > 0 {
-            contents.push_str(", with its fence ring");
+            contents.push_str(if self.doc.project.piece.make.frame {
+                ", with its frame ring"
+            } else {
+                ", with its fence ring"
+            });
+        }
+        if what == "frame" {
+            contents = if parts.contains(&PartKind::FrameLip) {
+                "the frame's front lip".to_owned()
+            } else {
+                "a frame ring".to_owned()
+            };
         }
         if arcs > 0 {
             contents = if what == "fence" {
@@ -1247,6 +1268,8 @@ impl App {
                 .on_hover_text("Scored at the bottom of each rim, except the front (1 = back)");
             ui.checkbox(&mut m.tabs, "Micro-tabs")
                 .on_hover_text("Each layer behind the front stays in its sheet by 4 small uncut tabs until you cut it free");
+            ui.checkbox(&mut m.frame, "Stacked-ring frame")
+                .on_hover_text("A frame that stays on the piece: an 8 mm ring cut around every layer, plain rings to the stack's depth and a front lip, glued in a stack. Needs room for the ring on the sheet");
         }
         if glued && stacked {
             ui.checkbox(&mut m.pins, "Registration pins")
@@ -1733,6 +1756,14 @@ impl App {
                             let color = SHADES[(i * (SHADES.len() - 1)) / (n - 1).max(1)];
                             Self::paint_layer(&painter, m.mesh(), centre, scale, color);
                         }
+                    }
+                    ll_engine::export::PartKind::FrameRing
+                    | ll_engine::export::PartKind::FrameLip => {
+                        painter.circle_stroke(
+                            centre,
+                            p.w as f32 * scale / 2.0 - 4.0 * 1_000.0 * scale,
+                            egui::Stroke::new((8.0 * 1_000.0 * scale).max(1.0), SHADES[0]),
+                        );
                     }
                     ll_engine::export::PartKind::Spacer
                     | ll_engine::export::PartKind::Fence(_)

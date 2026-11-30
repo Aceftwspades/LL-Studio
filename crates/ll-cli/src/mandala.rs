@@ -51,6 +51,8 @@ pub(crate) struct Options {
     pub(crate) offcuts: Vec<ll_model::offcut::Offcut>,
     /// `--no-offcuts`: neither use nor save offcuts.
     pub(crate) no_offcuts: bool,
+    /// `--ring-frame`: the stacked-ring frame.
+    pub(crate) frame: bool,
 }
 
 impl Default for Options {
@@ -75,6 +77,7 @@ impl Default for Options {
             silhouette: None,
             offcuts: Vec::new(),
             no_offcuts: false,
+            frame: false,
         }
     }
 }
@@ -171,6 +174,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
         ll_gen::recipe::without_hang_holes(&mut p);
     }
     p.make.fence = o.fence;
+    p.make.frame = o.frame;
     p.make.tabs = o.tabs;
     p
 }
@@ -265,7 +269,11 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 .iter()
                 .filter_map(|part| match part {
                     PartKind::Layer(i) => Some(layer_label(*i, n, roles[*i])),
-                    PartKind::Spacer | PartKind::Fence(_) | PartKind::FenceSegment => None,
+                    PartKind::Spacer
+                    | PartKind::Fence(_)
+                    | PartKind::FenceSegment
+                    | PartKind::FrameRing
+                    | PartKind::FrameLip => None,
                 })
                 .collect();
             let fences = s
@@ -283,6 +291,10 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 layers.join("+")
             } else if s.offcut.is_some() {
                 "in-offcut".to_owned()
+            } else if s.parts.contains(&PartKind::FrameLip) {
+                "frame-lip".to_owned()
+            } else if s.parts.contains(&PartKind::FrameRing) {
+                "frame-ring".to_owned()
             } else if arcs > 0 {
                 "fence".to_owned()
             } else {
@@ -290,7 +302,26 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             };
             let mut contents = layers.join(", ");
             if fences > 0 {
-                contents.push_str(", with its fence ring");
+                contents.push_str(if o.frame {
+                    ", with its frame ring"
+                } else {
+                    ", with its fence ring"
+                });
+            }
+            let frame_parts = s
+                .parts
+                .iter()
+                .filter(|x| matches!(x, PartKind::FrameRing | PartKind::FrameLip))
+                .count();
+            if frame_parts > 0 {
+                if !contents.is_empty() {
+                    contents.push_str(", ");
+                }
+                contents.push_str(if s.parts.contains(&PartKind::FrameLip) {
+                    "the frame's front lip"
+                } else {
+                    "a frame ring"
+                });
             }
             if arcs > 0 {
                 if !contents.is_empty() {
@@ -564,6 +595,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             }
             "--accept-notes" => {
                 o.rules.accept_notes = true;
+                i += 1;
+                continue;
+            }
+            "--ring-frame" => {
+                o.frame = true;
                 i += 1;
                 continue;
             }

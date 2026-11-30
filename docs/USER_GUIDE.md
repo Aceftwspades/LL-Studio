@@ -74,6 +74,9 @@ What a sheet leaves after a cut is remembered (`ll-cli offcuts` lists it). When 
 - **Glue checks:** a note if a layer's glue area is under 8% of it, or if part of it is more than 35 mm from any glue. The **aligned** style is the one that glues well; the lace and rosette styles are made for spacing.
 - **Fence** (`--fence`): an 8 mm ring around each layer behind the front. Stack the rings on a board to hold the outline while gluing. A round piece too big for a whole ring on the sheet (290 mm on 12 in) gets each ring as arcs on their own sheets, 0.2 mm clear of the layer. Glue the first course to the board around layer 1, then each next course with its joints over the middle of the arcs below, like brickwork.
 
+### Stacked-ring frame (`--ring-frame`, or Make → Stacked-ring frame)
+A frame that stays on the piece. Every layer is cut with an 8 mm ring around it, plain rings make up the depth of the stack (layers and spacer gaps), and a lip overlaps the front layer's rim by 3 mm. Glue the rings in a stack, set the stack in from the front, back layer first, and glue the lip on. It hangs from the back layer's hang hole. Up to 274 mm on 12 in sheets; spaced pieces take a sheet per plain ring.
+
 ## 5. LightBurn
 
 - Open each SVG. Turn **Optimize cut path off** (the file order is the cut order) and set **kerf offset 0** on every layer (kerf is already in the file).
