@@ -12,6 +12,7 @@ name = "ll-cli"
 path = "src/main.rs"
 
 [dependencies]
+libm = "=0.2.16"
 ll-core.workspace = true
 ll-engine.workspace = true
 ll-export.workspace = true

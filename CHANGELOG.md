@@ -13,6 +13,12 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Cylinder lamp shades (`ll-cli lamp`, M2f).** By default a 200 × 180 mm shade from 3 mm ply (`--diameter`, `--height`, `--material`).
+  - **Panels:** the circumference, taken at the ply's mid-plane, is split into the fewest panels that fit the sheet: three of 206.3 mm for the default. Each panel's middle is a living hinge of staggered vertical slots, with the T8b bend test's pattern and link width (`--link`, default 1.5 mm), so it bends round the shade. Solid bands top and bottom glue to the rings, and solid ends glue to a seam strip behind each joint.
+  - **Rings:** a top ring and a bottom ring hold it round, their outer edges the shade's inside. The bottom ring has a 3-spoke spider round the socket hole for an E26 lamp holder (`--socket-hole`, default 30 mm: measure yours).
+  - **Bulb clearance:** a hard check (PLAN §5.0). `--bulb A19|A21|G25|G30|G40|MM` must have 40 mm of air to the wood all round; a shade too narrow is refused, with the size it needs.
+  - **Steps:** the command prints the assembly steps and the electrical notes (LED bulbs only, a certified cord set for a lamp for sale), and warns about a tight bend under a 75 mm radius (check it against the bend test).
+  - **Still to come:** frusta and prisms, motif windows in the panels, a pendant mount, and the flat and wrapped preview.
 - **Inlay (`ll-cli inlay --svg motif.svg`; the start of M2f).** The SVG's shapes become through-pockets in a ground board and inserts from a second wood. Defaults: a 60 mm motif, basswood ground, walnut inserts, a 100 × 100 mm board (`--board WxH`, `--corner`, `--board-round D`).
   - **Fit:** pockets and inserts get the per-wood offsets from PLAN §5.0. The pocket is drawn −k/2 + c/2 per side with the ground's kerf, the insert +k/2 − c/2 with the insert wood's, so the gap is exactly c. Give c as `--gap` from your T8c ladder; a negative value is a press fit.
   - **Mirrored inserts:** inserts are cut mirrored, to flip face down so the diode's taper mates. They are cut with the same passes as the pockets.

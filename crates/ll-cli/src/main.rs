@@ -7,6 +7,7 @@ mod bendfit;
 mod catalog;
 mod coupon;
 mod inlay;
+mod lamp;
 mod mandala;
 mod offcuts;
 mod ornament;
@@ -98,6 +99,12 @@ USAGE:
                                         as through-pockets in the ground board (default basswood,
                                         100 × 100 mm) and mirrored inserts (default walnut); --gap
                                         is your per-side gap from the T8c ladder (default 0)
+    ll-cli lamp [--diameter MM] [--height MM] [--link MM] [--bulb A19|A21|G25|G30|G40|MM]
+                [--socket-hole MM] [--material ID] [--thickness MM] [--sheet WxH] [--out-dir DIR]
+                                        a cylinder lamp shade (default 200 × 180 mm): flexure
+                                        panels that bend round it, top and bottom rings (the bottom
+                                        with an E26 spider), seam strips; refuses a shade closer
+                                        than 40 mm to the bulb
     ll-cli offcuts [clear | drop ID]    the saved offcuts (leftover sheet areas), or forget them
     ll-cli time-calibrate --estimated MIN --actual MIN [--machine ID]
                                         after timing a sheet: corrects every cutting-time estimate
@@ -134,6 +141,47 @@ fn write_checked(doc: &Document, path: &str) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Parses `lamp` options: the shade and the output folder.
+fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
+    let mut rules = piece::Rules::default();
+    let mut l = lamp::Lamp {
+        diameter: 200_000,
+        height: 180_000,
+        thickness: 3_000,
+        link: 1_500,
+        bulb: 60_000,
+        socket_hole: 30_000,
+        sheet: (304_800, 304_800),
+        kerf: (0, 0),
+    };
+    let mut dir = ".".to_owned();
+    let mut i = 0;
+    while i < args.len() {
+        let (name, val) = (args[i].as_str(), args.get(i + 1));
+        match name {
+            "--diameter" => l.diameter = piece::um(val, name)?,
+            "--height" => l.height = piece::um(val, name)?,
+            "--thickness" => l.thickness = piece::um(val, name)?,
+            "--link" => l.link = piece::um(val, name)?,
+            "--bulb" => {
+                l.bulb = val
+                    .and_then(|v| lamp::bulb(v))
+                    .ok_or("--bulb is A19, A21, G25, G30, G40 or a diameter in mm")?;
+            }
+            "--socket-hole" => l.socket_hole = piece::um(val, name)?,
+            "--sheet" => l.sheet = mandala::sheet(val)?,
+            "--material" => rules.material = val.ok_or("--material needs an id")?.clone(),
+            "--out-dir" => dir = val.ok_or("--out-dir needs a folder")?.clone(),
+            other => return Err(format!("unknown option `{other}`")),
+        }
+        i += 2;
+    }
+    let p = rules.profiles(l.thickness)?;
+    let k = p.kerf();
+    l.kerf = ((k.release.0 + k.release.1) / 2, (k.inner.0 + k.inner.1) / 2);
+    Ok((l, dir))
 }
 
 /// Writes `doc` at `path` as `software` wants it: one file, or (LaserGRBL,
@@ -581,6 +629,27 @@ fn run(args: &[String]) -> ExitCode {
             }
         }
         [a] if a == "profiles" => profiles(),
+        [a, rest @ ..] if a == "lamp" => match lamp_options(rest) {
+            Ok((l, dir)) => match lamp::make(&l) {
+                Ok(made) => {
+                    for (name, doc) in &made.sheets {
+                        let code = write_checked(doc, &format!("{dir}/{name}"));
+                        if code != ExitCode::SUCCESS {
+                            return code;
+                        }
+                    }
+                    for line in &made.lines {
+                        out::line(line);
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    out::err_line(&format!("error: {e}"));
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => usage(&e),
+        },
         [a, rest @ ..] if a == "inlay" => match inlay::parse(rest) {
             Ok(o) => match inlay::run(&o) {
                 Ok((files, lines)) => {
