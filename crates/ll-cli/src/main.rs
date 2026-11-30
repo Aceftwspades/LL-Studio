@@ -100,7 +100,7 @@ USAGE:
                                         100 × 100 mm) and mirrored inserts (default walnut); --gap
                                         is your per-side gap from the T8c ladder (default 0)
     ll-cli lamp [--diameter MM] [--top-diameter MM | --sides N [--fold-radius MM]
-                [--window-svg FILE [--window-size MM]]] [--mount uno|harp|pendant|puck[:MM]] [--accept-flexure-risk] [--height MM] [--link MM] [--bulb A19|A21|G25|G30|G40|MM]
+                [--window-svg FILE [--window-size MM]]] [--mount uno|harp|pendant|puck[:MM]] [--seam strips|fingers] [--accept-flexure-risk] [--height MM] [--link MM] [--bulb A19|A21|G25|G30|G40|MM]
                 [--socket-hole MM] [--material ID] [--thickness MM] [--sheet WxH] [--out-dir DIR]
                                         a cylinder (or, with --top-diameter, a frustum) lamp
                                         shade (default 200 × 180 mm): flexure
@@ -163,6 +163,7 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
         sheet: (304_800, 304_800),
         kerf: (0, 0),
         stock: lamp::Stock::default(),
+        fingers: false,
     };
     let mut dir = ".".to_owned();
     let mut i = 0;
@@ -190,6 +191,13 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
                 l.mount = lamp::Mount::Pendant;
                 i += 1;
                 continue;
+            }
+            "--seam" => {
+                l.fingers = match val.map(String::as_str) {
+                    Some("fingers") => true,
+                    Some("strips") => false,
+                    _ => return Err("--seam is strips or fingers".to_owned()),
+                };
             }
             "--accept-flexure-risk" => {
                 l.stock.accepted = true;

@@ -141,6 +141,9 @@ pub struct Lamp {
     pub kerf: (i32, i32),
     /// The wood the panels are cut from (PLAN §5.0's flexure stock rules).
     pub stock: Stock,
+    /// The panels' ends interlock in a finger joint instead of meeting
+    /// over seam strips (cylinders and prisms).
+    pub fingers: bool,
 }
 
 /// The panels' wood, for the flexure stock rules.
@@ -211,6 +214,49 @@ pub struct Stroke {
     pub points: Vec<(f64, f64)>,
     /// Closed (a cut's outline).
     pub closed: bool,
+}
+
+/// How far a seam's fingers reach into the next panel.
+const FINGER: i32 = 4_000;
+
+/// A panel's outline at (x, y), `w` × `h` grown by `kr`: a rectangle, or
+/// with `fingers` its right end's fingers reaching `FINGER` past `w` and its
+/// left end notched to take the previous panel's (an odd count, about
+/// 12 mm each, so both ends start and finish alike).
+fn panel_outline(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    kr: i32,
+    fingers: bool,
+) -> Result<Contour, String> {
+    if !fingers {
+        return Ok(grown_rect(x, y, w, h, kr));
+    }
+    let mut n = (h / 12_000).max(3);
+    if n % 2 == 0 {
+        n += 1;
+    }
+    let ys: Vec<i32> = (0..=n).map(|k| y + h * k / n).collect();
+    let mut pts = Vec::new();
+    for k in 0..n {
+        let xr = x + w + if k % 2 == 0 { FINGER } else { 0 };
+        let i = usize::try_from(k).unwrap_or(0);
+        pts.push((xr, ys[i]));
+        pts.push((xr, ys[i + 1]));
+    }
+    for k in (0..n).rev() {
+        let xl = x + if k % 2 == 0 { FINGER } else { 0 };
+        let i = usize::try_from(k).unwrap_or(0);
+        pts.push((xl, ys[i + 1]));
+        pts.push((xl, ys[i]));
+    }
+    pts.dedup();
+    crate::inlay::grown(&pts, kr)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "a panel's finger joint came out empty".to_owned())
 }
 
 fn grown_rect(x: i32, y: i32, w: i32, h: i32, by: i32) -> Contour {
@@ -368,7 +414,12 @@ impl Prism {
             .collect();
         let boxes: Vec<(i32, i32)> = ks
             .iter()
-            .map(|k| (k * unit + 2 * kr, l.height + 2 * kr))
+            .map(|k| {
+                (
+                    k * unit + 2 * kr + if l.fingers { FINGER } else { 0 },
+                    l.height + 2 * kr,
+                )
+            })
             .collect();
         let placed = ll_gen::nest::shelf(
             &boxes,
@@ -389,7 +440,7 @@ impl Prism {
                 let (x, y) = (p.x + kr, p.y + kr);
                 let u0 = ks[..i].iter().sum::<i32>() * unit;
                 let feat_start = cut.len();
-                release.push(grown_rect(x, y, k * unit, l.height, kr));
+                release.push(panel_outline(x, y, k * unit, l.height, kr, l.fingers)?);
                 for j in 0..*k {
                     // The fold zone: after half a flat, then a unit apart.
                     let zx = x + self.flat / 2 + j * unit;
@@ -589,6 +640,12 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
     }
     let (kr, ki) = (l.kerf.0 / 2, l.kerf.1 / 2);
     let mut sheets: Vec<(String, Document)> = Vec::new();
+    if l.fingers && top != l.diameter {
+        return Err(
+            "a frustum's panels meet over seam strips (finger seams are for cylinders and prisms)"
+                .to_owned(),
+        );
+    }
     let mut wrap = Wrap::default();
     let (panels, slant, info) = if let Some(p) = &prism {
         p.panels(l, usable, (kr, ki), &mut sheets, &mut wrap)?
@@ -605,7 +662,13 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
             [r * libm::sin(t), r * libm::cos(t), v]
         };
         for k in 0..panels {
-            for c in slots(k * pw, 0, pw, l.height, l.link) {
+            for c in slots(
+                k * pw + if l.fingers { FINGER } else { 0 },
+                0,
+                pw - if l.fingers { FINGER } else { 0 },
+                l.height,
+                l.link,
+            ) {
                 wrap.feature(
                     c.vertices()
                         .map(|p| at(f64::from(p.x), f64::from(p.y)))
@@ -623,18 +686,19 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
             );
         }
         // Panels: shelf-packed by hand (all the same size).
-        let per_row = ((usable.0 + SPACING) / (pw + SPACING)).max(1);
+        let reach = if l.fingers { FINGER } else { 0 };
+        let per_row = ((usable.0 + SPACING) / (pw + reach + SPACING)).max(1);
         let per_sheet = per_row * ((usable.1 + SPACING) / (l.height + SPACING)).max(1);
         let mut k = 0;
         while k < panels {
             let (mut cut, mut release) = (Vec::new(), Vec::new());
             for j in 0..per_sheet.min(panels - k) {
                 let (x, y) = (
-                    MARGIN + (j % per_row) * (pw + SPACING),
+                    MARGIN + (j % per_row) * (pw + reach + SPACING),
                     MARGIN + (j / per_row) * (l.height + SPACING),
                 );
-                cut.extend(slots(x, y, pw, l.height, l.link));
-                release.push(grown_rect(x, y, pw, l.height, kr));
+                cut.extend(slots(x + reach, y, pw - reach, l.height, l.link));
+                release.push(panel_outline(x, y, pw, l.height, kr, l.fingers)?);
             }
             k += per_sheet.min(panels - k);
             sheets.push((
@@ -712,7 +776,7 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
     let x_strips = MARGIN + outer_t + SPACING;
     let (mut x, mut y) = (x_strips, MARGIN);
     let mut placed = 0;
-    for _ in 0..panels {
+    for _ in 0..if l.fingers { 0 } else { panels } {
         if y + strip_h > l.sheet.1 - MARGIN || x + 2 * END > l.sheet.0 - MARGIN {
             break;
         }
@@ -724,7 +788,7 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
             y += strip_h + SPACING;
         }
     }
-    let overflow = placed < panels;
+    let overflow = !l.fingers && placed < panels;
     sheets.push((
         format!("{:02}_lamp_{open_name}-ring.svg", sheets.len() + 1),
         doc(l.sheet, cut, release),
@@ -742,22 +806,38 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
     ));
     let mut lines = vec![
         format!(
-            "{info}, 2 rings, {panels} seam strip(s); link {} mm.",
+            "{info}, 2 rings, {}; link {} mm.",
+            if l.fingers {
+                format!("{panels} finger-jointed seam(s)")
+            } else {
+                format!("{panels} seam strip(s)")
+            },
             mm(l.link)
         ),
         format!(
             "{}: {} mm across, {} mm from the wood all round (at least {} mm).",
-            if matches!(l.mount, Mount::Puck(_)) { "Puck" } else { "Bulb" },
+            if matches!(l.mount, Mount::Puck(_)) {
+                "Puck"
+            } else {
+                "Bulb"
+            },
             mm(light),
             mm(clear),
             mm(need_clear)
         ),
         if prism.is_some() {
-            format!("1. Fold each panel slowly at its hinge zones (a {} mm radius at the ply's middle); a link that cracked in your T8b bend test at that radius needs a wider link or a larger fold radius.", mm(l.fold))
+            format!(
+                "1. Fold each panel slowly at its hinge zones (a {} mm radius at the ply's middle); a link that cracked in your T8b bend test at that radius needs a wider link or a larger fold radius.",
+                mm(l.fold)
+            )
         } else {
             "1. Bend each panel slowly round a former near the shade's size; a link that cracked in your T8b bend test at this radius needs a wider link.".to_owned()
         },
-        "2. Glue the panels to the two rings (outer edges inside the panels' solid bands), joining their ends over the seam strips behind each joint; tape round while the glue sets.".to_owned(),
+        if l.fingers {
+            "2. Glue the panels to the two rings (outer edges inside the panels' solid bands), pressing each panel's fingers into the next one's notches with a little glue; tape round while the glue sets.".to_owned()
+        } else {
+            "2. Glue the panels to the two rings (outer edges inside the panels' solid bands), joining their ends over the seam strips behind each joint; tape round while the glue sets.".to_owned()
+        },
         match l.mount {
             Mount::Uno | Mount::Pendant => format!(
                 "3. The {spider_name} ring's centre hole ({} mm) takes an E26 lamp holder's shade ring (measure yours first){}. LED bulbs only, at most 10 W; don't leave it on unattended the first times; a lamp for sale needs certified electrical parts (a UL-listed {} and socket).",
@@ -767,7 +847,11 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
                 } else {
                     ""
                 },
-                if l.mount == Mount::Pendant { "pendant cord set" } else { "cord set" }
+                if l.mount == Mount::Pendant {
+                    "pendant cord set"
+                } else {
+                    "cord set"
+                }
             ),
             Mount::Harp => {
                 // The shade's top rests on the harp's finial; its bottom
@@ -1297,6 +1381,7 @@ mod tests {
             bulb: 60_000,
             socket_hole: None,
             stock: Stock::default(),
+            fingers: false,
             sheet: (304_800, 304_800),
             kerf: (170, 170),
         }
@@ -1697,6 +1782,61 @@ mod tests {
             !m.lines
                 .iter()
                 .any(|l| l.starts_with("warning") || l.contains("solid wood"))
+        );
+    }
+
+    #[test]
+    fn finger_seams_interlock() {
+        let m = make(&Lamp {
+            fingers: true,
+            ..lamp()
+        })
+        .unwrap();
+        assert!(
+            m.lines[0].contains("3 finger-jointed seam(s)"),
+            "{}",
+            m.lines[0]
+        );
+        // The panel: 180 mm tall → 15 alternations; its right fingers
+        // reach 4 mm past 206.3 mm, its left notches 4 mm in.
+        let (_, d) = &m.sheets[0];
+        let rel = &d
+            .paths
+            .iter()
+            .find(|p| p.op == Op::Release)
+            .unwrap()
+            .contours[0];
+        let xs: Vec<i32> = rel.vertices().map(|p| p.x).collect();
+        let w = xs.iter().max().unwrap() - xs.iter().min().unwrap();
+        assert!((w - (206_298 + FINGER)).abs() < 200, "{w}");
+        // No seam strips on the ring sheet: just the ring.
+        let (_, ring) = &m.sheets[m.sheets.len() - 2];
+        let r = &ring
+            .paths
+            .iter()
+            .find(|p| p.op == Op::Release)
+            .unwrap()
+            .contours;
+        assert_eq!(r.len(), 1);
+        for (_, d) in &m.sheets {
+            assert!(ll_export::svg::lint::lint(&ll_export::svg::write::write(d)).is_empty());
+        }
+        assert!(
+            make(&Lamp {
+                fingers: true,
+                sides: Some(6),
+                diameter: 220_000,
+                ..lamp()
+            })
+            .is_ok()
+        );
+        assert!(
+            make(&Lamp {
+                fingers: true,
+                top: Some(150_000),
+                ..lamp()
+            })
+            .is_err()
         );
     }
 }

@@ -13,6 +13,10 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Finger-jointed lamp seams (`ll-cli lamp --seam fingers`, or "Finger-jointed seams" in the app).** On cylinders and prisms the panels' ends now interlock in a castellated joint instead of meeting over glued seam strips.
+  - **Geometry:** an odd count of about 12 mm steps, reaching 4 mm into the next panel, so each panel's right end matches the next one's left end row for row. The outline is grown by the release kerf, so the fit is set by your kerf calibration.
+  - **Seam strips and slots:** with fingers no strips are cut. The hinge slots move over to stay 7 mm from the notches.
+  - **Frustums:** their ends are radial, so they keep seam strips; `--seam fingers` on one is refused.
 - **Flexure stock rules for lamp shades (PLAN §5.0).**
   - **Brittle woods:** oak, padauk and purpleheart panels are refused until you acknowledge the risk after a passing T8b bend test (`--accept-flexure-risk`, or "Bend test passed in this wood" in the app). Once accepted, a warning stays in the steps.
   - **Solid wood:** gets a note to bend-test first and to lay the grain along the panels, so it runs round the shade and never across the bend. Cylinders and frustums also get a suggestion to use a prism instead.

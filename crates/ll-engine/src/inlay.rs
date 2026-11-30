@@ -154,6 +154,16 @@ pub fn windows(m: &[Vec<(i32, i32)>], shrink: i32) -> Result<(Vec<Shape>, usize)
     ))
 }
 
+/// A closed polygon grown by `by` (negative shrinks), with round
+/// corners, as contours.
+///
+/// # Errors
+/// A geometry failure.
+pub fn grown(pts: &[(i32, i32)], by: i32) -> Result<Vec<Contour>, String> {
+    let g = offset(&[polygon(pts)], by, TOL_FULL).map_err(|e| e.to_string())?;
+    Ok(contours(&g, 0, 0))
+}
+
 /// Shapes as contours, moved by (dx, dy).
 #[must_use]
 pub fn place(shapes: &[Shape], dx: i32, dy: i32) -> Vec<Contour> {

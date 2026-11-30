@@ -32,6 +32,8 @@ pub(super) struct LampState {
     puck: f64,
     /// A brittle wood's flexure risk acknowledged (after its bend test).
     accept_risk: bool,
+    /// Finger-jointed seams instead of seam strips.
+    fingers: bool,
     message: String,
 }
 
@@ -50,6 +52,7 @@ impl Default for LampState {
             mount: Mount::Uno,
             puck: 70.0,
             accept_risk: false,
+            fingers: false,
             message: String::new(),
         }
     }
@@ -104,6 +107,7 @@ impl App {
                     })
                 })
                 .unwrap_or_default(),
+            fingers: s.fingers && s.shape != Shape::Frustum,
         })
     }
 
@@ -181,6 +185,10 @@ impl App {
                                     .labelled_by(l)
                                     .on_hover_text("A19, A21, G25, G30, G40 or its diameter in mm: LED only");
                             });
+                        }
+                        if s.shape != Shape::Frustum {
+                            ui.checkbox(&mut s.fingers, "Finger-jointed seams")
+                                .on_hover_text("The panels' ends interlock instead of meeting over glued seam strips");
                         }
                         ui.checkbox(&mut s.accept_risk, "Bend test passed in this wood")
                             .on_hover_text("Oak, padauk and purpleheart crack in flexures: tick this only after your T8b bend test in that wood passed");
