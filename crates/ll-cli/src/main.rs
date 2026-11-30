@@ -100,12 +100,12 @@ USAGE:
                                         100 × 100 mm) and mirrored inserts (default walnut); --gap
                                         is your per-side gap from the T8c ladder (default 0)
     ll-cli lamp [--diameter MM] [--top-diameter MM | --sides N [--fold-radius MM]
-                [--window-svg FILE [--window-size MM]]] [--pendant] [--height MM] [--link MM] [--bulb A19|A21|G25|G30|G40|MM]
+                [--window-svg FILE [--window-size MM]]] [--mount uno|harp|pendant|puck[:MM]] [--height MM] [--link MM] [--bulb A19|A21|G25|G30|G40|MM]
                 [--socket-hole MM] [--material ID] [--thickness MM] [--sheet WxH] [--out-dir DIR]
                                         a cylinder (or, with --top-diameter, a frustum) lamp
                                         shade (default 200 × 180 mm): flexure
-                                        panels that bend round it, top and bottom rings (the bottom
-                                        with an E26 spider), seam strips; refuses a shade closer
+                                        panels that bend round it, top and bottom rings (one with
+                                        the mount's spider), seam strips; refuses a shade closer
                                         than 40 mm to the bulb
     ll-cli offcuts [clear | drop ID]    the saved offcuts (leftover sheet areas), or forget them
     ll-cli time-calibrate --estimated MIN --actual MIN [--machine ID]
@@ -154,12 +154,12 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
         sides: None,
         fold: 20_000,
         window: None,
-        pendant: false,
+        mount: lamp::Mount::Uno,
         height: 180_000,
         thickness: 3_000,
         link: 1_500,
         bulb: 60_000,
-        socket_hole: 30_000,
+        socket_hole: None,
         sheet: (304_800, 304_800),
         kerf: (0, 0),
     };
@@ -186,9 +186,14 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
                 l.window = Some((m, size));
             }
             "--pendant" => {
-                l.pendant = true;
+                l.mount = lamp::Mount::Pendant;
                 i += 1;
                 continue;
+            }
+            "--mount" => {
+                l.mount = val
+                    .and_then(|v| lamp::Mount::parse(v))
+                    .ok_or("--mount is uno, harp, pendant or puck[:MM]")?;
             }
             "--window-size" => {
                 let size = piece::um(val, name)?;
@@ -205,7 +210,7 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
                     .and_then(|v| lamp::bulb(v))
                     .ok_or("--bulb is A19, A21, G25, G30, G40 or a diameter in mm")?;
             }
-            "--socket-hole" => l.socket_hole = piece::um(val, name)?,
+            "--socket-hole" => l.socket_hole = Some(piece::um(val, name)?),
             "--sheet" => l.sheet = mandala::sheet(val)?,
             "--material" => rules.material = val.ok_or("--material needs an id")?.clone(),
             "--out-dir" => dir = val.ok_or("--out-dir needs a folder")?.clone(),

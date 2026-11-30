@@ -36,6 +36,8 @@ const MARGIN: i32 = 5_000;
 const SPACING: i32 = 4_000;
 /// Wood-to-bulb clearance, µm (PLAN §5.0 HARD check).
 pub(crate) const CLEARANCE: i32 = 40_000;
+/// A low-voltage LED puck's clearance to the shade's wall.
+const PUCK_CLEARANCE: i32 = 10_000;
 
 /// A bulb's diameter, µm, by its code (A19, A21, G25, G40) or in mm.
 pub(crate) fn bulb(v: &str) -> Option<i32> {
@@ -52,6 +54,55 @@ pub(crate) fn bulb(v: &str) -> Option<i32> {
             return (20_000..=300_000).contains(&d).then_some(d);
         }
     })
+}
+
+/// How a shade is held (PLAN §5.0's mounts).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Mount {
+    /// A table lamp: an E26 socket's shade ring (UNO fitter) through the
+    /// bottom ring's spider.
+    Uno,
+    /// A table lamp on a harp: the spider at the top, on the harp's finial
+    /// stud (1/4-27).
+    Harp,
+    /// Hung from a pendant cord set's socket ring: the spider at the top.
+    Pendant,
+    /// A low-voltage LED puck of this diameter, µm, seated on the bottom
+    /// ring's hub.
+    Puck(i32),
+}
+
+impl Mount {
+    /// Parses `uno`, `harp`, `pendant` or `puck[:MM]` (default 70 mm).
+    pub(crate) fn parse(v: &str) -> Option<Self> {
+        match v {
+            "uno" => Some(Self::Uno),
+            "harp" => Some(Self::Harp),
+            "pendant" => Some(Self::Pendant),
+            "puck" => Some(Self::Puck(70_000)),
+            _ => {
+                let mm: f64 = v.strip_prefix("puck:")?.parse().ok()?;
+                #[expect(clippy::cast_possible_truncation, reason = "a puck's size")]
+                let d = (mm * 1_000.0).round() as i32;
+                (20_000..=200_000).contains(&d).then_some(Self::Puck(d))
+            }
+        }
+    }
+
+    /// The spider goes on the top ring.
+    const fn spider_on_top(self) -> bool {
+        matches!(self, Self::Harp | Self::Pendant)
+    }
+
+    /// The spider's centre hole by default, µm: a socket's shade ring,
+    /// the harp's 1/4" stud with clearance, or a puck's cable.
+    const fn hole(self) -> i32 {
+        match self {
+            Self::Uno | Self::Pendant => 30_000,
+            Self::Harp => 7_000,
+            Self::Puck(_) => 8_000,
+        }
+    }
 }
 
 /// A motif's closed shapes, µm, centred.
@@ -71,14 +122,15 @@ pub(crate) struct Lamp {
     /// A motif cut through each whole flat (prisms), and its longer side
     /// (0: as large as fits).
     pub(crate) window: Option<(Motif, i32)>,
-    /// Hung from a pendant cord set: the spider goes on the top ring.
-    pub(crate) pendant: bool,
+    /// How it's held, and so which ring carries the spider.
+    pub(crate) mount: Mount,
     pub(crate) height: i32,
     pub(crate) thickness: i32,
     /// Hinge link width (from the T8b bend test).
     pub(crate) link: i32,
     pub(crate) bulb: i32,
-    pub(crate) socket_hole: i32,
+    /// The spider's centre hole; `None` for the mount's default.
+    pub(crate) socket_hole: Option<i32>,
     pub(crate) sheet: (i32, i32),
     /// Kerf (release, inner), µm.
     pub(crate) kerf: (i32, i32),
@@ -421,9 +473,23 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
     let inside = |d: i32| prism.as_ref().map_or(d / 2 - l.thickness, |p| p.a_in);
     // The bulb's clearance at the shade's narrower end.
     let r_min = inside(top.min(l.diameter));
-    // HARD: the bulb's clearance.
-    let clear = r_min - l.bulb / 2;
-    if clear < CLEARANCE {
+    // HARD: the bulb's clearance (a puck: 10 mm to the wall).
+    let (light, need_clear) = match l.mount {
+        Mount::Puck(d) => (d, PUCK_CLEARANCE),
+        _ => (l.bulb, CLEARANCE),
+    };
+    let clear = r_min - light / 2;
+    if let Mount::Puck(_) = l.mount
+        && clear < need_clear
+    {
+        return Err(format!(
+            "the puck ({} mm) needs {} mm to the wood all round: the shade must be at least {} mm across at its narrower end",
+            mm(light),
+            mm(need_clear),
+            mm(light + 2 * need_clear + 2 * l.thickness)
+        ));
+    }
+    if clear < need_clear {
         return Err(format!(
             "the bulb ({} mm) would be only {} mm from the wood: it needs {} mm all round, so the shade must be at least {} mm across at its narrower end",
             mm(l.bulb),
@@ -531,7 +597,9 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
     };
     // The open end's ring (with the seam strips) and the spider's end:
     // the bottom for a table lamp, the top for a pendant.
-    let (open_d, spider_d, open_name, spider_name) = if l.pendant {
+    let socket_hole = l.socket_hole.unwrap_or_else(|| l.mount.hole());
+    let spider_top = l.mount.spider_on_top();
+    let (open_d, spider_d, open_name, spider_name) = if spider_top {
         (l.diameter, top, "bottom", "top")
     } else {
         (top, l.diameter, "top", "bottom")
@@ -539,7 +607,21 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
     let (_, outer_t) = outline(open_d, kr, (0, 0));
     let (_, outer_b) = outline(spider_d, kr, (0, 0));
     let rb = inside(spider_d);
-    let hub = l.socket_hole + 2 * RING;
+    // The hub: round the socket hole, or the puck's seat.
+    let hub = match l.mount {
+        Mount::Puck(d) => d + 2 * 3_000,
+        _ => socket_hole + 2 * RING,
+    };
+    // Room for the spider's windows; a puck runs cool, so without room
+    // its ring is a solid disc.
+    let solid = rb - RING - hub / 2 < 15_000;
+    if solid && !matches!(l.mount, Mount::Puck(_)) {
+        return Err(format!(
+            "the {spider_name} ring's spider has no room for its windows: the hub is {} mm across in a {} mm ring",
+            mm(hub),
+            mm(2 * rb)
+        ));
+    }
     if outer_t.max(outer_b) > usable.0.min(usable.1) {
         return Err(format!(
             "the rings ({} mm) don't fit the sheet",
@@ -573,8 +655,12 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
         doc(l.sheet, cut, release),
     ));
     let c = (MARGIN + outer_b / 2, MARGIN + outer_b / 2);
-    let mut cut = windows(c, rb - RING, hub / 2, RING, ki);
-    cut.push(circle(c.0, c.1, l.socket_hole - 2 * ki));
+    let mut cut = if solid {
+        Vec::new()
+    } else {
+        windows(c, rb - RING, hub / 2, RING, ki)
+    };
+    cut.push(circle(c.0, c.1, socket_hole - 2 * ki));
     sheets.push((
         format!("{:02}_lamp_{spider_name}-ring.svg", sheets.len() + 1),
         doc(l.sheet, cut, vec![outline(spider_d, kr, c).0]),
@@ -585,10 +671,11 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
             mm(l.link)
         ),
         format!(
-            "Bulb: {} mm across, {} mm from the wood all round (at least {} mm).",
-            mm(l.bulb),
+            "{}: {} mm across, {} mm from the wood all round (at least {} mm).",
+            if matches!(l.mount, Mount::Puck(_)) { "Puck" } else { "Bulb" },
+            mm(light),
             mm(clear),
-            mm(CLEARANCE)
+            mm(need_clear)
         ),
         if prism.is_some() {
             format!("1. Fold each panel slowly at its hinge zones (a {} mm radius at the ply's middle); a link that cracked in your T8b bend test at that radius needs a wider link (--link) or a larger --fold-radius.", mm(l.fold))
@@ -596,22 +683,39 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
             "1. Bend each panel slowly round a former near the shade's size; a link that cracked in your T8b bend test at this radius needs a wider link (--link).".to_owned()
         },
         "2. Glue the panels to the two rings (outer edges inside the panels' solid bands), joining their ends over the seam strips behind each joint; tape round while the glue sets.".to_owned(),
-        format!(
-            "3. The {spider_name} ring's centre hole ({} mm) takes an E26 lamp holder's shade ring (measure yours first){}. LED bulbs only, at most 10 W; don't leave it on unattended the first times; a lamp for sale needs certified electrical parts (a UL-listed {} and socket).",
-            mm(l.socket_hole),
-            if l.pendant {
-                ": the shade hangs from it, the bulb hanging inside and the light falling out of the open bottom; the ring's windows let the heat out at the top"
-            } else {
-                ""
-            },
-            if l.pendant { "pendant cord set" } else { "cord set" }
-        ),
+        match l.mount {
+            Mount::Uno | Mount::Pendant => format!(
+                "3. The {spider_name} ring's centre hole ({} mm) takes an E26 lamp holder's shade ring (measure yours first){}. LED bulbs only, at most 10 W; don't leave it on unattended the first times; a lamp for sale needs certified electrical parts (a UL-listed {} and socket).",
+                mm(socket_hole),
+                if l.mount == Mount::Pendant {
+                    ": the shade hangs from it, the bulb hanging inside and the light falling out of the open bottom; the ring's windows let the heat out at the top"
+                } else {
+                    ""
+                },
+                if l.mount == Mount::Pendant { "pendant cord set" } else { "cord set" }
+            ),
+            Mount::Harp => {
+                // The shade's top rests on the harp's finial; its bottom
+                // edge should just hide the harp's saddle, 10 mm below it.
+                let harp = l.height - 10_000;
+                format!(
+                    "3. The top ring's centre hole ({} mm) drops over the harp's 1/4-27 finial stud; screw the finial down onto it. Use a harp about {} mm ({:.1} in; harps come in half-inch steps) so the shade's bottom edge just hides the saddle. LED bulbs only, at most 10 W; don't leave it on unattended the first times; a lamp for sale needs certified electrical parts (a UL-listed cord set, socket and harp).",
+                    mm(socket_hole),
+                    mm(harp),
+                    f64::from(harp) / 25_400.0
+                )
+            }
+            Mount::Puck(_) => format!(
+                "3. Seat the puck on the bottom ring's hub (glue or its screws) and feed its cable through the centre hole ({} mm). Low-voltage LED only (5 V USB or 12 V), from a listed adapter.",
+                mm(socket_hole)
+            ),
+        },
     ];
     // ADVISORY (PLAN §5.0): ventilation. The open top must be at least
     // the bulb + 20 mm across: a table lamp's top ring hole, or for a
     // pendant the spider's windows' area as a disc.
     let need = l.bulb + 20_000;
-    let open_top = if l.pendant {
+    let open_top = if spider_top {
         let (ro, rh) = (f64::from(rb - RING), f64::from(hub / 2));
         let area = core::f64::consts::PI * (ro * ro - rh * rh) - 3.0 * f64::from(RING) * (ro - rh);
         #[expect(clippy::cast_possible_truncation, reason = "under a metre")]
@@ -625,7 +729,7 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
         format!(
             "Ventilation: the top opens {} mm across{} (at least the bulb + 20 mm, {} mm).",
             mm(open_top),
-            if l.pendant {
+            if spider_top {
                 " through the spider's windows, as one disc"
             } else {
                 ""
@@ -637,9 +741,12 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
         lines.push(format!(
             "advisory: the top opens only {} mm across{}; for ventilation it should be at least {} mm (the bulb + 20 mm): a wider top, or a smaller bulb",
             mm(open_top),
-            if l.pendant { " (the spider's windows, as one disc)" } else { "" },
+            if spider_top { " (the spider's windows, as one disc)" } else { "" },
             mm(need)
         ));
+    }
+    if solid {
+        lines.push("note: the bottom ring is a solid disc (no room for the spider's windows round the puck); the shade vents through its open top.".to_owned());
     }
     if overflow {
         lines.push("note: not every seam strip fits the rings' sheet: cut the rest from an offcut, 14 mm wide.".to_owned());
@@ -1068,12 +1175,12 @@ mod tests {
             sides: None,
             fold: 20_000,
             window: None,
-            pendant: false,
+            mount: Mount::Uno,
             height: 180_000,
             thickness: 3_000,
             link: 1_500,
             bulb: 60_000,
-            socket_hole: 30_000,
+            socket_hole: None,
             sheet: (304_800, 304_800),
             kerf: (170, 170),
         }
@@ -1281,7 +1388,7 @@ mod tests {
         let m = make(&Lamp {
             diameter: 260_000,
             top: Some(180_000),
-            pendant: true,
+            mount: Mount::Pendant,
             ..lamp()
         })
         .unwrap();
@@ -1318,7 +1425,7 @@ mod tests {
         );
         // A pendant's spider windows: ro = 87, hub radius 25 mm, as a disc.
         let m = make(&Lamp {
-            pendant: true,
+            mount: Mount::Pendant,
             ..lamp()
         })
         .unwrap();
@@ -1372,5 +1479,62 @@ mod tests {
             .parse()
             .unwrap();
         assert!((w - 217.0).abs() < 1.0, "{w}");
+    }
+
+    #[test]
+    fn harp_and_puck_mounts() {
+        assert_eq!(Mount::parse("puck:60"), Some(Mount::Puck(60_000)));
+        assert_eq!(Mount::parse("puck"), Some(Mount::Puck(70_000)));
+        assert_eq!(Mount::parse("socket"), None);
+        // A harp: the spider on top, with the 7 mm stud hole.
+        let m = make(&Lamp {
+            mount: Mount::Harp,
+            ..lamp()
+        })
+        .unwrap();
+        let names: Vec<&str> = m.sheets.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names.last(), Some(&"05_lamp_top-ring.svg"));
+        assert!(
+            m.lines
+                .iter()
+                .any(|l| l.contains("1/4-27") && l.contains("harp about 170 mm (6.7 in")),
+            "{:?}",
+            m.lines
+        );
+        let (_, top) = m.sheets.last().unwrap();
+        let cut = &top.paths.iter().find(|p| p.op == Op::Cut).unwrap().contours;
+        // 3 windows and the stud hole (7 mm less the inner kerf).
+        assert_eq!(cut.len(), 4);
+        // A puck: 10 mm clearance instead of the bulb's 40, so a 120 mm
+        // shade takes a 70 mm puck (inside radius 57 − 35 = 22 mm).
+        let m = make(&Lamp {
+            diameter: 120_000,
+            mount: Mount::Puck(70_000),
+            ..lamp()
+        })
+        .unwrap();
+        assert!(
+            m.lines[1].starts_with("Puck: 70 mm across, 22 mm"),
+            "{}",
+            m.lines[1]
+        );
+        assert!(m.lines.iter().any(|l| l.contains("Low-voltage")));
+        assert!(m.lines.iter().any(|l| l.contains("solid disc")));
+        let (_, bottom) = m.sheets.last().unwrap();
+        let cut = &bottom
+            .paths
+            .iter()
+            .find(|p| p.op == Op::Cut)
+            .unwrap()
+            .contours;
+        assert_eq!(cut.len(), 1, "just the cable hole");
+        let e = make(&Lamp {
+            diameter: 90_000,
+            mount: Mount::Puck(70_000),
+            ..lamp()
+        })
+        .err()
+        .unwrap();
+        assert!(e.contains("puck"), "{e}");
     }
 }
