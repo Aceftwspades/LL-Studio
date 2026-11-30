@@ -522,6 +522,40 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
             if l.pendant { "pendant cord set" } else { "cord set" }
         ),
     ];
+    // ADVISORY (PLAN §5.0): ventilation. The open top must be at least
+    // the bulb + 20 mm across: a table lamp's top ring hole, or for a
+    // pendant the spider's windows' area as a disc.
+    let need = l.bulb + 20_000;
+    let open_top = if l.pendant {
+        let (ro, rh) = (f64::from(rb - RING), f64::from(hub / 2));
+        let area = core::f64::consts::PI * (ro * ro - rh * rh) - 3.0 * f64::from(RING) * (ro - rh);
+        #[expect(clippy::cast_possible_truncation, reason = "under a metre")]
+        let d = (2.0 * libm::sqrt(area.max(0.0) / core::f64::consts::PI)) as i32;
+        d
+    } else {
+        2 * (inside(top) - RING)
+    };
+    lines.insert(
+        2,
+        format!(
+            "Ventilation: the top opens {} mm across{} (at least the bulb + 20 mm, {} mm).",
+            mm(open_top),
+            if l.pendant {
+                " through the spider's windows, as one disc"
+            } else {
+                ""
+            },
+            mm(need)
+        ),
+    );
+    if open_top < need {
+        lines.push(format!(
+            "advisory: the top opens only {} mm across{}; for ventilation it should be at least {} mm (the bulb + 20 mm): a wider top, or a smaller bulb",
+            mm(open_top),
+            if l.pendant { " (the spider's windows, as one disc)" } else { "" },
+            mm(need)
+        ));
+    }
     if overflow {
         lines.push("note: not every seam strip fits the rings' sheet: cut the rest from an offcut, 14 mm wide.".to_owned());
     }
@@ -546,14 +580,17 @@ fn frustum(
     sheets: &mut Vec<(String, Document)>,
 ) -> Result<(i32, i32, String), String> {
     use core::f64::consts::PI;
-    let (rs, rb) = {
-        let (a, b) = (
-            f64::from(top - l.thickness) / 2.0,
-            f64::from(l.diameter - l.thickness) / 2.0,
-        );
-        (a.min(b), a.max(b))
-    };
     let h = f64::from(l.height);
+    // Mid-surface radii (PLAN §5.0): the inside radius (the rings' edge)
+    // plus half the ply measured square to the wall, t/(2·cos α) across
+    // at the cone's half-angle α.
+    let (rs, rb) = {
+        let t = f64::from(l.thickness);
+        let (a, b) = (f64::from(top) / 2.0 - t, f64::from(l.diameter) / 2.0 - t);
+        let cos_a = libm::cos(libm::atan((a - b).abs() / h));
+        let half = t / (2.0 * cos_a);
+        (a.min(b) + half, a.max(b) + half)
+    };
     let slant = libm::hypot(h, rb - rs);
     let r_big = slant * rb / (rb - rs);
     let r_small = r_big - slant;
@@ -997,5 +1034,31 @@ mod tests {
         let w = xs.iter().max().unwrap() - xs.iter().min().unwrap();
         assert!((w - 174_000).abs() <= 1_000, "{w}");
         assert!(m.lines.iter().any(|l| l.contains("pendant cord set")));
+    }
+
+    #[test]
+    fn the_top_opening_is_reported_for_ventilation() {
+        // 200 mm cylinder: the top ring's hole is 2·(97 − 10) = 174 mm.
+        let m = make(&lamp()).unwrap();
+        assert!(
+            m.lines
+                .iter()
+                .any(|l| l.contains("Ventilation: the top opens 174 mm")),
+            "{:?}",
+            m.lines
+        );
+        // A pendant's spider windows: ro = 87, hub radius 25 mm, as a disc.
+        let m = make(&Lamp {
+            pendant: true,
+            ..lamp()
+        })
+        .unwrap();
+        let line = m
+            .lines
+            .iter()
+            .find(|l| l.starts_with("Ventilation"))
+            .unwrap();
+        assert!(line.contains("spider's windows"), "{line}");
+        assert!(!m.lines.iter().any(|l| l.starts_with("advisory: the top")));
     }
 }
