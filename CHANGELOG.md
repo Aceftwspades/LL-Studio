@@ -13,6 +13,12 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **More than one wood in a piece (`mandala --layer-material N=ID`, N a layer number with 1 = back, or `front`; repeatable).** For example a walnut front on ply layers: `--layer-material front=walnut-3mm-20w`.
+  - **Sheets:** each wood is nested on its own sheets, the front layer's wood first, named `NN_mandala_L5of5-FRONT_walnut-3mm-20w.svg`. The file list says "(in Walnut 3 mm)". Spacers, fence and frame parts come from the piece's own wood, which is also the only one offered saved offcuts.
+  - **Kerf and time:** each layer is cut with its own wood's kerf, rings around it included. Its sheet's time uses that wood's speed and passes.
+  - **Checks:** every layer is checked with the strictest rules of the woods used (the larger minimum width and gap and grain factor), and the design's walls are made for that wood too. A ply layer next to a walnut front gets walnut-thick walls, so no layer is under-checked. Per-layer rules are planned.
+  - **Materials list and assembly sheet:** a sheet line per wood, and the material line names the layers in another wood.
+  - 72 combinations (6 styles, 160–290 mm, 5 layers, walnut or oak front, oak back) check clean. One wood: files unchanged.
 - **Backlit mode (`mandala --backlit`, or Backlit in the app's New bar).** For a piece lit from behind.
   - **No solid back:** the back layer is left out, so a 5-layer piece has 4, and the next layer becomes the back. An opal (white) acrylic diffuser takes its place, standing 18 mm behind the back layer on 4 extra stacks of spacers (24 discs of 3 mm). The light goes behind the diffuser: an LED panel, a strip grid or a light box.
   - **The diffuser is bought:** a blue diode can't cut opal acrylic, since the light passes through it. The materials list gives its size and the light source.

@@ -744,6 +744,19 @@ pub fn bom(
     thickness: i32,
     material: &str,
 ) -> Vec<ll_export::bom::Line> {
+    bom_woods(piece, sheets, stock, thickness, &[material.to_owned()])
+}
+
+/// [`bom`] for a piece cut from more than one wood: `woods[k]` names wood
+/// k (0: the piece's own); one sheet line per wood.
+pub fn bom_woods(
+    piece: &Piece,
+    sheets: &[NestedSheet],
+    stock: (i32, i32),
+    thickness: i32,
+    woods: &[String],
+) -> Vec<ll_export::bom::Line> {
+    let material = woods.first().map_or("", String::as_str);
     use ll_export::bom::{Fab, Line};
     use ll_export::svg::write::mm;
     let count = |k: &dyn Fn(&PartKind) -> bool| {
@@ -754,8 +767,11 @@ pub fn bom(
             .count()
     };
     let n = piece.layers.len();
-    let fresh = sheets.iter().filter(|s| s.offcut.is_none()).count();
-    let leftovers = sheets.len() - fresh;
+    let fresh = sheets
+        .iter()
+        .filter(|s| s.offcut.is_none() && s.wood == 0)
+        .count();
+    let leftovers = sheets.iter().filter(|s| s.offcut.is_some()).count();
     let mut out = vec![Line::new(
         Fab::Laser,
         format!(
@@ -771,6 +787,22 @@ pub fn bom(
             String::new()
         },
     )];
+    for (g, name) in woods.iter().enumerate().skip(1) {
+        let k = sheets.iter().filter(|s| s.wood == g).count();
+        if k > 0 {
+            out.push(Line::new(
+                Fab::Laser,
+                format!(
+                    "{name}, {} × {} mm sheet, {} mm thick",
+                    mm(stock.0),
+                    mm(stock.1),
+                    mm(thickness)
+                ),
+                k.to_string(),
+                "for the layers cut from it",
+            ));
+        }
+    }
     let layers = count(&|p| matches!(p, PartKind::Layer(_)));
     out.push(Line::new(
         Fab::Laser,
@@ -1111,6 +1143,19 @@ pub struct NestedSheet {
     /// The free rectangles this sheet leaves, in its coordinates (worth
     /// keeping as an offcut).
     pub free: Vec<Free>,
+    /// Its wood (0: the piece's own; see [`Woods`]).
+    pub wood: usize,
+}
+
+/// The woods of a piece cut from more than one (per-stock multi-nest): for
+/// each layer (back = 0) the index of its wood, and each wood's kerf (wood
+/// 0 is the piece's own, with the evaluation's kerf; its entry is unused).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Woods {
+    /// Wood per layer (missing: 0).
+    pub of_layer: Vec<usize>,
+    /// Kerf per wood (index 0 unused).
+    pub kerf: Vec<crate::pipeline::Kerf>,
 }
 
 /// Why nested export was refused.
@@ -1148,6 +1193,8 @@ pub struct PlannedSheet {
     pub size: (i32, i32),
     /// The free rectangles it leaves afterwards.
     pub free: Vec<Free>,
+    /// Its wood (0: the piece's own; see [`plan_sheets_woods`]).
+    pub wood: usize,
 }
 
 /// A plan: the parts, and the sheets they're on (fresh sheets first, in cut
@@ -1255,6 +1302,22 @@ pub fn plan_sheets_with(
     stock: (i32, i32),
     offcuts: &[Offcut],
 ) -> Result<SheetPlan, String> {
+    plan_sheets_woods(piece, thickness, stock, offcuts, &[])
+}
+
+/// [`plan_sheets_with`] for a piece cut from more than one wood (PLAN §2,
+/// per-stock multi-nest): `wood_of[i]` is layer i's wood (0 = the piece's
+/// own, as is any layer not listed). Each wood is nested on its own
+/// sheets, the woods in cut order (the wood of the front layer first); the
+/// spacers, fence and frame parts are cut from wood 0, and only wood 0 can
+/// use the offcuts.
+pub fn plan_sheets_woods(
+    piece: &Piece,
+    thickness: i32,
+    stock: (i32, i32),
+    offcuts: &[Offcut],
+    wood_of: &[usize],
+) -> Result<SheetPlan, String> {
     let layout = layout(piece, thickness).ok_or("this outline isn't supported yet")?;
     let (w, h) = piece.outline.size();
     let fence = fenced(piece, stock);
@@ -1299,22 +1362,28 @@ pub fn plan_sheets_with(
     // small parts on sheets of their own (no layer on them) all fit there,
     // so an offcut always saves a fresh sheet and never moves a spacer off
     // a layer's sheet, where it costs nothing.
-    let alone =
-        ll_gen::nest::shelf(&boxes, stock, MARGIN, SPACER_SPACING).map_err(|e| e.to_string())?;
-    let layer_sheets: Vec<usize> = kinds
+    let group = |i: usize| match kinds[i] {
+        PartKind::Layer(l) => wood_of.get(l).copied().unwrap_or(0),
+        _ => 0,
+    };
+    let own: Vec<usize> = (0..kinds.len()).filter(|&i| group(i) == 0).collect();
+    let own_boxes: Vec<(i32, i32)> = own.iter().map(|&i| boxes[i]).collect();
+    let alone = ll_gen::nest::shelf(&own_boxes, stock, MARGIN, SPACER_SPACING)
+        .map_err(|e| e.to_string())?;
+    let sheet_of = |i: usize| own.iter().position(|&j| j == i).map(|k| alone[k].sheet);
+    let layer_sheets: Vec<usize> = own
         .iter()
-        .zip(&alone)
-        .filter(|(k, _)| matches!(k, PartKind::Layer(_)))
-        .map(|(_, p)| p.sheet)
+        .filter(|&&i| matches!(kinds[i], PartKind::Layer(_)))
+        .filter_map(|&i| sheet_of(i))
         .collect();
-    let mut waiting: Vec<(usize, (i32, i32))> = kinds
+    let mut waiting: Vec<(usize, (i32, i32))> = own
         .iter()
-        .enumerate()
-        .filter(|(i, k)| {
-            matches!(k, PartKind::Spacer | PartKind::FenceSegment)
-                && !layer_sheets.contains(&alone[*i].sheet)
+        .copied()
+        .filter(|&i| {
+            matches!(kinds[i], PartKind::Spacer | PartKind::FenceSegment)
+                && sheet_of(i).is_some_and(|sh| !layer_sheets.contains(&sh))
         })
-        .map(|(i, _)| (i, boxes[i]))
+        .map(|i| (i, boxes[i]))
         .collect();
     let wanted = waiting.len();
     // Per offcut used: (its index, the parts placed (part, x, y), what's left).
@@ -1345,42 +1414,52 @@ pub fn plan_sheets_with(
         .collect();
     // Everything else on fresh sheets.
     let main: Vec<usize> = (0..kinds.len()).filter(|i| !taken.contains(i)).collect();
-    let main_boxes: Vec<(i32, i32)> = main.iter().map(|&i| boxes[i]).collect();
-    let placed = ll_gen::nest::shelf(&main_boxes, stock, MARGIN, SPACER_SPACING)
-        .map_err(|e| e.to_string())?;
-    let fresh = placed.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
-    let mut parts: Vec<PlannedPart> = main
-        .iter()
-        .zip(&placed)
-        .map(|(&i, p)| PlannedPart {
-            kind: kinds[i],
-            sheet: p.sheet,
-            x: p.x,
-            y: p.y,
-            w: boxes[i].0,
-            h: boxes[i].1,
-        })
-        .collect();
     let usable = Free {
         x: MARGIN,
         y: MARGIN,
         w: stock.0 - 2 * MARGIN,
         h: stock.1 - 2 * MARGIN,
     };
-    let mut sheets: Vec<PlannedSheet> = (0..fresh)
-        .map(|k| {
-            let on: Vec<(i32, i32, i32, i32)> = parts
+    // Each wood on its own sheets, in the order the woods first come up.
+    let mut order: Vec<usize> = Vec::new();
+    for &i in &main {
+        if !order.contains(&group(i)) {
+            order.push(group(i));
+        }
+    }
+    let mut parts: Vec<PlannedPart> = Vec::new();
+    let mut sheets: Vec<PlannedSheet> = Vec::new();
+    for g in order {
+        let idx: Vec<usize> = main.iter().copied().filter(|&i| group(i) == g).collect();
+        let gb: Vec<(i32, i32)> = idx.iter().map(|&i| boxes[i]).collect();
+        let placed =
+            ll_gen::nest::shelf(&gb, stock, MARGIN, SPACER_SPACING).map_err(|e| e.to_string())?;
+        let base = sheets.len();
+        let count = placed.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
+        let start = parts.len();
+        parts.extend(idx.iter().zip(&placed).map(|(&i, p)| PlannedPart {
+            kind: kinds[i],
+            sheet: base + p.sheet,
+            x: p.x,
+            y: p.y,
+            w: boxes[i].0,
+            h: boxes[i].1,
+        }));
+        for k in 0..count {
+            let on: Vec<(i32, i32, i32, i32)> = parts[start..]
                 .iter()
-                .filter(|p| p.sheet == k)
+                .filter(|p| p.sheet == base + k)
                 .map(|p| (p.x, p.y, p.w, p.h))
                 .collect();
-            PlannedSheet {
+            sheets.push(PlannedSheet {
                 offcut: None,
                 size: stock,
                 free: free_after(&on, usable, SPACER_SPACING),
-            }
-        })
-        .collect();
+                wood: g,
+            });
+        }
+    }
+    let fresh = sheets.len();
     for (j, (oi, here, free)) in in_offcut.into_iter().enumerate() {
         for (i, x, y) in here {
             parts.push(PlannedPart {
@@ -1396,6 +1475,7 @@ pub fn plan_sheets_with(
             offcut: Some(oi),
             size: offcuts[oi].sheet,
             free,
+            wood: 0,
         });
     }
     Ok(SheetPlan { parts, sheets })
@@ -1423,6 +1503,21 @@ pub fn export_sheets_with(
     stock: (i32, i32),
     offcuts: &[Offcut],
 ) -> Result<Result<Vec<NestedSheet>, NestBlocked>, EvalError> {
+    export_sheets_woods(piece, eval, acks, stock, offcuts, &Woods::default())
+}
+
+/// [`export_sheets_with`] for a piece cut from more than one wood: each
+/// layer is cut with its own wood's kerf, on that wood's sheets
+/// ([`plan_sheets_woods`]). Evaluate the piece with the strictest rules of
+/// the woods used, so every layer is checked for its own wood or harder.
+pub fn export_sheets_woods(
+    piece: &Piece,
+    eval: &Evaluation,
+    acks: &BTreeSet<IssueId>,
+    stock: (i32, i32),
+    offcuts: &[Offcut],
+    woods: &Woods,
+) -> Result<Result<Vec<NestedSheet>, NestBlocked>, EvalError> {
     if let Err(why) = gate(eval, acks) {
         return Ok(Err(NestBlocked::Gate(why)));
     }
@@ -1437,7 +1532,7 @@ pub fn export_sheets_with(
     let SheetPlan {
         parts: plan,
         sheets: planned,
-    } = match plan_sheets_with(piece, s.thickness, stock, offcuts) {
+    } = match plan_sheets_woods(piece, s.thickness, stock, offcuts, &woods.of_layer) {
         Ok(p) => p,
         Err(e) => return Ok(Err(NestBlocked::TooBig(e))),
     };
@@ -1455,26 +1550,37 @@ pub fn export_sheets_with(
     // The ring's outer edge: one release cut. Its inner edge is the layer's
     // own outline cut, one kerf clear of the layer (≈ the 0.2 mm fit).
     let frame = frame_rings(piece, stock, s.thickness).is_some();
-    let ring = if !fence && !frame {
-        Vec::new()
-    } else if round {
-        let r = w / 2 + s.kerf_release + FENCE_WIDTH;
-        let mut outer = flatten(&ring_circle(r), TOL_FULL);
-        if area2(&outer) < 0 {
-            outer.reverse(); // material: positive area
+    // A layer's wood: its kerf, and its mean release kerf (the ring's gap).
+    let kerf_of = |i: usize| -> (crate::pipeline::Kerf, i32) {
+        match woods.of_layer.get(i).copied().unwrap_or(0) {
+            0 => (s.kerf, s.kerf_release),
+            g => woods.kerf.get(g).map_or((s.kerf, s.kerf_release), |k| {
+                (*k, (k.release.0 + k.release.1) / 2)
+            }),
         }
-        emit(&[vec![outer]], s.kerf)?.1
-    } else {
+    };
+    let ring_for = |kerf: crate::pipeline::Kerf, kr: i32| -> Result<Vec<Contour>, EvalError> {
+        if !fence && !frame {
+            return Ok(Vec::new());
+        }
+        if round {
+            let r = w / 2 + kr + FENCE_WIDTH;
+            let mut outer = flatten(&ring_circle(r), TOL_FULL);
+            if area2(&outer) < 0 {
+                outer.reverse(); // material: positive area
+            }
+            return Ok(emit(&[vec![outer]], kerf)?.1);
+        }
         // Any other outline: the outline grown by a kerf plus the width.
         let Some(c) = crate::pipeline::outline_contour(&piece.outline) else {
-            return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
+            return Ok(Vec::new());
         };
         let mut o = flatten(&c, TOL_FULL);
         if area2(&o) < 0 {
             o.reverse();
         }
-        let grown = offset(&[vec![o]], s.kerf_release + FENCE_WIDTH, TOL_FULL)?;
-        emit(&grown, s.kerf)?.1
+        let grown = offset(&[vec![o]], kr + FENCE_WIDTH, TOL_FULL)?;
+        Ok(emit(&grown, kerf)?.1)
     };
     // The frame's plain rings and lip, cut on their own: the ring between
     // the layer's slot (outline + a kerf, as if cut around a layer) and the
@@ -1521,7 +1627,8 @@ pub fn export_sheets_with(
                     let tabbed = piece.make.tabs
                         && !matches!(piece.outline, Outline::Silhouette { .. })
                         && *i + 1 < n;
-                    let (c, r) = emit_tabbed(&wr.material, s.kerf, tabbed)?;
+                    let (kerf, kr) = kerf_of(*i);
+                    let (c, r) = emit_tabbed(&wr.material, kerf, tabbed)?;
                     cut.extend(place(&c, at));
                     release.extend(place(&r, at));
                     score.extend(place(&wr.score, at));
@@ -1529,18 +1636,13 @@ pub fn export_sheets_with(
                     let fenced_here = ringed(fence, frame, *i, n);
                     if fenced_here {
                         // After the layer's outline: cut inside out.
-                        release.extend(place(&ring, at));
+                        release.extend(place(&ring_for(kerf, kr)?, at));
                         parts.push(PartKind::Fence(*i));
                     }
                     // Hold-down marks in the box corners, outside the part
                     // (round parts: a rectangle's box has no waste corners).
                     if round {
-                        let outer = w / 2
-                            + if fenced_here {
-                                s.kerf_release + FENCE_WIDTH
-                            } else {
-                                0
-                            };
+                        let outer = w / 2 + if fenced_here { kr + FENCE_WIDTH } else { 0 };
                         score.extend(place(&hold_down_marks(outer), at));
                     }
                 }
@@ -1590,6 +1692,7 @@ pub fn export_sheets_with(
             parts,
             offcut: this.offcut,
             free: this.free.clone(),
+            wood: this.wood,
         });
     }
     Ok(Ok(out))
@@ -1694,6 +1797,7 @@ pub fn export_copies(
             parts,
             offcut: None,
             free: free_after(&on, usable, SPACER_SPACING),
+            wood: 0,
         });
     }
     Ok(Ok(out))
@@ -1871,6 +1975,92 @@ mod nested_tests {
         assert_eq!(frame_rings(&p, stock, 3_000), Some(0));
         let steps = assembly_steps(&p, 3, stock, 3_000);
         assert!(!steps.iter().any(|l| l.starts_with("Fence:")));
+    }
+
+    #[test]
+    fn a_front_in_another_wood_gets_its_own_sheets_and_kerf() {
+        let p = stack_piece(6_000);
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
+        let stock = (304_800, 304_800);
+        let plain = export_sheets(&p, &e, &acks, stock).unwrap().unwrap();
+        let wide = crate::pipeline::Kerf::uniform(400);
+        let woods = Woods {
+            of_layer: vec![0, 1],
+            kerf: vec![e.setup.kerf, wide],
+        };
+        let two = export_sheets_woods(&p, &e, &acks, stock, &[], &woods)
+            .unwrap()
+            .unwrap();
+        // The front (layer 1) first, on a sheet of wood 1 of its own; the
+        // back and the spacers on wood 0.
+        assert_eq!(two[0].wood, 1);
+        assert_eq!(two[0].parts, [PartKind::Layer(1)]);
+        assert!(two[1..].iter().all(|s| s.wood == 0));
+        assert!(
+            two.iter()
+                .flat_map(|s| &s.parts)
+                .filter(|k| **k == PartKind::Spacer)
+                .count()
+                > 0
+        );
+        assert!(
+            two.iter()
+                .filter(|s| s.wood == 1)
+                .all(|s| !s.parts.contains(&PartKind::Spacer))
+        );
+        // The front's outline is cut with wood 1's kerf: a different path.
+        let release = |v: &[NestedSheet], k: PartKind| {
+            v.iter()
+                .find(|s| s.parts.contains(&k))
+                .and_then(|s| s.doc.paths.iter().find(|x| x.op == Op::Release))
+                .map(|x| x.contours.len())
+        };
+        assert_eq!(release(&two, PartKind::Layer(1)), Some(1));
+        let front_two = &two[0].doc;
+        let front_plain = plain
+            .iter()
+            .find(|s| s.parts.contains(&PartKind::Layer(1)))
+            .map(|s| &s.doc)
+            .unwrap();
+        assert_ne!(write(front_two), write(front_plain));
+        for s in &two {
+            assert!(lint(&write(&s.doc)).is_empty());
+        }
+        // The BOM has a sheet line per wood.
+        let b = ll_export::bom::text(&bom_woods(
+            &p,
+            &two,
+            stock,
+            3_000,
+            &["Ply".to_owned(), "Walnut".to_owned()],
+        ));
+        assert!(b.iter().any(|l| l.contains("× Ply, 304.8")));
+        assert!(b.iter().any(|l| l.starts_with("Laser: 1 × Walnut, 304.8")));
+        // One wood: exactly as before.
+        let same = export_sheets_woods(&p, &e, &acks, stock, &[], &Woods::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(same, plain);
+    }
+
+    #[test]
+    fn the_strictest_rules_of_two_woods() {
+        let a = profiles();
+        let b = crate::pipeline::ProfilesIn {
+            min_width: a.min_width + 500,
+            min_gap: a.min_gap - 100,
+            grain_milli: 1_800,
+            ..a
+        };
+        let s = a.strictest(&b);
+        assert_eq!(
+            (s.min_width, s.min_gap, s.grain_milli),
+            (a.min_width + 500, a.min_gap, 1_800)
+        );
+        assert_eq!(s.kerf(), a.kerf());
     }
 
     #[test]

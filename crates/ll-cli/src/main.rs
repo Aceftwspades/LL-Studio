@@ -55,7 +55,7 @@ USAGE:
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM]]
                    [--outline-svg FILE [--size MM] [--frame MM]]
-                   [--spacers-high N] [--material ID] [--thickness MM] [--kerf MM] [--accept-notes] [--no-offcuts] [--out-dir DIR]
+                   [--spacers-high N] [--material ID] [--layer-material N=ID] [--thickness MM] [--kerf MM] [--accept-notes] [--no-offcuts] [--out-dir DIR]
                                         layered spaced mandala (default 7 layers, 260 mm): a Flower
                                         of Life back, web layers with growing windows in front
                                         (vortex: hexagon frames turning 6° per layer;
@@ -76,6 +76,10 @@ USAGE:
                                         spacers and fence arcs go into saved offcuts of the same
                                         material first, and what the sheets leave is saved
                                         (--no-offcuts: neither)
+                                        --layer-material N=ID (N a layer number, 1 = back, or
+                                        `front`) cuts that layer from another wood, on its own
+                                        sheets with that wood's kerf; every layer is checked
+                                        with the strictest rules of the woods used
     ll-cli offcuts [clear | drop ID]    the saved offcuts (leftover sheet areas), or forget them
     ll-cli time-calibrate --estimated MIN --actual MIN [--machine ID]
                                         after timing a sheet: corrects every cutting-time estimate

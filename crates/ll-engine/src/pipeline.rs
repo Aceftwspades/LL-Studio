@@ -145,6 +145,27 @@ impl ProfilesIn {
             grain_along_x: true,
         }
     }
+
+    /// The kerf these profiles cut with.
+    pub fn kerf(&self) -> Kerf {
+        Kerf {
+            inner: axis_kerf(&self.inner),
+            release: axis_kerf(&self.release),
+        }
+    }
+
+    /// Rules no looser than either: the larger minimum width and gap and
+    /// grain factor (for a piece cut from more than one wood, so every
+    /// layer is checked for its own wood or harder). Kerf and thickness
+    /// stay `self`'s.
+    pub fn strictest(&self, other: &Self) -> Self {
+        Self {
+            min_width: self.min_width.max(other.min_width),
+            min_gap: self.min_gap.max(other.min_gap),
+            grain_milli: self.grain_milli.max(other.grain_milli),
+            ..*self
+        }
+    }
 }
 
 fn canon_axis(k: &AxisKerf, e: &mut Encoder) -> Result<(), CanonError> {

@@ -6,10 +6,11 @@
 use crate::piece::{Rules, describe_filled, um};
 use ll_engine::export::{NestBlocked, PartKind};
 use ll_engine::key::Lod;
-use ll_engine::pipeline::Evaluator;
+use ll_engine::pipeline::{Evaluator, ProfilesIn};
 use ll_export::svg::write::{Document, mm};
 use ll_gen::recipe::{Wood, mandala_piece};
 use ll_model::issue::{IssueCode, IssueId, Severity};
+use ll_model::profiles::MaterialProfile;
 use ll_model::project::{LayerRole, Piece};
 use std::collections::BTreeSet;
 
@@ -55,6 +56,9 @@ pub(crate) struct Options {
     pub(crate) frame: bool,
     /// `--backlit`: no back layer, a diffuser behind.
     pub(crate) backlit: bool,
+    /// `--layer-material N=ID`: layers cut from another wood (layer number,
+    /// 1 = back; 0 = the front), each on that wood's own sheets.
+    pub(crate) layer_materials: Vec<(usize, String)>,
 }
 
 impl Default for Options {
@@ -81,6 +85,7 @@ impl Default for Options {
             no_offcuts: false,
             frame: false,
             backlit: false,
+            layer_materials: Vec::new(),
         }
     }
 }
@@ -96,6 +101,8 @@ pub(crate) struct SheetFile {
     pub(crate) offcut: Option<usize>,
     /// The free rectangles the sheet leaves.
     pub(crate) free: Vec<ll_model::offcut::Free>,
+    /// Its wood (0: the piece's own).
+    pub(crate) wood: usize,
 }
 
 /// What the run produced.
@@ -134,12 +141,15 @@ pub(crate) fn piece(o: &Options) -> Piece {
     } else {
         o.rect.map_or(o.diameter, |(w, h, _)| w.min(h))
     };
-    let wood = o.rules.material().map_or(Wood::PLY, |m| {
-        Wood::of(
-            o.rules.min_width.unwrap_or(m.min_width.get()),
-            o.rules.min_gap.unwrap_or(m.min_gap.get()),
-            m.grain_factor_milli,
-        )
+    // The walls suit every wood the piece is cut from (the strictest).
+    let wood = o.rules.profiles(o.thickness).map_or(Wood::PLY, |base| {
+        let p = other_woods(o)
+            .unwrap_or_default()
+            .iter()
+            .fold(base, |acc, m| {
+                acc.strictest(&ProfilesIn::new(m, o.thickness))
+            });
+        Wood::of(p.min_width, p.min_gap, p.grain_milli)
     });
     let mut p = if o.voronoi {
         ll_gen::recipe::voronoi_piece(o.layers, d, gap, wood)
@@ -197,10 +207,48 @@ fn assembly_words(o: &Options) -> String {
     }
 }
 
+/// The other woods named by `--layer-material`, in order of first mention.
+fn other_woods(o: &Options) -> Result<Vec<MaterialProfile>, String> {
+    let b = &crate::catalog::get()?.profiles;
+    let mut out: Vec<MaterialProfile> = Vec::new();
+    for (_, id) in &o.layer_materials {
+        if id == &o.rules.material || out.iter().any(|m| &m.id == id) {
+            continue;
+        }
+        out.push(
+            b.material(id)
+                .cloned()
+                .ok_or_else(|| format!("--layer-material: no material `{id}`"))?,
+        );
+    }
+    Ok(out)
+}
+
+/// Each layer's wood (0 = the piece's own; k = `other_woods()[k - 1]`).
+fn wood_of_layers(o: &Options, n: usize, others: &[MaterialProfile]) -> Result<Vec<usize>, String> {
+    let mut of = vec![0; n];
+    for (k, id) in &o.layer_materials {
+        let i = if *k == 0 { n.saturating_sub(1) } else { k - 1 };
+        if i >= n {
+            return Err(format!(
+                "--layer-material: there is no layer {k} (the piece has {n})"
+            ));
+        }
+        of[i] = others.iter().position(|m| &m.id == id).map_or(0, |g| g + 1);
+    }
+    Ok(of)
+}
+
 /// Evaluates, reports, gates and nests the mandala.
 pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     let p = piece(o);
-    let profiles = o.rules.profiles(o.thickness)?;
+    let others = other_woods(o)?;
+    let wood_of = wood_of_layers(o, p.layers.len(), &others)?;
+    // Checked with the strictest rules of every wood used.
+    let own = o.rules.profiles(o.thickness)?;
+    let profiles = others.iter().fold(own, |acc, m| {
+        acc.strictest(&ProfilesIn::new(m, o.thickness))
+    });
     let eval = Evaluator::new(1 << 30)
         .evaluate(&p, &profiles, Lod::Full)
         .map_err(|e| e.to_string())?;
@@ -251,32 +299,46 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     } else {
         BTreeSet::new()
     };
-    let sheets = match ll_engine::export::export_sheets_with(&p, &eval, &acks, o.stock, &o.offcuts)
-        .map_err(|e| e.to_string())?
-    {
-        Ok(s) => s,
-        Err(NestBlocked::Gate(why)) => {
-            report.extend(why.iter().map(ToString::to_string));
-            return Ok(Outcome {
-                sheets: Vec::new(),
-                report,
-                assembly: Vec::new(),
-                total_time: String::new(),
-                assembly_html: String::new(),
-            });
-        }
-        Err(NestBlocked::TooBig(why)) => {
-            report.push(format!("Not written: {why}."));
-            return Ok(Outcome {
-                sheets: Vec::new(),
-                report,
-                assembly: Vec::new(),
-                total_time: String::new(),
-                assembly_html: String::new(),
-            });
-        }
+    let woods = ll_engine::export::Woods {
+        of_layer: wood_of.clone(),
+        kerf: std::iter::once(own.kerf())
+            .chain(
+                others
+                    .iter()
+                    .map(|m| ProfilesIn::new(m, o.thickness).kerf()),
+            )
+            .collect(),
     };
-    let bom = ll_engine::export::bom(&p, &sheets, o.stock, o.thickness, &o.rules.material()?.name);
+    let sheets =
+        match ll_engine::export::export_sheets_woods(&p, &eval, &acks, o.stock, &o.offcuts, &woods)
+            .map_err(|e| e.to_string())?
+        {
+            Ok(s) => s,
+            Err(NestBlocked::Gate(why)) => {
+                report.extend(why.iter().map(ToString::to_string));
+                return Ok(Outcome {
+                    sheets: Vec::new(),
+                    report,
+                    assembly: Vec::new(),
+                    total_time: String::new(),
+                    assembly_html: String::new(),
+                });
+            }
+            Err(NestBlocked::TooBig(why)) => {
+                report.push(format!("Not written: {why}."));
+                return Ok(Outcome {
+                    sheets: Vec::new(),
+                    report,
+                    assembly: Vec::new(),
+                    total_time: String::new(),
+                    assembly_html: String::new(),
+                });
+            }
+        };
+    let wood_names: Vec<String> = std::iter::once(o.rules.material()?.name)
+        .chain(others.iter().map(|m| m.name.clone()))
+        .collect();
+    let bom = ll_engine::export::bom_woods(&p, &sheets, o.stock, o.thickness, &wood_names);
     let roles: Vec<LayerRole> = p.layers.iter().map(|l| l.role).collect();
     let files: Vec<SheetFile> = sheets
         .into_iter()
@@ -353,6 +415,9 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 }
                 contents.push_str(&format!("{spacers} spacers"));
             }
+            if let Some(m) = s.wood.checked_sub(1).and_then(|g| others.get(g)) {
+                contents.push_str(&format!(" (in {})", m.name));
+            }
             if let Some(off) = s.offcut.and_then(|i| o.offcuts.get(i)) {
                 contents.push_str(&format!(
                     ", cut into the leftover of {} (put it back on the bed in the corner it was cut in)",
@@ -360,12 +425,21 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 ));
             }
             SheetFile {
-                name: format!("{:02}_mandala_{what}.svg", k + 1),
+                name: if s.wood == 0 {
+                    format!("{:02}_mandala_{what}.svg", k + 1)
+                } else {
+                    format!(
+                        "{:02}_mandala_{what}_{}.svg",
+                        k + 1,
+                        others.get(s.wood - 1).map_or("wood", |m| m.id.as_str())
+                    )
+                },
                 doc: crate::piece::adapt(&o.rules, &s.doc),
                 contents,
                 time: String::new(),
                 offcut: s.offcut,
                 free: s.free,
+                wood: s.wood,
             }
         })
         .collect();
@@ -393,7 +467,14 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     let cut = ll_export::time::CutSettings::of(&material);
     let estimates: Vec<_> = files
         .iter()
-        .map(|f| ll_export::time::estimate(&f.doc, cut, &motion))
+        .map(|f| {
+            let c = f
+                .wood
+                .checked_sub(1)
+                .and_then(|g| others.get(g))
+                .map_or(cut, ll_export::time::CutSettings::of);
+            ll_export::time::estimate(&f.doc, c, &motion)
+        })
         .collect();
     let mut files = files;
     for (f, e) in files.iter_mut().zip(&estimates) {
@@ -439,7 +520,17 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         ),
         bom: bom.clone(),
         software: ll_export::adapter::name(o.rules.software).to_owned(),
-        material: material.name.clone(),
+        material: if others.is_empty() {
+            material.name.clone()
+        } else {
+            let mut m = material.name.clone();
+            for (i, g) in wood_of.iter().enumerate() {
+                if let Some(w) = g.checked_sub(1).and_then(|g| others.get(g)) {
+                    m.push_str(&format!("; layer {} in {}", i + 1, w.name));
+                }
+            }
+            m
+        },
         calibrated: matches!(
             material.calibration,
             ll_model::profiles::Calibration::Tested(_)
@@ -615,6 +706,21 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 o.rules.accept_notes = true;
                 i += 1;
                 continue;
+            }
+            "--layer-material" => {
+                let v = val.ok_or("--layer-material needs N=ID, e.g. front=walnut-3mm-20w")?;
+                let (n, id) = v.split_once('=').ok_or(
+                    "--layer-material needs N=ID, e.g. 7=walnut-3mm-20w or front=walnut-3mm-20w",
+                )?;
+                let n = if n == "front" {
+                    0
+                } else {
+                    n.parse::<usize>()
+                        .ok()
+                        .filter(|&k| k >= 1)
+                        .ok_or("--layer-material: N is a layer number (1 = back) or `front`")?
+                };
+                o.layer_materials.push((n, id.to_owned()));
             }
             "--backlit" => {
                 o.backlit = true;
@@ -874,6 +980,51 @@ mod tests {
             );
             assert_eq!(out.sheets.len(), 4);
         }
+    }
+
+    #[test]
+    fn a_walnut_front_on_ply_layers() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "180",
+            "--layer-material",
+            "front=walnut-3mm-20w",
+        ]))
+        .unwrap();
+        assert_eq!(o.layer_materials, [(0, "walnut-3mm-20w".to_owned())]);
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+        let names: Vec<&str> = out.sheets.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names[0], "01_mandala_L3of3-FRONT_walnut-3mm-20w.svg");
+        assert_eq!(out.sheets[0].wood, 1);
+        assert!(out.sheets[1..].iter().all(|f| f.wood == 0));
+        assert!(out.sheets[0].contents.contains("(in Walnut 3 mm)"));
+        assert!(out.assembly_html.contains("layer 3 in Walnut 3 mm"));
+        // The walls suit walnut, the stricter wood: thicker than plain ply's.
+        let plain = Options {
+            layer_materials: Vec::new(),
+            ..o.clone()
+        };
+        let wall = |o: &Options| {
+            piece(o).layers[1].bands[0]
+                .params
+                .get(&ll_model::project::ParamKey("wall".to_owned()))
+                .cloned()
+        };
+        assert_ne!(wall(&o), wall(&plain));
+        assert!(parse(&args(&["--layer-material", "walnut"])).is_err());
+        let bad = Options {
+            layer_materials: vec![(9, "walnut-3mm-20w".to_owned())],
+            ..o
+        };
+        assert!(run(&bad).is_err());
     }
 
     #[test]
