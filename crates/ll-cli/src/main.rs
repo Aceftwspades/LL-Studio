@@ -100,7 +100,7 @@ USAGE:
                                         100 × 100 mm) and mirrored inserts (default walnut); --gap
                                         is your per-side gap from the T8c ladder (default 0)
     ll-cli lamp [--diameter MM] [--top-diameter MM | --sides N [--fold-radius MM]
-                [--window-svg FILE [--window-size MM]]] [--mount uno|harp|pendant|puck[:MM]] [--height MM] [--link MM] [--bulb A19|A21|G25|G30|G40|MM]
+                [--window-svg FILE [--window-size MM]]] [--mount uno|harp|pendant|puck[:MM]] [--accept-flexure-risk] [--height MM] [--link MM] [--bulb A19|A21|G25|G30|G40|MM]
                 [--socket-hole MM] [--material ID] [--thickness MM] [--sheet WxH] [--out-dir DIR]
                                         a cylinder (or, with --top-diameter, a frustum) lamp
                                         shade (default 200 × 180 mm): flexure
@@ -162,6 +162,7 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
         socket_hole: None,
         sheet: (304_800, 304_800),
         kerf: (0, 0),
+        stock: lamp::Stock::default(),
     };
     let mut dir = ".".to_owned();
     let mut i = 0;
@@ -187,6 +188,11 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
             }
             "--pendant" => {
                 l.mount = lamp::Mount::Pendant;
+                i += 1;
+                continue;
+            }
+            "--accept-flexure-risk" => {
+                l.stock.accepted = true;
                 i += 1;
                 continue;
             }
@@ -225,6 +231,15 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
         return Err("windows go in a prism's flats: add --sides N".to_owned());
     }
     let p = rules.profiles(l.thickness)?;
+    let m = rules.material()?;
+    let diode = catalog::get()?
+        .profiles
+        .machine(&m.machine)
+        .is_some_and(|mp| mp.source == ll_model::profiles::LaserSource::BlueDiode);
+    l.stock = lamp::Stock {
+        accepted: l.stock.accepted,
+        ..lamp::Stock::of(&m, diode)
+    };
     let k = p.kerf();
     l.kerf = ((k.release.0 + k.release.1) / 2, (k.inner.0 + k.inner.1) / 2);
     Ok((l, dir))

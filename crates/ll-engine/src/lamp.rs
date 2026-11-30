@@ -139,6 +139,41 @@ pub struct Lamp {
     pub sheet: (i32, i32),
     /// Kerf (release, inner), µm.
     pub kerf: (i32, i32),
+    /// The wood the panels are cut from (PLAN §5.0's flexure stock rules).
+    pub stock: Stock,
+}
+
+/// The panels' wood, for the flexure stock rules.
+#[derive(Clone, Debug, Default)]
+pub struct Stock {
+    /// Its display name.
+    pub name: String,
+    /// Solid wood (a board), not ply.
+    pub solid: bool,
+    /// Oak, padauk or purpleheart: brittle in a flexure.
+    pub brittle: bool,
+    /// Cut on a diode laser (its char takes more of a link).
+    pub diode: bool,
+    /// The brittle wood's hard warning acknowledged, after its bend test
+    /// passed.
+    pub accepted: bool,
+}
+
+impl Stock {
+    /// From a material profile on its machine.
+    #[must_use]
+    pub fn of(m: &ll_model::profiles::MaterialProfile, diode: bool) -> Self {
+        let id = m.id.to_ascii_lowercase();
+        Self {
+            name: m.name.clone(),
+            solid: m.grain_factor_milli > 1_000,
+            brittle: ["oak", "padauk", "purpleheart"]
+                .iter()
+                .any(|w| id.contains(w)),
+            diode,
+            accepted: false,
+        }
+    }
 }
 
 /// The files, the panel count and the lines to print; `Err` for a shade
@@ -493,6 +528,13 @@ fn rounded_polygon(c: (i32, i32), n: u32, a: i32, rc: i32) -> Contour {
 
 /// Makes the shade.
 pub fn make(l: &Lamp) -> Result<Made, String> {
+    // HARD (an Advisory needing acknowledgement): brittle species.
+    if l.stock.brittle && !l.stock.accepted {
+        return Err(format!(
+            "{} cracks in a flexure: cut the T8b bend test in it first, and only if it passes acknowledge the risk (--accept-flexure-risk, or the tick in the app); ply is the safe choice",
+            l.stock.name
+        ));
+    }
     let top = l.top.unwrap_or(l.diameter);
     let prism = match l.sides {
         Some(n) if !(3..=16).contains(&n) => return Err("--sides is 3 to 16".to_owned()),
@@ -776,6 +818,29 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
             mm(open_top),
             if spider_top { " (the spider's windows, as one disc)" } else { "" },
             mm(need)
+        ));
+    }
+    if l.stock.solid {
+        lines.push(format!(
+            "note: {} is solid wood: cut the T8b bend test in it first, and lay the board with its grain running along the panels (left to right), so it runs round the shade; never bend across the grain.{}",
+            l.stock.name,
+            if prism.is_none() {
+                " A prism (fewer, sharper folds; flat faces) is the better shade for solid wood."
+            } else {
+                ""
+            }
+        ));
+    }
+    if l.stock.brittle {
+        lines.push(format!(
+            "warning: {} flexures are brittle; you've accepted the risk after a passing bend test. Bend slowly, and warm the panels if they resist.",
+            l.stock.name
+        ));
+    }
+    if l.stock.diode && l.link < 1_500 {
+        lines.push(format!(
+            "warning: a {} mm link on a diode laser: its char takes about a quarter of a 1 mm link, so links under 1.5 mm crack more easily",
+            mm(l.link)
         ));
     }
     if solid {
@@ -1231,6 +1296,7 @@ mod tests {
             link: 1_500,
             bulb: 60_000,
             socket_hole: None,
+            stock: Stock::default(),
             sheet: (304_800, 304_800),
             kerf: (170, 170),
         }
@@ -1587,5 +1653,50 @@ mod tests {
         .err()
         .unwrap();
         assert!(e.contains("puck"), "{e}");
+    }
+
+    #[test]
+    fn flexure_stock_rules() {
+        let oak = Stock {
+            name: "Oak 3 mm".to_owned(),
+            solid: true,
+            brittle: true,
+            diode: true,
+            accepted: false,
+        };
+        let e = make(&Lamp {
+            stock: oak.clone(),
+            ..lamp()
+        })
+        .err()
+        .unwrap();
+        assert!(e.contains("Oak 3 mm cracks in a flexure"), "{e}");
+        let m = make(&Lamp {
+            stock: Stock {
+                accepted: true,
+                ..oak
+            },
+            link: 1_000,
+            ..lamp()
+        })
+        .unwrap();
+        let has = |s: &str| m.lines.iter().any(|l| l.contains(s));
+        assert!(has("grain running along the panels") && has("A prism"));
+        assert!(has("accepted the risk") && has("a 1 mm link on a diode"));
+        // Ply on a diode at 1.5 mm: no stock notes.
+        let m = make(&Lamp {
+            stock: Stock {
+                name: "Ply".to_owned(),
+                diode: true,
+                ..Stock::default()
+            },
+            ..lamp()
+        })
+        .unwrap();
+        assert!(
+            !m.lines
+                .iter()
+                .any(|l| l.starts_with("warning") || l.contains("solid wood"))
+        );
     }
 }

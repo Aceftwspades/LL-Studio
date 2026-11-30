@@ -30,6 +30,8 @@ pub(super) struct LampState {
     bulb: String,
     mount: Mount,
     puck: f64,
+    /// A brittle wood's flexure risk acknowledged (after its bend test).
+    accept_risk: bool,
     message: String,
 }
 
@@ -47,6 +49,7 @@ impl Default for LampState {
             bulb: "A19".to_owned(),
             mount: Mount::Uno,
             puck: 70.0,
+            accept_risk: false,
             message: String::new(),
         }
     }
@@ -87,6 +90,20 @@ impl App {
             socket_hole: None,
             sheet: super::STOCK,
             kerf,
+            stock: self
+                .profiles
+                .as_ref()
+                .and_then(|b| {
+                    let m = b.material(&self.material)?;
+                    let diode = b
+                        .machine(&m.machine)
+                        .is_some_and(|mp| mp.source == ll_model::profiles::LaserSource::BlueDiode);
+                    Some(ll_engine::lamp::Stock {
+                        accepted: s.accept_risk,
+                        ..ll_engine::lamp::Stock::of(m, diode)
+                    })
+                })
+                .unwrap_or_default(),
         })
     }
 
@@ -165,6 +182,8 @@ impl App {
                                     .on_hover_text("A19, A21, G25, G30, G40 or its diameter in mm: LED only");
                             });
                         }
+                        ui.checkbox(&mut s.accept_risk, "Bend test passed in this wood")
+                            .on_hover_text("Oak, padauk and purpleheart crack in flexures: tick this only after your T8b bend test in that wood passed");
                         ui.add_space(6.0);
                         if ui
                             .add_enabled(made.is_ok(), egui::Button::new("Export"))

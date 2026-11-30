@@ -13,6 +13,10 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Flexure stock rules for lamp shades (PLAN §5.0).**
+  - **Brittle woods:** oak, padauk and purpleheart panels are refused until you acknowledge the risk after a passing T8b bend test (`--accept-flexure-risk`, or "Bend test passed in this wood" in the app). Once accepted, a warning stays in the steps.
+  - **Solid wood:** gets a note to bend-test first and to lay the grain along the panels, so it runs round the shade and never across the bend. Cylinders and frustums also get a suggestion to use a prism instead.
+  - **Thin links:** on a diode laser, links under 1.5 mm are warned, since the char takes about a quarter of a 1 mm link.
 - **Inlay in the app.** Home has an **Inlay…** button that opens a window with the CLI's settings:
   - **Settings:** the motif SVG (type its path, or drop the file on the window); its size; a round or rectangular board with its corner; the ground and insert woods (the current laser's); the per-side gap from the T8c ladder; and the backer.
   - **Preview:** the ground board and the mirrored inserts are drawn at the same scale, with the errors, notes and glue-up guide. The result is recomputed only when a setting changes.
