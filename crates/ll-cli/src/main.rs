@@ -7,7 +7,7 @@ mod bendfit;
 mod catalog;
 mod coupon;
 mod inlay;
-mod lamp;
+use ll_engine::lamp;
 mod mandala;
 mod offcuts;
 mod ornament;

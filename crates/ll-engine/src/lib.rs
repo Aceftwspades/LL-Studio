@@ -11,5 +11,6 @@ pub mod export;
 pub mod fingerprint;
 pub mod inlay;
 pub mod key;
+pub mod lamp;
 pub mod pipeline;
 pub mod stages;

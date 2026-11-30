@@ -35,12 +35,12 @@ const WIN_MARGIN: i32 = 6_000;
 const MARGIN: i32 = 5_000;
 const SPACING: i32 = 4_000;
 /// Wood-to-bulb clearance, µm (PLAN §5.0 HARD check).
-pub(crate) const CLEARANCE: i32 = 40_000;
+pub const CLEARANCE: i32 = 40_000;
 /// A low-voltage LED puck's clearance to the shade's wall.
 const PUCK_CLEARANCE: i32 = 10_000;
 
 /// A bulb's diameter, µm, by its code (A19, A21, G25, G40) or in mm.
-pub(crate) fn bulb(v: &str) -> Option<i32> {
+pub fn bulb(v: &str) -> Option<i32> {
     Some(match v.to_ascii_uppercase().as_str() {
         "A19" => 60_000,
         "A21" => 67_000,
@@ -58,7 +58,7 @@ pub(crate) fn bulb(v: &str) -> Option<i32> {
 
 /// How a shade is held (PLAN §5.0's mounts).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Mount {
+pub enum Mount {
     /// A table lamp: an E26 socket's shade ring (UNO fitter) through the
     /// bottom ring's spider.
     Uno,
@@ -74,7 +74,7 @@ pub(crate) enum Mount {
 
 impl Mount {
     /// Parses `uno`, `harp`, `pendant` or `puck[:MM]` (default 70 mm).
-    pub(crate) fn parse(v: &str) -> Option<Self> {
+    pub fn parse(v: &str) -> Option<Self> {
         match v {
             "uno" => Some(Self::Uno),
             "harp" => Some(Self::Harp),
@@ -106,43 +106,76 @@ impl Mount {
 }
 
 /// A motif's closed shapes, µm, centred.
-pub(crate) type Motif = Vec<Vec<(i32, i32)>>;
+pub type Motif = Vec<Vec<(i32, i32)>>;
 
 /// What to make, µm.
-pub(crate) struct Lamp {
+pub struct Lamp {
     /// The bottom diameter (the whole shade's, for a cylinder).
-    pub(crate) diameter: i32,
+    pub diameter: i32,
     /// A different top diameter: a frustum (cone cut flat).
-    pub(crate) top: Option<i32>,
+    pub top: Option<i32>,
     /// A prism of this many flat sides (`diameter` across its corners),
     /// folding on hinge zones at the corners.
-    pub(crate) sides: Option<u32>,
+    pub sides: Option<u32>,
     /// The corners' fold radius at the ply's middle (prisms).
-    pub(crate) fold: i32,
+    pub fold: i32,
     /// A motif cut through each whole flat (prisms), and its longer side
     /// (0: as large as fits).
-    pub(crate) window: Option<(Motif, i32)>,
+    pub window: Option<(Motif, i32)>,
     /// How it's held, and so which ring carries the spider.
-    pub(crate) mount: Mount,
-    pub(crate) height: i32,
-    pub(crate) thickness: i32,
+    pub mount: Mount,
+    /// The shade's height (slant height for a frustum's panels: its
+    /// vertical height).
+    pub height: i32,
+    /// The ply's measured thickness.
+    pub thickness: i32,
     /// Hinge link width (from the T8b bend test).
-    pub(crate) link: i32,
-    pub(crate) bulb: i32,
+    pub link: i32,
+    /// The bulb's diameter (its glass or diffuser envelope).
+    pub bulb: i32,
     /// The spider's centre hole; `None` for the mount's default.
-    pub(crate) socket_hole: Option<i32>,
-    pub(crate) sheet: (i32, i32),
+    pub socket_hole: Option<i32>,
+    /// The sheet the panels and rings are cut from.
+    pub sheet: (i32, i32),
     /// Kerf (release, inner), µm.
-    pub(crate) kerf: (i32, i32),
+    pub kerf: (i32, i32),
 }
 
 /// The files, the panel count and the lines to print; `Err` for a shade
 /// that can't be made.
-pub(crate) struct Made {
-    pub(crate) sheets: Vec<(String, Document)>,
+pub struct Made {
+    /// The cut files: (name, document).
+    pub sheets: Vec<(String, Document)>,
     /// The wrap preview (an SVG to look at, not to cut).
-    pub(crate) preview: String,
-    pub(crate) lines: Vec<String>,
+    pub preview: String,
+    /// The same preview as styled polylines, mm, y down.
+    pub drawn: Vec<Stroke>,
+    /// The summary, steps and notes.
+    pub lines: Vec<String>,
+}
+
+/// What a preview line is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StrokeKind {
+    /// An outline in view (rims, sides).
+    Edge,
+    /// A rim's hidden back half.
+    Hidden,
+    /// A panel joint.
+    Seam,
+    /// A slot or window.
+    Cut,
+}
+
+/// One preview polyline, mm.
+#[derive(Clone, Debug)]
+pub struct Stroke {
+    /// What it is.
+    pub kind: StrokeKind,
+    /// Its points (x right, y down), mm.
+    pub points: Vec<(f64, f64)>,
+    /// Closed (a cut's outline).
+    pub closed: bool,
 }
 
 fn grown_rect(x: i32, y: i32, w: i32, h: i32, by: i32) -> Contour {
@@ -284,7 +317,7 @@ impl Prism {
                     ));
                 }
                 let scaled: Vec<Vec<(i32, i32)>> = scale_motif(m, size);
-                Some(ll_engine::inlay::windows(&scaled, ki)?)
+                Some(crate::inlay::windows(&scaled, ki)?)
             }
             None => None,
         };
@@ -331,7 +364,7 @@ impl Prism {
                         && j + 1 < *k
                     {
                         let cx = zx + self.arc + self.flat / 2;
-                        cut.extend(ll_engine::inlay::place(w, cx, y + l.height / 2));
+                        cut.extend(crate::inlay::place(w, cx, y + l.height / 2));
                     }
                 }
                 // The preview: this panel's cuts round the prism.
@@ -459,7 +492,7 @@ fn rounded_polygon(c: (i32, i32), n: u32, a: i32, rc: i32) -> Contour {
 }
 
 /// Makes the shade.
-pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
+pub fn make(l: &Lamp) -> Result<Made, String> {
     let top = l.top.unwrap_or(l.diameter);
     let prism = match l.sides {
         Some(n) if !(3..=16).contains(&n) => return Err("--sides is 3 to 16".to_owned()),
@@ -760,6 +793,7 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
     Ok(Made {
         sheets,
         preview: wrap.svg(l.height),
+        drawn: wrap.strokes(),
         lines,
     })
 }
@@ -1029,7 +1063,7 @@ fn doc(size: (i32, i32), cut: Vec<Contour>, release: Vec<Contour>) -> Document {
 /// 25° above, its cuts mapped round it from the flat panels. Points are
 /// (x, z, v): across, toward the viewer, and down from the top, µm.
 #[derive(Default)]
-pub(crate) struct Wrap {
+pub struct Wrap {
     features: Vec<Vec<[f64; 3]>>,
     seams: Vec<Vec<[f64; 3]>>,
     rims: Vec<Vec<[f64; 3]>>,
@@ -1046,17 +1080,89 @@ impl Wrap {
         self.rims.push(p);
     }
 
-    /// The preview as an SVG in mm: the front half drawn dark, the rims'
-    /// back halves dashed; the sides' outline from the rims' extremes.
-    fn svg(&self, height: i32) -> String {
-        use std::fmt::Write as _;
+    /// The preview's polylines, mm, seen from 25° above: the top rim whole,
+    /// the bottom rim's back half hidden, the sides from the rims'
+    /// extremes, and the seams and cuts on the front half.
+    fn strokes(&self) -> Vec<Stroke> {
         let e = 25f64.to_radians();
         let (ce, se) = (libm::cos(e), libm::sin(e));
         let pr = |p: &[f64; 3]| (p[0] / 1_000.0, (p[2] * ce + p[1] * se) / 1_000.0);
-        let all = self.rims.iter().flatten();
+        let mut out = Vec::new();
+        let mut push = |kind, points: Vec<(f64, f64)>, closed| {
+            if points.len() > 1 {
+                out.push(Stroke {
+                    kind,
+                    points,
+                    closed,
+                });
+            }
+        };
+        for rim in &self.rims {
+            if rim.first().is_some_and(|p| p[2] < 1.0) {
+                push(StrokeKind::Edge, rim.iter().map(pr).collect(), false);
+                continue;
+            }
+            for front in [true, false] {
+                let mut run: Vec<(f64, f64)> = Vec::new();
+                for p in rim {
+                    if (p[1] >= 0.0) == front {
+                        run.push(pr(p));
+                    } else if !run.is_empty() {
+                        let kind = if front {
+                            StrokeKind::Edge
+                        } else {
+                            StrokeKind::Hidden
+                        };
+                        push(kind, core::mem::take(&mut run), false);
+                    }
+                }
+                let kind = if front {
+                    StrokeKind::Edge
+                } else {
+                    StrokeKind::Hidden
+                };
+                push(kind, run, false);
+            }
+        }
+        if let [a, b] = &self.rims[..] {
+            let ext = |r: &Vec<[f64; 3]>| {
+                let lo = r
+                    .iter()
+                    .copied()
+                    .fold([f64::MAX, 0.0, 0.0], |m, p| if p[0] < m[0] { p } else { m });
+                let hi = r
+                    .iter()
+                    .copied()
+                    .fold([f64::MIN, 0.0, 0.0], |m, p| if p[0] > m[0] { p } else { m });
+                (pr(&lo), pr(&hi))
+            };
+            let ((al, ah), (bl, bh)) = (ext(a), ext(b));
+            push(StrokeKind::Edge, vec![al, bl], false);
+            push(StrokeKind::Edge, vec![ah, bh], false);
+        }
+        for f in self.seams.iter().filter(|f| f.iter().all(|p| p[1] > 0.0)) {
+            push(StrokeKind::Seam, f.iter().map(pr).collect(), false);
+        }
+        for f in self
+            .features
+            .iter()
+            .filter(|f| f.iter().all(|p| p[1] > 0.0))
+        {
+            push(StrokeKind::Cut, f.iter().map(pr).collect(), true);
+        }
+        out
+    }
+
+    /// The preview as an SVG, mm.
+    fn svg(&self, height: i32) -> String {
+        use std::fmt::Write as _;
+        let strokes = self.strokes();
         let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-        for p in all {
-            let (x, y) = pr(p);
+        for &(x, y) in strokes
+            .iter()
+            .filter(|s| s.kind != StrokeKind::Cut)
+            .flat_map(|s| &s.points)
+        {
             (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
         }
         let m = 10.0;
@@ -1067,89 +1173,33 @@ impl Wrap {
             w = x1 - x0 + 2.0 * m,
             h = y1 - y0 + 2.0 * m + 8.0,
         );
-        let path = |pts: &[(f64, f64)], closed: bool| {
+        for kind in [
+            StrokeKind::Hidden,
+            StrokeKind::Edge,
+            StrokeKind::Seam,
+            StrokeKind::Cut,
+        ] {
             let mut d = String::new();
-            for (i, (x, y)) in pts.iter().enumerate() {
-                let _ = write!(d, "{}{x:.2},{y:.2} ", if i == 0 { "M" } else { "L" });
-            }
-            if closed {
-                d.push('Z');
-            }
-            d
-        };
-        // The rims: the top one seen whole from above, the bottom one's
-        // back half hidden (dashed).
-        for rim in &self.rims {
-            let is_top = rim.first().is_some_and(|p| p[2] < 1.0);
-            for front in [true, false] {
-                let mut run: Vec<(f64, f64)> = Vec::new();
-                let flush = |run: &mut Vec<(f64, f64)>, out: &mut String| {
-                    if run.len() > 1 {
-                        let _ = writeln!(
-                            out,
-                            "<path d=\"{}\" stroke=\"{}\" stroke-width=\"0.5\"{}/>",
-                            path(run, false),
-                            if front { "#333" } else { "#aaa" },
-                            if front {
-                                ""
-                            } else {
-                                " stroke-dasharray=\"2 1.5\""
-                            }
-                        );
-                    }
-                    run.clear();
-                };
-                for p in rim {
-                    if is_top || (p[1] >= 0.0) == front {
-                        run.push(pr(p));
-                    } else {
-                        flush(&mut run, &mut out);
-                    }
+            for st in strokes.iter().filter(|s| s.kind == kind) {
+                for (i, (x, y)) in st.points.iter().enumerate() {
+                    let _ = write!(d, "{}{x:.2},{y:.2} ", if i == 0 { "M" } else { "L" });
                 }
-                flush(&mut run, &mut out);
-                if is_top {
-                    break;
+                if st.closed {
+                    d.push('Z');
                 }
             }
-        }
-        // The sides: from each rim's leftmost and rightmost points.
-        if let [a, b] = &self.rims[..] {
-            let ext = |r: &Vec<[f64; 3]>| {
-                let l = r
-                    .iter()
-                    .copied()
-                    .fold([f64::MAX, 0.0, 0.0], |m, p| if p[0] < m[0] { p } else { m });
-                let h = r
-                    .iter()
-                    .copied()
-                    .fold([f64::MIN, 0.0, 0.0], |m, p| if p[0] > m[0] { p } else { m });
-                (pr(&l), pr(&h))
+            if d.is_empty() {
+                continue;
+            }
+            let style = match kind {
+                StrokeKind::Hidden => {
+                    "stroke=\"#aaa\" stroke-width=\"0.5\" stroke-dasharray=\"2 1.5\""
+                }
+                StrokeKind::Edge => "stroke=\"#333\" stroke-width=\"0.5\"",
+                StrokeKind::Seam => "stroke=\"#c80\" stroke-width=\"0.35\"",
+                StrokeKind::Cut => "stroke=\"#222\" stroke-width=\"0.25\"",
             };
-            let ((al, ah), (bl, bh)) = (ext(a), ext(b));
-            for (p, q) in [(al, bl), (ah, bh)] {
-                let _ = writeln!(
-                    out,
-                    "<path d=\"{}\" stroke=\"#333\" stroke-width=\"0.5\"/>",
-                    path(&[p, q], false)
-                );
-            }
-        }
-        // Seams and cuts on the front half.
-        for (set, colour, w) in [(&self.seams, "#c80", 0.35), (&self.features, "#222", 0.25)] {
-            let mut d = String::new();
-            for f in set.iter().filter(|f| f.iter().all(|p| p[1] > 0.0)) {
-                let pts: Vec<(f64, f64)> = f.iter().map(pr).collect();
-                d.push_str(&path(
-                    &pts,
-                    set.len() == self.features.len() && pts.len() > 2,
-                ));
-            }
-            if !d.is_empty() {
-                let _ = writeln!(
-                    out,
-                    "<path d=\"{d}\" stroke=\"{colour}\" stroke-width=\"{w}\"/>"
-                );
-            }
+            let _ = writeln!(out, "<path d=\"{d}\" {style}/>");
         }
         let _ = writeln!(
             out,
@@ -1458,11 +1508,12 @@ mod tests {
             assert!(svg.starts_with("<svg") && svg.contains("not a cut file"));
             // Two rims (one with a hidden back half), two sides, seams and cuts.
             assert!(svg.contains("stroke-dasharray"));
-            assert!(
-                svg.matches("<path").count() >= 6,
-                "{}",
-                svg.matches("<path").count()
-            );
+            // One path per kind: hidden, edges, seams, cuts.
+            assert_eq!(svg.matches("<path").count(), 4);
+            let n = |k: StrokeKind| m.drawn.iter().filter(|s| s.kind == k).count();
+            // The top rim, the bottom's front half, two sides.
+            assert!(n(StrokeKind::Edge) >= 4 && n(StrokeKind::Hidden) >= 1);
+            assert!(n(StrokeKind::Cut) > 10 && n(StrokeKind::Seam) >= 1);
             // Some cuts face the viewer: the cut path is drawn.
             assert!(svg.contains("stroke=\"#222\""));
         }
