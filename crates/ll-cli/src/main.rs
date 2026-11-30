@@ -99,7 +99,8 @@ USAGE:
                                         as through-pockets in the ground board (default basswood,
                                         100 × 100 mm) and mirrored inserts (default walnut); --gap
                                         is your per-side gap from the T8c ladder (default 0)
-    ll-cli lamp [--diameter MM] [--top-diameter MM | --sides N [--fold-radius MM]] [--height MM] [--link MM] [--bulb A19|A21|G25|G30|G40|MM]
+    ll-cli lamp [--diameter MM] [--top-diameter MM | --sides N [--fold-radius MM]
+                [--window-svg FILE [--window-size MM]]] [--height MM] [--link MM] [--bulb A19|A21|G25|G30|G40|MM]
                 [--socket-hole MM] [--material ID] [--thickness MM] [--sheet WxH] [--out-dir DIR]
                                         a cylinder (or, with --top-diameter, a frustum) lamp
                                         shade (default 200 × 180 mm): flexure
@@ -152,6 +153,7 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
         top: None,
         sides: None,
         fold: 20_000,
+        window: None,
         height: 180_000,
         thickness: 3_000,
         link: 1_500,
@@ -174,6 +176,21 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
                 );
             }
             "--fold-radius" => l.fold = piece::um(val, name)?,
+            "--window-svg" => {
+                let f = val.ok_or("--window-svg needs a file")?;
+                let text = out::read_file(f).map_err(|e| format!("couldn't read {f}: {e}"))?;
+                // Imported at 100 mm; rescaled to the flat.
+                let m = ll_io::svg_import::motif(&text, 100_000).map_err(|e| e.to_string())?;
+                let size = l.window.take().map_or(0, |w| w.1);
+                l.window = Some((m, size));
+            }
+            "--window-size" => {
+                let size = piece::um(val, name)?;
+                match &mut l.window {
+                    Some(w) => w.1 = size,
+                    None => l.window = Some((Vec::new(), size)),
+                }
+            }
             "--height" => l.height = piece::um(val, name)?,
             "--thickness" => l.thickness = piece::um(val, name)?,
             "--link" => l.link = piece::um(val, name)?,
@@ -189,6 +206,12 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
+    }
+    if l.window.as_ref().is_some_and(|w| w.0.is_empty()) {
+        return Err("--window-size needs --window-svg".to_owned());
+    }
+    if l.window.is_some() && l.sides.is_none() {
+        return Err("windows go in a prism's flats: add --sides N".to_owned());
     }
     let p = rules.profiles(l.thickness)?;
     let k = p.kerf();

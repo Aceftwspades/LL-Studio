@@ -134,6 +134,32 @@ fn contours(shapes: &[Shape], dx: i32, dy: i32) -> Vec<Contour> {
         .collect()
 }
 
+/// A motif as through-windows (a lamp's panels): its shapes, overlaps
+/// toggled, shrunk by `shrink` (half the inner kerf, so each cut ends at
+/// the motif's edge). Only the outer edges are kept, since a window's
+/// island would fall out. Returns the windows and how many islands were
+/// dropped; place them with [`place`].
+///
+/// # Errors
+/// A geometry failure.
+pub fn windows(m: &[Vec<(i32, i32)>], shrink: i32) -> Result<(Vec<Shape>, usize), String> {
+    let raw = motif_shapes(m)?;
+    let w = offset(&raw, -shrink, TOL_FULL).map_err(|e| e.to_string())?;
+    let islands = w.iter().map(|s| s.len().saturating_sub(1)).sum();
+    Ok((
+        w.into_iter()
+            .filter_map(|s| s.into_iter().next().map(|r| vec![r]))
+            .collect(),
+        islands,
+    ))
+}
+
+/// Shapes as contours, moved by (dx, dy).
+#[must_use]
+pub fn place(shapes: &[Shape], dx: i32, dy: i32) -> Vec<Contour> {
+    contours(shapes, dx, dy)
+}
+
 fn bbox(s: &[Shape]) -> (i32, i32, i32, i32) {
     let mut b = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
     for p in s.iter().flatten().flatten() {

@@ -29,6 +29,8 @@ const SLOT_LEN: i32 = 12_000;
 const BRIDGE: i32 = 3_000;
 /// Ring width, µm.
 const RING: i32 = 10_000;
+/// A window's clearance to a flat's folds and bands.
+const WIN_MARGIN: i32 = 6_000;
 /// Sheet margin and part spacing, µm.
 const MARGIN: i32 = 5_000;
 const SPACING: i32 = 4_000;
@@ -52,6 +54,9 @@ pub(crate) fn bulb(v: &str) -> Option<i32> {
     })
 }
 
+/// A motif's closed shapes, µm, centred.
+pub(crate) type Motif = Vec<Vec<(i32, i32)>>;
+
 /// What to make, µm.
 pub(crate) struct Lamp {
     /// The bottom diameter (the whole shade's, for a cylinder).
@@ -63,6 +68,9 @@ pub(crate) struct Lamp {
     pub(crate) sides: Option<u32>,
     /// The corners' fold radius at the ply's middle (prisms).
     pub(crate) fold: i32,
+    /// A motif cut through each whole flat (prisms), and its longer side
+    /// (0: as large as fits).
+    pub(crate) window: Option<(Motif, i32)>,
     pub(crate) height: i32,
     pub(crate) thickness: i32,
     /// Hinge link width (from the T8b bend test).
@@ -170,9 +178,27 @@ impl Prism {
         &self,
         l: &Lamp,
         usable: (i32, i32),
-        kr: i32,
+        (kr, ki): (i32, i32),
         sheets: &mut Vec<(String, Document)>,
     ) -> Result<(i32, i32, String), String> {
+        // The window: within each whole flat, WIN_MARGIN clear of the folds
+        // and the bands.
+        let room = (self.flat - 2 * WIN_MARGIN).min(l.height - 2 * BAND - 2 * WIN_MARGIN);
+        let window = match &l.window {
+            Some((m, size)) => {
+                let size = if *size == 0 { room } else { *size };
+                if size > room {
+                    return Err(format!(
+                        "the window ({} mm) doesn't fit a flat: at most {} mm",
+                        mm(size),
+                        mm(room)
+                    ));
+                }
+                let scaled: Vec<Vec<(i32, i32)>> = scale_motif(m, size);
+                Some(ll_engine::inlay::windows(&scaled, ki)?)
+            }
+            None => None,
+        };
         let unit = self.flat + self.arc;
         let n = i32::try_from(self.n).unwrap_or(3);
         let max_k = usable.0 / unit;
@@ -204,6 +230,13 @@ impl Prism {
                     // The fold zone: after half a flat, then a unit apart.
                     let zx = x + self.flat / 2 + j * unit;
                     cut.extend(slots(zx - END, y, self.arc + 2 * END, l.height, l.link));
+                    // A whole flat follows every fold but the last.
+                    if let Some((w, _)) = &window
+                        && j + 1 < *k
+                    {
+                        let cx = zx + self.arc + self.flat / 2;
+                        cut.extend(ll_engine::inlay::place(w, cx, y + l.height / 2));
+                    }
                 }
             }
             sheets.push((
@@ -212,6 +245,19 @@ impl Prism {
             ));
         }
         let longest = ks.iter().max().copied().unwrap_or(1) * unit;
+        let whole: i32 = ks.iter().map(|k| k - 1).sum();
+        let window_note = match &window {
+            Some((_, islands)) => format!(
+                "; a window in {whole} of the {} flats (the rest hold the seams){}",
+                self.n,
+                if *islands > 0 {
+                    format!(", {islands} island(s) dropped (they'd fall out)")
+                } else {
+                    String::new()
+                }
+            ),
+            None => String::new(),
+        };
         Ok((
             panels,
             l.height,
@@ -223,9 +269,24 @@ impl Prism {
                 mm(l.height),
                 mm(self.flat),
                 mm(self.arc)
-            ),
+            ) + &window_note,
         ))
     }
+}
+
+/// A motif rescaled so its longer side is `size` (it arrives centred).
+fn scale_motif(m: &[Vec<(i32, i32)>], size: i32) -> Vec<Vec<(i32, i32)>> {
+    let span = m
+        .iter()
+        .flatten()
+        .fold((i32::MAX, i32::MIN, i32::MAX, i32::MIN), |b, p| {
+            (b.0.min(p.0), b.1.max(p.0), b.2.min(p.1), b.3.max(p.1))
+        });
+    let long = i64::from((span.1 - span.0).max(span.3 - span.2).max(1));
+    let k = |v: i32| i32::try_from(i64::from(v) * i64::from(size) / long).unwrap_or(0);
+    m.iter()
+        .map(|s| s.iter().map(|&(x, y)| (k(x), k(y))).collect())
+        .collect()
 }
 
 /// A regular `n`-gon of apothem `a` about `c`, a corner straight up, its
@@ -326,7 +387,7 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
     let (kr, ki) = (l.kerf.0 / 2, l.kerf.1 / 2);
     let mut sheets: Vec<(String, Document)> = Vec::new();
     let (panels, slant, info) = if let Some(p) = &prism {
-        p.panels(l, usable, kr, &mut sheets)?
+        p.panels(l, usable, (kr, ki), &mut sheets)?
     } else if top == l.diameter {
         // Circumference at the ply's mid-plane.
         #[expect(clippy::cast_possible_truncation, reason = "under a metre")]
@@ -685,6 +746,7 @@ mod tests {
             top: None,
             sides: None,
             fold: 20_000,
+            window: None,
             height: 180_000,
             thickness: 3_000,
             link: 1_500,
@@ -853,5 +915,41 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_prism_carries_windows_in_its_whole_flats() {
+        // A 40 mm square window with a square island (dropped).
+        let sq = |h: i32| vec![(-h, -h), (h, -h), (h, h), (-h, h)];
+        let l = Lamp {
+            diameter: 220_000,
+            sides: Some(6),
+            window: Some((vec![sq(20_000), sq(8_000)], 40_000)),
+            ..lamp()
+        };
+        let m = make(&l).unwrap();
+        assert!(
+            m.lines[0].contains("a window in 3 of the 6 flats")
+                && m.lines[0].contains("1 island(s) dropped"),
+            "{}",
+            m.lines[0]
+        );
+        // Each panel sheet: two fold fields of slots plus one window, cut
+        // smaller by half the inner kerf.
+        let (_, d) = &m.sheets[0];
+        let cut = &d.paths.iter().find(|p| p.op == Op::Cut).unwrap().contours;
+        let big: Vec<_> = cut
+            .iter()
+            .filter(|c| {
+                let xs: Vec<i32> = c.vertices().map(|p| p.x).collect();
+                xs.iter().max().unwrap() - xs.iter().min().unwrap() > 30_000
+            })
+            .collect();
+        assert_eq!(big.len(), 1);
+        let too_big = make(&Lamp {
+            window: Some((vec![sq(20_000)], 90_000)),
+            ..l
+        });
+        assert!(too_big.err().unwrap().contains("doesn't fit a flat"));
     }
 }
