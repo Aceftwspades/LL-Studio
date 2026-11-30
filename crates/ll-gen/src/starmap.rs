@@ -177,6 +177,72 @@ pub fn moon_shape(
     Some(pts)
 }
 
+/// A lace rim: elliptical holes round the ring from `r_in` to `r_out`
+/// (µm), long way radial, each `min_width` clear of its neighbours, the
+/// ring and the edge; none within `keep` (radians, either side) of the
+/// angles in `skip` (from the top, clockwise), where the hang hole and the
+/// moon sit. Each hole is a closed polygon, counter-clockwise.
+#[must_use]
+pub fn lace_rim(
+    r_in: i32,
+    r_out: i32,
+    min_width: i32,
+    min_gap: i32,
+    skip: &[f64],
+    keep: f64,
+) -> Vec<Vec<(i32, i32)>> {
+    use core::f64::consts::{FRAC_PI_2, PI};
+    let w = f64::from(min_width) + 50.0;
+    let (a, b) = (f64::from(r_in) + w, f64::from(r_out) - w);
+    let len = b - a;
+    // An ellipse twice as long as wide, at least the minimum gap wide.
+    let wide = (len / 2.0).max(f64::from(min_gap) + 50.0);
+    if len < wide {
+        return Vec::new();
+    }
+    // Neighbours a minimum width apart where the ellipses are widest.
+    let mid = (a + b) / 2.0;
+    let n = libm::floor(2.0 * PI * mid / (wide + w));
+    if n < 6.0 {
+        return Vec::new();
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a hole count"
+    )]
+    let count = n as u32;
+    let mut out = Vec::new();
+    for k in 0..count {
+        let t = 2.0 * PI * f64::from(k) / n;
+        let near = skip.iter().any(|&s| {
+            let d = (t - s).rem_euclid(2.0 * PI);
+            d.min(2.0 * PI - d) < keep
+        });
+        if near {
+            continue;
+        }
+        // Angle from the top, clockwise (y down).
+        let ang = t - FRAC_PI_2;
+        let (c, s) = (libm::cos(ang), libm::sin(ang));
+        let pts: Vec<(i32, i32)> = (0..32)
+            .map(|j| {
+                let u = 2.0 * PI * f64::from(j) / 32.0;
+                let (along, across) = (len / 2.0 * libm::cos(u), wide / 2.0 * libm::sin(u));
+                let r = mid + along;
+                #[expect(clippy::cast_possible_truncation, reason = "within the rim, µm")]
+                let p = (
+                    libm::round(r * c - across * s) as i32,
+                    libm::round(r * s + across * c) as i32,
+                );
+                p
+            })
+            .collect();
+        out.push(pts);
+    }
+    out
+}
+
 /// What to draw, µm.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapSpec {
@@ -410,5 +476,55 @@ mod tests {
         assert_eq!(mid(&g), [-4_000, 2_400]);
         // A sliver too thin to cut.
         assert!(moon_shape((0, 0), 8_000, 0.1, true, 1_500).is_none());
+    }
+
+    #[test]
+    fn a_lace_rim_keeps_its_bridges() {
+        use ll_core::geom::Point;
+        use ll_core::ops::{Bool, boolean};
+        use ll_core::validate::{connectivity, min_gap, min_width};
+        // A 200 mm disc with a 22 mm rim: holes between 78 and 100 mm.
+        let holes = lace_rim(
+            78_000,
+            100_000,
+            2_000,
+            2_000,
+            &[0.0, core::f64::consts::PI],
+            0.12,
+        );
+        assert!(holes.len() > 40, "{}", holes.len());
+        let disc: Vec<Point> = (0..256)
+            .map(|k| {
+                let t = 2.0 * core::f64::consts::PI * f64::from(k) / 256.0;
+                #[expect(clippy::cast_possible_truncation, reason = "a test disc")]
+                let p = Point::new(
+                    libm::round(100_000.0 * libm::cos(t)) as i32,
+                    libm::round(100_000.0 * libm::sin(t)) as i32,
+                );
+                p
+            })
+            .collect();
+        let sky: Vec<Point> = disc
+            .iter()
+            .map(|p| Point::new(p.x * 78 / 100, p.y * 78 / 100))
+            .collect();
+        let cut: Vec<Vec<Vec<Point>>> = holes
+            .iter()
+            .map(|h| vec![h.iter().map(|&(x, y)| Point::new(x, y)).collect()])
+            .collect();
+        let rim = boolean(&[vec![disc]], &[vec![sky]], Bool::Difference).unwrap();
+        let m = boolean(&rim, &cut, Bool::Difference).unwrap();
+        assert!(connectivity(&m).is_empty());
+        assert!(min_width(&m, 2_000, 10).unwrap().is_empty());
+        assert!(min_gap(&m, 2_000, 10).unwrap().is_empty());
+        // The top and bottom (hang hole, moon) stay solid.
+        assert!(
+            holes
+                .iter()
+                .all(|h| h.iter().all(|&(x, _)| x.abs() > 2_000))
+        );
+        // Too narrow a rim: none.
+        // A 6 mm rim leaves 1.9 mm, under the minimum gap.
+        assert!(lace_rim(94_000, 100_000, 2_000, 2_000, &[], 0.1).is_empty());
     }
 }

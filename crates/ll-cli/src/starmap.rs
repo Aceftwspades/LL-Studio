@@ -8,7 +8,7 @@ use ll_core::ops::{Bool, Shape, boolean};
 use ll_export::shapes::circle;
 use ll_export::svg::Op;
 use ll_export::svg::write::{Document, PathItem, mm};
-use ll_gen::starmap::{MapSpec, julian_day, moon_phase, moon_shape, parse_bsc5, sky};
+use ll_gen::starmap::{MapSpec, julian_day, lace_rim, moon_phase, moon_shape, parse_bsc5, sky};
 
 /// What to make.
 pub(crate) struct Options {
@@ -24,6 +24,8 @@ pub(crate) struct Options {
     max_hole: i32,
     min_hole: i32,
     moon: bool,
+    lace: bool,
+    rim_set: bool,
     pub(crate) rules: Rules,
     thickness: i32,
     pub(crate) out: String,
@@ -46,6 +48,8 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
         // are measured.
         min_hole: 2_800,
         moon: false,
+        lace: false,
+        rim_set: false,
         rules: Rules::default(),
         thickness: 3_000,
         out: "ll-starmap.svg".to_owned(),
@@ -67,7 +71,15 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
             "--lat" => o.lat = Some(deg(val, name, 90.0)?),
             "--lon" => o.lon = Some(deg(val, name, 180.0)?),
             "--diameter" => o.diameter = um(val, name)?,
-            "--rim" => o.rim = um(val, name)?,
+            "--rim" => {
+                o.rim = um(val, name)?;
+                o.rim_set = true;
+            }
+            "--lace-rim" => {
+                o.lace = true;
+                i += 1;
+                continue;
+            }
             "--mag" => {
                 o.mag = val
                     .and_then(|v| v.parse().ok())
@@ -88,6 +100,10 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
+    }
+    // A lace rim needs room: 22 mm unless asked otherwise.
+    if o.lace && !o.rim_set {
+        o.rim = 22_000;
     }
     if o.catalog.is_empty() {
         return Err("starmap needs --catalog FILE: the Yale Bright Star Catalogue's `catalog` file from VizieR (V/50)".to_owned());
@@ -176,6 +192,22 @@ pub(crate) fn run(o: &Options) -> Result<(Document, Vec<String>), String> {
             }
         ));
     }
+    // The lace rim's holes, clear of the hang hole and the moon.
+    let mut lace_holes = 0;
+    if o.lace {
+        let mid = f64::from(radius + o.diameter / 2) / 2.0;
+        let keep =
+            (f64::from(moon_d.max(4_000)) / 2.0 + 2.0 * f64::from(p.min_width) + 2_000.0) / mid;
+        let skip: Vec<f64> = if o.moon {
+            vec![0.0, core::f64::consts::PI]
+        } else {
+            vec![0.0]
+        };
+        for h in lace_rim(radius, o.diameter / 2, p.min_width, p.min_gap, &skip, keep) {
+            holes.push(vec![h.into_iter().map(|(x, y)| Point::new(x, y)).collect()]);
+            lace_holes += 1;
+        }
+    }
     let disc = vec![ring((0, 0), o.diameter, 256)];
     let material = boolean(&disc, &holes, Bool::Difference).map_err(|e| e.to_string())?;
     let (cut, release) = ll_engine::export::kerfed(&material, p.kerf())?;
@@ -231,6 +263,16 @@ pub(crate) fn run(o: &Options) -> Result<(Document, Vec<String>), String> {
             mm(o.min_hole)
         ),
     ];
+    if o.lace {
+        lines.push(if lace_holes > 0 {
+            format!("A lace rim of {lace_holes} holes, {} mm wide.", mm(o.rim))
+        } else {
+            format!(
+                "note: the {} mm rim is too narrow for lace: try --rim 22",
+                mm(o.rim)
+            )
+        });
+    }
     if let Some(m) = moon_line {
         lines.insert(2, m);
     }
@@ -292,9 +334,14 @@ mod tests {
             "--lon",
             "-0.1278",
             "--moon",
+            "--lace-rim",
         ]))
         .unwrap();
         let (doc, lines) = run(&o).unwrap();
+        assert!(
+            lines.iter().any(|l| l.starts_with("A lace rim of")),
+            "{lines:?}"
+        );
         // The full moon of 21–22 June 2024.
         assert!(
             lines
