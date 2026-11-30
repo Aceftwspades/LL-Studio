@@ -1398,9 +1398,23 @@ impl App {
             egui::Grid::new(("params", band.id.get()))
                 .num_columns(2)
                 .show(ui, |ui| {
-                    for (key, value) in &band.params {
+                    // A Truchet band's choices show even when not yet set.
+                    let mut rows: Vec<(ParamKey, ParamValue)> = band
+                        .params
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    if band.family == "truchet" {
+                        for (k, d) in [("fill", "all"), ("bridges", "grid")] {
+                            let key = ParamKey(k.to_owned());
+                            if !band.params.contains_key(&key) {
+                                rows.push((key, ParamValue::Text(d.to_owned())));
+                            }
+                        }
+                    }
+                    for (key, value) in &rows {
                         let label = ui.label(key.0.replace('_', " ")).id;
-                        if let Some(v) = self.param_widget(ui, key, value, label) {
+                        if let Some(v) = self.param_widget(ui, &band.family, key, value, label) {
                             self.seq += 1;
                             self.engine.send(Msg::Edit {
                                 seq: self.seq,
@@ -1625,6 +1639,7 @@ impl App {
     fn param_widget(
         &mut self,
         ui: &mut egui::Ui,
+        family: &str,
         key: &ParamKey,
         value: &ParamValue,
         label: egui::Id,
@@ -1703,9 +1718,11 @@ impl App {
                 r
             }
             ParamValue::Text(t) => {
-                let options: &[&str] = match key.0.as_str() {
-                    "motif" => &["lens", "drop"],
-                    "fill" => &["petals", "all"],
+                let options: &[&str] = match (family, key.0.as_str()) {
+                    (_, "motif") => &["lens", "drop"],
+                    ("truchet", "fill") => &["all", "two-colour"],
+                    ("truchet", "bridges") => &["grid", "corners"],
+                    (_, "fill") => &["petals", "all"],
                     _ => &[],
                 };
                 let mut pick = None;
