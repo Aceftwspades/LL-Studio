@@ -8,7 +8,7 @@ use ll_core::ops::{Bool, Shape, boolean};
 use ll_export::shapes::circle;
 use ll_export::svg::Op;
 use ll_export::svg::write::{Document, PathItem, mm};
-use ll_gen::starmap::{MapSpec, julian_day, parse_bsc5, sky};
+use ll_gen::starmap::{MapSpec, julian_day, moon_phase, moon_shape, parse_bsc5, sky};
 
 /// What to make.
 pub(crate) struct Options {
@@ -23,6 +23,7 @@ pub(crate) struct Options {
     mag: f64,
     max_hole: i32,
     min_hole: i32,
+    moon: bool,
     pub(crate) rules: Rules,
     thickness: i32,
     pub(crate) out: String,
@@ -44,6 +45,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
         // ll-gen's HOLE_MIN (6 mm²), until the extras sheet's tiny holes
         // are measured.
         min_hole: 2_800,
+        moon: false,
         rules: Rules::default(),
         thickness: 3_000,
         out: "ll-starmap.svg".to_owned(),
@@ -73,6 +75,11 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
                     .ok_or("--mag is 1 to 6.5 (the faintest star shown)")?;
             }
             "--max-hole" => o.max_hole = um(val, name)?,
+            "--moon" => {
+                o.moon = true;
+                i += 1;
+                continue;
+            }
             "--min-hole" => o.min_hole = um(val, name)?,
             "--material" => o.rules.material = text()?,
             "--software" => crate::piece::software(&mut o.rules, val)?,
@@ -142,6 +149,33 @@ pub(crate) fn run(o: &Options) -> Result<(Document, Vec<String>), String> {
     };
     let mut holes: Vec<Shape> = map.holes.iter().map(|&(c, d)| ring(c, d, 32)).collect();
     holes.push(ring((0, -(o.diameter / 2 - o.rim / 2)), 4_000, 32));
+    // The moon's phase in the rim at the bottom, opposite the hang hole:
+    // its lit part cut through, or its outline scored when too thin.
+    let (lit, waxing) = moon_phase(julian_day(when.unix));
+    let moon_at = (0, o.diameter / 2 - o.rim / 2);
+    let moon_d = (o.rim - 4_000).min(10_000);
+    let mut moon_scored = Vec::new();
+    let mut moon_line = None;
+    if o.moon {
+        // Seen from the southern hemisphere the lit side flips.
+        let right = waxing == (lat >= 0.0);
+        match moon_shape(moon_at, moon_d, lit, right, p.min_width) {
+            Some(pts) => holes.push(vec![
+                pts.into_iter().map(|(x, y)| Point::new(x, y)).collect(),
+            ]),
+            None => moon_scored.push(circle(moon_at.0, moon_at.1, moon_d)),
+        }
+        moon_line = Some(format!(
+            "The moon: {:.0}% lit, {} ({}).",
+            lit * 100.0,
+            if waxing { "waxing" } else { "waning" },
+            if moon_scored.is_empty() {
+                "its lit part cut through in the rim"
+            } else {
+                "too thin to cut: its outline is scored"
+            }
+        ));
+    }
     let disc = vec![ring((0, 0), o.diameter, 256)];
     let material = boolean(&disc, &holes, Bool::Difference).map_err(|e| e.to_string())?;
     let (cut, release) = ll_engine::export::kerfed(&material, p.kerf())?;
@@ -155,7 +189,8 @@ pub(crate) fn run(o: &Options) -> Result<(Document, Vec<String>), String> {
         .iter()
         .map(|&(x, y)| circle(x + off, y + off, 1_000))
         .collect();
-    let horizon = vec![circle(off, off, 2 * radius)];
+    let mut horizon = vec![circle(off, off, 2 * radius)];
+    horizon.extend(moon_scored.into_iter().map(|c| c.translated(off, off)));
     let doc = Document {
         width_um: 2 * off,
         height_um: 2 * off,
@@ -196,6 +231,9 @@ pub(crate) fn run(o: &Options) -> Result<(Document, Vec<String>), String> {
             mm(o.min_hole)
         ),
     ];
+    if let Some(m) = moon_line {
+        lines.insert(2, m);
+    }
     if let Some(n) = when.note {
         lines.insert(1, format!("note: {n}"));
     }
@@ -253,9 +291,17 @@ mod tests {
             "51.5074",
             "--lon",
             "-0.1278",
+            "--moon",
         ]))
         .unwrap();
         let (doc, lines) = run(&o).unwrap();
+        // The full moon of 21–22 June 2024.
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("The moon: 100% lit") || l.starts_with("The moon: 99% lit")),
+            "{lines:?}"
+        );
         assert!(
             lines[0].contains("UTC 2024-06-21T21:30:00Z"),
             "{}",

@@ -116,6 +116,67 @@ pub fn project(alt: f64, az: f64, r: f64) -> (f64, f64) {
     (-rho * libm::sin(a), -rho * libm::cos(a))
 }
 
+/// The moon's phase at `jd` (UT): the lit fraction of its disc, 0…1, and
+/// whether it's waxing. Meeus (Astronomical Algorithms, 47 and 48.4): the
+/// phase angle from the mean elongation and anomalies, good to about 0.01
+/// in the lit fraction.
+#[must_use]
+pub fn moon_phase(jd: f64) -> (f64, bool) {
+    let t = (jd - 2_451_545.0) / 36_525.0;
+    let deg = |v: f64| v.rem_euclid(360.0).to_radians();
+    let d = deg(297.850_192_1 + 445_267.111_403_4 * t - 0.001_881_9 * t * t);
+    let m = deg(357.529_109_2 + 35_999.050_290_9 * t - 0.000_153_6 * t * t);
+    let mp = deg(134.963_396_4 + 477_198.867_505_5 * t + 0.008_741_4 * t * t);
+    let i = 180.0 - d.to_degrees() - 6.289 * libm::sin(mp) + 2.100 * libm::sin(m)
+        - 1.274 * libm::sin(2.0 * d - mp)
+        - 0.658 * libm::sin(2.0 * d)
+        - 0.214 * libm::sin(2.0 * mp)
+        - 0.110 * libm::sin(d);
+    let lit = (1.0 + libm::cos(i.to_radians())) / 2.0;
+    // Waxing while the moon's elongation east of the sun is under 180°,
+    // the phase angle then falling from 180° to 0.
+    let waxing = i.rem_euclid(360.0) < 180.0 && i.rem_euclid(360.0) > 0.0;
+    (lit, waxing)
+}
+
+/// The lit part of a moon `d` across at `c`, `lit` of it lit, waxing or
+/// not, as a closed polygon (µm), the sky as seen from the northern
+/// hemisphere (a waxing moon lit on the right). `None` when it's too thin
+/// for `min_width` (or none of it is lit).
+#[must_use]
+pub fn moon_shape(
+    c: (i32, i32),
+    d: i32,
+    lit: f64,
+    waxing: bool,
+    min_width: i32,
+) -> Option<Vec<(i32, i32)>> {
+    let r = f64::from(d) / 2.0;
+    // The lit part's width across the middle: lit·d.
+    if lit * f64::from(d) < f64::from(min_width) {
+        return None;
+    }
+    let side = if waxing { 1.0 } else { -1.0 };
+    // The terminator: a half ellipse with half-width r·(1 − 2·lit), towards
+    // the lit limb for a crescent and away from it for a gibbous moon.
+    let e = r * (1.0 - 2.0 * lit);
+    let n = 24;
+    let mut pts = Vec::new();
+    #[expect(clippy::cast_possible_truncation, reason = "within the rim, µm")]
+    let p = |x: f64, y: f64| (c.0 + libm::round(x) as i32, c.1 + libm::round(y) as i32);
+    for k in 0..=n {
+        // The limb, top to bottom on the lit side.
+        let a = core::f64::consts::PI * f64::from(k) / f64::from(n) - core::f64::consts::FRAC_PI_2;
+        pts.push(p(side * r * libm::cos(a), r * libm::sin(a)));
+    }
+    for k in (1..n).rev() {
+        let a = core::f64::consts::PI * f64::from(k) / f64::from(n) - core::f64::consts::FRAC_PI_2;
+        pts.push(p(side * e * libm::cos(a), r * libm::sin(a)));
+    }
+    pts.dedup();
+    Some(pts)
+}
+
 /// What to draw, µm.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapSpec {
@@ -307,5 +368,47 @@ mod tests {
         assert_eq!((s.holes.len(), s.crowded), (1, 1));
         assert_eq!(s.dots.len(), 2, "the crowded one and the faintest");
         assert!(s.holes[0].1 > 3_000);
+    }
+
+    #[test]
+    fn moon_phases_match_astropy() {
+        let csv = include_str!("../../../fixtures/starmap/moon.csv");
+        let mut worst = 0.0_f64;
+        for line in csv.lines().skip(1) {
+            let f: Vec<&str> = line.split(',').collect();
+            let (date, time) = f[0].split_once('T').unwrap();
+            let d: Vec<i64> = date.split('-').map(|v| v.parse().unwrap()).collect();
+            let t: Vec<f64> = time.split(':').map(|v| v.parse().unwrap()).collect();
+            #[expect(clippy::cast_possible_truncation, reason = "whole seconds")]
+            let unix = days_from_civil(d[0], d[1], d[2]) * 86_400
+                + (t[0] * 3_600.0 + t[1] * 60.0 + t[2]) as i64;
+            let (lit, waxing) = moon_phase(julian_day(unix));
+            let want: f64 = f[1].parse().unwrap();
+            worst = worst.max((lit - want).abs());
+            assert!((lit - want).abs() < 0.02, "{line}: {lit:.4}");
+            // Waxing or waning is only clear away from new and full moon.
+            if want > 0.03 && want < 0.97 {
+                assert_eq!(waxing, f[2] == "1", "{line}");
+            }
+        }
+        assert!(worst < 0.02, "{worst}");
+    }
+
+    #[test]
+    fn a_crescent_and_a_gibbous_moon() {
+        // The points on the centre line: the limb and the terminator.
+        let mid = |s: &[(i32, i32)]| {
+            let mut x: Vec<i32> = s.iter().filter(|p| p.1 == 0).map(|p| p.0).collect();
+            x.sort_unstable();
+            x
+        };
+        // A waxing crescent: lit on the right, 0.3 of the width.
+        let c = moon_shape((0, 0), 8_000, 0.3, true, 1_500).unwrap();
+        assert_eq!(mid(&c), [1_600, 4_000]);
+        // A waning gibbous: lit on the left, 0.8 of the width.
+        let g = moon_shape((0, 0), 8_000, 0.8, false, 1_500).unwrap();
+        assert_eq!(mid(&g), [-4_000, 2_400]);
+        // A sliver too thin to cut.
+        assert!(moon_shape((0, 0), 8_000, 0.1, true, 1_500).is_none());
     }
 }
