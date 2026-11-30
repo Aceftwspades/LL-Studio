@@ -13,6 +13,10 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **In the app: a front layer in another wood, and through-dots.**
+  - **Front layer:** the Design panel's new Front layer list (under Material) cuts the front from another wood for the same laser. It works as in the CLI: its own sheet and kerf, named for its wood in the files, the Cut it steps and the materials list. Every layer is checked for the stricter wood.
+  - **Dots:** the New bar's Dots box adds the through-dots ring to every layer.
+- **Fix: "Thicken walls for this wood" no longer breaks a Flower of Life back.** With thicker walls it also lowers the Flower of Life's ring count to the densest one whose petals still open. Before, a 260 mm back went from ply to walnut walls with too many rings and couldn't be made.
 - **Through-dots: the aligned through-hole motif (`mandala --through-dots`; best with `--backlit`).** A ring of 4 mm holes is cut on the rim's centre line, at the same places on every layer, so light shines straight through the rim as a halo of dots.
   - **Placement:** the dots are spread evenly in the gaps between the spacers (45°, 135°, 225°, 315°), the pins (0°, 150°), the layer number at the bottom and the hang hole at the top, at least 14° from each.
   - **The family:** this is the new `dots` pattern family (`inset`, `dot`, `count`).

@@ -90,6 +90,8 @@ pub enum Msg {
         copies: usize,
         /// Saved offcuts of this material, offered to spacers and fence arcs.
         offcuts: Vec<ll_model::offcut::Offcut>,
+        /// Layers cut from other woods (default: all one wood).
+        woods: crate::export::Woods,
     },
     /// Stop the coordinator thread (window closed, or a new project replaces
     /// this one). Workers hold senders to the inbox, so it never closes on its own.
@@ -354,7 +356,8 @@ impl Coordinator {
                 stock,
                 copies,
                 offcuts,
-            } => self.export_sheets(stock, copies, &offcuts),
+                woods,
+            } => self.export_sheets(stock, copies, &offcuts, &woods),
             Msg::Ack { issue, at } => {
                 self.timeline.ack(issue, at);
                 vec![self.committed()]
@@ -394,6 +397,7 @@ impl Coordinator {
         stock: (i32, i32),
         copies: usize,
         offcuts: &[ll_model::offcut::Offcut],
+        woods: &crate::export::Woods,
     ) -> Vec<Update> {
         let rev = self.timeline.rev();
         let Some((_, eval)) = self
@@ -409,7 +413,7 @@ impl Coordinator {
         let result = if copies > 1 && piece.layers.len() == 1 {
             crate::export::export_copies(piece, eval, &acks, stock, copies)
         } else {
-            crate::export::export_sheets_with(piece, eval, &acks, stock, offcuts)
+            crate::export::export_sheets_woods(piece, eval, &acks, stock, offcuts, woods)
         };
         match result {
             Ok(Ok(sheets)) => {

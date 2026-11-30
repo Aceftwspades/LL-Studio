@@ -219,6 +219,10 @@ pub(crate) struct App {
     through: Option<(ModelRev, f64)>,
     /// New pieces are backlit (no back layer, a diffuser behind).
     new_backlit: bool,
+    /// New pieces get the through-dots ring.
+    new_dots: bool,
+    /// The front layer is cut from this material (another wood), if set.
+    front_wood: Option<String>,
     selected: usize,
     seq: u64,
     gesture: Option<GestureId>,
@@ -309,6 +313,8 @@ impl App {
             eval: None,
             through: None,
             new_backlit: false,
+            new_dots: false,
+            front_wood: None,
             selected: 4,
             seq: 0,
             gesture: None,
@@ -537,8 +543,42 @@ impl App {
             .as_ref()
             .and_then(|b| b.material(&self.material))
             .map_or(ll_gen::recipe::Wood::PLY, |m| {
-                ll_gen::recipe::Wood::of(m.min_width.get(), m.min_gap.get(), m.grain_factor_milli)
+                let mut p = ProfilesIn::new(m, self.thickness());
+                if let Some(f) = self.front_material() {
+                    p = p.strictest(&ProfilesIn::new(&f, self.thickness()));
+                }
+                ll_gen::recipe::Wood::of(p.min_width, p.min_gap, p.grain_milli)
             })
+    }
+
+    /// The front layer's own material, when it's another wood.
+    fn front_material(&self) -> Option<ll_model::profiles::MaterialProfile> {
+        let id = self.front_wood.as_ref().filter(|f| **f != self.material)?;
+        self.profiles.as_ref()?.material(id).cloned()
+    }
+
+    /// The woods for export: the front layer in its own wood, if set.
+    fn woods(&self) -> ll_engine::export::Woods {
+        let Some(f) = self.front_material() else {
+            return ll_engine::export::Woods::default();
+        };
+        let n = self.doc.project.piece.layers.len();
+        let mut of_layer = vec![0; n];
+        if let Some(last) = of_layer.last_mut() {
+            *last = 1;
+        }
+        let own = self
+            .profiles
+            .as_ref()
+            .and_then(|b| b.material(&self.material))
+            .map(|m| ProfilesIn::new(m, self.thickness()).kerf());
+        ll_engine::export::Woods {
+            of_layer,
+            kerf: vec![
+                own.unwrap_or(ll_engine::pipeline::Kerf::uniform(0)),
+                ProfilesIn::new(&f, self.thickness()).kerf(),
+            ],
+        }
     }
 
     /// The cut-time model for the current material and laser.
@@ -573,6 +613,10 @@ impl App {
             Some(m) => self.engine.send(Msg::SetProfiles({
                 let mut p = ProfilesIn::new(&m, self.thickness());
                 p.grain_along_x = !self.shell.grain_y;
+                // A front in another wood: checked with the stricter rules.
+                if let Some(f) = self.front_material() {
+                    p = p.strictest(&ProfilesIn::new(&f, self.thickness()));
+                }
                 p
             })),
             None => self.message = format!("No material `{}`.", self.material),
@@ -645,9 +689,15 @@ impl App {
             self.new_rect,
             self.new_svg.as_ref().map(|(_, i)| i),
         );
-        if self.new_backlit && self.new_style != Style::Ornament {
+        if self.new_style != Style::Ornament && (self.new_backlit || self.new_dots) {
             let project = Arc::make_mut(&mut doc.project);
-            ll_gen::recipe::backlit(Arc::make_mut(&mut project.piece));
+            let piece = Arc::make_mut(&mut project.piece);
+            if self.new_backlit {
+                ll_gen::recipe::backlit(piece);
+            }
+            if self.new_dots {
+                ll_gen::recipe::with_through_dots(piece);
+            }
         }
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
@@ -822,6 +872,7 @@ impl App {
             stock: STOCK,
             copies,
             offcuts: self.export_offcuts.clone(),
+            woods: self.woods(),
         });
     }
 
@@ -838,6 +889,13 @@ impl App {
         let mut kept = Vec::new();
         for (k, s) in sheets.iter().enumerate() {
             let (mut name, mut contents) = self.sheet_name(k, &s.parts);
+            if s.wood > 0
+                && let Some(f) = self.front_material()
+            {
+                let stem = name.strip_suffix(".svg").unwrap_or(&name).to_owned();
+                name = format!("{stem}_{}.svg", f.id);
+                contents.push_str(&format!(" (in {})", f.name));
+            }
             let offcut = s.offcut.and_then(|i| self.export_offcuts.get(i)).cloned();
             if let Some(off) = &offcut {
                 name = format!("{:02}_mandala_in-offcut.svg", k + 1);
@@ -884,16 +942,21 @@ impl App {
             .map(|f| (f.name.clone(), f.contents.clone(), f.time.clone()))
             .collect();
         self.last_total = total.clone();
-        let bom = ll_engine::export::bom(
+        let mut wood_names = vec![
+            self.profiles
+                .as_ref()
+                .and_then(|b| b.material(&self.material))
+                .map_or_else(|| self.material.clone(), |m| m.name.clone()),
+        ];
+        if let Some(f) = self.front_material() {
+            wood_names.push(f.name);
+        }
+        let bom = ll_engine::export::bom_woods(
             &self.doc.project.piece,
             sheets,
             STOCK,
             self.thickness(),
-            &self
-                .profiles
-                .as_ref()
-                .and_then(|b| b.material(&self.material))
-                .map_or_else(|| self.material.clone(), |m| m.name.clone()),
+            &wood_names,
         );
         let html = self.assembly_sheet(files, glue_maps, all, total.clone(), bom);
         let sheet_msg = match io::write_text(&self.export_dir, "00_mandala_assembly.html", &html) {
@@ -1041,6 +1104,9 @@ impl App {
                 ui.checkbox(&mut self.new_backlit, "Backlit").on_hover_text(
                     "No back layer: a diffuser stands behind the piece and light comes through. The Stack view glows where light passes straight through every layer",
                 );
+                ui.checkbox(&mut self.new_dots, "Dots").on_hover_text(
+                    "A ring of small holes through every layer's rim, lined up, clear of the spacers, pins, number and hang hole: backlit, a halo of light dots",
+                );
             }
             let asm = ui.label("assembly").id;
             egui::ComboBox::from_id_salt("assembly")
@@ -1162,6 +1228,51 @@ impl App {
             io::save_shell(&self.shell);
             self.send_profiles();
         }
+        if self.doc.project.piece.layers.len() > 1 {
+            let front_label = ui.label("Front layer").id;
+            let shown = self
+                .front_material()
+                .map_or_else(|| "Same wood".to_owned(), |m| m.name);
+            let mut front = None;
+            egui::ComboBox::from_id_salt("front_wood")
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(self.front_material().is_none(), "Same wood")
+                        .clicked()
+                    {
+                        front = Some(None);
+                    }
+                    // Woods for the same laser (their kerf and speeds).
+                    let machine = self
+                        .profiles
+                        .as_ref()
+                        .and_then(|b| b.material(&self.material))
+                        .map(|m| m.machine.clone());
+                    for (id, name) in &ids {
+                        let same_laser = self
+                            .profiles
+                            .as_ref()
+                            .and_then(|b| b.material(id))
+                            .is_some_and(|m| Some(&m.machine) == machine.as_ref());
+                        if *id != self.material
+                            && same_laser
+                            && ui
+                                .selectable_label(self.front_wood.as_ref() == Some(id), name)
+                                .clicked()
+                        {
+                            front = Some(Some(id.clone()));
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Cut the front layer from another wood (a walnut front on ply): it gets its own sheet and kerf, and every layer is checked for the stricter wood")
+                .labelled_by(front_label);
+            if let Some(f) = front {
+                self.front_wood = f;
+                self.send_profiles();
+            }
+        }
         if let Some(m) = self
             .profiles
             .as_ref()
@@ -1255,7 +1366,32 @@ impl App {
             let g = GestureId(self.next_gesture);
             self.next_gesture += 1;
             let v = ParamValue::Len(Um::new_checked(i64::from(want)).unwrap_or(Um::ZERO));
+            let d = self.doc.project.piece.outline.pattern_diameter();
+            let min_gap = self.wood().min_gap;
             for (layer, band) in thin {
+                // A Flower of Life with thicker walls may need fewer rings
+                // for its petals to open.
+                let rings = self
+                    .doc
+                    .project
+                    .piece
+                    .layers
+                    .iter()
+                    .find(|l| l.id == layer)
+                    .and_then(|l| l.bands.iter().find(|b| b.id == band))
+                    .filter(|b| b.family == "flower")
+                    .and_then(|b| {
+                        let rim = match b.params.get(&ParamKey("rim".into())) {
+                            Some(ParamValue::Len(r)) => r.get(),
+                            _ => 18_000,
+                        };
+                        let have = match b.params.get(&ParamKey("generations".into())) {
+                            Some(ParamValue::Int(g)) => *g,
+                            _ => 1,
+                        };
+                        let fits = ll_gen::recipe::flower_generations(d, rim, want, min_gap)?;
+                        (i64::from(fits) < have).then_some(fits)
+                    });
                 self.seq += 1;
                 self.engine.send(Msg::Edit {
                     seq: self.seq,
@@ -1267,6 +1403,19 @@ impl App {
                     },
                     gesture: Some(g),
                 });
+                if let Some(fits) = rings {
+                    self.seq += 1;
+                    self.engine.send(Msg::Edit {
+                        seq: self.seq,
+                        edit: Edit::SetParam {
+                            layer,
+                            band,
+                            key: ParamKey("generations".into()),
+                            value: ParamValue::Int(i64::from(fits)),
+                        },
+                        gesture: Some(g),
+                    });
+                }
             }
             self.engine.send(Msg::GestureEnd(g));
         }
@@ -1726,7 +1875,14 @@ impl App {
         let plan = match if piece.layers.len() == 1 {
             ll_engine::export::plan_copies(piece, STOCK, self.copies)
         } else {
-            ll_engine::export::plan_sheets(piece, self.thickness(), STOCK)
+            ll_engine::export::plan_sheets_woods(
+                piece,
+                self.thickness(),
+                STOCK,
+                &[],
+                &self.woods().of_layer,
+            )
+            .map(|p| p.parts)
         } {
             Ok(p) => p,
             Err(why) => {
@@ -1859,7 +2015,14 @@ impl App {
         let plan = if piece.layers.len() == 1 {
             ll_engine::export::plan_copies(piece, STOCK, self.copies)
         } else {
-            ll_engine::export::plan_sheets(piece, self.thickness(), STOCK)
+            ll_engine::export::plan_sheets_woods(
+                piece,
+                self.thickness(),
+                STOCK,
+                &[],
+                &self.woods().of_layer,
+            )
+            .map(|p| p.parts)
         };
         let Ok(plan) = plan else {
             ui.label("The parts don't fit a 12 in sheet.");
@@ -1915,7 +2078,17 @@ impl App {
                 .filter(|p| p.sheet == k)
                 .map(|p| p.kind)
                 .collect();
-            let (name, contents) = self.sheet_name(k, &parts);
+            let (mut name, mut contents) = self.sheet_name(k, &parts);
+            let mut sheet_wood = wood.clone();
+            // The front in its own wood: its sheet is named for it.
+            if let Some(f) = self.front_material()
+                && parts.contains(&PartKind::Layer(piece.layers.len() - 1))
+            {
+                let stem = name.strip_suffix(".svg").unwrap_or(&name).to_owned();
+                name = format!("{stem}_{}.svg", f.id);
+                contents.push_str(&format!(" (in {})", f.name));
+                sheet_wood = f.name;
+            }
             let time = self
                 .last_export
                 .iter()
@@ -1937,7 +2110,7 @@ impl App {
                 format!("open {name} ({contents}{time})")
             };
             ui.label(format!(
-                "Load a 12 in sheet of {wood} → {hold} → {open} → Start."
+                "Load a 12 in sheet of {sheet_wood} → {hold} → {open} → Start."
             ));
         }
         ui.separator();

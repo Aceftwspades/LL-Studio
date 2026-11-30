@@ -75,6 +75,22 @@ impl Wood {
 /// One layer of a recipe: its role and bands.
 pub type LayerPlan = (LayerRole, Vec<Arc<Band>>);
 
+/// The densest Flower of Life (1–4 rings) whose petals still open on a
+/// piece of `diameter` with this rim, wall and minimum gap (µm); `None` if
+/// none does.
+pub fn flower_generations(diameter: i32, rim: i32, wall: i32, min_gap: i32) -> Option<u32> {
+    (1..=4u32).rev().find(|&g| {
+        let s = FlowerSpec {
+            diameter,
+            rim,
+            generations: g,
+            wall,
+            ..FlowerSpec::flower_120()
+        };
+        s.radius() >= s.min_radius(min_gap)
+    })
+}
+
 /// A spaced mandala of `layers` (2–9) layers on a round piece of `diameter`
 /// µm, back first. Band ids start at `first_id`.
 pub fn spaced_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
@@ -85,16 +101,7 @@ pub fn spaced_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> 
     let mut out = Vec::new();
     // Back: the densest Flower of Life whose petals still open; if none
     // does (thick hardwood walls on a small piece), a web around a small hub.
-    let generations = (1..=4u32).rev().find(|&g| {
-        let s = FlowerSpec {
-            diameter,
-            rim: MANDALA_RIM,
-            generations: g,
-            wall,
-            ..FlowerSpec::flower_120()
-        };
-        s.radius() >= s.min_radius(min_gap)
-    });
+    let generations = flower_generations(diameter, MANDALA_RIM, wall, min_gap);
     let back = match generations {
         Some(g) => band(
             first_id,
