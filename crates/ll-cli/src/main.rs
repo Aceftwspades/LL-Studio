@@ -8,6 +8,7 @@ mod catalog;
 mod coupon;
 mod inlay;
 mod soundwave;
+mod starmap;
 use ll_engine::lamp;
 mod mandala;
 mod offcuts;
@@ -100,6 +101,12 @@ USAGE:
                                         as through-pockets in the ground board (default basswood,
                                         100 × 100 mm) and mirrored inserts (default walnut); --gap
                                         is your per-side gap from the T8c ladder (default 0)
+    ll-cli starmap --catalog FILE --date YYYY-MM-DD [--time HH:MM] --tz ZONE --lat DEG --lon DEG
+                [--diameter MM] [--rim MM] [--mag M] [--max-hole MM] [--min-hole MM]
+                [--material ID] [--out FILE]
+                                        the sky over a place at a moment (200 mm): stars brighter
+                                        than --mag (5) as holes by magnitude, fainter ones engraved;
+                                        FILE is the Yale Bright Star Catalogue (VizieR V/50 `catalog`)
     ll-cli soundwave --audio FILE [--from S] [--to S] [--layout linear|radial]
                 [--size WxH | --diameter MM [--ring MM]] [--bars N] [--gamma G]
                 [--material ID] [--thickness MM] [--out FILE]
@@ -830,6 +837,21 @@ fn run(args: &[String]) -> ExitCode {
             Err(e) => usage(&e),
         },
         [a, b, id] if a == "profiles" && b == "copy" => copy_profile(id),
+        [a, rest @ ..] if a == "starmap" => match starmap::parse(rest) {
+            Ok(o) => match material_line(&o.rules).and_then(|()| starmap::run(&o)) {
+                Ok((doc, lines)) => {
+                    for l in &lines {
+                        out::line(l);
+                    }
+                    write_for(&doc, &o.out, o.rules.software)
+                }
+                Err(e) => {
+                    out::err_line(&format!("error: {e}"));
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => usage(&e),
+        },
         [a, rest @ ..] if a == "soundwave" => match soundwave::parse(rest) {
             Ok(o) => match material_line(&o.rules).and_then(|()| soundwave::run(&o)) {
                 Ok((doc, lines)) => {

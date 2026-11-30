@@ -55,6 +55,10 @@ Regenerate both with your T7 kerf first (`--kerf K`), or `--material walnut-3mm-
   - `--seam fingers` on a cylinder: the fingers press together without forcing and without a gap.
   - `--mount harp`: the 7 mm hole fits your harp's finial stud.
 
+### M2p pieces
+- [ ] **Sound wave**: `ll-cli soundwave --audio YOUR-MEMO.m4a --out wave.svg` (or the app's Sound wave… window) from a real 10 s voice memo. Check: every bar stays attached and none snaps when handled; the hang holes take a cord. Tell me if the bars look too busy or too sparse (`--bars`, `--gamma`).
+- [ ] **Star map**: with the BSC5 `catalog` file, `ll-cli starmap --catalog catalog --date … --time … --tz … --lat … --lon … --out sky.svg` for a night you can check against Stellarium or a planisphere. Check: the Plough / Orion etc. sit where the app's sky shows them (north up, east left); the smallest holes drop out; the dots read as stars. Tell me the smallest hole that dropped out.
+
 ## 2. Automated tests still to write (developer)
 
 Planned in ARCHITECTURE/ENGINEERING but not written yet. Each lands with the code it covers.

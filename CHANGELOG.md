@@ -13,6 +13,12 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Star maps (`ll-cli starmap`, PLAN §4a, M2p).** The sky over a place at a moment, cut as a 200 mm disc (`--diameter`) with a 12 mm rim (`--rim`), a hang hole and the horizon scored.
+  - **Time:** `--date`, `--time` and `--tz` take an IANA zone, read with jiff's bundled time-zone database, so historical rules hold on every computer (London in January 1970 was UTC+1, British Standard Time). A local time skipped or repeated by a clock change is noted, taking the later or the first offset.
+  - **Positions:** J2000 positions are precessed to the date (IAU 1976), turned by the local sidereal time (IAU 1982 GMST) into altitude and azimuth, and drawn in a stereographic projection about the zenith, north up and east on the left, as seen looking up.
+  - **Accuracy:** against astropy's full model (nutation, aberration) at four local times, including one just after a US DST change and London in 1970, 96 positions are within 0.0096° (34″), where the plan asks 0.5°. The reference and the script that made it are in `fixtures/starmap/`.
+  - **Stars:** stars brighter than `--mag` (5) are holes from `--max-hole` (5 mm) down to `--min-hole`, which defaults to 2.8 mm, the plan's 6 mm² smallest hole, until your extras sheet's tiny holes are measured. Fainter ones are engraved 1 mm dots. A star too close to a brighter one's hole, or to the edge, becomes a dot, and the count is reported.
+  - **Catalogue:** `--catalog` is the Yale Bright Star Catalogue's `catalog` file from VizieR (V/50), downloaded by you, as the plan allows; this environment couldn't reach VizieR. Constellation lines, the moon phase and a lace rim are still to come.
 - **Sound waves (`ll-cli soundwave --audio FILE`, PLAN §4a, M2p).** A voice memo or song becomes a one-piece cut: its loudness as bars.
   - **Formats:** iPhone M4A/AAC, WhatsApp Opus, MP3 and WAV, decoded in pure Rust (Symphonia 0.6.1, with `symphonia-opus` 0.1.3 for Opus; both MPL-2.0, used unmodified). `--from` and `--to` set a trim range in seconds.
   - **Linear (the default, 200 × 60 mm):** bars mirrored above and below a baseline at least the wood's minimum width (3 mm or more), with a rounded tab and a 4 mm hang hole at each end.
