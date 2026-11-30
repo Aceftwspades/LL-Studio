@@ -14,7 +14,7 @@ use ll_core::compose::cut_holes;
 use ll_core::finalize::refit;
 use ll_core::flatten::{area2, flatten};
 use ll_core::geom::{Contour, Point};
-use ll_core::ops::{Bool, Shape, boolean, offset};
+use ll_core::ops::{Bool, Shape, boolean, offset, total_area2};
 use ll_export::assembly::GlueMap;
 use ll_export::order::{HEAT_DIST, HEAT_RECENT, corner_start, heat_spread};
 use ll_export::svg::Op;
@@ -364,8 +364,13 @@ pub fn assembly_steps(
     if let Some(extra) = frame_rings(piece, stock, thickness) {
         let n = piece.layers.len();
         steps.push(format!(
-            "Frame: {} rings ({n} cut around the layers, {extra} on their own) and a front lip. Glue the rings in a flat stack under a board and weight. Once the stack of layers is done, set it into the frame from the front, back layer first and hang hole at the top, and glue the lip on top, its inner edge 3 mm over the front layer's rim. A few dots of glue where the back layer's edge meets the bottom ring hold the stack. Hang it from the back layer's hang hole as before.",
-            n + extra
+            "Frame: {} rings ({n} cut around the layers, {extra} on their own) and a front lip. Glue the rings in a flat stack under a board and weight. Once the stack of layers is done, set it into the frame from the front, back layer first and hang hole at the top, and glue the lip on top, its inner edge 3 mm over the front layer's rim. A few dots of glue where the back layer's edge meets the bottom ring hold the stack. {}",
+            n + extra,
+            if frame_back(piece, true) {
+                "Then glue the back panel onto the back ring, scored face out (it's cut mirrored, so it matches the frame once turned over) and its scored rectangle at the top. Glue the pocket plate (the wide slot) inside the rectangle, then the keyhole plate on it, slots lined up and rising from the round hole. Hang it on a nail or screw whose head goes through the round hole and slides up the slot."
+            } else {
+                "Hang it from the back layer's hang hole as before."
+            }
         ));
     }
     steps
@@ -831,6 +836,26 @@ pub fn bom_woods(
             "1",
             "holds the stack in the frame",
         ));
+        if count(&|p| *p == PartKind::FrameBack) > 0 {
+            out.push(Line::new(
+                Fab::Laser,
+                "frame back panel",
+                "1",
+                "glued to the back ring; the hanger plates' place scored at the top",
+            ));
+            out.push(Line::new(
+                Fab::Laser,
+                "hanger plates (50 × 30 mm)",
+                "2",
+                "the keyhole plate and the pocket plate under it",
+            ));
+            out.push(Line::new(
+                Fab::Buy,
+                "nail or screw for the wall",
+                "1",
+                "a head 6–8.5 mm across, a shank under 4.5 mm",
+            ));
+        }
     } else if rings > 0 {
         out.push(Line::new(
             Fab::Laser,
@@ -999,6 +1024,46 @@ const fn fence_box(d: i32) -> i32 {
 
 /// How far the frame's front lip overlaps the front layer's rim, µm.
 pub const FRAME_LIP: i32 = 3_000;
+
+/// A hanger plate's size, µm.
+pub const HANGER: (i32, i32) = (50_000, 30_000);
+/// The keyhole: the head hole's diameter, the slot's length above it
+/// (centre to end) and its width on the outer plate and the inner.
+const KEYHOLE: (i32, i32, i32, i32) = (9_000, 10_000, 4_500, 9_500);
+
+/// The frame's back panel and hanger plates (with the frame on and
+/// `make.frame_back`).
+fn frame_back(piece: &Piece, frame: bool) -> bool {
+    frame && piece.make.frame_back
+}
+
+/// A rectangle as a material polygon (counter-clockwise), µm.
+fn rect_shape(x0: i32, y0: i32, x1: i32, y1: i32) -> Shape {
+    vec![vec![
+        Point::new(x0, y0),
+        Point::new(x1, y0),
+        Point::new(x1, y1),
+        Point::new(x0, y1),
+    ]]
+}
+
+/// A hanger plate centred on the origin: the outer (k = 0) with a
+/// keyhole, the inner (k = 1) with a pocket as wide as the head hole.
+/// The head hole sits low, the slot rising from it.
+fn hanger_plate(k: u8) -> Result<Vec<Shape>, EvalError> {
+    let (hw, hh) = (HANGER.0 / 2, HANGER.1 / 2);
+    let plate = vec![rect_shape(-hw, -hh, hw, hh)];
+    let (d, len, w_out, w_in) = KEYHOLE;
+    let w = if k == 0 { w_out } else { w_in };
+    let head_y = hh - 6_000 - d / 2;
+    let head = vec![vec![ll_core::flatten::flatten(
+        &crate::pipeline::disc(Point::new(0, head_y), d / 2),
+        TOL_FULL,
+    )]];
+    let slot = vec![rect_shape(-w / 2, head_y - len, w / 2, head_y)];
+    let hole = boolean(&head, &slot, Bool::Union)?;
+    Ok(boolean(&plate, &hole, Bool::Difference)?)
+}
 
 /// The stacked-ring frame for `piece` on `stock` (PLAN §7.2, M2b): the
 /// number of plain rings beyond the rings cut around the layers, when the
@@ -1222,6 +1287,11 @@ pub enum PartKind {
     /// A corner locator (0 = top left, 1 = bottom right): the fence of a
     /// piece too big for its whole ring, clipped to a corner.
     Locator(u8),
+    /// The frame's back panel, glued to its back ring.
+    FrameBack,
+    /// A hanger plate on the back panel: 0 the outer (the keyhole), 1 the
+    /// inner (a wider pocket for the nail's head).
+    Hanger(u8),
 }
 
 /// One sheet of a nested export.
@@ -1421,6 +1491,13 @@ pub fn plan_sheets_woods(
         // After the layers: the plain rings, then the lip.
         kinds.extend(std::iter::repeat_n(PartKind::FrameRing, extra));
         kinds.push(PartKind::FrameLip);
+        if piece.make.frame_back {
+            kinds.extend([
+                PartKind::FrameBack,
+                PartKind::Hanger(0),
+                PartKind::Hanger(1),
+            ]);
+        }
     }
     let segments = if frame.is_some() {
         None
@@ -1464,7 +1541,13 @@ pub fn plan_sheets_woods(
             PartKind::Layer(i) if ringed(fence, frame.is_some(), *i, n) => {
                 (fence_box(w), fence_box(h))
             }
-            PartKind::FrameRing | PartKind::FrameLip => (fence_box(w), fence_box(h)),
+            PartKind::FrameRing | PartKind::FrameLip | PartKind::FrameBack => {
+                (fence_box(w), fence_box(h))
+            }
+            PartKind::Hanger(_) => (
+                HANGER.0 + 2 * FENCE_KERF_ROOM,
+                HANGER.1 + 2 * FENCE_KERF_ROOM,
+            ),
             PartKind::Locator(k) => loc_boxes[usize::from(*k).min(1)],
             PartKind::Layer(_) | PartKind::Fence(_) => (w, h),
             PartKind::FenceSegment => seg_box,
@@ -1716,6 +1799,50 @@ pub fn export_sheets_woods(
     } else {
         ((Vec::new(), Vec::new()), (Vec::new(), Vec::new()))
     };
+    // The back panel: the frame's outer edge, with the hanger plates'
+    // place scored at the top (moved down until it's inside the outline);
+    // and the two plates.
+    let (back, back_marks, plates) = if frame_back(piece, frame) {
+        let Some(c) = crate::pipeline::outline_contour(&piece.outline) else {
+            return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
+        };
+        // Mirrored: it's cut scored face up and glued scored face out (to
+        // the wall), flipped left to right, so it matches the stack.
+        let mut o: Vec<Point> = flatten(&c, TOL_FULL)
+            .into_iter()
+            .map(|q| Point::new(-q.x, q.y))
+            .collect();
+        if area2(&o) < 0 {
+            o.reverse();
+        }
+        let o = vec![vec![o]];
+        let outer = offset(&o, FENCE_WIDTH, TOL_FULL)?;
+        let (hw, hh) = (HANGER.0 / 2, HANGER.1 / 2);
+        let mut y = -h / 2 + FENCE_WIDTH / 2 + hh;
+        let mark = loop {
+            let m = vec![rect_shape(-hw, y - hh, hw, y + hh)];
+            let inside = boolean(&m, &outer, Bool::Intersect)?;
+            if total_area2(&inside) >= total_area2(&m) || y > 0 {
+                break m;
+            }
+            y += 2_000;
+        };
+        let marks: Vec<Contour> = mark
+            .iter()
+            .flatten()
+            .filter_map(|r| refit(r, true, TOL_FULL))
+            .collect();
+        (
+            emit(&outer, s.kerf)?.1,
+            marks,
+            [
+                emit(&hanger_plate(0)?, s.kerf)?,
+                emit(&hanger_plate(1)?, s.kerf)?,
+            ],
+        )
+    } else {
+        (Vec::new(), Vec::new(), Default::default())
+    };
     // Corner locators: each placed by its box, the shape shifted to it.
     let locators: Vec<(Vec<Contour>, (i32, i32))> = if corner_locators(piece, stock) && !frame {
         locator_shapes(piece)?
@@ -1788,6 +1915,20 @@ pub fn export_sheets_woods(
                         &plain_ring
                     };
                     let at = (p.x + fence_box(w) / 2, p.y + fence_box(h) / 2);
+                    cut.extend(place(c, at));
+                    release.extend(place(r, at));
+                }
+                PartKind::FrameBack => {
+                    let at = (p.x + fence_box(w) / 2, p.y + fence_box(h) / 2);
+                    score.extend(place(&back_marks, at));
+                    release.extend(place(&back, at));
+                }
+                PartKind::Hanger(k) => {
+                    let (c, r) = &plates[usize::from(*k).min(1)];
+                    let at = (
+                        p.x + HANGER.0 / 2 + FENCE_KERF_ROOM,
+                        p.y + HANGER.1 / 2 + FENCE_KERF_ROOM,
+                    );
                     cut.extend(place(c, at));
                     release.extend(place(r, at));
                 }
@@ -2061,6 +2202,71 @@ mod nested_tests {
         assert!(!fenced(&p, (130_000, 130_000)));
         assert!(fenced(&p, (304_800, 304_800)));
         assert_eq!(fence_segments(&p, (304_800, 304_800)), None);
+    }
+
+    #[test]
+    fn a_frame_back_panel_and_its_keyhole_hanger() {
+        let mut p = stack_piece(6_000);
+        p.make.frame = true;
+        p.make.frame_back = true;
+        let stock = (304_800, 304_800);
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
+        let sheets = export_sheets(&p, &e, &acks, stock).unwrap().unwrap();
+        let parts: Vec<PartKind> = sheets.iter().flat_map(|s| s.parts.clone()).collect();
+        let n = |k: PartKind| parts.iter().filter(|x| **x == k).count();
+        assert_eq!(
+            (
+                n(PartKind::FrameBack),
+                n(PartKind::Hanger(0)),
+                n(PartKind::Hanger(1))
+            ),
+            (1, 1, 1)
+        );
+        for s in &sheets {
+            assert!(lint(&write(&s.doc)).is_empty());
+        }
+        // The plates: each one hole (keyhole or pocket) in one outline; the
+        // pocket wider than the keyhole's slot.
+        let plates = hanger_plate(0).unwrap();
+        let pocket = hanger_plate(1).unwrap();
+        assert_eq!(plates.len(), 1);
+        assert_eq!(plates[0].len(), 2, "an outline and the keyhole");
+        let area = |s: &[Shape]| total_area2(s);
+        assert!(area(&pocket) < area(&plates), "the pocket takes more wood");
+        // The keyhole's head hole: 9 mm; its slot 4.5 mm: the plate keeps
+        // 50·30 − (π·4.5² + 4.5·10) − a little for the overlap, mm².
+        let a = f64::from(u32::try_from(area(&plates) / 2).unwrap()) / 1e6;
+        assert!((a - (1_500.0 - 63.6 - 45.0 + 9.0)).abs() < 12.0, "{a}");
+        // The back panel scores the plates' place: one rectangle, at the top.
+        let back = sheets
+            .iter()
+            .find(|s| s.parts.contains(&PartKind::FrameBack))
+            .unwrap();
+        let score = &back
+            .doc
+            .paths
+            .iter()
+            .find(|x| x.op == Op::Score)
+            .unwrap()
+            .contours;
+        assert!(!score.is_empty());
+        let steps = assembly_steps(&p, sheets.len(), stock, 3_000);
+        assert!(
+            steps
+                .iter()
+                .any(|l| l.contains("glue the back panel onto the back ring"))
+        );
+        let b = ll_export::bom::text(&bom(&p, &sheets, stock, 3_000, "Ply"));
+        assert!(
+            b.iter().any(|l| l.contains("hanger plates"))
+                && b.iter().any(|l| l.contains("nail or screw"))
+        );
+        // Without the frame, no back panel.
+        p.make.frame = false;
+        assert!(!frame_back(&p, frame_rings(&p, stock, 3_000).is_some()));
     }
 
     #[test]

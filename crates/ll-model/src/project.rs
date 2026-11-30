@@ -181,6 +181,11 @@ pub struct MakeOptions {
     /// written when off, so files without a frame keep their bytes.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     pub frame: bool,
+    /// With the frame: a back panel glued to its back ring, and a doubled
+    /// keyhole hanger plate on it to hang the piece by. Not written when
+    /// off.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub frame_back: bool,
     /// Backlit: no solid back; a diffuser stands behind the back layer on
     /// spacer stacks and light comes through. Not written when off.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
@@ -196,6 +201,7 @@ impl Default for MakeOptions {
             fence: false,
             tabs: false,
             frame: false,
+            frame_back: false,
             backlit: false,
         }
     }

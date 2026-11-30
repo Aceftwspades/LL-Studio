@@ -873,6 +873,8 @@ impl App {
                 | PartKind::FenceSegment
                 | PartKind::FrameRing
                 | PartKind::FrameLip
+                | PartKind::FrameBack
+                | PartKind::Hanger(_)
                 | PartKind::Locator(_) => None,
             })
             .collect();
@@ -882,7 +884,15 @@ impl App {
             .count();
         let rings = parts
             .iter()
-            .filter(|p| matches!(p, PartKind::FrameRing | PartKind::FrameLip))
+            .filter(|p| {
+                matches!(
+                    p,
+                    PartKind::FrameRing
+                        | PartKind::FrameLip
+                        | PartKind::FrameBack
+                        | PartKind::Hanger(_)
+                )
+            })
             .count();
         let what = if !what.is_empty() {
             what.join("+")
@@ -907,7 +917,11 @@ impl App {
             });
         }
         if what == "frame" {
-            contents = if parts.contains(&PartKind::FrameLip) {
+            contents = if parts.contains(&PartKind::FrameBack) {
+                "the frame's back panel and hanger plates".to_owned()
+            } else if parts.contains(&PartKind::Hanger(0)) {
+                "the hanger plates".to_owned()
+            } else if parts.contains(&PartKind::FrameLip) {
                 "the frame's front lip".to_owned()
             } else {
                 "a frame ring".to_owned()
@@ -1568,6 +1582,12 @@ impl App {
                 .on_hover_text("Each layer behind the front stays in its sheet by 4 small uncut tabs until you cut it free");
             ui.checkbox(&mut m.frame, "Stacked-ring frame")
                 .on_hover_text("A frame that stays on the piece: an 8 mm ring cut around every layer, plain rings to the stack's depth and a front lip, glued in a stack. Needs room for the ring on the sheet");
+            if m.frame {
+                ui.checkbox(&mut m.frame_back, "Back panel and hanger")
+                    .on_hover_text("A back panel glued to the frame's back ring, with a doubled keyhole hanger plate on it to hang the piece by");
+            } else {
+                m.frame_back = false;
+            }
         }
         if glued && stacked {
             ui.checkbox(&mut m.pins, "Registration pins")
@@ -2144,6 +2164,19 @@ impl App {
                             let color = SHADES[(i * (SHADES.len() - 1)) / (n - 1).max(1)];
                             Self::paint_layer(&painter, m.mesh(), centre, scale, color);
                         }
+                    }
+                    ll_engine::export::PartKind::FrameBack
+                    | ll_engine::export::PartKind::Hanger(_) => {
+                        let r = egui::Rect::from_center_size(
+                            centre,
+                            Vec2::new(p.w as f32, p.h as f32) * scale,
+                        );
+                        painter.rect_stroke(
+                            r,
+                            4.0,
+                            egui::Stroke::new(1.5, SHADES[0]),
+                            egui::StrokeKind::Inside,
+                        );
                     }
                     ll_engine::export::PartKind::Locator(_) => {
                         let r = egui::Rect::from_center_size(

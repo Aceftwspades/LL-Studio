@@ -54,6 +54,8 @@ pub(crate) struct Options {
     pub(crate) no_offcuts: bool,
     /// `--ring-frame`: the stacked-ring frame.
     pub(crate) frame: bool,
+    /// The frame's back panel and keyhole hanger plates.
+    pub(crate) frame_back: bool,
     /// `--backlit`: no back layer, a diffuser behind.
     pub(crate) backlit: bool,
     /// `--layer-material N=ID`: layers cut from another wood (layer number,
@@ -91,6 +93,7 @@ impl Default for Options {
             offcuts: Vec::new(),
             no_offcuts: false,
             frame: false,
+            frame_back: false,
             backlit: false,
             layer_materials: Vec::new(),
             regions: Vec::new(),
@@ -199,6 +202,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
     }
     p.make.fence = o.fence;
     p.make.frame = o.frame;
+    p.make.frame_back = o.frame && o.frame_back;
     if o.backlit {
         ll_gen::recipe::backlit(&mut p);
     }
@@ -381,6 +385,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                     | PartKind::FenceSegment
                     | PartKind::FrameRing
                     | PartKind::FrameLip
+                    | PartKind::FrameBack
+                    | PartKind::Hanger(_)
                     | PartKind::Locator(_) => None,
                 })
                 .collect();
@@ -399,6 +405,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 layers.join("+")
             } else if s.offcut.is_some() {
                 "in-offcut".to_owned()
+            } else if s.parts.contains(&PartKind::FrameBack) {
+                "frame-back".to_owned()
             } else if s.parts.contains(&PartKind::FrameLip) {
                 "frame-lip".to_owned()
             } else if s.parts.contains(&PartKind::FrameRing) {
@@ -430,13 +438,22 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             let frame_parts = s
                 .parts
                 .iter()
-                .filter(|x| matches!(x, PartKind::FrameRing | PartKind::FrameLip))
+                .filter(|x| {
+                    matches!(
+                        x,
+                        PartKind::FrameRing | PartKind::FrameLip | PartKind::FrameBack | PartKind::Hanger(_)
+                    )
+                })
                 .count();
             if frame_parts > 0 {
                 if !contents.is_empty() {
                     contents.push_str(", ");
                 }
-                contents.push_str(if s.parts.contains(&PartKind::FrameLip) {
+                contents.push_str(if s.parts.contains(&PartKind::FrameBack) {
+                    "the frame's back panel and hanger plates"
+                } else if s.parts.contains(&PartKind::Hanger(0)) {
+                    "the hanger plates"
+                } else if s.parts.contains(&PartKind::FrameLip) {
                     "the frame's front lip"
                 } else {
                     "a frame ring"
@@ -802,6 +819,12 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             }
             "--ring-frame" => {
                 o.frame = true;
+                i += 1;
+                continue;
+            }
+            "--frame-back" => {
+                o.frame = true;
+                o.frame_back = true;
                 i += 1;
                 continue;
             }

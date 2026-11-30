@@ -13,6 +13,10 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Frame back panel and keyhole hanger (`ll-cli mandala --frame-back`, or Make → "Back panel and hanger" with the frame on).** Adds three laser parts to the stacked-ring frame (PLAN §7.2, the plan's "doubled hanger plate"):
+  - **Back panel:** the frame's outer outline, glued to its back ring. It's cut mirrored, because it goes on scored face out, so an asymmetric silhouette still matches. It has the hanger's place scored at the top, moved down until it sits fully inside the outline.
+  - **Hanger plates:** two 50 × 30 mm plates. The keyhole plate has a 9 mm head hole with a 4.5 mm slot rising 10 mm. The pocket plate glued under it has the slot widened to 9.5 mm, so the nail's head has room to slide up; a hole straight through the panel wouldn't work, since the back layer sits flat against it.
+  - **BOM and steps:** the BOM lists the panel, the plates and a nail or screw to buy (head 6–8.5 mm, shank under 4.5 mm). The frame step says how to glue them on and hang the piece.
 - **Finger-jointed lamp seams (`ll-cli lamp --seam fingers`, or "Finger-jointed seams" in the app).** On cylinders and prisms the panels' ends now interlock in a castellated joint instead of meeting over glued seam strips.
   - **Geometry:** an odd count of about 12 mm steps, reaching 4 mm into the next panel, so each panel's right end matches the next one's left end row for row. The outline is grown by the release kerf, so the fit is set by your kerf calibration.
   - **Seam strips and slots:** with fingers no strips are cut. The hinge slots move over to stay 7 mm from the notches.

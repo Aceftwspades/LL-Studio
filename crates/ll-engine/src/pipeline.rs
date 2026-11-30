@@ -1025,7 +1025,7 @@ pub fn pin_hole(c: Point) -> Contour {
 }
 
 /// A counter-clockwise circle of radius `r` centred at `c`.
-fn disc(c: Point, r: i32) -> Contour {
+pub(crate) fn disc(c: Point, r: i32) -> Contour {
     let arc = |to| ll_core::geom::Seg::Arc {
         to,
         radius: r,
