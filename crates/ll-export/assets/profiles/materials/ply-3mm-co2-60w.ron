@@ -1,0 +1,20 @@
+// 1/8 in Baltic birch ply on the co2-60w template. 60 W glass CO2: one pass.
+// Seed values, uncalibrated until this machine's T7 test cut measures them.
+(
+    format: 1,
+    id: "ply-3mm-co2-60w",
+    name: "1/8 in Baltic birch ply (co2-60w)",
+    machine: "co2-60w",
+    kerf: (
+        inner: (x: (top: 170, bottom: 130), y: (top: 170, bottom: 130)),
+        release: (x: (top: 170, bottom: 130), y: (top: 170, bottom: 130)),
+    ),
+    char_halo: 120,
+    min_width: 2000,
+    min_gap: 2500,
+    passes: 1,
+    speed_um_s: 18000,
+    grain_factor_milli: 1000,
+    sensitiser: false,
+    calibration: Estimated,
+)

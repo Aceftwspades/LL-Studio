@@ -1,0 +1,14 @@
+// Generic 40 W blue diode, open frame. A template: check the bed and air.
+(
+    format: 1,
+    id: "blue-diode-40w",
+    name: "Open-frame blue diode, 40 W",
+    source: BlueDiode,
+    optical_w: 40,
+    bed_w: 400000,
+    bed_h: 400000,
+    controller: Grbl,
+    target_software: LightBurn,
+    air_assist: Strong,
+    air_assist_control: Manual,
+)

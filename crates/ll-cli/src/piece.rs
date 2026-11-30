@@ -107,6 +107,50 @@ pub(crate) struct Made {
     pub(crate) sheets: Vec<Document>,
 }
 
+/// Checks the sheet against the material's machine: an error if it's bigger
+/// than the bed (a file the machine can't run), and a warning line if the
+/// machine has no air assist (dense lace flares up without it).
+pub(crate) fn machine_check(rules: &Rules, stock: (i32, i32)) -> Result<Vec<String>, String> {
+    use ll_export::svg::write::mm;
+    let material = rules.material()?;
+    let Some(m) = crate::catalog::get()?
+        .profiles
+        .machine(&material.machine)
+        .cloned()
+    else {
+        return Ok(Vec::new());
+    };
+    let (bw, bh) = (m.bed_w.get(), m.bed_h.get());
+    if stock.0 > bw || stock.1 > bh {
+        let fits_turned = stock.1 <= bw && stock.0 <= bh;
+        return Err(format!(
+            "the {} × {} mm sheet is bigger than the {}'s bed ({} × {} mm): {}",
+            mm(stock.0),
+            mm(stock.1),
+            m.name,
+            mm(bw),
+            mm(bh),
+            if fits_turned {
+                format!("turn it, `--sheet {}x{}`", mm(stock.1), mm(stock.0))
+            } else {
+                format!(
+                    "trim it and give the size, e.g. `--sheet {}x{}`",
+                    mm(bw),
+                    mm(bh)
+                )
+            }
+        ));
+    }
+    Ok(if m.air_assist == ll_model::profiles::AirAssist::None {
+        vec![format!(
+            "warning: the {} has no air assist: dense lace can flare up as it cuts. Fit air assist before cutting lace, or stay with the laser and keep the lid shut.",
+            m.name
+        )]
+    } else {
+        Vec::new()
+    })
+}
+
 /// Parses `--grain x|y` into `rules`.
 pub(crate) fn grain(rules: &mut Rules, val: Option<&String>) -> Result<(), String> {
     rules.grain_along_x = match val.map(String::as_str) {

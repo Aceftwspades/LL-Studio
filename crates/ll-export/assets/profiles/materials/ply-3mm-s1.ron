@@ -1,0 +1,20 @@
+// 1/8 in Baltic birch ply on the enclosed-diode-20w template. Enclosed 20 W diode: the same seed as the open 20 W.
+// Seed values, uncalibrated until this machine's T7 test cut measures them.
+(
+    format: 1,
+    id: "ply-3mm-s1",
+    name: "1/8 in Baltic birch ply (enclosed-diode-20w)",
+    machine: "enclosed-diode-20w",
+    kerf: (
+        inner: (x: (top: 220, bottom: 120), y: (top: 220, bottom: 120)),
+        release: (x: (top: 220, bottom: 120), y: (top: 220, bottom: 120)),
+    ),
+    char_halo: 120,
+    min_width: 2000,
+    min_gap: 2500,
+    passes: 2,
+    speed_um_s: 8000,
+    grain_factor_milli: 1000,
+    sensitiser: false,
+    calibration: Estimated,
+)

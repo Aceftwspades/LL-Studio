@@ -277,8 +277,14 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         ll_gen::recipe::without_hang_holes(&mut p);
     }
     let set = (opts.copies > 1).then_some((opts.copies, opts.stock));
+    let notes = if set.is_some() {
+        crate::piece::machine_check(&opts.rules, opts.stock)?
+    } else {
+        Vec::new()
+    };
     let made = crate::piece::make_set(&p, &opts.rules, opts.thickness, |_| "", set)?;
-    let mut report = made.report;
+    let mut report = notes;
+    report.extend(made.report);
     report.extend(ll_export::adapter::notes(opts.rules.software));
     Ok(Outcome {
         doc: made.doc.map(|d| crate::piece::adapt(&opts.rules, &d)),

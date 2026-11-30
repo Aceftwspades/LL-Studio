@@ -1,0 +1,16 @@
+// Glowforge Basic / Plus / Pro: about 279 × 495 mm cut area (not yet
+// checked on a machine: measure yours). A 12 in sheet fits the tray but
+// not the cut area. Runs from the Glowforge app.
+(
+    format: 1,
+    id: "glowforge",
+    name: "Glowforge (glass CO2)",
+    source: Co2Glass,
+    optical_w: 40,
+    bed_w: 279000,
+    bed_h: 495000,
+    controller: Glowforge,
+    target_software: Glowforge,
+    air_assist: Strong,
+    air_assist_control: Gcode,
+)

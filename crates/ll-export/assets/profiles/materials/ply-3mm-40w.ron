@@ -1,0 +1,20 @@
+// 1/8 in Baltic birch ply on the blue-diode-40w template. 40 W diode: 1–2 passes (PLAN §2); one pass at a slower seed speed.
+// Seed values, uncalibrated until this machine's T7 test cut measures them.
+(
+    format: 1,
+    id: "ply-3mm-40w",
+    name: "1/8 in Baltic birch ply (blue-diode-40w)",
+    machine: "blue-diode-40w",
+    kerf: (
+        inner: (x: (top: 240, bottom: 130), y: (top: 240, bottom: 130)),
+        release: (x: (top: 240, bottom: 130), y: (top: 240, bottom: 130)),
+    ),
+    char_halo: 120,
+    min_width: 2000,
+    min_gap: 2500,
+    passes: 1,
+    speed_um_s: 6000,
+    grain_factor_milli: 1000,
+    sensitiser: false,
+    calibration: Estimated,
+)

@@ -19,9 +19,23 @@ macro_rules! assets {
     };
 }
 
-const MACHINES: [(&str, &str); 1] = assets!["machines/atomstack-a20-pro.ron"];
-const MATERIALS: [(&str, &str); 8] = assets![
+const MACHINES: [(&str, &str); 7] = assets![
+    "machines/atomstack-a20-pro.ron",
+    "machines/blue-diode-10w.ron",
+    "machines/blue-diode-40w.ron",
+    "machines/enclosed-diode-20w.ron",
+    "machines/k40-40w.ron",
+    "machines/co2-60w.ron",
+    "machines/glowforge.ron",
+];
+const MATERIALS: [(&str, &str); 14] = assets![
     "materials/ply-3mm-20w.ron",
+    "materials/ply-3mm-10w.ron",
+    "materials/ply-3mm-40w.ron",
+    "materials/ply-3mm-s1.ron",
+    "materials/ply-3mm-k40.ron",
+    "materials/ply-3mm-co2-60w.ron",
+    "materials/ply-3mm-glowforge.ron",
     "materials/basswood-3mm-20w.ron",
     "materials/mahogany-3mm-20w.ron",
     "materials/cherry-3mm-20w.ron",

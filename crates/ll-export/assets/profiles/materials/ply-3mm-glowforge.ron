@@ -1,0 +1,20 @@
+// 1/8 in Baltic birch ply on the glowforge template. Glowforge: one pass (Glowforge sets power and speed by its own units; this is a seed for the time estimate).
+// Seed values, uncalibrated until this machine's T7 test cut measures them.
+(
+    format: 1,
+    id: "ply-3mm-glowforge",
+    name: "1/8 in Baltic birch ply (glowforge)",
+    machine: "glowforge",
+    kerf: (
+        inner: (x: (top: 180, bottom: 140), y: (top: 180, bottom: 140)),
+        release: (x: (top: 180, bottom: 140), y: (top: 180, bottom: 140)),
+    ),
+    char_halo: 120,
+    min_width: 2000,
+    min_gap: 2500,
+    passes: 1,
+    speed_um_s: 10000,
+    grain_factor_milli: 1000,
+    sensitiser: false,
+    calibration: Estimated,
+)

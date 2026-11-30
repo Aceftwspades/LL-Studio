@@ -1,0 +1,14 @@
+// Glass CO2 50–60 W on a Ruida controller (OMTech / Thunder Nova class).
+(
+    format: 1,
+    id: "co2-60w",
+    name: "Glass CO2, 60 W (Ruida)",
+    source: Co2Glass,
+    optical_w: 60,
+    bed_w: 600000,
+    bed_h: 400000,
+    controller: Ruida,
+    target_software: LightBurn,
+    air_assist: Strong,
+    air_assist_control: Gcode,
+)

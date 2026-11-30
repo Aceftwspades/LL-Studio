@@ -241,6 +241,7 @@ fn wood_of_layers(o: &Options, n: usize, others: &[MaterialProfile]) -> Result<V
 
 /// Evaluates, reports, gates and nests the mandala.
 pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
+    let machine_notes = crate::piece::machine_check(&o.rules, o.stock)?;
     let p = piece(o);
     let others = other_woods(o)?;
     let wood_of = wood_of_layers(o, p.layers.len(), &others)?;
@@ -253,7 +254,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         .evaluate(&p, &profiles, Lod::Full)
         .map_err(|e| e.to_string())?;
     let n = p.layers.len();
-    let mut report = Vec::new();
+    let mut report = machine_notes;
     for (i, layer) in eval.layers.iter().enumerate() {
         let name = format!("layer {} of {n}", i + 1);
         for failure in &layer.geom.layer().failures {
@@ -932,18 +933,29 @@ mod tests {
         assert!(!o.rules.grain_along_x);
         assert!(parse(&args(&["--sheet", "600"])).is_err());
         assert!(parse(&args(&["--grain", "z"])).is_err());
-        // A 120 mm piece on a 140 mm-wide board: one layer per board width.
+        // A 120 mm piece on a 140 mm-wide board: one layer per board width,
+        // three in a row on a 400 mm board (the A20 Pro's bed).
         let o = Options {
             layers: 3,
             diameter: 120_000,
-            stock: (600_000, 140_000),
+            stock: (400_000, 140_000),
             ..Options::default()
         };
         let out = run(&o).unwrap();
-        assert_eq!(
-            out.sheets.len(),
-            1,
-            "three 120 mm layers in a row on a 600 mm board"
+        assert!(
+            out.sheets[0]
+                .contents
+                .starts_with("L3of3-FRONT, L2of3-MID, L1of3-BACK"),
+            "three 120 mm layers in a row on a 400 mm board: {}",
+            out.sheets[0].contents
+        );
+        // Longer than the bed: refused.
+        assert!(
+            run(&Options {
+                stock: (600_000, 140_000),
+                ..o
+            })
+            .is_err()
         );
     }
 
@@ -979,6 +991,48 @@ mod tests {
                     .contains(&format!("220 × {} mm shape", mm(h)))
             );
             assert_eq!(out.sheets.len(), 4);
+        }
+    }
+
+    #[test]
+    fn the_sheet_must_fit_the_machines_bed() {
+        let k40 = Options {
+            layers: 2,
+            diameter: 160_000,
+            rules: Rules {
+                material: "ply-3mm-k40".to_owned(),
+                ..Rules::default()
+            },
+            ..Options::default()
+        };
+        let Err(e) = run(&k40) else {
+            panic!("a 12 in sheet on a K40")
+        };
+        assert!(
+            e.contains("bigger than the K40") && e.contains("--sheet 300x200"),
+            "{e}"
+        );
+        let out = run(&Options {
+            stock: (300_000, 200_000),
+            ..k40
+        })
+        .unwrap();
+        assert!(out.report[0].starts_with("warning: the K40 40 W glass CO2 has no air assist"));
+        // A Glowforge's cut area fits a 12 in sheet turned: it says so.
+        let Err(e) = run(&Options {
+            rules: Rules {
+                material: "ply-3mm-glowforge".to_owned(),
+                ..Rules::default()
+            },
+            ..Options::default()
+        }) else {
+            panic!("a 12 in sheet in a Glowforge")
+        };
+        assert!(e.contains("279 × 495 mm"), "{e}");
+        // Every built-in material's machine exists.
+        let b = crate::catalog::get().unwrap();
+        for m in &b.profiles.materials {
+            assert!(b.profiles.machine(&m.machine).is_some(), "{}", m.id);
         }
     }
 

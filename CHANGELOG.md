@@ -13,6 +13,21 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **More machine templates, each with a 3 mm ply seed (`--material ID`).** The `ll-cli profiles` list shows them, and all are editable copies to make your own.
+
+  | Machine | Material | Bed | Seed |
+  |---|---|---|---|
+  | Open-frame blue diode, 10 W | `ply-3mm-10w` | 400 × 400 mm | 3 passes at 6 mm/s |
+  | Open-frame blue diode, 40 W | `ply-3mm-40w` | 400 × 400 mm | 1 pass at 6 mm/s |
+  | Enclosed 20 W diode, S1 class, run from XCS | `ply-3mm-s1` | 498 × 319 mm | as the A20 Pro |
+  | K40 40 W glass CO₂, M2 Nano board and K40 Whisperer, no air assist | `ply-3mm-k40` | 300 × 200 mm | 1 pass at 10 mm/s |
+  | 60 W glass CO₂ on Ruida | `ply-3mm-co2-60w` | 600 × 400 mm | 1 pass at 18 mm/s |
+  | Glowforge | `ply-3mm-glowforge` | about 279 × 495 mm, not yet checked | 1 pass |
+
+  - **Seeds:** all are uncalibrated until that machine's test cut. The CO₂ kerfs taper less than a diode's.
+  - **Sheet vs bed:** `mandala`, and `ornament` sets, now refuse a sheet bigger than the machine's bed, with the `--sheet` size that fits ("turn it" when it fits rotated).
+  - **No air assist:** a machine without it, like the stock K40, gets a warning that dense lace can flare up.
+  - **Error messages:** CLI errors now say "error:" rather than "internal error:".
 - **More than one wood in a piece (`mandala --layer-material N=ID`, N a layer number with 1 = back, or `front`; repeatable).** For example a walnut front on ply layers: `--layer-material front=walnut-3mm-20w`.
   - **Sheets:** each wood is nested on its own sheets, the front layer's wood first, named `NN_mandala_L5of5-FRONT_walnut-3mm-20w.svg`. The file list says "(in Walnut 3 mm)". Spacers, fence and frame parts come from the piece's own wood, which is also the only one offered saved offcuts.
   - **Kerf and time:** each layer is cut with its own wood's kerf, rings around it included. Its sheet's time uses that wood's speed and passes.

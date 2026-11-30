@@ -172,7 +172,7 @@ fn profiles() -> ExitCode {
     let cat = match catalog::get() {
         Ok(c) => c,
         Err(e) => {
-            out::err_line(&format!("internal error: {e}"));
+            out::err_line(&format!("error: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -244,7 +244,7 @@ fn copy_profile(id: &str) -> ExitCode {
     let cat = match catalog::get() {
         Ok(c) => c,
         Err(e) => {
-            out::err_line(&format!("internal error: {e}"));
+            out::err_line(&format!("error: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -303,7 +303,7 @@ fn time_calibrate(rest: &[String]) -> ExitCode {
     let cat = match catalog::get() {
         Ok(c) => c,
         Err(e) => {
-            out::err_line(&format!("internal error: {e}"));
+            out::err_line(&format!("error: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -388,7 +388,7 @@ fn test_results(rest: &[String]) -> ExitCode {
     let cat = match catalog::get() {
         Ok(c) => c,
         Err(e) => {
-            out::err_line(&format!("internal error: {e}"));
+            out::err_line(&format!("error: {e}"));
             return ExitCode::FAILURE;
         }
     };
@@ -600,7 +600,7 @@ fn run(args: &[String]) -> ExitCode {
                         ExitCode::SUCCESS
                     }
                     Err(e) => {
-                        out::err_line(&format!("internal error: {e}"));
+                        out::err_line(&format!("error: {e}"));
                         ExitCode::FAILURE
                     }
                 }
@@ -641,7 +641,7 @@ fn run(args: &[String]) -> ExitCode {
                         }
                     }
                     Err(e) => {
-                        out::err_line(&format!("internal error: {e}"));
+                        out::err_line(&format!("error: {e}"));
                         ExitCode::FAILURE
                     }
                 }
@@ -672,7 +672,7 @@ fn run(args: &[String]) -> ExitCode {
                     }
                 }
                 Err(e) => {
-                    out::err_line(&format!("internal error: {e}"));
+                    out::err_line(&format!("error: {e}"));
                     ExitCode::FAILURE
                 }
             },

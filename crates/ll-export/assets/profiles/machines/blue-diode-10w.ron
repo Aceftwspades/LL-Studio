@@ -1,0 +1,15 @@
+// Generic 10 W blue diode, open frame (PLAN §2 family table). A template:
+// set the bed, air assist and firmware to your machine's.
+(
+    format: 1,
+    id: "blue-diode-10w",
+    name: "Open-frame blue diode, 10 W",
+    source: BlueDiode,
+    optical_w: 10,
+    bed_w: 400000,
+    bed_h: 400000,
+    controller: Grbl,
+    target_software: LightBurn,
+    air_assist: Strong,
+    air_assist_control: Manual,
+)

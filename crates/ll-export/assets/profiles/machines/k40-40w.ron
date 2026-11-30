@@ -1,0 +1,16 @@
+// K40-class 40 W glass CO2 with the stock M2 Nano board and K40 Whisperer.
+// Bed 300 × 200 mm: a 12 in sheet must be trimmed. Stock K40s have no air
+// assist; dense lace flares up without it, so fit one before cutting lace.
+(
+    format: 1,
+    id: "k40-40w",
+    name: "K40 40 W glass CO2",
+    source: Co2Glass,
+    optical_w: 40,
+    bed_w: 300000,
+    bed_h: 200000,
+    controller: M2Nano,
+    target_software: K40Whisperer,
+    air_assist: None,
+    air_assist_control: Manual,
+)

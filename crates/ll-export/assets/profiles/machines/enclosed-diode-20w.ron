@@ -1,0 +1,15 @@
+// Enclosed 20 W diode (xTool S1 class), run from XCS. Bed 498 × 319 mm:
+// a 12 in sheet fits.
+(
+    format: 1,
+    id: "enclosed-diode-20w",
+    name: "Enclosed diode, 20 W (S1 class)",
+    source: BlueDiode,
+    optical_w: 20,
+    bed_w: 498000,
+    bed_h: 319000,
+    controller: Xtool,
+    target_software: Xcs,
+    air_assist: Strong,
+    air_assist_control: Gcode,
+)
