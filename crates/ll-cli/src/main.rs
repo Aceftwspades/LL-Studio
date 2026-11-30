@@ -100,7 +100,7 @@ USAGE:
                                         100 × 100 mm) and mirrored inserts (default walnut); --gap
                                         is your per-side gap from the T8c ladder (default 0)
     ll-cli lamp [--diameter MM] [--top-diameter MM | --sides N [--fold-radius MM]
-                [--window-svg FILE [--window-size MM]]] [--height MM] [--link MM] [--bulb A19|A21|G25|G30|G40|MM]
+                [--window-svg FILE [--window-size MM]]] [--pendant] [--height MM] [--link MM] [--bulb A19|A21|G25|G30|G40|MM]
                 [--socket-hole MM] [--material ID] [--thickness MM] [--sheet WxH] [--out-dir DIR]
                                         a cylinder (or, with --top-diameter, a frustum) lamp
                                         shade (default 200 × 180 mm): flexure
@@ -154,6 +154,7 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
         sides: None,
         fold: 20_000,
         window: None,
+        pendant: false,
         height: 180_000,
         thickness: 3_000,
         link: 1_500,
@@ -183,6 +184,11 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
                 let m = ll_io::svg_import::motif(&text, 100_000).map_err(|e| e.to_string())?;
                 let size = l.window.take().map_or(0, |w| w.1);
                 l.window = Some((m, size));
+            }
+            "--pendant" => {
+                l.pendant = true;
+                i += 1;
+                continue;
             }
             "--window-size" => {
                 let size = piece::um(val, name)?;

@@ -71,6 +71,8 @@ pub(crate) struct Lamp {
     /// A motif cut through each whole flat (prisms), and its longer side
     /// (0: as large as fits).
     pub(crate) window: Option<(Motif, i32)>,
+    /// Hung from a pendant cord set: the spider goes on the top ring.
+    pub(crate) pendant: bool,
     pub(crate) height: i32,
     pub(crate) thickness: i32,
     /// Hinge link width (from the T8b bend test).
@@ -442,9 +444,16 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
             None => (circle(c.0, c.1, 2 * r), 2 * r),
         }
     };
-    let (_, outer_t) = outline(top, kr, (0, 0));
-    let (_, outer_b) = outline(l.diameter, kr, (0, 0));
-    let rb = inside(l.diameter);
+    // The open end's ring (with the seam strips) and the spider's end:
+    // the bottom for a table lamp, the top for a pendant.
+    let (open_d, spider_d, open_name, spider_name) = if l.pendant {
+        (l.diameter, top, "bottom", "top")
+    } else {
+        (top, l.diameter, "top", "bottom")
+    };
+    let (_, outer_t) = outline(open_d, kr, (0, 0));
+    let (_, outer_b) = outline(spider_d, kr, (0, 0));
+    let rb = inside(spider_d);
     let hub = l.socket_hole + 2 * RING;
     if outer_t.max(outer_b) > usable.0.min(usable.1) {
         return Err(format!(
@@ -454,8 +463,8 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
     }
     let c = (MARGIN + outer_t / 2, MARGIN + outer_t / 2);
     let (cut, mut release) = (
-        vec![outline(top, -RING - ki, c).0],
-        vec![outline(top, kr, c).0],
+        vec![outline(open_d, -RING - ki, c).0],
+        vec![outline(open_d, kr, c).0],
     );
     let strip_h = slant - 2 * BAND;
     let x_strips = MARGIN + outer_t + SPACING;
@@ -475,15 +484,15 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
     }
     let overflow = placed < panels;
     sheets.push((
-        format!("{:02}_lamp_top-ring.svg", sheets.len() + 1),
+        format!("{:02}_lamp_{open_name}-ring.svg", sheets.len() + 1),
         doc(l.sheet, cut, release),
     ));
     let c = (MARGIN + outer_b / 2, MARGIN + outer_b / 2);
     let mut cut = windows(c, rb - RING, hub / 2, RING, ki);
     cut.push(circle(c.0, c.1, l.socket_hole - 2 * ki));
     sheets.push((
-        format!("{:02}_lamp_bottom-ring.svg", sheets.len() + 1),
-        doc(l.sheet, cut, vec![outline(l.diameter, kr, c).0]),
+        format!("{:02}_lamp_{spider_name}-ring.svg", sheets.len() + 1),
+        doc(l.sheet, cut, vec![outline(spider_d, kr, c).0]),
     ));
     let mut lines = vec![
         format!(
@@ -503,8 +512,14 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
         },
         "2. Glue the panels to the two rings (outer edges inside the panels' solid bands), joining their ends over the seam strips behind each joint; tape round while the glue sets.".to_owned(),
         format!(
-            "3. The bottom ring's centre hole ({} mm) takes an E26 lamp holder's shade ring (measure yours first). LED bulbs only, at most 10 W; don't leave it on unattended the first times; a lamp for sale needs certified electrical parts (a UL-listed cord set and socket).",
-            mm(l.socket_hole)
+            "3. The {spider_name} ring's centre hole ({} mm) takes an E26 lamp holder's shade ring (measure yours first){}. LED bulbs only, at most 10 W; don't leave it on unattended the first times; a lamp for sale needs certified electrical parts (a UL-listed {} and socket).",
+            mm(l.socket_hole),
+            if l.pendant {
+                ": the shade hangs from it, the bulb hanging inside and the light falling out of the open bottom; the ring's windows let the heat out at the top"
+            } else {
+                ""
+            },
+            if l.pendant { "pendant cord set" } else { "cord set" }
         ),
     ];
     if overflow {
@@ -747,6 +762,7 @@ mod tests {
             sides: None,
             fold: 20_000,
             window: None,
+            pendant: false,
             height: 180_000,
             thickness: 3_000,
             link: 1_500,
@@ -951,5 +967,35 @@ mod tests {
             ..l
         });
         assert!(too_big.err().unwrap().contains("doesn't fit a flat"));
+    }
+
+    #[test]
+    fn a_pendant_carries_its_spider_on_the_top_ring() {
+        // A frustum pendant, narrow end up.
+        let m = make(&Lamp {
+            diameter: 260_000,
+            top: Some(180_000),
+            pendant: true,
+            ..lamp()
+        })
+        .unwrap();
+        let names: Vec<&str> = m.sheets.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(
+            names.ends_with(&["04_lamp_bottom-ring.svg", "05_lamp_top-ring.svg"]),
+            "{names:?}"
+        );
+        // The spider ring (top) is the narrow end's size: 180 − 2·3 mm
+        // plus the release kerf.
+        let (_, top) = &m.sheets[4];
+        let release = &top
+            .paths
+            .iter()
+            .find(|p| p.op == Op::Release)
+            .unwrap()
+            .contours[0];
+        let xs: Vec<i32> = release.vertices().map(|p| p.x).collect();
+        let w = xs.iter().max().unwrap() - xs.iter().min().unwrap();
+        assert!((w - 174_000).abs() <= 1_000, "{w}");
+        assert!(m.lines.iter().any(|l| l.contains("pendant cord set")));
     }
 }
