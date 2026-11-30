@@ -58,6 +58,11 @@ pub(crate) struct Lamp {
     pub(crate) diameter: i32,
     /// A different top diameter: a frustum (cone cut flat).
     pub(crate) top: Option<i32>,
+    /// A prism of this many flat sides (`diameter` across its corners),
+    /// folding on hinge zones at the corners.
+    pub(crate) sides: Option<u32>,
+    /// The corners' fold radius at the ply's middle (prisms).
+    pub(crate) fold: i32,
     pub(crate) height: i32,
     pub(crate) thickness: i32,
     /// Hinge link width (from the T8b bend test).
@@ -104,16 +109,195 @@ fn slots(x: i32, y: i32, w: i32, h: i32, link: i32) -> Vec<Contour> {
 }
 
 /// A ring (annulus) centred at (cx, cy): outer and inner circles.
-fn ring(cx: i32, cy: i32, outer: i32, inner: i32) -> [Contour; 2] {
-    [circle(cx, cy, outer), circle(cx, cy, inner)]
+/// A prism shade's sizes, µm.
+struct Prism {
+    n: u32,
+    /// The outside's apothem (centre to a flat).
+    a_out: i32,
+    /// The inside's apothem, and its corner radius.
+    a_in: i32,
+    rc_in: i32,
+    /// Unrolled at the ply's middle: one flat between folds, one fold.
+    flat: i32,
+    arc: i32,
+}
+
+impl Prism {
+    fn new(l: &Lamp, n: u32) -> Result<Self, String> {
+        use core::f64::consts::PI;
+        let half = PI / f64::from(n);
+        #[expect(clippy::cast_possible_truncation, reason = "under a metre")]
+        let a_out = (f64::from(l.diameter) / 2.0 * libm::cos(half)).round() as i32;
+        let a_mid = a_out - l.thickness / 2;
+        #[expect(clippy::cast_possible_truncation, reason = "under a metre")]
+        let (flat, arc) = (
+            (2.0 * f64::from(a_mid - l.fold) * libm::tan(half)).round() as i32,
+            (f64::from(l.fold) * 2.0 * half).round() as i32,
+        );
+        if l.fold < l.thickness {
+            return Err("--fold-radius must be at least the ply's thickness".to_owned());
+        }
+        // A seam strip glues behind each panel joint, mid-flat.
+        if flat < 2 * END + 2 * SPACING {
+            return Err(format!(
+                "{n} sides at {} mm across leave flats of only {} mm between the folds: use fewer sides, a larger shade or a smaller --fold-radius",
+                mm(l.diameter),
+                mm(flat)
+            ));
+        }
+        Ok(Self {
+            n,
+            a_out,
+            a_in: a_out - l.thickness,
+            rc_in: l.fold - l.thickness / 2,
+            flat,
+            arc,
+        })
+    }
+
+    /// The bounding size across a rounded polygon of apothem `a`, corner
+    /// radius `rc` (its corners' circle: an upper bound).
+    fn across(&self, a: i32, rc: i32) -> i32 {
+        let k = libm::cos(core::f64::consts::PI / f64::from(self.n));
+        #[expect(clippy::cast_possible_truncation, reason = "under a metre")]
+        let r = (f64::from(a - rc) / k).ceil() as i32 + rc;
+        2 * r
+    }
+
+    /// The panels: each starts and ends mid-flat, holding as many corners
+    /// as fit the sheet, shared out evenly.
+    fn panels(
+        &self,
+        l: &Lamp,
+        usable: (i32, i32),
+        kr: i32,
+        sheets: &mut Vec<(String, Document)>,
+    ) -> Result<(i32, i32, String), String> {
+        let unit = self.flat + self.arc;
+        let n = i32::try_from(self.n).unwrap_or(3);
+        let max_k = usable.0 / unit;
+        if max_k < 1 {
+            return Err("a single side doesn't fit the sheet".to_owned());
+        }
+        let panels = (n + max_k - 1) / max_k;
+        let ks: Vec<i32> = (0..panels)
+            .map(|p| n / panels + i32::from(p < n % panels))
+            .collect();
+        let boxes: Vec<(i32, i32)> = ks
+            .iter()
+            .map(|k| (k * unit + 2 * kr, l.height + 2 * kr))
+            .collect();
+        let placed = ll_gen::nest::shelf(
+            &boxes,
+            (usable.0 + 2 * MARGIN, usable.1 + 2 * MARGIN),
+            MARGIN,
+            SPACING,
+        )
+        .map_err(|e| e.to_string())?;
+        let n_sheets = placed.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
+        for s in 0..n_sheets {
+            let (mut cut, mut release) = (Vec::new(), Vec::new());
+            for (p, k) in placed.iter().zip(&ks).filter(|(p, _)| p.sheet == s) {
+                let (x, y) = (p.x + kr, p.y + kr);
+                release.push(grown_rect(x, y, k * unit, l.height, kr));
+                for j in 0..*k {
+                    // The fold zone: after half a flat, then a unit apart.
+                    let zx = x + self.flat / 2 + j * unit;
+                    cut.extend(slots(zx - END, y, self.arc + 2 * END, l.height, l.link));
+                }
+            }
+            sheets.push((
+                format!("{:02}_lamp_panels.svg", sheets.len() + 1),
+                doc(l.sheet, cut, release),
+            ));
+        }
+        let longest = ks.iter().max().copied().unwrap_or(1) * unit;
+        Ok((
+            panels,
+            l.height,
+            format!(
+                "{panels} panel(s) for a {}-sided prism, {} mm across the flats (the longest {} × {} mm: flats {} mm, folds {} mm at the ply's middle)",
+                self.n,
+                mm(2 * self.a_out),
+                mm(longest),
+                mm(l.height),
+                mm(self.flat),
+                mm(self.arc)
+            ),
+        ))
+    }
+}
+
+/// A regular `n`-gon of apothem `a` about `c`, a corner straight up, its
+/// corners rounded to radius `rc` (sharp at 0).
+fn rounded_polygon(c: (i32, i32), n: u32, a: i32, rc: i32) -> Contour {
+    use core::f64::consts::PI;
+    let half = PI / f64::from(n);
+    let to_corner = f64::from(a - rc) / libm::cos(half);
+    let at = |r: f64, ang: f64| {
+        #[expect(clippy::cast_possible_truncation, reason = "within the sheet")]
+        let p = Point::new(
+            c.0 + (r * libm::cos(ang)).round() as i32,
+            c.1 + (r * libm::sin(ang)).round() as i32,
+        );
+        p
+    };
+    let mut pts: Vec<(Point, Point)> = Vec::new();
+    for k in 0..n {
+        let ang = -PI / 2.0 + 2.0 * half * f64::from(k);
+        let (cx, cy) = (to_corner * libm::cos(ang), to_corner * libm::sin(ang));
+        // Tangent points on the flats either side (normals ang ∓ half).
+        let tan = |na: f64| {
+            #[expect(clippy::cast_possible_truncation, reason = "within the sheet")]
+            let p = Point::new(
+                c.0 + (cx + f64::from(rc) * libm::cos(na)).round() as i32,
+                c.1 + (cy + f64::from(rc) * libm::sin(na)).round() as i32,
+            );
+            p
+        };
+        pts.push(if rc == 0 {
+            let p = at(to_corner, ang);
+            (p, p)
+        } else {
+            (tan(ang - half), tan(ang + half))
+        });
+    }
+    let mut segs = Vec::new();
+    for k in 0..pts.len() {
+        if rc > 0 {
+            segs.push(Seg::Arc {
+                to: pts[k].1,
+                radius: rc,
+                large: false,
+                clockwise: true,
+            });
+        }
+        segs.push(Seg::Line {
+            to: pts[(k + 1) % pts.len()].0,
+        });
+    }
+    Contour {
+        start: pts[0].0,
+        segs,
+        closed: true,
+    }
 }
 
 /// Makes the shade.
 pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
     let top = l.top.unwrap_or(l.diameter);
-    let r_in = l.diameter / 2 - l.thickness;
+    let prism = match l.sides {
+        Some(n) if !(3..=16).contains(&n) => return Err("--sides is 3 to 16".to_owned()),
+        Some(_) if top != l.diameter => {
+            return Err("a prism shade has one diameter (no --top-diameter)".to_owned());
+        }
+        Some(n) => Some(Prism::new(l, n)?),
+        None => None,
+    };
+    // The inside's radius at each end (a prism's: to its flats).
+    let inside = |d: i32| prism.as_ref().map_or(d / 2 - l.thickness, |p| p.a_in);
     // The bulb's clearance at the shade's narrower end.
-    let r_min = top.min(l.diameter) / 2 - l.thickness;
+    let r_min = inside(top.min(l.diameter));
     // HARD: the bulb's clearance.
     let clear = r_min - l.bulb / 2;
     if clear < CLEARANCE {
@@ -141,7 +325,9 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
     }
     let (kr, ki) = (l.kerf.0 / 2, l.kerf.1 / 2);
     let mut sheets: Vec<(String, Document)> = Vec::new();
-    let (panels, slant, info) = if top == l.diameter {
+    let (panels, slant, info) = if let Some(p) = &prism {
+        p.panels(l, usable, kr, &mut sheets)?
+    } else if top == l.diameter {
         // Circumference at the ply's mid-plane.
         #[expect(clippy::cast_possible_truncation, reason = "under a metre")]
         let circ = (core::f64::consts::PI * f64::from(l.diameter - l.thickness)).round() as i32;
@@ -183,12 +369,21 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
     // The top ring on one sheet, with the seam strips beside it; the
     // bottom ring (spider and socket hole) on the next. Each ring's outer
     // edge is the shade's inside at its end.
-    let ring_size = |d: i32| {
-        let r = d / 2 - l.thickness;
-        (2 * r + 2 * kr, 2 * (r - RING) - 2 * ki, r)
+    // An end's outline at the shade's inside, grown by `g` (negative
+    // shrinks), centred on `c`; and its size across.
+    let outline = |d: i32, g: i32, c: (i32, i32)| -> (Contour, i32) {
+        let r = inside(d) + g;
+        match &prism {
+            Some(p) => {
+                let rc = (p.rc_in + g).max(0);
+                (rounded_polygon(c, p.n, r, rc), p.across(r, rc))
+            }
+            None => (circle(c.0, c.1, 2 * r), 2 * r),
+        }
     };
-    let (outer_t, inner_t, _) = ring_size(top);
-    let (outer_b, inner_b, rb) = ring_size(l.diameter);
+    let (_, outer_t) = outline(top, kr, (0, 0));
+    let (_, outer_b) = outline(l.diameter, kr, (0, 0));
+    let rb = inside(l.diameter);
     let hub = l.socket_hole + 2 * RING;
     if outer_t.max(outer_b) > usable.0.min(usable.1) {
         return Err(format!(
@@ -197,8 +392,10 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
         ));
     }
     let c = (MARGIN + outer_t / 2, MARGIN + outer_t / 2);
-    let [o, i] = ring(c.0, c.1, outer_t, inner_t);
-    let (cut, mut release) = (vec![i], vec![o]);
+    let (cut, mut release) = (
+        vec![outline(top, -RING - ki, c).0],
+        vec![outline(top, kr, c).0],
+    );
     let strip_h = slant - 2 * BAND;
     let x_strips = MARGIN + outer_t + SPACING;
     let (mut x, mut y) = (x_strips, MARGIN);
@@ -223,10 +420,9 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
     let c = (MARGIN + outer_b / 2, MARGIN + outer_b / 2);
     let mut cut = windows(c, rb - RING, hub / 2, RING, ki);
     cut.push(circle(c.0, c.1, l.socket_hole - 2 * ki));
-    let [o2, _] = ring(c.0, c.1, outer_b, inner_b);
     sheets.push((
         format!("{:02}_lamp_bottom-ring.svg", sheets.len() + 1),
-        doc(l.sheet, cut, vec![o2]),
+        doc(l.sheet, cut, vec![outline(l.diameter, kr, c).0]),
     ));
     let mut lines = vec![
         format!(
@@ -239,7 +435,11 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
             mm(clear),
             mm(CLEARANCE)
         ),
-        "1. Bend each panel slowly round a former near the shade's size; a link that cracked in your T8b bend test at this radius needs a wider link (--link).".to_owned(),
+        if prism.is_some() {
+            format!("1. Fold each panel slowly at its hinge zones (a {} mm radius at the ply's middle); a link that cracked in your T8b bend test at that radius needs a wider link (--link) or a larger --fold-radius.", mm(l.fold))
+        } else {
+            "1. Bend each panel slowly round a former near the shade's size; a link that cracked in your T8b bend test at this radius needs a wider link (--link).".to_owned()
+        },
         "2. Glue the panels to the two rings (outer edges inside the panels' solid bands), joining their ends over the seam strips behind each joint; tape round while the glue sets.".to_owned(),
         format!(
             "3. The bottom ring's centre hole ({} mm) takes an E26 lamp holder's shade ring (measure yours first). LED bulbs only, at most 10 W; don't leave it on unattended the first times; a lamp for sale needs certified electrical parts (a UL-listed cord set and socket).",
@@ -249,13 +449,12 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
     if overflow {
         lines.push("note: not every seam strip fits the rings' sheet: cut the rest from an offcut, 14 mm wide.".to_owned());
     }
-    if r_min < 75_000 {
+    if prism.is_none() && r_min < 75_000 {
         lines.push(format!(
             "note: a {} mm radius is a tight bend for 3 mm ply: check it against your T8b bend test",
             mm(r_min)
         ));
     }
-    let _ = r_in;
     Ok(Made { sheets, lines })
 }
 
@@ -484,6 +683,8 @@ mod tests {
         Lamp {
             diameter: 200_000,
             top: None,
+            sides: None,
+            fold: 20_000,
             height: 180_000,
             thickness: 3_000,
             link: 1_500,
@@ -591,5 +792,66 @@ mod tests {
         .err()
         .unwrap();
         assert!(e.contains("narrower end"), "{e}");
+    }
+
+    #[test]
+    fn a_hex_prism_folds_at_its_corners() {
+        let l = Lamp {
+            diameter: 220_000,
+            sides: Some(6),
+            ..lamp()
+        };
+        let p = Prism::new(&l, 6).unwrap();
+        // Across the flats 220·cos 30° = 190.53 mm; at the ply's middle the
+        // apothem is 93.76 mm, so a flat between 20 mm folds is
+        // 2·73.76·tan 30° = 85.17 mm, a fold 20·π/3 = 20.94 mm.
+        assert_eq!((p.a_out, p.flat, p.arc), (95_263, 85_174, 20_944));
+        let m = make(&l).unwrap();
+        assert!(
+            m.lines[0].contains("3 panel(s) for a 6-sided prism"),
+            "{}",
+            m.lines[0]
+        );
+        // Bulb clearance measured to the flats: 95.26 − 3 − 30 mm.
+        assert!(
+            m.lines[1].contains("62.263 mm from the wood"),
+            "{}",
+            m.lines[1]
+        );
+        let panels: usize = m
+            .sheets
+            .iter()
+            .filter(|(n, _)| n.contains("panels"))
+            .map(|(_, d)| {
+                d.paths
+                    .iter()
+                    .find(|p| p.op == Op::Release)
+                    .unwrap()
+                    .contours
+                    .len()
+            })
+            .sum();
+        assert_eq!(panels, 3);
+        for (_, d) in &m.sheets {
+            let svg = ll_export::svg::write::write(d);
+            assert!(ll_export::svg::lint::lint(&svg).is_empty());
+        }
+        // Too many sides for the size, and the option clashes.
+        let e = make(&Lamp {
+            diameter: 140_000,
+            sides: Some(16),
+            bulb: 30_000,
+            ..lamp()
+        })
+        .err()
+        .unwrap();
+        assert!(e.contains("use fewer sides"), "{e}");
+        assert!(
+            make(&Lamp {
+                top: Some(150_000),
+                ..l
+            })
+            .is_err()
+        );
     }
 }
