@@ -47,6 +47,7 @@ mod first_run;
 mod home;
 mod palette;
 mod prefs;
+mod render3d;
 
 /// How the canvas shows the piece (UI_DESIGN §3.4: 2D stack, exploded,
 /// sheet layout).
@@ -60,6 +61,8 @@ enum View {
     Sheets,
     /// The cutting guide: settings and steps (UI_DESIGN §4.6).
     CutIt,
+    /// The stack in 3D (the renderer spike).
+    Render3D,
 }
 
 /// Which screen the window shows.
@@ -221,6 +224,10 @@ pub(crate) struct App {
     new_backlit: bool,
     /// New pieces get the through-dots ring.
     new_dots: bool,
+    /// The wgpu device and renderer (None with the OpenGL renderer).
+    render_state: Option<eframe::egui_wgpu::RenderState>,
+    /// The 3D view's renderer spike.
+    spike: render3d::Spike,
     /// The front layer is cut from this material (another wood), if set.
     front_wood: Option<String>,
     selected: usize,
@@ -321,6 +328,8 @@ impl App {
             through: None,
             new_backlit: false,
             new_dots: false,
+            render_state: None,
+            spike: render3d::Spike::default(),
             front_wood: None,
             selected: 4,
             seq: 0,
@@ -377,6 +386,12 @@ impl App {
             app.first_run_step = 1;
         }
         app
+    }
+
+    /// The wgpu device for the 3D view (from eframe's creation context).
+    pub(crate) fn with_render_state(mut self, rs: Option<eframe::egui_wgpu::RenderState>) -> Self {
+        self.render_state = rs;
+        self
     }
 
     /// Takes a fresh project id's lock for this window.
@@ -1890,6 +1905,8 @@ impl App {
             ui.selectable_value(&mut self.view, View::Exploded, "Exploded");
             ui.selectable_value(&mut self.view, View::Sheets, "Sheets");
             ui.selectable_value(&mut self.view, View::CutIt, "Cut it");
+            ui.selectable_value(&mut self.view, View::Render3D, "3D")
+                .on_hover_text("The stack in 3D (an early preview): drag to turn it");
         });
         match self.view {
             View::Stack => self.canvas_stack(ui),
@@ -1898,7 +1915,76 @@ impl App {
             View::CutIt => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.cut_it(ui));
             }
+            View::Render3D => self.canvas_3d(ui),
         }
+    }
+
+    fn canvas_3d(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(rect, egui::Sense::drag());
+        if response.dragged() {
+            let d = response.drag_delta();
+            self.spike.yaw += d.x * 0.01;
+            self.spike.pitch = (self.spike.pitch + d.y * 0.01).clamp(-1.4, 1.4);
+        }
+        let painter = ui.painter_at(rect);
+        let (Some(rs), Some((rev, _, e))) = (self.render_state.clone(), &self.eval) else {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                if self.render_state.is_none() {
+                    "The 3D view needs the wgpu renderer."
+                } else {
+                    "Generating…"
+                },
+                egui::FontId::proportional(18.0),
+                Color32::DARK_GRAY,
+            );
+            return;
+        };
+        let piece = &self.doc.project.piece;
+        let t = f32::from(u16::try_from(self.thickness() / 100).unwrap_or(30)) / 10.0;
+        let gap = match piece.assembly {
+            ll_model::project::Assembly::Spaced { gap } => gap.get() as f32 / 1000.0,
+            ll_model::project::Assembly::Glued => 0.0,
+        };
+        let n = e.layers.len();
+        let layers: Vec<render3d::SceneLayer<'_>> = e
+            .layers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| {
+                let c = SHADES[(i * (SHADES.len() - 1)) / (n - 1).max(1)];
+                let lin = |v: u8| libm::powf(f32::from(v) / 255.0, 2.2);
+                Some(render3d::SceneLayer {
+                    mesh: l.mesh.as_ref()?.mesh(),
+                    top_mm: (i as f32) * (t + gap) + t,
+                    thick_mm: t,
+                    color: [lin(c.r()), lin(c.g()), lin(c.b())],
+                })
+            })
+            .collect();
+        let ppp = ui.ctx().pixels_per_point();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a window's size in pixels, clamped"
+        )]
+        let size = [
+            (rect.width() * ppp).clamp(16.0, 4096.0) as u32,
+            (rect.height() * ppp).clamp(16.0, 4096.0) as u32,
+        ];
+        let key = rev.0 ^ (u64::from(self.thickness().unsigned_abs()) << 40);
+        let id = self.spike.render(&rs, size, key, &layers);
+        painter.image(
+            id,
+            rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        // The texture changes every frame the view is shown.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
     }
 
     /// One layer's mesh into `painter`, centred at `centre`, `scale` px/µm.

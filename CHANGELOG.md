@@ -13,6 +13,9 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **3D view (an early preview; the M2b renderer spike).** The canvas has a new 3D tab: the stack drawn in 3D, each layer at its true depth (thickness and spacer gaps), with side walls and a simple light. Drag to turn it.
+  - **How it renders:** offscreen through wgpu and shown in the window as a texture. It works with the software Vulkan renderer too, so it runs on machines without a GPU.
+  - **Limits:** spacers, wood grain, char and lighting are for the 3D preview milestone (M2c), which builds on this. With the OpenGL build (`--features glow`) the view says it needs wgpu.
 - **Regions in the app.** A shape opened From an SVG… keeps its tagged regions. The Design panel then lists them under Regions, each with a pattern (or solid) and a layer. "Apply (makes the piece again)" rebuilds the piece from the New bar with them, as `--region` does in the CLI.
 - **In the app: a front layer in another wood, and through-dots.**
   - **Front layer:** the Design panel's new Front layer list (under Material) cuts the front from another wood for the same laser. It works as in the CLI: its own sheet and kerf, named for its wood in the files, the Cut it steps and the materials list. Every layer is checked for the stricter wood.

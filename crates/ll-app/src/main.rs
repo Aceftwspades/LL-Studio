@@ -22,6 +22,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "LL Studio",
         options,
-        Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx)))),
+        Box::new(|cc| {
+            Ok(Box::new(
+                app::App::new(&cc.egui_ctx).with_render_state(cc.wgpu_render_state.clone()),
+            ))
+        }),
     )
 }
