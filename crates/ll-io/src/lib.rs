@@ -4,6 +4,8 @@
 //! (ARCHITECTURE §1). File access is confined to [`atomic`].
 
 pub mod atomic;
+#[cfg(feature = "audio")]
+pub mod audio;
 pub mod offcuts;
 pub mod project_file;
 pub mod recovery;

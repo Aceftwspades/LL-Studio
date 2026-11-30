@@ -29,6 +29,18 @@ allow = [
 exceptions = [
   { allow = ["MPL-2.0"], crate = "nucleo-matcher" },
   { allow = ["MPL-2.0"], crate = "option-ext" },
+  # Audio decoding for sound-wave pieces (ll-io's `audio` feature).
+  { allow = ["MPL-2.0"], crate = "symphonia" },
+  { allow = ["MPL-2.0"], crate = "symphonia-bundle-mp3" },
+  { allow = ["MPL-2.0"], crate = "symphonia-codec-aac" },
+  { allow = ["MPL-2.0"], crate = "symphonia-codec-pcm" },
+  { allow = ["MPL-2.0"], crate = "symphonia-common" },
+  { allow = ["MPL-2.0"], crate = "symphonia-core" },
+  { allow = ["MPL-2.0"], crate = "symphonia-format-isomp4" },
+  { allow = ["MPL-2.0"], crate = "symphonia-format-ogg" },
+  { allow = ["MPL-2.0"], crate = "symphonia-format-riff" },
+  { allow = ["MPL-2.0"], crate = "symphonia-metadata" },
+  { allow = ["MPL-2.0"], crate = "symphonia-opus" },
 ]
 
 [licenses.private]
