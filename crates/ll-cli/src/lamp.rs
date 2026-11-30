@@ -88,6 +88,8 @@ pub(crate) struct Lamp {
 /// that can't be made.
 pub(crate) struct Made {
     pub(crate) sheets: Vec<(String, Document)>,
+    /// The wrap preview (an SVG to look at, not to cut).
+    pub(crate) preview: String,
     pub(crate) lines: Vec<String>,
 }
 
@@ -174,6 +176,38 @@ impl Prism {
         2 * r
     }
 
+    /// A point `u` along the unrolled mid-surface (from the middle of the
+    /// flat facing the viewer), `v` down from the top: (x, z, v).
+    fn at(&self, u: f64, v: f64) -> [f64; 3] {
+        use core::f64::consts::PI;
+        let n = f64::from(self.n);
+        let half = PI / n;
+        // The mid-surface: half the ply in from the outside.
+        let a_mid = f64::from(self.a_in + self.a_out) / 2.0;
+        let (flat, arc) = (f64::from(self.flat), f64::from(self.arc));
+        let rc = arc / (2.0 * half);
+        let nrm = |b: f64| (libm::sin(b), libm::cos(b));
+        let unit = flat + arc;
+        let j = libm::floor(u / unit);
+        let w = u - j * unit;
+        let b = j * 2.0 * half;
+        let (x, z) = if w < flat / 2.0 {
+            let (nn, tt) = (nrm(b), (libm::cos(b), -libm::sin(b)));
+            (a_mid * nn.0 + w * tt.0, a_mid * nn.1 + w * tt.1)
+        } else if w < flat / 2.0 + arc {
+            let c = (a_mid - rc) / libm::cos(half);
+            let cn = nrm(b + half);
+            let pn = nrm(b + (w - flat / 2.0) / rc);
+            (c * cn.0 + rc * pn.0, c * cn.1 + rc * pn.1)
+        } else {
+            let b = b + 2.0 * half;
+            let s = w - flat / 2.0 - arc - flat / 2.0;
+            let (nn, tt) = (nrm(b), (libm::cos(b), -libm::sin(b)));
+            (a_mid * nn.0 + s * tt.0, a_mid * nn.1 + s * tt.1)
+        };
+        [x, z, v]
+    }
+
     /// The panels: each starts and ends mid-flat, holding as many corners
     /// as fit the sheet, shared out evenly.
     fn panels(
@@ -182,6 +216,7 @@ impl Prism {
         usable: (i32, i32),
         (kr, ki): (i32, i32),
         sheets: &mut Vec<(String, Document)>,
+        wrap: &mut Wrap,
     ) -> Result<(i32, i32, String), String> {
         // The window: within each whole flat, WIN_MARGIN clear of the folds
         // and the bands.
@@ -225,8 +260,15 @@ impl Prism {
         let n_sheets = placed.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
         for s in 0..n_sheets {
             let (mut cut, mut release) = (Vec::new(), Vec::new());
-            for (p, k) in placed.iter().zip(&ks).filter(|(p, _)| p.sheet == s) {
+            for (i, (p, k)) in placed
+                .iter()
+                .zip(&ks)
+                .enumerate()
+                .filter(|(_, (p, _))| p.sheet == s)
+            {
                 let (x, y) = (p.x + kr, p.y + kr);
+                let u0 = ks[..i].iter().sum::<i32>() * unit;
+                let feat_start = cut.len();
                 release.push(grown_rect(x, y, k * unit, l.height, kr));
                 for j in 0..*k {
                     // The fold zone: after half a flat, then a unit apart.
@@ -240,11 +282,29 @@ impl Prism {
                         cut.extend(ll_engine::inlay::place(w, cx, y + l.height / 2));
                     }
                 }
+                // The preview: this panel's cuts round the prism.
+                for c in &cut[feat_start..] {
+                    wrap.feature(
+                        c.vertices()
+                            .map(|q| self.at(f64::from(q.x - x + u0), f64::from(q.y - y)))
+                            .collect(),
+                    );
+                }
+                let u = f64::from(u0);
+                wrap.seam(vec![self.at(u, 0.0), self.at(u, f64::from(l.height))]);
             }
             sheets.push((
                 format!("{:02}_lamp_panels.svg", sheets.len() + 1),
                 doc(l.sheet, cut, release),
             ));
+        }
+        let total = f64::from(n * unit);
+        for v in [0.0, f64::from(l.height)] {
+            wrap.rim(
+                (0..=240)
+                    .map(|j| self.at(total * f64::from(j) / 240.0, v))
+                    .collect(),
+            );
         }
         let longest = ks.iter().max().copied().unwrap_or(1) * unit;
         let whole: i32 = ks.iter().map(|k| k - 1).sum();
@@ -388,14 +448,39 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
     }
     let (kr, ki) = (l.kerf.0 / 2, l.kerf.1 / 2);
     let mut sheets: Vec<(String, Document)> = Vec::new();
+    let mut wrap = Wrap::default();
     let (panels, slant, info) = if let Some(p) = &prism {
-        p.panels(l, usable, (kr, ki), &mut sheets)?
+        p.panels(l, usable, (kr, ki), &mut sheets, &mut wrap)?
     } else if top == l.diameter {
         // Circumference at the ply's mid-plane.
         #[expect(clippy::cast_possible_truncation, reason = "under a metre")]
         let circ = (core::f64::consts::PI * f64::from(l.diameter - l.thickness)).round() as i32;
         let panels = (circ + usable.0 - 1) / usable.0;
         let pw = circ / panels;
+        // The preview: the strip of panels round the mid-surface.
+        let r = f64::from(panels * pw) / (2.0 * core::f64::consts::PI);
+        let at = |u: f64, v: f64| {
+            let t = u / r;
+            [r * libm::sin(t), r * libm::cos(t), v]
+        };
+        for k in 0..panels {
+            for c in slots(k * pw, 0, pw, l.height, l.link) {
+                wrap.feature(
+                    c.vertices()
+                        .map(|p| at(f64::from(p.x), f64::from(p.y)))
+                        .collect(),
+                );
+            }
+            let u = f64::from(k * pw);
+            wrap.seam(vec![at(u, 0.0), at(u, f64::from(l.height))]);
+        }
+        for v in [0.0, f64::from(l.height)] {
+            wrap.rim(
+                (0..=96)
+                    .map(|j| at(f64::from(panels * pw) * f64::from(j) / 96.0, v))
+                    .collect(),
+            );
+        }
         // Panels: shelf-packed by hand (all the same size).
         let per_row = ((usable.0 + SPACING) / (pw + SPACING)).max(1);
         let per_sheet = per_row * ((usable.1 + SPACING) / (l.height + SPACING)).max(1);
@@ -427,7 +512,7 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
             ),
         )
     } else {
-        frustum(l, top, usable, kr, &mut sheets)?
+        frustum(l, top, usable, kr, &mut sheets, &mut wrap)?
     };
     // The top ring on one sheet, with the seam strips beside it; the
     // bottom ring (spider and socket hole) on the next. Each ring's outer
@@ -565,7 +650,11 @@ pub(crate) fn make(l: &Lamp) -> Result<Made, String> {
             mm(r_min)
         ));
     }
-    Ok(Made { sheets, lines })
+    Ok(Made {
+        sheets,
+        preview: wrap.svg(l.height),
+        lines,
+    })
 }
 
 /// A frustum's panels: annular sectors of its development (at the ply's
@@ -578,6 +667,7 @@ fn frustum(
     usable: (i32, i32),
     kr: i32,
     sheets: &mut Vec<(String, Document)>,
+    wrap: &mut Wrap,
 ) -> Result<(i32, i32, String), String> {
     use core::f64::consts::PI;
     let h = f64::from(l.height);
@@ -702,6 +792,48 @@ fn frustum(
             doc(l.sheet, cut, release),
         ));
     }
+    // The preview: each panel's slots round the cone, panel k turned by
+    // k·φ in the development; θ = φ·R/r round the shade.
+    let narrow_top = top < l.diameter;
+    let at = |x: f64, y: f64, turn: f64| {
+        let rho = libm::hypot(x, y);
+        let t = (libm::atan2(x, y) + turn) * r_big / rb;
+        let r = rho * rb / r_big;
+        let down = (rho - r_small) / slant * h;
+        [
+            r * libm::sin(t),
+            r * libm::cos(t),
+            if narrow_top { down } else { h - down },
+        ]
+    };
+    for k in 0..panels {
+        let turn = f64::from(k) * phi;
+        for sl in &slots_f {
+            wrap.feature(sl.iter().map(|q| at(q.0, q.1, turn)).collect());
+        }
+        wrap.seam(vec![
+            at(
+                r_small * libm::sin(-phi / 2.0),
+                r_small * libm::cos(-phi / 2.0),
+                turn,
+            ),
+            at(
+                r_big * libm::sin(-phi / 2.0),
+                r_big * libm::cos(-phi / 2.0),
+                turn,
+            ),
+        ]);
+    }
+    for rr in [r_small, r_big] {
+        wrap.rim(
+            (0..=96)
+                .map(|j| {
+                    let a = -phi / 2.0 + total * f64::from(j) / 96.0;
+                    at(rr * libm::sin(a), rr * libm::cos(a), 0.0)
+                })
+                .collect(),
+        );
+    }
     #[expect(clippy::cast_possible_truncation, reason = "under a metre")]
     let (slant_um, rs_um, rb_um) = (
         slant.round() as i32,
@@ -783,6 +915,143 @@ fn doc(size: (i32, i32), cut: Vec<Contour>, release: Vec<Contour>) -> Document {
             .filter(|(_, c)| !c.is_empty())
             .map(|(op, contours)| PathItem { op, contours })
             .collect(),
+    }
+}
+
+/// The CPU 2D wrap preview (PLAN §5.0): the assembled shade seen from
+/// 25° above, its cuts mapped round it from the flat panels. Points are
+/// (x, z, v): across, toward the viewer, and down from the top, µm.
+#[derive(Default)]
+pub(crate) struct Wrap {
+    features: Vec<Vec<[f64; 3]>>,
+    seams: Vec<Vec<[f64; 3]>>,
+    rims: Vec<Vec<[f64; 3]>>,
+}
+
+impl Wrap {
+    fn feature(&mut self, p: Vec<[f64; 3]>) {
+        self.features.push(p);
+    }
+    fn seam(&mut self, p: Vec<[f64; 3]>) {
+        self.seams.push(p);
+    }
+    fn rim(&mut self, p: Vec<[f64; 3]>) {
+        self.rims.push(p);
+    }
+
+    /// The preview as an SVG in mm: the front half drawn dark, the rims'
+    /// back halves dashed; the sides' outline from the rims' extremes.
+    fn svg(&self, height: i32) -> String {
+        use std::fmt::Write as _;
+        let e = 25f64.to_radians();
+        let (ce, se) = (libm::cos(e), libm::sin(e));
+        let pr = |p: &[f64; 3]| (p[0] / 1_000.0, (p[2] * ce + p[1] * se) / 1_000.0);
+        let all = self.rims.iter().flatten();
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for p in all {
+            let (x, y) = pr(p);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        let m = 10.0;
+        let mut out = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.1}mm\" height=\"{h:.1}mm\" viewBox=\"{:.2} {:.2} {w:.2} {h:.2}\" fill=\"none\" stroke-linecap=\"round\">\n<title>Lamp shade wrap preview (not a cut file)</title>\n",
+            x0 - m,
+            y0 - m,
+            w = x1 - x0 + 2.0 * m,
+            h = y1 - y0 + 2.0 * m + 8.0,
+        );
+        let path = |pts: &[(f64, f64)], closed: bool| {
+            let mut d = String::new();
+            for (i, (x, y)) in pts.iter().enumerate() {
+                let _ = write!(d, "{}{x:.2},{y:.2} ", if i == 0 { "M" } else { "L" });
+            }
+            if closed {
+                d.push('Z');
+            }
+            d
+        };
+        // The rims: the top one seen whole from above, the bottom one's
+        // back half hidden (dashed).
+        for rim in &self.rims {
+            let is_top = rim.first().is_some_and(|p| p[2] < 1.0);
+            for front in [true, false] {
+                let mut run: Vec<(f64, f64)> = Vec::new();
+                let flush = |run: &mut Vec<(f64, f64)>, out: &mut String| {
+                    if run.len() > 1 {
+                        let _ = writeln!(
+                            out,
+                            "<path d=\"{}\" stroke=\"{}\" stroke-width=\"0.5\"{}/>",
+                            path(run, false),
+                            if front { "#333" } else { "#aaa" },
+                            if front {
+                                ""
+                            } else {
+                                " stroke-dasharray=\"2 1.5\""
+                            }
+                        );
+                    }
+                    run.clear();
+                };
+                for p in rim {
+                    if is_top || (p[1] >= 0.0) == front {
+                        run.push(pr(p));
+                    } else {
+                        flush(&mut run, &mut out);
+                    }
+                }
+                flush(&mut run, &mut out);
+                if is_top {
+                    break;
+                }
+            }
+        }
+        // The sides: from each rim's leftmost and rightmost points.
+        if let [a, b] = &self.rims[..] {
+            let ext = |r: &Vec<[f64; 3]>| {
+                let l = r
+                    .iter()
+                    .copied()
+                    .fold([f64::MAX, 0.0, 0.0], |m, p| if p[0] < m[0] { p } else { m });
+                let h = r
+                    .iter()
+                    .copied()
+                    .fold([f64::MIN, 0.0, 0.0], |m, p| if p[0] > m[0] { p } else { m });
+                (pr(&l), pr(&h))
+            };
+            let ((al, ah), (bl, bh)) = (ext(a), ext(b));
+            for (p, q) in [(al, bl), (ah, bh)] {
+                let _ = writeln!(
+                    out,
+                    "<path d=\"{}\" stroke=\"#333\" stroke-width=\"0.5\"/>",
+                    path(&[p, q], false)
+                );
+            }
+        }
+        // Seams and cuts on the front half.
+        for (set, colour, w) in [(&self.seams, "#c80", 0.35), (&self.features, "#222", 0.25)] {
+            let mut d = String::new();
+            for f in set.iter().filter(|f| f.iter().all(|p| p[1] > 0.0)) {
+                let pts: Vec<(f64, f64)> = f.iter().map(pr).collect();
+                d.push_str(&path(
+                    &pts,
+                    set.len() == self.features.len() && pts.len() > 2,
+                ));
+            }
+            if !d.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "<path d=\"{d}\" stroke=\"{colour}\" stroke-width=\"{w}\"/>"
+                );
+            }
+        }
+        let _ = writeln!(
+            out,
+            "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"4\" fill=\"#666\">Wrap preview, {} mm tall: not a cut file</text>\n</svg>",
+            x0,
+            y1 + m + 4.0,
+            mm(height)
+        );
+        out
     }
 }
 
@@ -1060,5 +1329,48 @@ mod tests {
             .unwrap();
         assert!(line.contains("spider's windows"), "{line}");
         assert!(!m.lines.iter().any(|l| l.starts_with("advisory: the top")));
+    }
+
+    #[test]
+    fn the_wrap_preview_shows_the_assembled_shade() {
+        for l in [
+            lamp(),
+            Lamp {
+                top: Some(150_000),
+                diameter: 260_000,
+                ..lamp()
+            },
+            Lamp {
+                sides: Some(6),
+                diameter: 220_000,
+                ..lamp()
+            },
+        ] {
+            let m = make(&l).unwrap();
+            let svg = &m.preview;
+            assert!(svg.starts_with("<svg") && svg.contains("not a cut file"));
+            // Two rims (one with a hidden back half), two sides, seams and cuts.
+            assert!(svg.contains("stroke-dasharray"));
+            assert!(
+                svg.matches("<path").count() >= 6,
+                "{}",
+                svg.matches("<path").count()
+            );
+            // Some cuts face the viewer: the cut path is drawn.
+            assert!(svg.contains("stroke=\"#222\""));
+        }
+        // A 200 mm cylinder is ≈ 197 mm across at the mid-surface: the view
+        // box is that plus the margins.
+        let svg = make(&lamp()).unwrap().preview;
+        let w: f64 = svg
+            .split("viewBox=\"")
+            .nth(1)
+            .unwrap()
+            .split(' ')
+            .nth(2)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((w - 217.0).abs() < 1.0, "{w}");
     }
 }

@@ -679,6 +679,12 @@ fn run(args: &[String]) -> ExitCode {
                             return code;
                         }
                     }
+                    let path = format!("{dir}/lamp_wrap-preview.svg");
+                    if let Err(e) = out::write_file(&path, &made.preview) {
+                        out::err_line(&format!("couldn't write {path}: {e}"));
+                        return ExitCode::FAILURE;
+                    }
+                    out::line(&format!("wrote {path} (a preview, not a cut file)"));
                     for line in &made.lines {
                         out::line(line);
                     }
