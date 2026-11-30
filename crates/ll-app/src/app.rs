@@ -45,6 +45,7 @@ const THICKNESS: i32 = 3_000;
 
 mod first_run;
 mod home;
+mod inlay;
 mod lamp;
 mod palette;
 mod prefs;
@@ -284,6 +285,7 @@ pub(crate) struct App {
     /// The Preferences window.
     prefs: Prefs,
     lamp: lamp::LampState,
+    inlay: inlay::InlayState,
     /// First-run step (0 = done or skipped).
     first_run_step: u8,
     first_run_thickness: String,
@@ -369,6 +371,7 @@ impl App {
             last_total: String::new(),
             prefs: Prefs::default(),
             lamp: lamp::LampState::default(),
+            inlay: inlay::InlayState::default(),
             first_run_step: 0,
             first_run_thickness: String::new(),
             palette_open: false,
@@ -651,6 +654,10 @@ impl App {
 
     /// An .svg dropped on the window becomes the New bar's shape.
     fn take_dropped_svg(&mut self, ctx: &egui::Context) {
+        // The inlay window takes a dropped SVG as its motif.
+        if self.inlay.open {
+            return;
+        }
         let dropped = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -2426,6 +2433,7 @@ impl eframe::App for App {
         self.home_confirm(&ctx);
         self.prefs_window(&ctx);
         self.lamp_window(&ctx);
+        self.inlay_window(&ctx);
         self.first_run_window(&ctx);
         self.palette_window(&ctx);
         self.poll();

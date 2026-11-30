@@ -2157,6 +2157,7 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "libm",
+ "ll-core",
  "ll-engine",
  "ll-export",
  "ll-gen",

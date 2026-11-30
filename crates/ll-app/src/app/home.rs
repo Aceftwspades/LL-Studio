@@ -95,6 +95,13 @@ impl App {
                 self.screen = Screen::Editor;
             }
             if ui
+                .button("Inlay…")
+                .on_hover_text("A motif from an SVG inlaid in a board: pockets in one wood, mirrored inserts from another")
+                .clicked()
+            {
+                self.inlay.open = true;
+            }
+            if ui
                 .button("Lamp shade…")
                 .on_hover_text("A lamp shade from flexure panels: cylinder, tapered or prism, with its rings and the bulb clearance checked")
                 .clicked()

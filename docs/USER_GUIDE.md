@@ -63,6 +63,7 @@ Give shapes in your SVG an `id` (or put them in a group with one): `head`, `wing
 What a sheet leaves after a cut is remembered (`ll-cli offcuts` lists it). When a later piece in the same wood needs a fresh sheet just for spacers or fence arcs, they go into a saved leftover instead, in a file named `NN_mandala_in-offcut.svg`. Put that leftover back on the bed in the corner it was cut in, then run the file. Keep your leftovers flat and labelled with the file they came from. `ll-cli offcuts drop ID` forgets one you no longer have, and `--no-offcuts` turns this off for a run.
 
 ### Inlay
+In the app, **Inlay…** on Home opens the inlay window: give it the motif SVG (or drop it on the window), pick the two woods and your gap, and Export. On the command line:
 
 `ll-cli inlay --svg motif.svg --size 60 --ground basswood-3mm-20w --insert walnut-3mm-20w --gap 0.05` writes the ground board with its pockets, the inserts (mirrored: flip them face down before pressing in), and with `--backer` a backer to glue behind. `--gap` is your per-side gap from the T8c inlay ladder. Cut pockets and inserts with the same passes, dry-fit every insert, then follow the glue-up guide the command prints.
 

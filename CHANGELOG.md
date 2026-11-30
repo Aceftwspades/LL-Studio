@@ -13,6 +13,10 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Inlay in the app.** Home has an **Inlay…** button that opens a window with the CLI's settings:
+  - **Settings:** the motif SVG (type its path, or drop the file on the window); its size; a round or rectangular board with its corner; the ground and insert woods (the current laser's); the per-side gap from the T8c ladder; and the backer.
+  - **Preview:** the ground board and the mirrored inserts are drawn at the same scale, with the errors, notes and glue-up guide. The result is recomputed only when a setting changes.
+  - **Export:** writes the files to the export folder in your laser software's layout, and is off while there are errors.
 - **Lamp shades in the app.** Home has a **Lamp shade…** button that opens a window with the CLI's settings:
   - **Settings:** cylinder, frustum or prism; sizes; sides and fold radius; height; link; mount (table socket ring, table harp, pendant, LED puck); bulb or puck size.
   - **Preview:** the wrap preview is drawn live beside them, with the summary, steps and errors, recomputed as you change a value. The kerf comes from the current wood.
