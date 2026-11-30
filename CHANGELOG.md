@@ -13,6 +13,14 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Region-tagged silhouettes (`mandala --outline-svg owl.svg --region head=rosette@4 --region eye=solid@4 --region wing=islamic@3`).** Shapes in the SVG with an id, their own or their group's, are regions of the silhouette. Each region gets its own pattern at its own depth, like a head forward and the wings further back.
+  - **The region's layer:** its lace fills the region on the layer given (1 = back, or `front`).
+  - **Layers in front of it:** the region is a window, so you see through to that lace.
+  - **Layers behind it:** the base pattern carries on under it.
+  - **Solid:** the family `solid` leaves a region whole, like an eye in the head's lace.
+  - **Walls:** a full wall always separates a region from the base pattern and from other regions. A region listed later wins where they overlap (an eye over the head). Nested windows open as one, so no loose ring is left between them.
+  - **Errors:** an unknown region name is refused with the file's tagged ids.
+  - **Saved files:** silhouettes without regions keep their keys and project bytes. The silhouette compose step was restructured; the 72-run silhouette ornament sweep is unchanged.
 - **More machine templates, each with a 3 mm ply seed (`--material ID`).** The `ll-cli profiles` list shows them, and all are editable copies to make your own.
 
   | Machine | Material | Bed | Seed |

@@ -535,20 +535,116 @@ fn rect_hang_hole(h: i32) -> Contour {
     disc(Point::new(0, -(h / 2 - SPACER.1)), RECT_HANG_HOLE / 2)
 }
 
-/// Compose for a silhouette: the families' holes (drawn in a circle
-/// covering the shape) clipped to the shape inset by `frame`, opened by g/2
-/// again so no clipped tip is narrower than the minimum gap, and a hang hole
-/// at the top of the shape inside the frame.
+/// What one band puts in a silhouette layer.
+enum Fill {
+    /// The family's holes.
+    Lace(Vec<Shape>),
+    /// The region left fully open (a window onto the layers behind).
+    Window,
+    /// The region left solid.
+    Solid,
+}
+
+/// One band of a silhouette layer: what it fills, and where (`None`: the
+/// base pattern, everywhere this layer's tagged regions aren't).
+struct BandFill {
+    region: Option<String>,
+    fill: Fill,
+}
+
+/// Clips `holes` to `area`. Holes inside it stay as they are. A hole its
+/// edge cuts is cleaned up like any arrangement cell: grown back to its
+/// cell (by wall/2), clipped to the area grown the same, and opened again,
+/// so a clipped tip or sliver is never narrower than g, a split leaves no
+/// thin wall, and a piece too small to cut stays solid. Returns the holes
+/// and the solid points.
+fn clip_to(
+    holes: &[Shape],
+    area: &[Shape],
+    wall: i32,
+    setup: ResolvedSetup,
+    t: i32,
+) -> Result<(Vec<Shape>, Vec<Point>), EvalError> {
+    let g = setup.min_gap;
+    let off = |s: &[Shape], by: i32| ll_core::ops::offset(s, by, t);
+    let mut solid = Vec::new();
+    let grown_area = off(area, wall / 2)?;
+    let mut opened: Vec<Shape> = Vec::new();
+    let mut faces: Vec<ll_core::arrange::faces::Face> = Vec::new();
+    for h in boolean(holes, &[], Bool::Union)? {
+        let one = std::slice::from_ref(&h);
+        if boolean(one, area, Bool::Difference)?.is_empty() {
+            opened.push(h);
+            continue;
+        }
+        let cells = boolean(&off(one, wall / 2)?, &grown_area, Bool::Intersect)?;
+        faces.extend(cells.into_iter().filter_map(|mut c| {
+            let outer = c.first()?.clone();
+            Some(ll_core::arrange::faces::Face {
+                outer,
+                holes: c.drain(1..).collect(),
+            })
+        }));
+    }
+    // All at once, so two clipped cells can't end up closer than a wall.
+    let mut res = ll_core::arrange::open_faces(&faces, wall, g / 2, g, ll_gen::web::HOLE_MIN, t)?;
+    solid.extend(res.solid);
+    // Guard: a reopened hole stays inside its cell less half a wall. The
+    // offsets can, rarely, leave a lobe outside it (a cloud's frame cutting
+    // a rosette ring); such a hole stays solid, like any cell that can't be
+    // opened cleanly.
+    if !res.holes.is_empty() {
+        let shapes: Vec<Shape> = faces
+            .iter()
+            .map(ll_core::arrange::faces::Face::shape)
+            .collect();
+        let bound = off(&shapes, -(wall / 2 - 2 * t))?;
+        let mut inside = Vec::with_capacity(res.holes.len());
+        for h in std::mem::take(&mut res.holes) {
+            let out = boolean(std::slice::from_ref(&h), &bound, Bool::Difference)?;
+            if ll_core::ops::total_area2(&out) / 2 > i64::from(t) * i64::from(t) * 100 {
+                if let Some(p) = h.first().and_then(|r| r.first()) {
+                    solid.push(*p);
+                }
+            } else {
+                inside.push(h);
+            }
+        }
+        res.holes = inside;
+    }
+    // A reopened piece closer than the minimum width to a hole kept as it
+    // was (a sliver of a cell cut where it meets its neighbour) stays solid.
+    let kept = off(&opened, setup.min_width / 2)?;
+    for h in res.holes {
+        let one = std::slice::from_ref(&h);
+        let grown = off(one, setup.min_width / 2)?;
+        if boolean(&grown, &kept, Bool::Intersect)?.is_empty() {
+            opened.push(h);
+        } else if let Some(p) = h.first().and_then(|r| r.first()) {
+            solid.push(*p);
+        }
+    }
+    Ok((opened, solid))
+}
+
+/// Compose for a silhouette (PLAN §8): each band's holes (drawn in a circle
+/// covering the shape) clipped to its area inside the frame, and a hang
+/// hole at the top of the shape inside the frame.
+///
+/// - **Base bands** (no region) fill the frame's inside, except the regions
+///   this layer's other bands are tagged with (grown by half a wall).
+/// - **Region bands** fill their region (shrunk by half a wall), so a full
+///   wall always separates two areas. A `window` band leaves its region
+///   open (to see a deeper layer's lace), a `solid` one leaves it whole.
 #[expect(
     clippy::too_many_arguments,
     reason = "one call site, all of compose's state"
 )]
 fn compose_silhouette(
     outline: &Contour,
-    round_holes: &[Contour],
-    shapes: Vec<Shape>,
+    bands: Vec<BandFill>,
     mut solid: Vec<Point>,
-    failures: Vec<String>,
+    mut failures: Vec<String>,
     frame: i32,
     o: &Outline,
     lod: Lod,
@@ -590,77 +686,100 @@ fn compose_silhouette(
         let keep_out = ring_of(&disc(c, RECT_HANG_HOLE / 2 + wall));
         inner = boolean(&inner, &[keep_out], Bool::Difference)?;
     }
-    let mut holes: Vec<Shape> = shapes;
-    for c in round_holes {
-        let mut p = flatten(c, t);
-        if area2(&p) < 0 {
-            p.reverse();
+    // The regions this layer's bands are tagged with, as shapes.
+    let all_regions: &[ll_model::project::Region] = match o {
+        Outline::Silhouette { regions, .. } => regions,
+        _ => &[],
+    };
+    let region = |name: &str| -> Result<Vec<Shape>, EvalError> {
+        let polys: Vec<Shape> = all_regions
+            .iter()
+            .filter(|(id, _)| id == name)
+            .map(|(_, pts)| {
+                let mut p: Vec<Point> = pts.iter().map(|&(x, y)| Point::new(x, y)).collect();
+                if area2(&p) < 0 {
+                    p.reverse();
+                }
+                vec![p]
+            })
+            .collect();
+        Ok(boolean(&polys, &[], Bool::Union)?)
+    };
+    let mut tagged: Vec<String> = Vec::new();
+    for b in &bands {
+        if let Some(r) = &b.region
+            && !tagged.contains(r)
+        {
+            tagged.push(r.clone());
         }
-        holes.push(vec![p]);
     }
-    // Holes inside the frame stay as they are. A hole the frame cuts is
-    // cleaned up like any arrangement cell: grown back to its cell (by
-    // wall/2), clipped to the frame grown the same, and opened again, so a
-    // clipped tip or sliver is never narrower than g, a split leaves no thin
-    // wall, and a piece too small to cut stays solid.
-    let grown_inner = ll_core::ops::offset(&inner, wall / 2, t)?;
-    let mut opened: Vec<Shape> = Vec::new();
-    let mut faces: Vec<ll_core::arrange::faces::Face> = Vec::new();
-    for h in boolean(&holes, &[], Bool::Union)? {
-        let one = std::slice::from_ref(&h);
-        if boolean(one, &inner, Bool::Difference)?.is_empty() {
-            opened.push(h);
+    let mut taken: Vec<Shape> = Vec::new();
+    for r in &tagged {
+        let shape = region(r)?;
+        if shape.is_empty() {
+            failures.push(format!("the shape has no region `{r}`"));
+        }
+        taken.extend(off(&shape, wall / 2)?);
+    }
+    let base = if taken.is_empty() {
+        inner.clone()
+    } else {
+        boolean(&inner, &taken, Bool::Difference)?
+    };
+    // Lace bands on the same area are clipped together, so their holes
+    // keep a full wall between them.
+    let mut merged: Vec<BandFill> = Vec::new();
+    for b in bands {
+        if let Fill::Lace(h) = &b.fill
+            && let Some(Fill::Lace(into)) = merged
+                .iter_mut()
+                .find(|m| m.region == b.region && matches!(m.fill, Fill::Lace(_)))
+                .map(|m| &mut m.fill)
+        {
+            into.extend(h.iter().cloned());
             continue;
         }
-        let cells = boolean(
-            &ll_core::ops::offset(one, wall / 2, t)?,
-            &grown_inner,
-            Bool::Intersect,
-        )?;
-        faces.extend(cells.into_iter().filter_map(|mut c| {
-            let outer = c.first()?.clone();
-            Some(ll_core::arrange::faces::Face {
-                outer,
-                holes: c.drain(1..).collect(),
-            })
-        }));
+        merged.push(b);
     }
-    // All at once, so two clipped cells can't end up closer than a wall.
-    let mut res = ll_core::arrange::open_faces(&faces, wall, g / 2, g, ll_gen::web::HOLE_MIN, t)?;
-    solid.extend(res.solid);
-    // Guard: a reopened hole stays inside its cell less half a wall. The
-    // offsets can, rarely, leave a lobe outside it (a cloud's frame cutting
-    // a rosette ring); such a hole stays solid, like any cell that can't be
-    // opened cleanly.
-    if !res.holes.is_empty() {
-        let shapes: Vec<Shape> = faces
-            .iter()
-            .map(ll_core::arrange::faces::Face::shape)
-            .collect();
-        let bound = off(&shapes, -(wall / 2 - 2 * t))?;
-        let mut inside = Vec::with_capacity(res.holes.len());
-        for h in std::mem::take(&mut res.holes) {
-            let out = boolean(std::slice::from_ref(&h), &bound, Bool::Difference)?;
-            if ll_core::ops::total_area2(&out) / 2 > i64::from(t) * i64::from(t) * 100 {
-                if let Some(p) = h.first().and_then(|r| r.first()) {
-                    solid.push(*p);
+    let rmin = g / 2 + 2 * t;
+    let mut opened: Vec<Shape> = Vec::new();
+    // Overlapping regions: a later one wins over an earlier (an eye over a
+    // head), so a region's area leaves out the later ones, grown by half a
+    // wall. Windows don't leave out later windows: nested windows open as
+    // one, with no loose ring between them.
+    let kinds: Vec<(Option<String>, bool)> = merged
+        .iter()
+        .map(|b| (b.region.clone(), matches!(b.fill, Fill::Window)))
+        .collect();
+    for (k, b) in merged.into_iter().enumerate() {
+        let area = match &b.region {
+            None => base.clone(),
+            Some(r) => {
+                let mut a = boolean(&inner, &off(&region(r)?, -(wall / 2))?, Bool::Intersect)?;
+                let window = matches!(b.fill, Fill::Window);
+                for (later, later_window) in &kinds[k + 1..] {
+                    if let Some(l) = later
+                        && l != r
+                        && !(window && *later_window)
+                    {
+                        a = boolean(&a, &off(&region(l)?, wall / 2)?, Bool::Difference)?;
+                    }
                 }
-            } else {
-                inside.push(h);
+                a
             }
+        };
+        if area.is_empty() {
+            continue;
         }
-        res.holes = inside;
-    }
-    // A reopened piece closer than the minimum width to a hole kept as it
-    // was (a sliver of a cell cut where it meets its neighbour) stays solid.
-    let kept = ll_core::ops::offset(&opened, setup.min_width / 2, t)?;
-    for h in res.holes {
-        let one = std::slice::from_ref(&h);
-        let grown = ll_core::ops::offset(one, setup.min_width / 2, t)?;
-        if boolean(&grown, &kept, Bool::Intersect)?.is_empty() {
-            opened.push(h);
-        } else if let Some(p) = h.first().and_then(|r| r.first()) {
-            solid.push(*p);
+        match b.fill {
+            Fill::Lace(holes) => {
+                let (h, sol) = clip_to(&holes, &area, wall, setup, t)?;
+                opened.extend(h);
+                solid.extend(sol);
+            }
+            // Rounded by g/2 so no corner of the window is a narrow gap.
+            Fill::Window => opened.extend(off(&off(&area, -rmin)?, rmin)?),
+            Fill::Solid => {}
         }
     }
     let mut material = boolean(&body, &opened, Bool::Difference)?;
@@ -692,6 +811,56 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
         min_gap: setup.min_gap,
         tol: tol(lod),
     };
+    if let Outline::Silhouette { frame, .. } = &i.outline {
+        let t = tol(lod);
+        let (mut fills, mut solid) = (Vec::new(), Vec::new());
+        for b in &i.bands {
+            let region = match b
+                .params
+                .get(&ll_model::project::ParamKey("region".to_owned()))
+            {
+                Some(ll_model::project::ParamValue::Text(r)) => Some(r.clone()),
+                _ => None,
+            };
+            let fill = match b.family.as_str() {
+                "window" => Fill::Window,
+                "solid" => Fill::Solid,
+                _ => match holes(b, &i.outline, &ctx) {
+                    Ok(h) => {
+                        let mut shapes = h.shapes;
+                        for c in &h.contours {
+                            let mut p = flatten(c, t);
+                            if area2(&p) < 0 {
+                                p.reverse();
+                            }
+                            shapes.push(vec![p]);
+                        }
+                        solid.extend(h.solid);
+                        Fill::Lace(shapes)
+                    }
+                    Err(e) => {
+                        failures.push(format!("the {} pattern: {e}", b.family));
+                        continue;
+                    }
+                },
+            };
+            if matches!(fill, Fill::Window | Fill::Solid) && region.is_none() {
+                failures.push(format!("a {} band needs a region", b.family));
+                continue;
+            }
+            fills.push(BandFill { region, fill });
+        }
+        return compose_silhouette(
+            &outline,
+            fills,
+            solid,
+            failures,
+            frame.get(),
+            &i.outline,
+            lod,
+            setup,
+        );
+    }
     let (mut all, mut shapes, mut solid) = (Vec::new(), Vec::new(), Vec::new());
     for b in &i.bands {
         match holes(b, &i.outline, &ctx) {
@@ -702,19 +871,6 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
             }
             Err(e) => failures.push(format!("the {} pattern: {e}", b.family)),
         }
-    }
-    if let Outline::Silhouette { frame, .. } = &i.outline {
-        return compose_silhouette(
-            &outline,
-            &all,
-            shapes,
-            solid,
-            failures,
-            frame.get(),
-            &i.outline,
-            lod,
-            setup,
-        );
     }
     if let Outline::RoundedRect { h, .. } = i.outline {
         // A rectangle hangs from the middle of its top edge, inset like the

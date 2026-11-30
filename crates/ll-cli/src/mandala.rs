@@ -59,6 +59,11 @@ pub(crate) struct Options {
     /// `--layer-material N=ID`: layers cut from another wood (layer number,
     /// 1 = back; 0 = the front), each on that wood's own sheets.
     pub(crate) layer_materials: Vec<(usize, String)>,
+    /// The silhouette's tagged regions (from `--outline-svg`).
+    pub(crate) regions: Vec<ll_model::project::Region>,
+    /// `--region NAME=FAMILY@LAYER`: (region, family, layer number, 1 =
+    /// back, 0 = the front).
+    pub(crate) region_fills: Vec<(String, String, usize)>,
 }
 
 impl Default for Options {
@@ -86,6 +91,8 @@ impl Default for Options {
             frame: false,
             backlit: false,
             layer_materials: Vec::new(),
+            regions: Vec::new(),
+            region_fills: Vec::new(),
         }
     }
 }
@@ -183,6 +190,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
             h: um(*h),
             frame: um(*frame),
             points: std::sync::Arc::new(pts.clone()),
+            regions: std::sync::Arc::new(o.regions.clone()),
         };
         ll_gen::recipe::without_hang_holes(&mut p);
     }
@@ -190,6 +198,18 @@ pub(crate) fn piece(o: &Options) -> Piece {
     p.make.frame = o.frame;
     if o.backlit {
         ll_gen::recipe::backlit(&mut p);
+    }
+    if !o.region_fills.is_empty() {
+        let n = p.layers.len();
+        let fills: Vec<(String, String, usize)> = o
+            .region_fills
+            .iter()
+            .map(|(r, f, k)| {
+                let at = if *k == 0 { n.saturating_sub(1) } else { k - 1 };
+                (r.clone(), f.clone(), at)
+            })
+            .collect();
+        ll_gen::recipe::with_regions(&mut p, &fills);
     }
     p.make.tabs = o.tabs;
     p
@@ -708,6 +728,32 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--region" => {
+                let v = val.ok_or("--region needs NAME=FAMILY@LAYER, e.g. head=islamic@5")?;
+                let (name, rest) = v
+                    .split_once('=')
+                    .ok_or("--region needs NAME=FAMILY@LAYER, e.g. head=islamic@5")?;
+                let (family, at) = rest.split_once('@').unwrap_or((rest, "front"));
+                let known = [
+                    "lace", "web", "flower", "rosette", "islamic", "voronoi", "truchet", "solid",
+                ];
+                if !known.contains(&family) {
+                    return Err(format!(
+                        "--region: the family must be one of {}",
+                        known.join(", ")
+                    ));
+                }
+                let at = if at == "front" {
+                    0
+                } else {
+                    at.parse::<usize>()
+                        .ok()
+                        .filter(|&k| k >= 1)
+                        .ok_or("--region: LAYER is a layer number (1 = back) or `front`")?
+                };
+                o.region_fills
+                    .push((name.to_owned(), family.to_owned(), at));
+            }
             "--layer-material" => {
                 let v = val.ok_or("--layer-material needs N=ID, e.g. front=walnut-3mm-20w")?;
                 let (n, id) = v.split_once('=').ok_or(
@@ -742,6 +788,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
         }
         i += 2;
     }
+    if svg.is_none() && !o.region_fills.is_empty() {
+        return Err(
+            "--region needs --outline-svg (the regions are tagged shapes in it)".to_owned(),
+        );
+    }
     if let Some(text) = &svg {
         let size = size.unwrap_or(200_000);
         if !(80_000..=400_000).contains(&size) {
@@ -750,8 +801,24 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
         if !(18_000..=40_000).contains(&frame) {
             return Err("--frame must be 18–40 mm (it hides the spacers)".to_owned());
         }
-        let (pts, w, h) = ll_io::svg_import::silhouette(text, size).map_err(|e| e.to_string())?;
+        let ((pts, w, h), regions) =
+            ll_io::svg_import::silhouette_regions(text, size).map_err(|e| e.to_string())?;
+        for (name, _, _) in &o.region_fills {
+            if !regions.iter().any(|(id, _)| id == name) {
+                let mut ids: Vec<&str> = regions.iter().map(|(id, _)| id.as_str()).collect();
+                ids.dedup();
+                return Err(format!(
+                    "--region: the shape has no region `{name}` (its tagged shapes: {})",
+                    if ids.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        ids.join(", ")
+                    }
+                ));
+            }
+        }
         o.silhouette = Some((pts, w, h, frame));
+        o.regions = regions;
         return Ok((o, dir));
     }
     if let Some((w, h, r)) = o.rect {
@@ -992,6 +1059,67 @@ mod tests {
             );
             assert_eq!(out.sheets.len(), 4);
         }
+    }
+
+    const OWL: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 120">
+  <ellipse cx="50" cy="62" rx="45" ry="56"/>
+  <circle id="head" cx="50" cy="34" r="24"/>
+  <g id="eye"><circle cx="40" cy="31" r="7"/><circle cx="60" cy="31" r="7"/></g>
+  <g id="wing"><ellipse cx="18" cy="74" rx="10" ry="26"/><ellipse cx="82" cy="74" rx="10" ry="26"/></g>
+</svg>"#;
+
+    #[test]
+    fn an_owl_with_tagged_regions_at_their_own_depths() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/ll-test-owl.svg").to_owned();
+        crate::out::write_file(&path, OWL).unwrap();
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--style",
+            "voronoi",
+            "--layers",
+            "5",
+            "--outline-svg",
+            &path,
+            "--size",
+            "240",
+            "--region",
+            "wing=islamic@3",
+            "--region",
+            "head=rosette@4",
+            "--region",
+            "eye=solid@4",
+        ]))
+        .unwrap();
+        assert_eq!(o.regions.len(), 5, "head, 2 eyes, 2 wings");
+        let p = piece(&o);
+        let fams = |j: usize| -> Vec<String> {
+            p.layers[j].bands.iter().map(|b| b.family.clone()).collect()
+        };
+        // Behind its layer: just the base; on it: its lace; in front: a window.
+        assert!(!fams(1).contains(&"islamic".to_owned()));
+        assert!(fams(2).contains(&"islamic".to_owned()));
+        assert_eq!(fams(3).iter().filter(|f| *f == "window").count(), 1);
+        assert!(fams(3).contains(&"rosette".to_owned()) && fams(3).contains(&"solid".to_owned()));
+        assert_eq!(fams(4).iter().filter(|f| *f == "window").count(), 3);
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+        // An unknown region, or regions without a shape, are refused.
+        assert!(
+            parse(&args(&[
+                "--outline-svg",
+                &path,
+                "--region",
+                "tail=voronoi@2"
+            ]))
+            .unwrap_err()
+            .contains("head, eye, wing")
+        );
+        assert!(parse(&args(&["--region", "head=voronoi@2"])).is_err());
+        assert!(parse(&args(&["--outline-svg", &path, "--region", "head=stars@2"])).is_err());
     }
 
     #[test]

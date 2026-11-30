@@ -54,7 +54,7 @@ USAGE:
     ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi] [--assembly spaced|glued] [--fence] [--ring-frame] [--backlit] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM]]
-                   [--outline-svg FILE [--size MM] [--frame MM]]
+                   [--outline-svg FILE [--size MM] [--frame MM] [--region NAME=FAMILY@LAYER]...]
                    [--spacers-high N] [--material ID] [--layer-material N=ID] [--thickness MM] [--kerf MM] [--accept-notes] [--no-offcuts] [--out-dir DIR]
                                         layered spaced mandala (default 7 layers, 260 mm): a Flower
                                         of Life back, web layers with growing windows in front
@@ -76,6 +76,10 @@ USAGE:
                                         spacers and fence arcs go into saved offcuts of the same
                                         material first, and what the sheets leave is saved
                                         (--no-offcuts: neither)
+                                        --region gives a tagged shape in the SVG (an id, or its
+                                        group's) its own lace on one layer (1 = back, or front),
+                                        a window on the layers in front and the base pattern
+                                        behind; FAMILY solid leaves it whole (an eye)
                                         --layer-material N=ID (N a layer number, 1 = back, or
                                         `front`) cuts that layer from another wood, on its own
                                         sheets with that wood's kerf; every layer is checked

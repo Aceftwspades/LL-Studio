@@ -273,6 +273,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
             h: um(*h),
             frame: um(*frame),
             points: Arc::new(pts.clone()),
+            regions: std::sync::Arc::new(Vec::new()),
         };
         ll_gen::recipe::without_hang_holes(&mut p);
     }

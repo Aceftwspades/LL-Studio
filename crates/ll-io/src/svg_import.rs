@@ -318,10 +318,15 @@ fn attr(n: &Node<'_, '_>, name: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn walk(n: Node<'_, '_>, m: Tf, out: &mut Vec<Vec<P>>) {
+/// A closed shape and the id it was tagged with (its own, or its nearest
+/// group's).
+type Tagged = (Option<String>, Vec<P>);
+
+fn walk(n: Node<'_, '_>, m: Tf, tag: Option<&str>, out: &mut Vec<Tagged>) {
     let m = n
         .attribute("transform")
         .map_or(m, |t| mul(&m, &transform(t)));
+    let tag = n.attribute("id").or(tag);
     let ell = |cx: f64, cy: f64, rx: f64, ry: f64| -> Vec<P> {
         (0..96)
             .map(|k| {
@@ -360,17 +365,26 @@ fn walk(n: Node<'_, '_>, m: Tf, out: &mut Vec<Vec<P>>) {
     };
     for s in shapes {
         if s.len() >= 3 {
-            out.push(s.into_iter().map(|p| apply(&m, p)).collect());
+            out.push((
+                tag.map(str::to_owned),
+                s.into_iter().map(|p| apply(&m, p)).collect(),
+            ));
         }
     }
     for c in n.children().filter(Node::is_element) {
-        walk(c, m, out);
+        walk(c, m, tag, out);
     }
 }
 
 /// The file's closed shapes, in mm (from width/height and viewBox when the
 /// file says; user units are taken as mm otherwise).
 pub fn shapes(text: &str) -> Result<Vec<Vec<(f64, f64)>>, ImportError> {
+    Ok(tagged(text)?.into_iter().map(|(_, s)| s).collect())
+}
+
+/// [`shapes`] with each shape's id (its own `id`, or the nearest enclosing
+/// group's; the root `svg` element's id doesn't count).
+fn tagged(text: &str) -> Result<Vec<Tagged>, ImportError> {
     let doc = Document::parse(text).map_err(|e| ImportError::Xml(e.to_string()))?;
     let root = doc.root_element();
     let unit = |v: &str| -> Option<f64> {
@@ -402,7 +416,9 @@ pub fn shapes(text: &str) -> Result<Vec<Vec<(f64, f64)>>, ImportError> {
         ];
     }
     let mut out = Vec::new();
-    walk(root, m, &mut out);
+    for c in root.children().filter(Node::is_element) {
+        walk(c, m, None, &mut out);
+    }
     if out.is_empty() {
         return Err(ImportError::NoShape);
     }
@@ -423,17 +439,28 @@ fn area(p: &[P]) -> f64 {
 /// A silhouette: vertices (µm, centred), width and height (µm).
 pub type Imported = (Vec<(i32, i32)>, i32, i32);
 
-/// The file's largest closed shape, scaled so its longer side is `size_um`
-/// and centred on its bounding box: (vertices in µm, width, height).
-/// Points closer than 0.2 mm are merged.
-pub fn silhouette(text: &str, size_um: i32) -> Result<Imported, ImportError> {
-    let all = shapes(text)?;
+/// A tagged region of a silhouette: its id and vertices (µm, in the
+/// silhouette's coordinates).
+pub type Region = (String, Vec<(i32, i32)>);
+
+/// [`silhouette`] plus its **regions** (PLAN §8): every other closed shape
+/// with an id (its own or its group's), scaled and centred the same way,
+/// e.g. a head, wing or eye. Regions outside the outline are dropped later
+/// by clipping; shapes without an id are ignored.
+pub fn silhouette_regions(
+    text: &str,
+    size_um: i32,
+) -> Result<(Imported, Vec<Region>), ImportError> {
+    let all = tagged(text)?;
     let best = all
-        .into_iter()
-        .max_by(|a, b| area(a).abs().total_cmp(&area(b).abs()))
+        .iter()
+        .enumerate()
+        .max_by(|a, b| area(&a.1.1).abs().total_cmp(&area(&b.1.1).abs()))
+        .map(|(i, _)| i)
         .ok_or(ImportError::NoShape)?;
+    let outline = &all[best].1;
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for &(x, y) in &best {
+    for &(x, y) in outline {
         x0 = x0.min(x);
         y0 = y0.min(y);
         x1 = x1.max(x);
@@ -445,33 +472,75 @@ pub fn silhouette(text: &str, size_um: i32) -> Result<Imported, ImportError> {
     }
     let k = f64::from(size_um) / span;
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-    let mut pts: Vec<(i32, i32)> = Vec::new();
-    #[expect(clippy::cast_possible_truncation, reason = "scaled to the piece size")]
-    for &(x, y) in &best {
-        let p = (
-            libm::round((x - cx) * k) as i32,
-            libm::round((y - cy) * k) as i32,
-        );
-        if pts.last().is_none_or(|q: &(i32, i32)| {
-            i64::from(q.0 - p.0).pow(2) + i64::from(q.1 - p.1).pow(2) >= 200 * 200
-        }) {
-            pts.push(p);
+    let scale = |shape: &[P]| -> Vec<(i32, i32)> {
+        let mut pts: Vec<(i32, i32)> = Vec::new();
+        #[expect(clippy::cast_possible_truncation, reason = "scaled to the piece size")]
+        for &(x, y) in shape {
+            let p = (
+                libm::round((x - cx) * k) as i32,
+                libm::round((y - cy) * k) as i32,
+            );
+            if pts.last().is_none_or(|q: &(i32, i32)| {
+                i64::from(q.0 - p.0).pow(2) + i64::from(q.1 - p.1).pow(2) >= 200 * 200
+            }) {
+                pts.push(p);
+            }
         }
+        pts
+    };
+    let pts = scale(outline);
+    if pts.len() < 3 {
+        return Err(ImportError::NoShape);
     }
     #[expect(clippy::cast_possible_truncation, reason = "scaled to the piece size")]
     let (w, h) = (
         libm::round((x1 - x0) * k) as i32,
         libm::round((y1 - y0) * k) as i32,
     );
-    if pts.len() < 3 {
-        return Err(ImportError::NoShape);
-    }
-    Ok((pts, w, h))
+    let regions = all
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != best)
+        .filter_map(|(_, (tag, shape))| {
+            let p = scale(shape);
+            Some((tag.clone()?, p)).filter(|(_, p)| p.len() >= 3)
+        })
+        .collect();
+    Ok(((pts, w, h), regions))
+}
+
+/// The file's largest closed shape, scaled so its longer side is `size_um`
+/// and centred on its bounding box: (vertices in µm, width, height).
+/// Points closer than 0.2 mm are merged.
+pub fn silhouette(text: &str, size_um: i32) -> Result<Imported, ImportError> {
+    Ok(silhouette_regions(text, size_um)?.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regions_come_from_ids_and_groups_scaled_with_the_outline() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" id="root">
+            <rect x="0" y="0" width="100" height="100"/>
+            <circle id="eye" cx="30" cy="30" r="5"/>
+            <g id="wing"><rect x="50" y="50" width="20" height="10"/><rect x="50" y="70" width="20" height="10"/></g>
+            <rect x="10" y="80" width="5" height="5"/>
+        </svg>"#;
+        let ((pts, w, h), regions) = silhouette_regions(svg, 200_000).unwrap();
+        assert_eq!((w, h), (200_000, 200_000));
+        assert_eq!(pts.len(), 4);
+        let names: Vec<&str> = regions.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["eye", "wing", "wing"]);
+        // The eye: 5 mm radius at (30, 30) → 10 mm at (-40, -40) mm.
+        let eye = &regions[0].1;
+        let cx = eye.iter().map(|p| i64::from(p.0)).sum::<i64>() / eye.len() as i64;
+        assert!((cx + 40_000).abs() < 200, "{cx}");
+        let r = eye.iter().map(|p| p.0).max().unwrap() - eye.iter().map(|p| p.0).min().unwrap();
+        assert!((r - 20_000).abs() < 300, "{r}");
+        assert_eq!(silhouette(svg, 200_000).unwrap().0, pts);
+    }
 
     const HEART: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="90mm" viewBox="0 0 100 90">
 <g transform="translate(0,0)"><path d="M50 85 C 10 60 0 40 0 25 A 25 25 0 0 1 50 20 A 25 25 0 0 1 100 25 C 100 40 90 60 50 85 Z"/></g>

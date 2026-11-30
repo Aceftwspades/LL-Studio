@@ -77,7 +77,20 @@ pub enum Outline {
         frame: Um,
         /// Vertices (x, y), µm.
         points: Arc<Vec<(i32, i32)>>,
+        /// Tagged regions (PLAN §8): (id, vertices in µm), e.g. a head or
+        /// a wing, each with its own pattern and depth. Missing in older
+        /// files and not written when empty.
+        #[serde(default, skip_serializing_if = "no_regions")]
+        regions: Arc<Vec<Region>>,
     },
+}
+
+/// A tagged region of a silhouette: its id and vertices, µm.
+pub type Region = (String, Vec<(i32, i32)>);
+
+/// Serde helper: an empty region list.
+fn no_regions(r: &Arc<Vec<Region>>) -> bool {
+    r.is_empty()
 }
 
 impl Outline {
@@ -358,6 +371,7 @@ mod canon_impls {
                     h,
                     frame,
                     points,
+                    regions,
                 } => {
                     e.tag(3);
                     e.field(w)?;
@@ -367,6 +381,20 @@ mod canon_impls {
                     for &(x, y) in points.iter() {
                         e.i32(x);
                         e.i32(y);
+                    }
+                    // Regions only when there are any, so a silhouette
+                    // without them keeps its keys.
+                    if !regions.is_empty() {
+                        e.tag(4);
+                        e.u32(Encoder::len_u32(regions.len())?);
+                        for (id, pts) in regions.iter() {
+                            e.field(id)?;
+                            e.u32(Encoder::len_u32(pts.len())?);
+                            for &(x, y) in pts {
+                                e.i32(x);
+                                e.i32(y);
+                            }
+                        }
                     }
                     Ok(())
                 }

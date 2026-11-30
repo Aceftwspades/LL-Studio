@@ -54,6 +54,10 @@ Round by default (`--diameter`); `--outline rect --width 180 --height 240 [--cor
 
 `--layer-material front=walnut-3mm-20w` cuts the front from walnut and the rest from the piece's material, and N=ID works for any layer (1 = back). Each wood gets its own sheets and its own kerf. The walls and checks follow the strictest wood used, so a walnut front makes the ply layers' walls walnut-thick too.
 
+### Regions (mandala animals)
+
+Give shapes in your SVG an `id` (or put them in a group with one): `head`, `wing`, `eye`. Then `--region head=rosette@4` fills the head with rosette lace on layer 4, opens it as a window on the layers in front, and leaves the base pattern under it behind. `--region eye=solid@4` keeps the eyes whole on the head's layer. List smaller regions after the ones they sit in.
+
 ### Offcuts
 
 What a sheet leaves after a cut is remembered (`ll-cli offcuts` lists it). When a later piece in the same wood needs a fresh sheet just for spacers or fence arcs, they go into a saved leftover instead, in a file named `NN_mandala_in-offcut.svg`. Put that leftover back on the bed in the corner it was cut in, then run the file. Keep your leftovers flat and labelled with the file they came from. `ll-cli offcuts drop ID` forgets one you no longer have, and `--no-offcuts` turns this off for a run.

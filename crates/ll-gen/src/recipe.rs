@@ -486,6 +486,33 @@ pub fn without_hang_holes(piece: &mut Piece) {
     }
 }
 
+/// Region bands for a silhouette with tagged regions (PLAN §8): each
+/// `(region, family, layer)` puts `family`'s lace in that region on
+/// `layer` (0 = back), opens it as a window on every layer in front (so
+/// the lace shows at its own depth: a head forward, a body further back),
+/// and leaves the base pattern under it on the layers behind. The family
+/// `solid` leaves the region whole on its layer (an eye).
+pub fn with_regions(piece: &mut Piece, regions: &[(String, String, usize)]) {
+    let n = piece.layers.len();
+    for (j, layer) in piece.layers.iter_mut().enumerate() {
+        let mut l = (**layer).clone();
+        for (name, family, at) in regions {
+            let at = (*at).min(n.saturating_sub(1));
+            if j < at {
+                continue;
+            }
+            let fam = if j == at { family.as_str() } else { "window" };
+            l.bands.push(band(
+                piece.next_id,
+                fam,
+                vec![("region", ParamValue::Text(name.clone()))],
+            ));
+            piece.next_id += 1;
+        }
+        *layer = Arc::new(l);
+    }
+}
+
 /// The backlit variant (PLAN §5.0): the back layer is left out, since a
 /// diffuser takes its place, and the next layer becomes the back. Pieces of
 /// fewer than 3 layers keep all of them.
