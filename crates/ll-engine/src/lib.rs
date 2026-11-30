@@ -13,4 +13,5 @@ pub mod inlay;
 pub mod key;
 pub mod lamp;
 pub mod pipeline;
+pub mod soundwave;
 pub mod stages;

@@ -95,6 +95,13 @@ impl App {
                 self.screen = Screen::Editor;
             }
             if ui
+                .button("Sound wave…")
+                .on_hover_text("A voice memo or song as a sound wave, cut in one piece")
+                .clicked()
+            {
+                self.wave.open = true;
+            }
+            if ui
                 .button("Inlay…")
                 .on_hover_text("A motif from an SVG inlaid in a board: pockets in one wood, mirrored inserts from another")
                 .clicked()

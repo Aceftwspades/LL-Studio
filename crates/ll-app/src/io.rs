@@ -141,6 +141,11 @@ pub(crate) fn save_offcuts(
     }
 }
 
+/// Reads a file's bytes (audio to import).
+pub(crate) fn read_bytes(path: &str) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| format!("couldn't read {path}: {e}"))
+}
+
 /// Reads a text file (an SVG to import).
 pub(crate) fn read_text(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("couldn't read {path}: {e}"))

@@ -322,14 +322,14 @@ fn bounds(d: &Document) -> (i32, i32, i32, i32) {
 }
 
 /// The drawn parts' longer side, µm.
-fn span_of(d: &Document) -> i32 {
+pub(super) fn span_of(d: &Document) -> i32 {
     let b = bounds(d);
     (b.2 - b.0).max(b.3 - b.1).max(1)
 }
 
 /// A cut document drawn in 230 points square, `span` µm across, centred:
 /// outlines dark, holes red, scores and engraves blue.
-fn paint_doc(ui: &mut egui::Ui, d: &Document, caption: &str, span: i32) {
+pub(super) fn paint_doc(ui: &mut egui::Ui, d: &Document, caption: &str, span: i32) {
     ui.vertical(|ui| {
         let (resp, painter) = ui.allocate_painter(egui::vec2(230.0, 230.0), egui::Sense::hover());
         let r = resp.rect;

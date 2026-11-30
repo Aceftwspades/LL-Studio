@@ -2,11 +2,8 @@
 //! piece, bars on a baseline (or round a ring), cut in one piece.
 
 use crate::piece::{Rules, um};
-use ll_core::geom::Point;
-use ll_core::ops::{Bool, Shape, boolean};
-use ll_export::svg::Op;
-use ll_export::svg::write::{Document, PathItem};
-use ll_gen::soundwave::{Layout, WaveSpec, wave};
+use ll_export::svg::write::Document;
+use ll_gen::soundwave::{Layout, WaveSpec};
 
 /// What to make.
 pub(crate) struct Options {
@@ -122,56 +119,16 @@ pub(crate) fn run(o: &Options) -> Result<(Document, Vec<String>), String> {
         gamma: o.gamma,
     };
     let levels = loud.windows(o.bars, o.from, to);
-    let w = wave(&spec, &levels)?;
-    // Hang holes out of the material, then kerf as every export does.
-    let mut material = w.material.clone();
-    for &(c, d) in &w.holes {
-        let hole: Shape = vec![
-            (0..48)
-                .map(|k| {
-                    let t = 2.0 * core::f64::consts::PI * f64::from(k) / 48.0;
-                    #[expect(clippy::cast_possible_truncation, reason = "a hang hole, µm")]
-                    let q = Point::new(
-                        c.x + (f64::from(d / 2) * libm::cos(t)).round() as i32,
-                        c.y + (f64::from(d / 2) * libm::sin(t)).round() as i32,
-                    );
-                    q
-                })
-                .collect(),
-        ];
-        material = boolean(&material, &[hole], Bool::Difference).map_err(|e| e.to_string())?;
-    }
-    let (cut, release) = ll_engine::export::kerfed(&material, p.kerf())?;
-    // Placed on its own sheet, 5 mm in.
-    let (x0, y0) = material
-        .iter()
-        .flatten()
-        .flatten()
-        .fold((i32::MAX, i32::MAX), |m, q| (m.0.min(q.x), m.1.min(q.y)));
-    let (x1, y1) = material
-        .iter()
-        .flatten()
-        .flatten()
-        .fold((i32::MIN, i32::MIN), |m, q| (m.0.max(q.x), m.1.max(q.y)));
-    let (dx, dy) = (5_000 - x0, 5_000 - y0);
-    let mv =
-        |cs: Vec<ll_core::geom::Contour>| cs.into_iter().map(|c| c.translated(dx, dy)).collect();
-    let doc = Document {
-        width_um: x1 - x0 + 10_000,
-        height_um: y1 - y0 + 10_000,
-        paths: [(Op::Cut, mv(cut)), (Op::Release, mv(release))]
-            .into_iter()
-            .filter(|(_, c): &(Op, Vec<_>)| !c.is_empty())
-            .map(|(op, contours)| PathItem { op, contours })
-            .collect(),
-    };
+    let made = ll_engine::soundwave::piece(&spec, &levels, p.kerf())?;
+    let (w, doc) = (made.wave, made.doc);
+    let (sx, sy) = made.size;
     let mut lines = vec![format!(
         "{} bars from {:.2}–{to:.2} s of a {:.2} s recording; {} × {} mm{}.",
         w.bars,
         o.from,
         loud.seconds(),
-        ll_export::svg::write::mm(x1 - x0),
-        ll_export::svg::write::mm(y1 - y0),
+        ll_export::svg::write::mm(sx),
+        ll_export::svg::write::mm(sy),
         if o.radial {
             ", hangs by its ring"
         } else {
@@ -198,7 +155,11 @@ mod tests {
             let svg = ll_export::svg::write::write(&doc);
             assert!(ll_export::svg::lint::lint(&svg).is_empty());
             // One outline: a single connected piece.
-            let release = doc.paths.iter().find(|p| p.op == Op::Release).unwrap();
+            let release = doc
+                .paths
+                .iter()
+                .find(|p| p.op == ll_export::svg::Op::Release)
+                .unwrap();
             assert_eq!(release.contours.len(), 1, "{lines:?}");
             assert!(lines[0].contains("0.50–9.00 s"), "{}", lines[0]);
         }
