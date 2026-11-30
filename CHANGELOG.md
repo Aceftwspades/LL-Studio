@@ -13,6 +13,14 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Inlay (`ll-cli inlay --svg motif.svg`; the start of M2f).** The SVG's shapes become through-pockets in a ground board and inserts from a second wood. Defaults: a 60 mm motif, basswood ground, walnut inserts, a 100 × 100 mm board (`--board WxH`, `--corner`, `--board-round D`).
+  - **Fit:** pockets and inserts get the per-wood offsets from PLAN §5.0. The pocket is drawn −k/2 + c/2 per side with the ground's kerf, the insert +k/2 − c/2 with the insert wood's, so the gap is exactly c. Give c as `--gap` from your T8c ladder; a negative value is a press fit.
+  - **Mirrored inserts:** inserts are cut mirrored, to flip face down so the diode's taper mates. They are cut with the same passes as the pockets.
+  - **Rounding:** points narrower than the insert wood holds, a star's for example, are rounded. So are notches narrower than the ground holds, like a heart's cleft. Corners are never sharper than the beam: at least kerf_top/2 + c and 0.3 mm. Pocket and insert stay a match.
+  - **Errors:** a feature too thin to survive, or a motif too close to the board's edge, is an error.
+  - **Islands:** ground islands inside a closed shape, like an O's middle, are noted; glue them back, or add `--backer`, which cuts the board's outline again to glue behind.
+  - **Thickness:** a note if the insert wood is thinner than the ground (`--thickness`, `--insert-thickness`).
+  - **Glue-up guide:** printed by the command: dry-fit with a 0.10 mm feeler, glue, clamp, sand flush. With padauk or purpleheart it says to wipe with acetone, seal the pale wood first and sand the oily wood last.
 - **Corner locators for big glued rectangles and silhouettes (the rest of the jig fallback, PLAN §6.5).** A glued piece that isn't round, with the fence on and too big for its whole ring on the sheet (for example 230 × 290 mm on 12 in sheets), used to get no fence.
   - **The locators:** it now gets 2 L-shaped locators per course: the fence ring, 8 mm wide and 0.2 mm clear of the outline, clipped to two opposite corners of the piece's box, each 35% of its longer side. They hug the outline's own corners, rounded or not.
   - **Assembly:** glue the first pair to the base board around layer 1 and each next pair on top. The assembly sheet, materials list and file list cover them.

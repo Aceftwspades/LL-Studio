@@ -9,6 +9,7 @@ pub mod coordinator;
 pub mod document;
 pub mod export;
 pub mod fingerprint;
+pub mod inlay;
 pub mod key;
 pub mod pipeline;
 pub mod stages;

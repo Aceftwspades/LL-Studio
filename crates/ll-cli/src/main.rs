@@ -6,6 +6,7 @@
 mod bendfit;
 mod catalog;
 mod coupon;
+mod inlay;
 mod mandala;
 mod offcuts;
 mod ornament;
@@ -90,6 +91,13 @@ USAGE:
                                         `front`) cuts that layer from another wood, on its own
                                         sheets with that wood's kerf; every layer is checked
                                         with the strictest rules of the woods used
+    ll-cli inlay --svg FILE [--size MM] [--board WxH [--corner MM] | --board-round MM]
+                 [--ground ID] [--insert ID] [--gap MM] [--backer] [--thickness MM]
+                 [--insert-thickness MM] [--insert-sheet WxH] [--out-dir DIR]
+                                        inlay: the SVG's shapes (longer side --size, default 60 mm)
+                                        as through-pockets in the ground board (default basswood,
+                                        100 × 100 mm) and mirrored inserts (default walnut); --gap
+                                        is your per-side gap from the T8c ladder (default 0)
     ll-cli offcuts [clear | drop ID]    the saved offcuts (leftover sheet areas), or forget them
     ll-cli time-calibrate --estimated MIN --actual MIN [--machine ID]
                                         after timing a sheet: corrects every cutting-time estimate
@@ -573,6 +581,40 @@ fn run(args: &[String]) -> ExitCode {
             }
         }
         [a] if a == "profiles" => profiles(),
+        [a, rest @ ..] if a == "inlay" => match inlay::parse(rest) {
+            Ok(o) => match inlay::run(&o) {
+                Ok((files, lines)) => {
+                    for l in &lines {
+                        if l.starts_with("error") {
+                            out::err_line(l);
+                        } else if !l.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                            out::line(l);
+                        }
+                    }
+                    if files.is_empty() {
+                        return ExitCode::FAILURE;
+                    }
+                    for (name, doc) in &files {
+                        let code = write_checked(doc, &format!("{}/{name}", o.dir));
+                        if code != ExitCode::SUCCESS {
+                            return code;
+                        }
+                    }
+                    for l in lines
+                        .iter()
+                        .filter(|l| l.chars().next().is_some_and(|c| c.is_ascii_digit()))
+                    {
+                        out::line(l);
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    out::err_line(&format!("error: {e}"));
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => usage(&e),
+        },
         [a, rest @ ..] if a == "offcuts" => match offcuts::command(rest) {
             Ok(lines) => {
                 for l in &lines {

@@ -439,6 +439,50 @@ fn area(p: &[P]) -> f64 {
 /// A silhouette: vertices (µm, centred), width and height (µm).
 pub type Imported = (Vec<(i32, i32)>, i32, i32);
 
+/// Every closed shape in the file as one motif (an inlay's pockets and
+/// inserts), scaled together so the longer side of their combined box is
+/// `size_um`, and centred on that box. Points closer than 0.2 mm merge.
+pub fn motif(text: &str, size_um: i32) -> Result<Vec<Vec<(i32, i32)>>, ImportError> {
+    let all = shapes(text)?;
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for &(x, y) in all.iter().flatten() {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    }
+    let span = (x1 - x0).max(y1 - y0);
+    if span <= 0.0 {
+        return Err(ImportError::NoShape);
+    }
+    let k = f64::from(size_um) / span;
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let out: Vec<Vec<(i32, i32)>> = all
+        .iter()
+        .map(|shape| {
+            let mut pts: Vec<(i32, i32)> = Vec::new();
+            #[expect(clippy::cast_possible_truncation, reason = "scaled to the piece size")]
+            for &(x, y) in shape {
+                let p = (
+                    libm::round((x - cx) * k) as i32,
+                    libm::round((y - cy) * k) as i32,
+                );
+                if pts.last().is_none_or(|q: &(i32, i32)| {
+                    i64::from(q.0 - p.0).pow(2) + i64::from(q.1 - p.1).pow(2) >= 200 * 200
+                }) {
+                    pts.push(p);
+                }
+            }
+            pts
+        })
+        .filter(|p| p.len() >= 3)
+        .collect();
+    if out.is_empty() {
+        return Err(ImportError::NoShape);
+    }
+    Ok(out)
+}
+
 /// A tagged region of a silhouette: its id and vertices (µm, in the
 /// silhouette's coordinates).
 pub type Region = (String, Vec<(i32, i32)>);
