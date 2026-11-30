@@ -234,7 +234,14 @@ pub(crate) struct App {
     new_rect: bool,
     /// The SVG shape for new pieces (its path, imported at the size it was
     /// read at); `None`: round or rectangle.
-    new_svg: Option<(String, ll_io::svg_import::Imported)>,
+    new_svg: Option<(
+        String,
+        ll_io::svg_import::Imported,
+        Vec<ll_model::project::Region>,
+    )>,
+    /// Region fills for new silhouette pieces: (region, family, layer
+    /// number, 1 = back), "" family = none.
+    region_fills: Vec<(String, String, usize)>,
     /// The SVG path typed in the New bar.
     new_svg_path: String,
     /// "From an SVG…" is chosen in the New bar.
@@ -324,6 +331,7 @@ impl App {
             new_glued: false,
             new_rect: false,
             new_svg: None,
+            region_fills: Vec::new(),
             new_svg_path: String::new(),
             new_shape_svg: false,
             export_offcuts: Vec::new(),
@@ -662,14 +670,26 @@ impl App {
                 return false;
             }
         };
-        match ll_io::svg_import::silhouette(&text, self.new_diameter * 1_000) {
-            Ok(i) => {
+        match ll_io::svg_import::silhouette_regions(&text, self.new_diameter * 1_000) {
+            Ok((i, regions)) => {
+                let mut names: Vec<String> = regions.iter().map(|(n, _)| n.clone()).collect();
+                names.dedup();
                 self.message = format!(
-                    "Shape from {path}: {} × {} mm.",
+                    "Shape from {path}: {} × {} mm{}.",
                     f64::from(i.1) / 1_000.0,
-                    f64::from(i.2) / 1_000.0
+                    f64::from(i.2) / 1_000.0,
+                    if names.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            ", regions {} (give them their own pattern under Regions)",
+                            names.join(", ")
+                        )
+                    }
                 );
-                self.new_svg = Some((path, i));
+                // Keep the fills of regions the new file still has.
+                self.region_fills.retain(|(n, _, _)| names.contains(n));
+                self.new_svg = Some((path, i, regions));
                 true
             }
             Err(e) => {
@@ -687,8 +707,14 @@ impl App {
             self.new_glued,
             self.wood(),
             self.new_rect,
-            self.new_svg.as_ref().map(|(_, i)| i),
+            self.new_svg.as_ref().map(|(_, i, _)| i),
         );
+        if let Some((_, _, regions)) = &self.new_svg
+            && let Outline::Silhouette { regions: r, .. } =
+                &mut Arc::make_mut(&mut Arc::make_mut(&mut doc.project).piece).outline
+        {
+            *r = Arc::new(regions.clone());
+        }
         if self.new_style != Style::Ornament && (self.new_backlit || self.new_dots) {
             let project = Arc::make_mut(&mut doc.project);
             let piece = Arc::make_mut(&mut project.piece);
@@ -698,6 +724,21 @@ impl App {
             if self.new_dots {
                 ll_gen::recipe::with_through_dots(piece);
             }
+        }
+        let fills: Vec<(String, String, usize)> = self
+            .region_fills
+            .iter()
+            .filter(|(_, f, _)| !f.is_empty())
+            .cloned()
+            .collect();
+        if !fills.is_empty() && self.new_svg.is_some() {
+            let piece = Arc::make_mut(&mut Arc::make_mut(&mut doc.project).piece);
+            let n = piece.layers.len();
+            let fills: Vec<(String, String, usize)> = fills
+                .into_iter()
+                .map(|(r, f, k)| (r, f, k.clamp(1, n) - 1))
+                .collect();
+            ll_gen::recipe::with_regions(piece, &fills);
         }
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
@@ -1295,6 +1336,7 @@ impl App {
             self.results = Some(crate::results_form::ResultsForm::new(io::today()));
         }
         self.make_section(ui);
+        self.regions_section(ui);
         ui.separator();
         let layers = self.doc.project.piece.layers.clone();
         let n = layers.len();
@@ -1418,6 +1460,65 @@ impl App {
                 }
             }
             self.engine.send(Msg::GestureEnd(g));
+        }
+    }
+
+    /// A silhouette's tagged regions (PLAN §8): each its own pattern on its
+    /// own layer, a window in front and the base pattern behind. Applying
+    /// makes the piece again from the New bar.
+    fn regions_section(&mut self, ui: &mut egui::Ui) {
+        let Some((_, _, regions)) = &self.new_svg else {
+            return;
+        };
+        let mut names: Vec<String> = regions.iter().map(|(n, _)| n.clone()).collect();
+        names.dedup();
+        if names.is_empty() || self.new_style == Style::Ornament {
+            return;
+        }
+        ui.separator();
+        ui.strong("Regions").on_hover_text(
+            "Shapes in the SVG with an id: each can have its own pattern on one layer (a window on the layers in front, the base pattern behind). Later regions win where they overlap",
+        );
+        let n = usize::try_from(self.new_layers).unwrap_or(5);
+        for name in &names {
+            let at = self.region_fills.iter().position(|(r, _, _)| r == name);
+            let (mut fam, mut layer) = at.map_or((String::new(), n), |k| {
+                (self.region_fills[k].1.clone(), self.region_fills[k].2)
+            });
+            ui.horizontal(|ui| {
+                ui.label(name);
+                egui::ComboBox::from_id_salt(("region", name.as_str()))
+                    .selected_text(if fam.is_empty() { "none" } else { fam.as_str() })
+                    .show_ui(ui, |ui| {
+                        for f in [
+                            "", "lace", "web", "rosette", "islamic", "voronoi", "truchet", "solid",
+                        ] {
+                            ui.selectable_value(
+                                &mut fam,
+                                f.to_owned(),
+                                if f.is_empty() { "none" } else { f },
+                            );
+                        }
+                    });
+                ui.add(
+                    egui::DragValue::new(&mut layer)
+                        .range(1..=n)
+                        .prefix("layer "),
+                );
+            });
+            match at {
+                Some(k) => self.region_fills[k] = (name.clone(), fam, layer),
+                None if !fam.is_empty() => self.region_fills.push((name.clone(), fam, layer)),
+                None => {}
+            }
+        }
+        if ui
+            .button("Apply (makes the piece again)")
+            .on_hover_text("Makes a new piece from the New bar with these regions")
+            .clicked()
+        {
+            let ctx = ui.ctx().clone();
+            self.restart(&ctx);
         }
     }
 

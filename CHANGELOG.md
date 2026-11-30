@@ -13,6 +13,7 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Regions in the app.** A shape opened From an SVG… keeps its tagged regions. The Design panel then lists them under Regions, each with a pattern (or solid) and a layer. "Apply (makes the piece again)" rebuilds the piece from the New bar with them, as `--region` does in the CLI.
 - **In the app: a front layer in another wood, and through-dots.**
   - **Front layer:** the Design panel's new Front layer list (under Material) cuts the front from another wood for the same laser. It works as in the CLI: its own sheet and kerf, named for its wood in the files, the Cut it steps and the materials list. Every layer is checked for the stricter wood.
   - **Dots:** the New bar's Dots box adds the through-dots ring to every layer.
