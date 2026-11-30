@@ -409,6 +409,12 @@ fn assembly_steps_without_frame(
                     n - 1
                 ));
             }
+            if corner_locators(piece, stock) && frame_rings(piece, stock, thickness).is_none() {
+                steps.push(format!(
+                    "Corner locators: the piece is too big for a whole fence ring on the sheet, so each course is 2 L-shaped locators that hug two opposite corners ({} in all, 0.2 mm clear of the outline). Glue the first pair to a flat base board (waxed paper on top) around layer 1, then each next pair on top; drop each layer in between them as you glue it.",
+                    2 * (n - 1)
+                ));
+            }
             if let Some(k) = fence_segments(piece, stock) {
                 steps.push(format!(
                     "Fence: the whole ring doesn't fit the sheet, so each ring is cut as {k} arcs ({} in all, 8 mm wide, 0.2 mm clear of the layer). On a flat base board (waxed paper on top), set layer 1 down, lay {k} arcs end to end around it as the first course and glue them to the board. Glue each next course on top with its joints over the middle of the arcs below, like brickwork, so the courses lock together; drop each layer in as you glue it. Glue the arcs to each other, never to the layers.",
@@ -833,6 +839,15 @@ pub fn bom_woods(
             "the gluing jig",
         ));
     }
+    let locs = count(&|p| matches!(p, PartKind::Locator(_)));
+    if locs > 0 {
+        out.push(Line::new(
+            Fab::Laser,
+            "corner locator",
+            locs.to_string(),
+            "the gluing jig: 2 per course",
+        ));
+    }
     let arcs = count(&|p| *p == PartKind::FenceSegment);
     if arcs > 0 {
         out.push(Line::new(
@@ -889,7 +904,7 @@ pub fn bom_woods(
                 "registration pins",
             ));
         }
-        if rings + arcs > 0 {
+        if rings + arcs + locs > 0 {
             let (w, h) = piece.outline.size();
             out.push(Line::new(
                 Fab::Buy,
@@ -1047,6 +1062,66 @@ pub fn fence_segments(piece: &Piece, stock: (i32, i32)) -> Option<u32> {
     })
 }
 
+/// Corner locators (PLAN §6.5 jig fallback): a glued piece that isn't
+/// round, with the fence on, whose whole ring doesn't fit the stock, gets
+/// two L-shaped locators per course instead.
+pub fn corner_locators(piece: &Piece, stock: (i32, i32)) -> bool {
+    piece.make.fence
+        && piece.assembly == Assembly::Glued
+        && piece.layers.len() > 1
+        && !matches!(piece.outline, Outline::Circle { .. })
+        && !fenced(piece, stock)
+}
+
+/// The two locators' material, in piece coordinates: the fence ring
+/// (0.2 mm clear of the outline, 8 mm wide) inside two opposite corner
+/// windows of the outline's box, each 35% of its longer side.
+fn locator_shapes(piece: &Piece) -> Result<[Vec<Shape>; 2], EvalError> {
+    let Some(c) = crate::pipeline::outline_contour(&piece.outline) else {
+        return Ok([Vec::new(), Vec::new()]);
+    };
+    let mut o = flatten(&c, TOL_FULL);
+    if area2(&o) < 0 {
+        o.reverse();
+    }
+    let o = vec![vec![o]];
+    let outer = offset(&o, SEGMENT_FIT + FENCE_WIDTH, TOL_FULL)?;
+    let slot = offset(&o, SEGMENT_FIT, TOL_FULL)?;
+    let ring = boolean(&outer, &slot, Bool::Difference)?;
+    let (w, h) = piece.outline.size();
+    let (hw, hh) = (
+        w / 2 + SEGMENT_FIT + FENCE_WIDTH,
+        h / 2 + SEGMENT_FIT + FENCE_WIDTH,
+    );
+    let side = w.max(h) * 35 / 100;
+    let window = |x0: i32, y0: i32| -> Vec<Shape> {
+        let pts = vec![
+            Point::new(x0, y0),
+            Point::new(x0 + side, y0),
+            Point::new(x0 + side, y0 + side),
+            Point::new(x0, y0 + side),
+        ];
+        let mut p = pts;
+        if area2(&p) < 0 {
+            p.reverse();
+        }
+        vec![vec![p]]
+    };
+    Ok([
+        boolean(&ring, &window(-hw, -hh), Bool::Intersect)?,
+        boolean(&ring, &window(hw - side, hh - side), Bool::Intersect)?,
+    ])
+}
+
+/// A shape's bounding box: (x0, y0, x1, y1).
+fn shape_box(s: &[Shape]) -> (i32, i32, i32, i32) {
+    let mut b = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for p in s.iter().flatten().flatten() {
+        b = (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y));
+    }
+    b
+}
+
 /// A segment's inner and outer radius for a layer of radius `r`, µm.
 const fn segment_radii(r: i32) -> (i32, i32) {
     (r + SEGMENT_FIT, r + SEGMENT_FIT + FENCE_WIDTH)
@@ -1144,6 +1219,9 @@ pub enum PartKind {
     FrameRing,
     /// The frame's front lip: a ring overlapping the front layer's rim.
     FrameLip,
+    /// A corner locator (0 = top left, 1 = bottom right): the fence of a
+    /// piece too big for its whole ring, clipped to a corner.
+    Locator(u8),
 }
 
 /// One sheet of a nested export.
@@ -1356,6 +1434,25 @@ pub fn plan_sheets_woods(
             (n - 1) * usize::try_from(k).unwrap_or(0),
         ));
     }
+    let locators = corner_locators(piece, stock) && frame.is_none();
+    let loc_boxes = if locators {
+        let shapes = locator_shapes(piece).map_err(|e| e.to_string())?;
+        shapes.map(|s| {
+            let b = shape_box(&s);
+            (
+                b.2 - b.0 + 2 * FENCE_KERF_ROOM,
+                b.3 - b.1 + 2 * FENCE_KERF_ROOM,
+            )
+        })
+    } else {
+        [(0, 0), (0, 0)]
+    };
+    if locators {
+        for _ in 1..n {
+            kinds.push(PartKind::Locator(0));
+            kinds.push(PartKind::Locator(1));
+        }
+    }
     kinds.extend(std::iter::repeat_n(
         PartKind::Spacer,
         layout.spacer_at.len() + crate::backlit::diffuser_spacers(piece, thickness),
@@ -1368,6 +1465,7 @@ pub fn plan_sheets_woods(
                 (fence_box(w), fence_box(h))
             }
             PartKind::FrameRing | PartKind::FrameLip => (fence_box(w), fence_box(h)),
+            PartKind::Locator(k) => loc_boxes[usize::from(*k).min(1)],
             PartKind::Layer(_) | PartKind::Fence(_) => (w, h),
             PartKind::FenceSegment => seg_box,
             PartKind::Spacer => (SPACER.0, SPACER.0),
@@ -1618,6 +1716,27 @@ pub fn export_sheets_woods(
     } else {
         ((Vec::new(), Vec::new()), (Vec::new(), Vec::new()))
     };
+    // Corner locators: each placed by its box, the shape shifted to it.
+    let locators: Vec<(Vec<Contour>, (i32, i32))> = if corner_locators(piece, stock) && !frame {
+        locator_shapes(piece)?
+            .iter()
+            .map(|sh| {
+                let b = shape_box(sh);
+                let moved: Vec<Shape> = sh
+                    .iter()
+                    .map(|shape| {
+                        shape
+                            .iter()
+                            .map(|r| r.iter().map(|p| Point::new(p.x - b.0, p.y - b.1)).collect())
+                            .collect()
+                    })
+                    .collect();
+                Ok((emit(&moved, s.kerf)?.1, (b.2 - b.0, b.3 - b.1)))
+            })
+            .collect::<Result<_, EvalError>>()?
+    } else {
+        Vec::new()
+    };
     let (segment, seg_box) = match fence_segments(piece, stock).filter(|_| !frame) {
         Some(k) => (
             emit(&fence_segment(w / 2, k), s.kerf)?.1,
@@ -1671,6 +1790,12 @@ pub fn export_sheets_woods(
                     let at = (p.x + fence_box(w) / 2, p.y + fence_box(h) / 2);
                     cut.extend(place(c, at));
                     release.extend(place(r, at));
+                }
+                PartKind::Locator(k) => {
+                    if let Some((c, _)) = locators.get(usize::from(*k)) {
+                        // Shapes start at their box's corner (plus the room).
+                        release.extend(place(c, (p.x + FENCE_KERF_ROOM, p.y + FENCE_KERF_ROOM)));
+                    }
                 }
                 PartKind::FenceSegment => {
                     release.extend(place(&segment, (p.x + seg_box.0 / 2, p.y + seg_box.1 / 2)));
@@ -2222,6 +2347,51 @@ mod nested_tests {
             .unwrap()
             .unwrap();
         assert_eq!(none, alone);
+    }
+
+    #[test]
+    fn a_big_rectangle_gets_corner_locators() {
+        let mut p = stack_piece(6_000);
+        p.assembly = Assembly::Glued;
+        p.make.fence = true;
+        let um = |v: i32| ll_model::units::Um::new_checked(i64::from(v)).unwrap();
+        p.outline = Outline::RoundedRect {
+            w: um(100_000),
+            h: um(120_000),
+            r: um(10_000),
+        };
+        // A whole ring fits a 12 in sheet: no locators.
+        assert!(!corner_locators(&p, (304_800, 304_800)));
+        // On a sheet just bigger than the piece: two per course.
+        let stock = (100_000 + 2 * MARGIN + 4_000, 120_000 + 2 * MARGIN + 4_000);
+        assert!(corner_locators(&p, stock));
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
+        let sheets = export_sheets(&p, &e, &acks, stock).unwrap().unwrap();
+        let locs: Vec<PartKind> = sheets
+            .iter()
+            .flat_map(|s| s.parts.clone())
+            .filter(|k| matches!(k, PartKind::Locator(_)))
+            .collect();
+        assert_eq!(locs, [PartKind::Locator(0), PartKind::Locator(1)]);
+        for s in &sheets {
+            assert!(lint(&write(&s.doc)).is_empty());
+        }
+        // An L: the ring in a corner window, 8 mm wide, hugging the outline.
+        let [a, b] = locator_shapes(&p).unwrap();
+        for l in [&a, &b] {
+            let bx = shape_box(l);
+            assert!(bx.2 - bx.0 > 30_000 && bx.3 - bx.1 > 30_000, "{bx:?}");
+            let area = ll_core::ops::total_area2(l) / 2;
+            // Two arms of about 42 mm × 8 mm.
+            assert!((500_000_000..800_000_000).contains(&area), "{area}");
+        }
+        // Opposite corners.
+        assert!(shape_box(&a).0 < 0 && shape_box(&b).2 > 0);
+        let steps = assembly_steps(&p, sheets.len(), stock, 3_000);
+        assert!(steps.iter().any(|l| l.starts_with("Corner locators:")));
     }
 
     #[test]

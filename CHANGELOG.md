@@ -13,6 +13,10 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Corner locators for big glued rectangles and silhouettes (the rest of the jig fallback, PLAN §6.5).** A glued piece that isn't round, with the fence on and too big for its whole ring on the sheet (for example 230 × 290 mm on 12 in sheets), used to get no fence.
+  - **The locators:** it now gets 2 L-shaped locators per course: the fence ring, 8 mm wide and 0.2 mm clear of the outline, clipped to two opposite corners of the piece's box, each 35% of its longer side. They hug the outline's own corners, rounded or not.
+  - **Assembly:** glue the first pair to the base board around layer 1 and each next pair on top. The assembly sheet, materials list and file list cover them.
+  - **Unchanged:** round pieces still get the segmented ring.
 - **Assembly sheet: the stack from the side, and solid-wood guidance.**
   - **From the side:** a to-scale drawing shows every layer at its depth, front at the top, the spacer stacks in the gaps, the diffuser of a backlit piece and the total depth.
   - **Solid wood:** a piece cut from solid wood, all of it or a front layer, gets the note to acclimate the boards at least 7 days, cut all layers in one session and glue up the same day.

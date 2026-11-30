@@ -862,12 +862,13 @@ impl App {
                 | PartKind::Fence(_)
                 | PartKind::FenceSegment
                 | PartKind::FrameRing
-                | PartKind::FrameLip => None,
+                | PartKind::FrameLip
+                | PartKind::Locator(_) => None,
             })
             .collect();
         let arcs = parts
             .iter()
-            .filter(|p| **p == PartKind::FenceSegment)
+            .filter(|p| matches!(p, PartKind::FenceSegment | PartKind::Locator(_)))
             .count();
         let rings = parts
             .iter()
@@ -2133,6 +2134,18 @@ impl App {
                             let color = SHADES[(i * (SHADES.len() - 1)) / (n - 1).max(1)];
                             Self::paint_layer(&painter, m.mesh(), centre, scale, color);
                         }
+                    }
+                    ll_engine::export::PartKind::Locator(_) => {
+                        let r = egui::Rect::from_center_size(
+                            centre,
+                            Vec2::new(p.w as f32, p.h as f32) * scale,
+                        );
+                        painter.rect_stroke(
+                            r,
+                            0.0,
+                            egui::Stroke::new(1.5, SHADES[0]),
+                            egui::StrokeKind::Inside,
+                        );
                     }
                     ll_engine::export::PartKind::FrameRing
                     | ll_engine::export::PartKind::FrameLip => {

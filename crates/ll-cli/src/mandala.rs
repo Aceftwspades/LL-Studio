@@ -380,7 +380,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                     | PartKind::Fence(_)
                     | PartKind::FenceSegment
                     | PartKind::FrameRing
-                    | PartKind::FrameLip => None,
+                    | PartKind::FrameLip
+                    | PartKind::Locator(_) => None,
                 })
                 .collect();
             let fences = s
@@ -402,7 +403,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "frame-lip".to_owned()
             } else if s.parts.contains(&PartKind::FrameRing) {
                 "frame-ring".to_owned()
-            } else if arcs > 0 {
+            } else if arcs > 0 || s.parts.iter().any(|x| matches!(x, PartKind::Locator(_))) {
                 "fence".to_owned()
             } else {
                 "spacers".to_owned()
@@ -414,6 +415,17 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 } else {
                     ", with its fence ring"
                 });
+            }
+            let locs = s
+                .parts
+                .iter()
+                .filter(|x| matches!(x, PartKind::Locator(_)))
+                .count();
+            if locs > 0 {
+                if !contents.is_empty() {
+                    contents.push_str(", ");
+                }
+                contents.push_str(&format!("{locs} corner locators"));
             }
             let frame_parts = s
                 .parts
