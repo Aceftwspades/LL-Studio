@@ -5,6 +5,7 @@
 
 mod bendfit;
 mod catalog;
+mod coupon;
 mod mandala;
 mod offcuts;
 mod ornament;
@@ -22,6 +23,9 @@ ll-cli — LL Studio command line
 USAGE:
     ll-cli spike sheet [--out FILE]     3-part LightBurn test sheet on layers 00–03
     ll-cli test-cut mini [--out FILE]   mini calibration test cut (kerf, bridges, walls, holes, …)
+    ll-cli test-cut extras [--out FILE] the full test cut's extras: pin fits, tiny holes, spikes,
+                                        label sizes, glue squeeze-out, timing shapes, thickness,
+                                        falloff strip, drift squares in the far corners
     ll-cli test-cut form [--out FILE]   the results sheet to fill in after a mini test cut
     ll-cli test-cut results FILE --material ID [--date YYYY-MM-DD] [--dry-run]
                                         enter the results: shows before → after and saves the
@@ -466,6 +470,25 @@ fn run(args: &[String]) -> ExitCode {
                     if code == ExitCode::SUCCESS {
                         out::line(
                             "Cut it twice: piece A with the grain left ↔ right, piece B turned 90°.",
+                        );
+                        out::line("What to measure:");
+                        for k in key {
+                            out::line(&format!("  {} — {}", k.what, k.measure));
+                        }
+                    }
+                    code
+                }
+                Err(e) => usage(&e),
+            }
+        }
+        [a, b, rest @ ..] if a == "test-cut" && b == "extras" => {
+            match out_path(rest, "ll-test-cut-extras.svg") {
+                Ok(path) => {
+                    let (doc, key) = coupon::extras();
+                    let code = write_checked(&doc, &path);
+                    if code == ExitCode::SUCCESS {
+                        out::line(
+                            "The full test cut's extras, after the mini: on a 300 × 300 mm sheet of the same wood, square on the bed's corner.",
                         );
                         out::line("What to measure:");
                         for k in key {

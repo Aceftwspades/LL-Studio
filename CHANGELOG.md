@@ -13,6 +13,18 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **The full test cut's extras (`ll-cli test-cut extras`).** These are the tests the mini test cut doesn't cover (PLAN §10), on one 300 × 300 mm sheet:
+  - **Pin holes:** Ø3.0, 3.1, 3.2 and 3.3 mm, to choose the registration-pin fit.
+  - **Tiny holes:** Ø1.0–2.0 mm, on bare and on sealed wood, to see which drop out and how long weeding takes.
+  - **Acute spikes:** 10°, 15°, 20°, 30° and 45° tips.
+  - **Label digits:** 3, 4, 5 (the size used) and 6 mm tall.
+  - **Glue squeeze-out:** two glue strips with the glue zone 1.75 mm short of their holes.
+  - **Timing shapes:** cut and timed, for `ll-cli time-calibrate`.
+  - **Thickness:** a 20 mm square to measure at the corners.
+  - **Edge-lit falloff strip:** bars 10–100 mm from its edge, for acrylic.
+  - **Drift squares:** in the sheet's three far corners, to check pass registration across the bed.
+
+  The command prints what to measure; `docs/TESTS_TODO.md` has the list.
 - **3D view (an early preview; the M2b renderer spike).** The canvas has a new 3D tab: the stack drawn in 3D, each layer at its true depth (thickness and spacer gaps), with side walls and a simple light. Drag to turn it.
   - **How it renders:** offscreen through wgpu and shown in the window as a texture. It works with the software Vulkan renderer too, so it runs on machines without a GPU.
   - **Limits:** spacers, wood grain, char and lighting are for the 3D preview milestone (M2c), which builds on this. With the OpenGL build (`--features glow`) the view says it needs wgpu.
