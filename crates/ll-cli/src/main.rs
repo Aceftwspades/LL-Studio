@@ -99,9 +99,10 @@ USAGE:
                                         as through-pockets in the ground board (default basswood,
                                         100 × 100 mm) and mirrored inserts (default walnut); --gap
                                         is your per-side gap from the T8c ladder (default 0)
-    ll-cli lamp [--diameter MM] [--height MM] [--link MM] [--bulb A19|A21|G25|G30|G40|MM]
+    ll-cli lamp [--diameter MM] [--top-diameter MM] [--height MM] [--link MM] [--bulb A19|A21|G25|G30|G40|MM]
                 [--socket-hole MM] [--material ID] [--thickness MM] [--sheet WxH] [--out-dir DIR]
-                                        a cylinder lamp shade (default 200 × 180 mm): flexure
+                                        a cylinder (or, with --top-diameter, a frustum) lamp
+                                        shade (default 200 × 180 mm): flexure
                                         panels that bend round it, top and bottom rings (the bottom
                                         with an E26 spider), seam strips; refuses a shade closer
                                         than 40 mm to the bulb
@@ -148,6 +149,7 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
     let mut rules = piece::Rules::default();
     let mut l = lamp::Lamp {
         diameter: 200_000,
+        top: None,
         height: 180_000,
         thickness: 3_000,
         link: 1_500,
@@ -162,6 +164,7 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
         let (name, val) = (args[i].as_str(), args.get(i + 1));
         match name {
             "--diameter" => l.diameter = piece::um(val, name)?,
+            "--top-diameter" => l.top = Some(piece::um(val, name)?),
             "--height" => l.height = piece::um(val, name)?,
             "--thickness" => l.thickness = piece::um(val, name)?,
             "--link" => l.link = piece::um(val, name)?,

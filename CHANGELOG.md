@@ -13,6 +13,7 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Frustum lamp shades (`ll-cli lamp --top-diameter MM`, M2f).** A shade narrower (or wider) at the top: each panel is an annular sector of the cone unrolled at the ply's mid-plane (slant √(H² + ΔR²), radii from the apex R = s·R_b/ΔR), the fewest panels whose box fits the sheet, nested with the shelf packer. The hinge slots run radially, spaced for the link at the narrow end, so links widen toward the wide end. Each end gets its own ring; the spider stays on the bottom ring; the bulb clearance and the tight-bend note use the narrower end.
 - **Cylinder lamp shades (`ll-cli lamp`, M2f).** By default a 200 × 180 mm shade from 3 mm ply (`--diameter`, `--height`, `--material`).
   - **Panels:** the circumference, taken at the ply's mid-plane, is split into the fewest panels that fit the sheet: three of 206.3 mm for the default. Each panel's middle is a living hinge of staggered vertical slots, with the T8b bend test's pattern and link width (`--link`, default 1.5 mm), so it bends round the shade. Solid bands top and bottom glue to the rings, and solid ends glue to a seam strip behind each joint.
   - **Rings:** a top ring and a bottom ring hold it round, their outer edges the shade's inside. The bottom ring has a 3-spoke spider round the socket hole for an E26 lamp holder (`--socket-hole`, default 30 mm: measure yours).
