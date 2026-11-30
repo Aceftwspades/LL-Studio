@@ -370,9 +370,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 continue;
             }
             "--tiling" => {
-                let v = val.ok_or("--tiling needs square, hex or octagon")?;
+                let v = val.ok_or("--tiling needs square, hex, octagon or cairo")?;
                 if ll_gen::islamic::Tiling::parse(v).is_none() {
-                    return Err("--tiling must be square, hex or octagon".to_owned());
+                    return Err("--tiling must be square, hex, octagon or cairo".to_owned());
                 }
                 o.islamic = Some(v.clone());
             }

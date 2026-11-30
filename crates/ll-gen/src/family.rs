@@ -283,8 +283,8 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
             let tiling = match band.params.get(&ParamKey("tiling".to_owned())) {
                 None => base.tiling,
                 Some(ParamValue::Text(t)) => crate::islamic::Tiling::parse(t)
-                    .ok_or_else(|| bad("tiling", "must be square, hex or octagon"))?,
-                Some(_) => return Err(bad("tiling", "must be square, hex or octagon")),
+                    .ok_or_else(|| bad("tiling", "must be square, hex, octagon or cairo"))?,
+                Some(_) => return Err(bad("tiling", "must be square, hex, octagon or cairo")),
             };
             let rim = p.len(
                 "rim",
@@ -295,7 +295,17 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 diameter: d,
                 rim,
                 tiling,
-                edge: p.len("edge", scaled(base.edge, d, 160_000), (4_000, d / 2))?,
+                // Cairo pentagons are smaller than octagons of the same
+                // edge: half again as long, for holes of a similar size.
+                edge: p.len(
+                    "edge",
+                    if tiling == crate::islamic::Tiling::Cairo {
+                        scaled(base.edge, d, 160_000) * 3 / 2
+                    } else {
+                        scaled(base.edge, d, 160_000)
+                    },
+                    (4_000, d / 2),
+                )?,
                 angle_mdeg: p.int("angle", i64::from(tiling.classic_mdeg()), (10_000, 85_000))?,
                 wall: p.len("wall", base.wall, (500, 20_000))?,
                 corner: p.len("corner", base.corner, (0, 20_000))?,

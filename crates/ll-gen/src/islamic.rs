@@ -35,6 +35,9 @@ pub enum Tiling {
     Hex,
     /// 4.8.8: octagons and squares.
     Octagon,
+    /// Cairo: pentagons (angles 120°, 120°, 90°, 120°, 90°), in pairs
+    /// that form hexagons crossing at right angles.
+    Cairo,
 }
 
 impl Tiling {
@@ -44,6 +47,7 @@ impl Tiling {
             "square" => Self::Square,
             "hex" => Self::Hex,
             "octagon" => Self::Octagon,
+            "cairo" => Self::Cairo,
             _ => return None,
         })
     }
@@ -54,6 +58,7 @@ impl Tiling {
             Self::Square => 67_500,
             Self::Hex => 60_000,
             Self::Octagon => 67_500,
+            Self::Cairo => 60_000,
         }
     }
 }
@@ -98,21 +103,36 @@ impl IslamicSpec {
     }
 }
 
+/// A convex polygon's vertices, counter-clockwise (angles increase).
+type Poly = Vec<(f64, f64)>;
+
 /// A regular polygon: centre, vertex count, circumradius, rotation (rad).
-struct Poly {
-    c: (f64, f64),
-    n: u32,
-    r: f64,
-    rot: f64,
+fn regular(c: (f64, f64), n: u32, r: f64, rot: f64) -> Poly {
+    let tau = core::f64::consts::TAU;
+    (0..n)
+        .map(|k| {
+            let a = rot + tau * f64::from(k) / f64::from(n);
+            (c.0 + r * libm::cos(a), c.1 + r * libm::sin(a))
+        })
+        .collect()
 }
 
 /// The tiling's polygons whose circumcircle reaches inside radius `reach`.
 fn polygons(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
     use core::f64::consts::{FRAC_PI_4, FRAC_PI_6, PI, SQRT_2};
     let mut out = Vec::new();
-    let mut add = |c: (f64, f64), n: u32, r: f64, rot: f64| {
+    let mut add = |p: Poly| {
+        let n = f64::from(u32::try_from(p.len()).unwrap_or(1).max(1));
+        let c = (
+            p.iter().map(|v| v.0).sum::<f64>() / n,
+            p.iter().map(|v| v.1).sum::<f64>() / n,
+        );
+        let r = p
+            .iter()
+            .map(|v| libm::hypot(v.0 - c.0, v.1 - c.1))
+            .fold(0.0, f64::max);
         if libm::hypot(c.0, c.1) - r < reach {
-            out.push(Poly { c, n, r, rot });
+            out.push(p);
         }
     };
     let k = round(reach / a) + 3;
@@ -121,12 +141,12 @@ fn polygons(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
             // Axis-aligned squares of side a, one centred on the origin.
             for i in -k..=k {
                 for j in -k..=k {
-                    add(
+                    add(regular(
                         (f64::from(i) * a, f64::from(j) * a),
                         4,
                         a / SQRT_2,
                         FRAC_PI_4,
-                    );
+                    ));
                 }
             }
         }
@@ -137,7 +157,7 @@ fn polygons(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
             for j in -k..=k {
                 for i in -k..=k {
                     let x = f64::from(i) * w + if j % 2 == 0 { 0.0 } else { w / 2.0 };
-                    add((x, f64::from(j) * 1.5 * a), 6, a, FRAC_PI_6);
+                    add(regular((x, f64::from(j) * 1.5 * a), 6, a, FRAC_PI_6));
                 }
             }
         }
@@ -150,10 +170,62 @@ fn polygons(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
             for i in -k..=k {
                 for j in -k..=k {
                     let (x, y) = (f64::from(i) * s, f64::from(j) * s);
-                    add((x, y), 8, r8, PI / 8.0);
-                    add((x + s / 2.0, y + s / 2.0), 4, a / SQRT_2, 0.0);
+                    add(regular((x, y), 8, r8, PI / 8.0));
+                    add(regular((x + s / 2.0, y + s / 2.0), 4, a / SQRT_2, 0.0));
                 }
             }
+        }
+        Tiling::Cairo => {
+            for p in cairo(a, k) {
+                add(p);
+            }
+        }
+    }
+    out
+}
+
+/// The Cairo tiling with long edges `a`, cells `-k..=k` each way.
+///
+/// The four-way corners sit on a square lattice of pitch q = √3·a. Each
+/// lattice cell holds one short edge b = (√3 − 1)·a through its centre,
+/// horizontal where i + j is even and vertical where it's odd, whose ends
+/// join the cell's two nearer corners. Each short edge borders two
+/// pentagons, closed by the end of the neighbouring cell's short edge.
+/// With these lengths the angles are 120°, 120°, 90°, 120°, 90°.
+fn cairo(a: f64, k: i32) -> Vec<Poly> {
+    let q = 3.0_f64.sqrt() * a;
+    let hb = (3.0_f64.sqrt() - 1.0) * a / 2.0;
+    let mut out = Vec::new();
+    for i in -k..=k {
+        for j in -k..=k {
+            let (x0, y0) = (f64::from(i) * q - q / 2.0, f64::from(j) * q - q / 2.0);
+            let (x1, y1) = (x0 + q, y0 + q);
+            let (xc, yc) = (x0 + q / 2.0, y0 + q / 2.0);
+            if (i + j).rem_euclid(2) == 0 {
+                // Horizontal short edge L–R; the cells above and below are
+                // vertical, their nearer ends B (above) and T (below).
+                let (l, r) = ((xc - hb, yc), (xc + hb, yc));
+                out.push(vec![(x0, y1), l, r, (x1, y1), (xc, y1 + q / 2.0 - hb)]);
+                out.push(vec![(x1, y0), r, l, (x0, y0), (xc, y0 - q / 2.0 + hb)]);
+            } else {
+                // Vertical short edge B–T; the cells left and right are
+                // horizontal.
+                let (b, t) = ((xc, yc - hb), (xc, yc + hb));
+                out.push(vec![b, (x1, y0), (x1 + q / 2.0 - hb, yc), (x1, y1), t]);
+                out.push(vec![t, (x0, y1), (x0 - q / 2.0 + hb, yc), (x0, y0), b]);
+            }
+        }
+    }
+    // Counter-clockwise, as hankin() expects.
+    for p in &mut out {
+        let area: f64 = (0..p.len())
+            .map(|i| {
+                let (u, v) = (p[i], p[(i + 1) % p.len()]);
+                u.0 * v.1 - v.0 * u.1
+            })
+            .sum();
+        if area < 0.0 {
+            p.reverse();
         }
     }
     out
@@ -164,11 +236,8 @@ fn polygons(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
 type Strap = ((f64, f64), (f64, f64));
 
 fn hankin(p: &Poly, theta: f64, out: &mut Vec<Strap>) {
-    let tau = core::f64::consts::TAU;
-    let v = |k: u32| {
-        let a = p.rot + tau * f64::from(k % p.n) / f64::from(p.n);
-        (p.c.0 + p.r * libm::cos(a), p.c.1 + p.r * libm::sin(a))
-    };
+    let n = p.len();
+    let v = |k: usize| p[k % n];
     let rot = |d: (f64, f64), a: f64| {
         let (s, c) = (libm::sin(a), libm::cos(a));
         (d.0 * c - d.1 * s, d.0 * s + d.1 * c)
@@ -177,7 +246,7 @@ fn hankin(p: &Poly, theta: f64, out: &mut Vec<Strap>) {
         let l = libm::hypot(d.0, d.1);
         (d.0 / l, d.1 / l)
     };
-    for k in 0..p.n {
+    for k in 0..n {
         // Edges k (v_k → v_k+1) and k+1 (v_k+1 → v_k+2) share corner v_k+1.
         let (a0, a1, a2) = (v(k), v(k + 1), v(k + 2));
         let m0 = ((a0.0 + a1.0) / 2.0, (a0.1 + a1.1) / 2.0);
@@ -323,7 +392,7 @@ mod tests {
 
     #[test]
     fn every_tiling_cuts_one_clean_sheet() {
-        for t in [Tiling::Square, Tiling::Hex, Tiling::Octagon] {
+        for t in [Tiling::Square, Tiling::Hex, Tiling::Octagon, Tiling::Cairo] {
             let s = IslamicSpec {
                 tiling: t,
                 angle_mdeg: t.classic_mdeg(),
@@ -332,6 +401,48 @@ mod tests {
             let n = check(&s);
             assert!(n > 20, "{t:?}: {n} holes");
         }
+    }
+
+    #[test]
+    fn cairo_pentagons_have_the_classic_angles_and_tile() {
+        let a = 10_000.0;
+        let ps = cairo(a, 2);
+        let q = 3.0_f64.sqrt() * a;
+        assert_eq!(ps.len(), 2 * 5 * 5);
+        let mut corners: Vec<(f64, f64)> = Vec::new();
+        for p in &ps {
+            assert_eq!(p.len(), 5);
+            let mut angles: Vec<i64> = (0..5)
+                .map(|k| {
+                    let (u, v, w) = (p[(k + 4) % 5], p[k], p[(k + 1) % 5]);
+                    let (d1, d2) = ((u.0 - v.0, u.1 - v.1), (w.0 - v.0, w.1 - v.1));
+                    let c = (d1.0 * d2.0 + d1.1 * d2.1)
+                        / (libm::hypot(d1.0, d1.1) * libm::hypot(d2.0, d2.1));
+                    round(libm::acos(c).to_degrees()).into()
+                })
+                .collect();
+            angles.sort_unstable();
+            assert_eq!(angles, [90, 90, 120, 120, 120], "{p:?}");
+            // Counter-clockwise, half a lattice cell each.
+            let area2: f64 = (0..5)
+                .map(|k| p[k].0 * p[(k + 1) % 5].1 - p[(k + 1) % 5].0 * p[k].1)
+                .sum();
+            assert!((area2 / 2.0 - q * q / 2.0).abs() < 1.0, "{area2}");
+            corners.extend(p.iter().copied());
+        }
+        // No two pentagons are the same (each short edge has one on each side).
+        let key = |p: &Poly| {
+            let n = 5.0;
+            (
+                round(p.iter().map(|v| v.0).sum::<f64>() / n),
+                round(p.iter().map(|v| v.1).sum::<f64>() / n),
+            )
+        };
+        let mut keys: Vec<_> = ps.iter().map(key).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), ps.len());
+        assert!(!corners.is_empty());
     }
 
     #[test]

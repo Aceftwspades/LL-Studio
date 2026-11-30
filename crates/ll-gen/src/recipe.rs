@@ -341,13 +341,14 @@ pub fn rosette_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) ->
 
 /// An **Islamic star** mandala (PLAN §4, M2b): a Flower of Life back, then
 /// Hankin star lace around windows that grow toward the front, the tiling
-/// changing layer to layer (octagon stars, hexagon stars, square stars).
+/// changing layer to layer (octagon stars, hexagon stars, square stars,
+/// Cairo pentagons).
 pub fn islamic_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
     let mut out = spaced_mandala(2, diameter, wood, first_id);
     out.truncate(1);
     let inner = diameter / 2 - MANDALA_RIM;
-    let tilings = ["octagon", "hex", "square"];
+    let tilings = ["octagon", "hex", "square", "cairo"];
     for i in 1..n {
         let t = if n > 2 {
             f64::from(i - 1) / f64::from(n - 2)
@@ -371,7 +372,7 @@ pub fn islamic_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) ->
                     (
                         "tiling",
                         ParamValue::Text(
-                            tilings[usize::try_from(i - 1).unwrap_or(0) % 3].to_owned(),
+                            tilings[usize::try_from(i - 1).unwrap_or(0) % tilings.len()].to_owned(),
                         ),
                     ),
                     ("rim", len(MANDALA_RIM)),

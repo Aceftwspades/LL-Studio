@@ -13,6 +13,8 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Cairo tiling for the Islamic lace (`--tiling cairo` on `ornament --pattern islamic`; a band's `tiling` setting).** The tiling uses Cairo pentagons with angles 120°, 120°, 90°, 120°, 90°, in pairs that form hexagons crossing at right angles. The Hankin straps turn them into four-point stars and hexagons. Its default edge is half again as long as the other tilings', because the pentagons are smaller than octagons of the same edge. Ornaments at 60–150 mm check clean.
+  - **The Islamic mandala's fifth layer and up change.** The layers now cycle octagon, hex, square, then Cairo, instead of repeating octagon after square. Pieces of 5 to 9 layers made after this change get Cairo on layer 5 (and 9); saved projects keep their tilings. 270 combinations (120–290 mm, 5–9 layers, ply, walnut and oak) check clean.
 - **Materials and parts list (BOM) on the assembly sheet and in the `mandala` output.** It lists what the laser cuts and what to buy or have at hand, so nothing is missing at the bench.
   - **Laser:** fresh sheets of the stock (plus any saved leftovers used), layers or ornaments, spacer discs, fence rings or arcs.
   - **Buy / have:** hold-down pins or magnets for round pieces, clear sealer for the stock, wood glue, and registration-pin dowel with its length (glued). Also the fence's base board with its minimum size, a board and weights for pressing, and a picture hook, or ribbon for ornaments.
