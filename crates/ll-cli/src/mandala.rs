@@ -53,6 +53,8 @@ pub(crate) struct Options {
     pub(crate) no_offcuts: bool,
     /// `--ring-frame`: the stacked-ring frame.
     pub(crate) frame: bool,
+    /// `--backlit`: no back layer, a diffuser behind.
+    pub(crate) backlit: bool,
 }
 
 impl Default for Options {
@@ -78,6 +80,7 @@ impl Default for Options {
             offcuts: Vec::new(),
             no_offcuts: false,
             frame: false,
+            backlit: false,
         }
     }
 }
@@ -175,6 +178,9 @@ pub(crate) fn piece(o: &Options) -> Piece {
     }
     p.make.fence = o.fence;
     p.make.frame = o.frame;
+    if o.backlit {
+        ll_gen::recipe::backlit(&mut p);
+    }
     p.make.tabs = o.tabs;
     p
 }
@@ -223,6 +229,18 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 describe_filled(layer.geom.layer().filled[0]).trim_start_matches("info: ")
             ));
         }
+    }
+    if p.make.backlit
+        && let Some(t) = ll_engine::backlit::through_light(&p, &eval)
+    {
+        let pct = t.share() * 100.0;
+        report.push(if t.dark() {
+            format!(
+                "warning: backlit, but only {pct:.1}% of the window lets light straight through every layer: it will look dark. Use larger openings toward the back, or fewer layers."
+            )
+        } else {
+            format!("info: backlit: {pct:.0}% of the window lets light straight through every layer.")
+        });
     }
     let acks: BTreeSet<IssueId> = if o.rules.accept_notes {
         eval.issues
@@ -595,6 +613,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             }
             "--accept-notes" => {
                 o.rules.accept_notes = true;
+                i += 1;
+                continue;
+            }
+            "--backlit" => {
+                o.backlit = true;
                 i += 1;
                 continue;
             }

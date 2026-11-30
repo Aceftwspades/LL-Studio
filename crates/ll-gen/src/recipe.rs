@@ -486,6 +486,22 @@ pub fn without_hang_holes(piece: &mut Piece) {
     }
 }
 
+/// The backlit variant (PLAN §5.0): the back layer is left out, since a
+/// diffuser takes its place, and the next layer becomes the back. Pieces of
+/// fewer than 3 layers keep all of them.
+pub fn backlit(piece: &mut Piece) {
+    piece.make.backlit = true;
+    if piece.layers.len() < 3 {
+        return;
+    }
+    piece.layers.remove(0);
+    if let Some(first) = piece.layers.first_mut() {
+        let mut l = (**first).clone();
+        l.role = LayerRole::Back;
+        *first = Arc::new(l);
+    }
+}
+
 /// An aligned mandala as a whole piece (gap `gap` µm; set the assembly to
 /// glued for the glued stack).
 pub fn aligned_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {

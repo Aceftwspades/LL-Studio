@@ -168,6 +168,10 @@ pub struct MakeOptions {
     /// written when off, so files without a frame keep their bytes.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     pub frame: bool,
+    /// Backlit: no solid back; a diffuser stands behind the back layer on
+    /// spacer stacks and light comes through. Not written when off.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub backlit: bool,
 }
 
 impl Default for MakeOptions {
@@ -179,6 +183,7 @@ impl Default for MakeOptions {
             fence: false,
             tabs: false,
             frame: false,
+            backlit: false,
         }
     }
 }

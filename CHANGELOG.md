@@ -13,6 +13,11 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Backlit mode (`mandala --backlit`, or Backlit in the app's New bar).** For a piece lit from behind.
+  - **No solid back:** the back layer is left out, so a 5-layer piece has 4, and the next layer becomes the back. An opal (white) acrylic diffuser takes its place, standing 18 mm behind the back layer on 4 extra stacks of spacers (24 discs of 3 mm). The light goes behind the diffuser: an LED panel, a strip grid or a light box.
+  - **The diffuser is bought:** a blue diode can't cut opal acrylic, since the light passes through it. The materials list gives its size and the light source.
+  - **Through-light:** LL Studio works out where light passes straight through every layer. The CLI reports it as a share of the window (the outline inside the 18 mm rim). A piece under 5% gets a warning that it will look dark; the 5-layer styles at 260 mm come out at 10–53%.
+  - **In the app:** the Stack view glows warm behind the stack, so every straight-through gap lights up, and the status bar shows "Light through N%" (amber when it's under 5%).
 - **Stacked-ring frame (`mandala --ring-frame`, or Make → Stacked-ring frame in the app).** This frame stays on the finished piece, spaced or glued. Every layer is cut with an 8 mm ring around it on its own sheet, sharing the layer's outline cut, so the layer drops into its ring with a kerf of play (about 0.2 mm a side on ply).
   - **Depth:** plain rings make up the stack's full depth: every layer plus the spacer gaps, ceil(depth / thickness) rings in all. A 3-layer 200 mm spaced piece takes 7 rings, 3 with the layers and 4 on their own sheets; a glued piece needs no plain rings.
   - **Front lip:** a ring whose opening is 3 mm inside the outline overlaps the front layer's rim and holds the stack in.

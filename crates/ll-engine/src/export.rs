@@ -354,6 +354,13 @@ pub fn assembly_steps(
     thickness: i32,
 ) -> Vec<String> {
     let mut steps = assembly_steps_without_frame(piece, sheets, stock, thickness);
+    if piece.make.backlit {
+        let per = crate::backlit::diffuser_spacers(piece, thickness) / 4;
+        steps.push(format!(
+            "Backlit: there is no solid back. Glue 4 stacks of {per} spacers ({} mm) on the back of layer 1, behind the scored circles, and stand an opal (white) acrylic diffuser on them; put the light behind the diffuser (an LED panel, a strip grid or a light box). The diffuser spreads the light so no single LED shows through the lace.",
+            ll_export::svg::write::mm(crate::backlit::DIFFUSER_GAP)
+        ));
+    }
     if let Some(extra) = frame_rings(piece, stock, thickness) {
         let n = piece.layers.len();
         steps.push(format!(
@@ -870,6 +877,25 @@ pub fn bom(
             "to press the stack while the glue sets",
         ));
     }
+    if piece.make.backlit {
+        let (w, h) = piece.outline.size();
+        out.push(Line::new(
+            Fab::Buy,
+            format!(
+                "opal (white) acrylic, 2–3 mm, cut to {} × {} mm or the outline",
+                mm(w),
+                mm(h)
+            ),
+            "1",
+            "the diffuser; a diode laser can't cut it (blue light passes through), so buy it cut or saw it",
+        ));
+        out.push(Line::new(
+            Fab::Buy,
+            "LED panel, strip grid or light box",
+            "1",
+            "the light behind the diffuser",
+        ));
+    }
     out.push(if n == 1 {
         Line::new(
             Fab::Buy,
@@ -1254,7 +1280,7 @@ pub fn plan_sheets_with(
     }
     kinds.extend(std::iter::repeat_n(
         PartKind::Spacer,
-        layout.spacer_at.len(),
+        layout.spacer_at.len() + crate::backlit::diffuser_spacers(piece, thickness),
     ));
     let seg_box = segments.map_or((0, 0), |k| segment_box(w / 2, k));
     let boxes: Vec<(i32, i32)> = kinds

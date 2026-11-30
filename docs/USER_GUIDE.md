@@ -77,6 +77,9 @@ What a sheet leaves after a cut is remembered (`ll-cli offcuts` lists it). When 
 ### Stacked-ring frame (`--ring-frame`, or Make → Stacked-ring frame)
 A frame that stays on the piece. Every layer is cut with an 8 mm ring around it, plain rings make up the depth of the stack (layers and spacer gaps), and a lip overlaps the front layer's rim by 3 mm. Glue the rings in a stack, set the stack in from the front, back layer first, and glue the lip on. It hangs from the back layer's hang hole. Up to 274 mm on 12 in sheets; spaced pieces take a sheet per plain ring.
 
+### Backlit (`--backlit`, or Backlit in the New bar)
+For a piece lit from behind: the back layer is left out, and an opal acrylic diffuser (bought; a diode can't cut it) stands 18 mm behind on spacer stacks, with the light behind it. The Stack view glows where light passes straight through every layer, and the status bar gives the share of the window. Under 5% looks dark: use larger openings toward the back, or fewer layers.
+
 ## 5. LightBurn
 
 - Open each SVG. Turn **Optimize cut path off** (the file order is the cut order) and set **kerf offset 0** on every layer (kerf is already in the file).

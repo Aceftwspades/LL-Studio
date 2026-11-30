@@ -213,6 +213,11 @@ pub(crate) struct App {
     rev: ModelRev,
     saved_rev: Option<ModelRev>,
     eval: Option<(ModelRev, Lod, Arc<Evaluation>)>,
+    /// The through-light share of the last full evaluation (backlit
+    /// pieces), with the rev it was worked out for.
+    through: Option<(ModelRev, f64)>,
+    /// New pieces are backlit (no back layer, a diffuser behind).
+    new_backlit: bool,
     selected: usize,
     seq: u64,
     gesture: Option<GestureId>,
@@ -301,6 +306,8 @@ impl App {
             rev: engine_rev,
             saved_rev: None,
             eval: None,
+            through: None,
+            new_backlit: false,
             selected: 4,
             seq: 0,
             gesture: None,
@@ -628,7 +635,7 @@ impl App {
     }
 
     fn restart(&mut self, ctx: &egui::Context) {
-        let doc = new_document_shaped(
+        let mut doc = new_document_shaped(
             self.new_layers,
             self.new_diameter,
             self.new_style,
@@ -637,6 +644,10 @@ impl App {
             self.new_rect,
             self.new_svg.as_ref().map(|(_, i)| i),
         );
+        if self.new_backlit && self.new_style != Style::Ornament {
+            let project = Arc::make_mut(&mut doc.project);
+            ll_gen::recipe::backlit(Arc::make_mut(&mut project.piece));
+        }
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
             .saturating_sub(2);
@@ -1025,6 +1036,11 @@ impl App {
                 })
                 .response
                 .labelled_by(style);
+            if self.new_style != Style::Ornament {
+                ui.checkbox(&mut self.new_backlit, "Backlit").on_hover_text(
+                    "No back layer: a diffuser stands behind the piece and light comes through. The Stack view glows where light passes straight through every layer",
+                );
+            }
             let asm = ui.label("assembly").id;
             egui::ComboBox::from_id_salt("assembly")
                 .selected_text(if self.new_glued { "Glued" } else { "Spaced" })
@@ -1575,6 +1591,18 @@ impl App {
             ui.label(format!("Errors {errs} · Notes {notes} · Info {infos}"));
             ui.separator();
             ui.label(state);
+            if let Some(share) = self.through_share() {
+                ui.separator();
+                let text = format!("Light through {:.0}%", share * 100.0);
+                if share < ll_engine::backlit::DARK_SHARE {
+                    ui.colored_label(Color32::from_rgb(0xc0, 0x80, 0x10), text)
+                        .on_hover_text("Under 5% of the window lets light straight through every layer: lit from behind, it will look dark. Use larger openings toward the back, or fewer layers");
+                } else {
+                    ui.label(text).on_hover_text(
+                        "The share of the window where light passes straight through every layer",
+                    );
+                }
+            }
             ui.separator();
             let folder = ui.label("Folder").id;
             let edit = ui
@@ -1927,10 +1955,35 @@ impl App {
         ui.label(&self.message);
     }
 
+    /// The through-light share of a backlit piece (worked out once per full
+    /// evaluation).
+    fn through_share(&mut self) -> Option<f64> {
+        if !self.doc.project.piece.make.backlit {
+            return None;
+        }
+        let (rev, lod, e) = self.eval.as_ref()?;
+        if *lod != Lod::Full {
+            return self.through.map(|(_, s)| s);
+        }
+        if self.through.is_none_or(|(r, _)| r != *rev) {
+            let share = ll_engine::backlit::through_light(&self.doc.project.piece, e)
+                .map_or(0.0, |t| t.share());
+            self.through = Some((*rev, share));
+        }
+        self.through.map(|(_, s)| s)
+    }
+
     fn canvas_stack(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(0xf4, 0xef, 0xe6));
+        // Backlit: a warm glow behind the stack, so every gap that goes
+        // straight through all the layers lights up (the through-light set).
+        let backdrop = if self.doc.project.piece.make.backlit {
+            Color32::from_rgb(0xff, 0xe9, 0xa8)
+        } else {
+            Color32::from_rgb(0xf4, 0xef, 0xe6)
+        };
+        painter.rect_filled(rect, 0.0, backdrop);
         let Some((_, _, e)) = &self.eval else {
             painter.text(
                 rect.center(),
