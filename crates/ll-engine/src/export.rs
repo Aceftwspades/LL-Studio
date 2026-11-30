@@ -946,6 +946,21 @@ pub fn bom_woods(
     out
 }
 
+/// The stack from the side, for the assembly sheet's diagram (pieces of
+/// more than one layer).
+pub fn side(piece: &Piece, thickness: i32) -> Option<ll_export::assembly::Side> {
+    let n = u32::try_from(piece.layers.len()).ok().filter(|&n| n > 1)?;
+    Some(ll_export::assembly::Side {
+        layers: n,
+        thickness,
+        gap: match piece.assembly {
+            Assembly::Spaced { gap } => gap.get(),
+            Assembly::Glued => 0,
+        },
+        diffuser: piece.make.backlit.then_some(crate::backlit::DIFFUSER_GAP),
+    })
+}
+
 /// Outline fence ring width, µm (PLAN §6.5).
 pub const FENCE_WIDTH: i32 = 8_000;
 /// Room allowed for the kerf around a fenced layer when nesting, µm.

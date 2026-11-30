@@ -78,6 +78,10 @@ pub struct Sheet {
     pub settings: Vec<String>,
     /// Materials and parts (empty: not shown).
     pub bom: Vec<crate::bom::Line>,
+    /// The stack seen from the side (None: not drawn).
+    pub side: Option<Side>,
+    /// Cut from solid wood (boards move with the season: acclimate them).
+    pub solid_wood: bool,
     /// The laser program the files are for (its name; "LightBurn" gets the
     /// LightBurn setup note).
     pub software: String,
@@ -85,6 +89,84 @@ pub struct Sheet {
     pub app_version: String,
     /// Engine fingerprint (8 hex characters).
     pub engine: String,
+}
+
+/// The stack seen from the side, for the diagram: µm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Side {
+    /// Layers.
+    pub layers: u32,
+    /// Stock thickness.
+    pub thickness: i32,
+    /// The gap between layers (0: glued).
+    pub gap: i32,
+    /// A diffuser this far behind the back layer (backlit), if any.
+    pub diffuser: Option<i32>,
+}
+
+/// The side view as an inline SVG: each layer a bar at its true depth
+/// (front at the top), spacer stacks in the gaps, the diffuser dashed.
+fn side_svg(s: &Side) -> String {
+    let px = |um: i32| f64::from(um) / 1000.0 * 6.0; // 6 px per mm
+    let n = s.layers.max(1);
+    let depth = i32::try_from(n).unwrap_or(1) * s.thickness
+        + i32::try_from(n - 1).unwrap_or(0) * s.gap
+        + s.diffuser.unwrap_or(0);
+    let (w, h) = (420.0, px(depth) + 24.0);
+    let mut o = format!(
+        "<svg width=\"{w}\" height=\"{h:.0}\" viewBox=\"0 0 {w} {h:.0}\" role=\"img\" aria-label=\"The stack from the side\">"
+    );
+    let mut y = 12.0;
+    for k in 0..n {
+        // Front (layer n) at the top.
+        let number = n - k;
+        let _ = write!(
+            o,
+            "<rect x=\"70\" y=\"{y:.1}\" width=\"300\" height=\"{:.1}\" fill=\"#c8a47a\" stroke=\"#7a5a3a\"/><text x=\"64\" y=\"{:.1}\" font-size=\"11\" text-anchor=\"end\" fill=\"#333\">{}{number}</text>",
+            px(s.thickness),
+            y + px(s.thickness) / 2.0 + 4.0,
+            if number == n {
+                "front "
+            } else if number == 1 {
+                "back "
+            } else {
+                ""
+            },
+        );
+        y += px(s.thickness);
+        if k + 1 < n && s.gap > 0 {
+            for x in [95.0, 330.0] {
+                let _ = write!(
+                    o,
+                    "<rect x=\"{x}\" y=\"{y:.1}\" width=\"14\" height=\"{:.1}\" fill=\"#e2cba8\" stroke=\"#7a5a3a\" stroke-dasharray=\"2 2\"/>",
+                    px(s.gap)
+                );
+            }
+            y += px(s.gap);
+        }
+    }
+    if let Some(d) = s.diffuser {
+        for x in [95.0, 330.0] {
+            let _ = write!(
+                o,
+                "<rect x=\"{x}\" y=\"{y:.1}\" width=\"14\" height=\"{:.1}\" fill=\"#e2cba8\" stroke=\"#7a5a3a\" stroke-dasharray=\"2 2\"/>",
+                px(d)
+            );
+        }
+        y += px(d);
+        let _ = write!(
+            o,
+            "<line x1=\"70\" y1=\"{y:.1}\" x2=\"370\" y2=\"{y:.1}\" stroke=\"#d9a400\" stroke-width=\"3\" stroke-dasharray=\"6 3\"/><text x=\"64\" y=\"{:.1}\" font-size=\"11\" text-anchor=\"end\" fill=\"#333\">diffuser</text>",
+            y + 4.0
+        );
+    }
+    let total = f64::from(depth) / 1000.0;
+    let _ = write!(
+        o,
+        "<text x=\"380\" y=\"{:.1}\" font-size=\"11\" fill=\"#333\">{total:.0} mm</text></svg>",
+        h / 2.0
+    );
+    o
 }
 
 /// A stain plan for `n` layers (PLAN §7.4 presets), back to front:
@@ -278,6 +360,19 @@ LightBurn's preview gives its own estimate to compare.</p>",
         o.push_str("</table>\n");
     }
 
+    if let Some(side) = &s.side {
+        o.push_str("<h2>From the side</h2>\n");
+        o.push_str(&side_svg(side));
+        o.push_str("\n<p>Front at the top. Spacer stacks (dashed) hold the gaps; the depth is to scale.</p>\n");
+    }
+
+    if s.solid_wood {
+        o.push_str("<div class=\"note\"><strong>Solid wood moves with the season.</strong> Let the boards acclimate at least 7 days in the room the piece will hang in, cut all the layers in one session, and glue up the same day, so they move together.</div>\n");
+    }
+    if !s.glue_maps.is_empty() {
+        o.push_str("<p>Glue zones: if the light engrave was skipped, scuff them with 180-grit paper instead; glue holds to bare wood, not to the sealer.</p>\n");
+    }
+
     o.push_str("<h2>Finish</h2>\n<ul>\n");
     o.push_str("<li><strong>Seal or stain before cutting</strong> (shellac or spray lacquer), not after: you can't sand or brush inside lace. Let lacquer cure at least 24 h before it goes under the laser, for fire safety. No masking tape on lace layers; wipe off smoke residue with alcohol afterwards.</li>\n");
     if s.spaced {
@@ -378,6 +473,13 @@ mod tests {
                 "pins",
             )],
             software: "LightBurn".into(),
+            side: Some(Side {
+                layers: 3,
+                thickness: 3_000,
+                gap: 6_000,
+                diffuser: Some(18_000),
+            }),
+            solid_wood: true,
             app_version: "0.0.0".into(),
             engine: "abcd1234".into(),
         }
@@ -407,6 +509,22 @@ mod tests {
         assert!(h.contains("02 Holes (red): 4 mm/s × 2 pass(es)"));
         assert!(h.contains("03 Outlines (green): 4 mm/s × 3 passes"));
         assert!(h.contains("<td>about 14 min</td>") && h.contains("<strong>about 1.6 h</strong>"));
+    }
+
+    #[test]
+    fn the_side_view_is_to_scale_and_solid_wood_gets_its_note() {
+        let h = html(&sheet());
+        assert!(h.contains("<h2>From the side</h2>"));
+        // 3 layers × 3 + 2 gaps × 6 + an 18 mm diffuser = 39 mm.
+        assert!(h.contains(">39 mm</text>"), "the depth");
+        assert!(h.contains(">diffuser</text>") && h.contains(">front 3</text>"));
+        assert!(h.contains("acclimate at least 7 days"));
+        let ply = html(&Sheet {
+            side: None,
+            solid_wood: false,
+            ..sheet()
+        });
+        assert!(!ply.contains("From the side") && !ply.contains("acclimate"));
     }
 
     #[test]

@@ -1068,6 +1068,11 @@ impl App {
             title: self.doc.project.name.clone(),
             summary: format!("{size}, {n} layers, {gap}"),
             bom,
+            side: ll_engine::export::side(piece, self.thickness()),
+            solid_wood: m.is_some_and(|m| m.grain_factor_milli > 1_000)
+                || self
+                    .front_material()
+                    .is_some_and(|f| f.grain_factor_milli > 1_000),
             software: ll_export::adapter::name(self.software).to_owned(),
             material: m.map_or(self.material.clone(), |m| m.name.clone()),
             calibrated: m.is_some_and(|m| {

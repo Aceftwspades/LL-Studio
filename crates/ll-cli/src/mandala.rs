@@ -546,6 +546,9 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             assembly_words(o)
         ),
         bom: bom.clone(),
+        side: ll_engine::export::side(&p, o.thickness),
+        solid_wood: material.grain_factor_milli > 1_000
+            || others.iter().any(|m| m.grain_factor_milli > 1_000),
         software: ll_export::adapter::name(o.rules.software).to_owned(),
         material: if others.is_empty() {
             material.name.clone()

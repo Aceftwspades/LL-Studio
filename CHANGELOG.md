@@ -13,6 +13,10 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Assembly sheet: the stack from the side, and solid-wood guidance.**
+  - **From the side:** a to-scale drawing shows every layer at its depth, front at the top, the spacer stacks in the gaps, the diffuser of a backlit piece and the total depth.
+  - **Solid wood:** a piece cut from solid wood, all of it or a front layer, gets the note to acclimate the boards at least 7 days, cut all layers in one session and glue up the same day.
+  - **Glued pieces:** the sheet says to scuff the glue zones with 180 grit if the light engrave was skipped (PLAN §6.5).
 - **The full test cut's extras (`ll-cli test-cut extras`).** These are the tests the mini test cut doesn't cover (PLAN §10), on one 300 × 300 mm sheet:
   - **Pin holes:** Ø3.0, 3.1, 3.2 and 3.3 mm, to choose the registration-pin fit.
   - **Tiny holes:** Ø1.0–2.0 mm, on bare and on sealed wood, to see which drop out and how long weeding takes.
