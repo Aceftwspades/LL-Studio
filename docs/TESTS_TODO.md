@@ -43,6 +43,18 @@ Regenerate both with your T7 kerf first (`--kerf K`), or `--material walnut-3mm-
 
   - Optional: add `--fence` and check that each layer drops into the stacked rings without forcing and without rattling (one kerf of clearance).
   - Also check: the glue-zone engrave (black, layer 00) is light enough to just bare the wood and not mark it deeply; tell me the power and speed you used.
+### M2f acceptance pieces (after T8b and T8c)
+- [ ] **Inlay coaster** (PLAN §13.5): `ll-cli inlay --svg motif.svg --size 60 --board-round 100 --ground ply-3mm-20w --insert walnut-3mm-20w --gap G --backer --out-dir DIR`, G your T8c gap (or the app's Inlay… window).
+  - Check: every insert presses in by hand after flipping it face down; a 0.10 mm feeler gauge doesn't enter the seam at 4 points; sharp points and narrow notches kept their shape. Tell me the gap and any insert that was loose or wouldn't go in.
+- [ ] **200 mm cylinder shade**: `ll-cli lamp --diameter 200 --height 180 --bulb A19 --out-dir DIR` (5 sheets), with your T8b link width (`--link`).
+  - Check: each panel bends round without a cracked link; the panels' ends meet with a seam gap ≤ 0.5 mm; the rings sit inside the solid bands; the E26 shade ring passes through the bottom ring's hole snugly (measure it first: the default is 30 mm). Note the bulb you fit and its distance to the wood (the command prints what it should be).
+- [ ] **Frustum shade (multi-panel)**: `ll-cli lamp --diameter 260 --top-diameter 160 --height 180 --out-dir DIR` (3 sector panels).
+  - Check: the sectors close into the cone with a seam gap ≤ 0.5 mm at the top and the bottom (a gap only at one end means the slant or radii are off: measure both and tell me); both rings fit their ends.
+- [ ] **Optional**:
+  - A `--sides 6` prism with `--window-svg`: the folds turn without cracking at the 20 mm fold radius, and the windows stay flat and undistorted.
+  - `--seam fingers` on a cylinder: the fingers press together without forcing and without a gap.
+  - `--mount harp`: the 7 mm hole fits your harp's finial stud.
+
 ## 2. Automated tests still to write (developer)
 
 Planned in ARCHITECTURE/ENGINEERING but not written yet. Each lands with the code it covers.
