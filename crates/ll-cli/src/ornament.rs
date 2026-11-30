@@ -35,6 +35,8 @@ pub(crate) struct Options {
     pub(crate) voronoi: Option<u64>,
     /// `--pattern truchet`: (seed, two-colour) (None = not Truchet).
     pub(crate) truchet: Option<(u64, bool)>,
+    /// `--bridges corners`: Truchet corner bridges instead of the grid.
+    pub(crate) corner_bridges: bool,
     /// `--copies N`: nest N on stock-sized sheets (1 = one ornament).
     pub(crate) copies: usize,
     /// Sheet size for a set, µm.
@@ -96,6 +98,7 @@ impl Default for Options {
             islamic: None,
             voronoi: None,
             truchet: None,
+            corner_bridges: false,
             copies: 1,
             stock: (304_800, 304_800),
             silhouette: None,
@@ -186,10 +189,23 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         let band = Arc::new(Band {
             id: BandId::new(2),
             family: "truchet".to_owned(),
-            params: [(
-                ParamKey("fill".to_owned()),
-                ParamValue::Text(if two { "two-colour" } else { "all" }.to_owned()),
-            )]
+            params: [
+                (
+                    ParamKey("fill".to_owned()),
+                    ParamValue::Text(if two { "two-colour" } else { "all" }.to_owned()),
+                ),
+                (
+                    ParamKey("bridges".to_owned()),
+                    ParamValue::Text(
+                        if opts.corner_bridges {
+                            "corners"
+                        } else {
+                            "grid"
+                        }
+                        .to_owned(),
+                    ),
+                ),
+            ]
             .into_iter()
             .collect(),
             seed,
@@ -369,6 +385,14 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 } else {
                     o.voronoi = Some(seed);
                 }
+            }
+            "--bridges" => {
+                o.corner_bridges = match val.map(String::as_str) {
+                    Some("corners") => true,
+                    Some("grid") => false,
+                    _ => return Err("--bridges is grid or corners (Truchet)".to_owned()),
+                };
+                o.truchet.get_or_insert((1, false));
             }
             "--two-colour" => {
                 let t = o.truchet.get_or_insert((1, false));

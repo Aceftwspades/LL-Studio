@@ -13,6 +13,10 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Truchet corner bridges (PLAN §4, M2b; `ll-cli ornament --pattern truchet --bridges corners`, or the band parameter `bridges: corners`).**
+  - **Bridges:** instead of the whole tile grid, only a cross through every other tile corner (x + y even) is kept, out to the four edge midpoints round it. Every midpoint, where the arcs cross the grid, has one such corner, so the arcs stay tied, and the curves read far more clearly.
+  - **Loops:** a loop with the even corners inside, most often a circle of four arcs round one corner, would come loose. The generator checks the walls' connectivity and adds the full grid row through each loose piece, then rebuilds; 20 seeds pass connectivity, minimum width and minimum gap.
+  - **Two-colour fill:** the grid there already shows only these crosses (its other half runs inside the solid colour), so the option changes only the `all` fill.
 - **Frame back panel and keyhole hanger (`ll-cli mandala --frame-back`, or Make → "Back panel and hanger" with the frame on).** Adds three laser parts to the stacked-ring frame (PLAN §7.2, the plan's "doubled hanger plate"):
   - **Back panel:** the frame's outer outline, glued to its back ring. It's cut mirrored, because it goes on scored face out, so an asymmetric silhouette still matches. It has the hanger's place scored at the top, moved down until it sits fully inside the outline.
   - **Hanger plates:** two 50 × 30 mm plates. The keyhole plate has a 9 mm head hole with a 4.5 mm slot rising 10 mm. The pocket plate glued under it has the slot widened to 9.5 mm, so the nail's head has room to slide up; a hole straight through the panel wouldn't work, since the back layer sits flat against it.

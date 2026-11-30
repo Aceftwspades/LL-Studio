@@ -266,6 +266,12 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 Some(ParamValue::Text(t)) if t == "two-colour" => true,
                 Some(_) => return Err(bad("fill", "must be all or two-colour")),
             };
+            let corner_bridges = match band.params.get(&ParamKey("bridges".to_owned())) {
+                None => base.corner_bridges,
+                Some(ParamValue::Text(t)) if t == "grid" => false,
+                Some(ParamValue::Text(t)) if t == "corners" => true,
+                Some(_) => return Err(bad("bridges", "must be grid or corners")),
+            };
             let spec = crate::truchet::TruchetSpec {
                 diameter: d,
                 rim,
@@ -273,6 +279,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 wall: p.len("wall", base.wall, (500, 20_000))?,
                 corner: p.len("corner", base.corner, (0, 20_000))?,
                 two_colour,
+                corner_bridges,
                 centre_hole: p.len("centre_hole", 0, any)?,
                 hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
                 seed: band.seed,
