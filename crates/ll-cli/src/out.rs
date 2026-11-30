@@ -59,6 +59,11 @@ pub(crate) fn read_file(path: &str) -> std::io::Result<String> {
     std::fs::read_to_string(path)
 }
 
+/// Reads a file's bytes (audio).
+pub(crate) fn read_bytes(path: &str) -> std::io::Result<Vec<u8>> {
+    std::fs::read(path)
+}
+
 /// Today's date (UTC) as `YYYY-MM-DD`.
 pub(crate) fn today() -> String {
     let secs = std::time::SystemTime::now()

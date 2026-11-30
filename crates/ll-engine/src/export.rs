@@ -144,6 +144,16 @@ fn emit(material: &[Shape], kerf: Kerf) -> Result<(Vec<Contour>, Vec<Contour>), 
     emit_tabbed(material, kerf, false)
 }
 
+/// A material's cut paths with `kerf` applied, as every export cuts them:
+/// (inner cuts, outlines). For pieces made outside the pipeline (sound
+/// waves).
+///
+/// # Errors
+/// A geometry failure.
+pub fn kerfed(material: &[Shape], kerf: Kerf) -> Result<(Vec<Contour>, Vec<Contour>), String> {
+    emit(material, kerf).map_err(|e| e.to_string())
+}
+
 /// Offsets by `kx/2` across X and `ky/2` across Y: an elliptical offset,
 /// done exactly as a circular one in coordinates with Y scaled by kx/ky
 /// (a diode's spot is rectangular, so its kerf differs by axis).

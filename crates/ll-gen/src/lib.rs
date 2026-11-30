@@ -10,6 +10,7 @@ pub mod lace;
 pub mod nest;
 pub mod recipe;
 pub mod rosette;
+pub mod soundwave;
 pub mod stack;
 pub mod truchet;
 pub mod voronoi;

@@ -7,6 +7,7 @@ mod bendfit;
 mod catalog;
 mod coupon;
 mod inlay;
+mod soundwave;
 use ll_engine::lamp;
 mod mandala;
 mod offcuts;
@@ -99,6 +100,12 @@ USAGE:
                                         as through-pockets in the ground board (default basswood,
                                         100 × 100 mm) and mirrored inserts (default walnut); --gap
                                         is your per-side gap from the T8c ladder (default 0)
+    ll-cli soundwave --audio FILE [--from S] [--to S] [--layout linear|radial]
+                [--size WxH | --diameter MM [--ring MM]] [--bars N] [--gamma G]
+                [--material ID] [--thickness MM] [--out FILE]
+                                        a sound wave from a voice memo or song (M4A, Opus, MP3,
+                                        WAV): bars on a baseline with hang holes (200 × 60 mm), or
+                                        round a ring (--layout radial, 120 mm), cut in one piece
     ll-cli lamp [--diameter MM] [--top-diameter MM | --sides N [--fold-radius MM]
                 [--window-svg FILE [--window-size MM]]] [--mount uno|harp|pendant|puck[:MM]] [--seam strips|fingers] [--accept-flexure-risk] [--height MM] [--link MM] [--bulb A19|A21|G25|G30|G40|MM]
                 [--socket-hole MM] [--material ID] [--thickness MM] [--sheet WxH] [--out-dir DIR]
@@ -823,6 +830,21 @@ fn run(args: &[String]) -> ExitCode {
             Err(e) => usage(&e),
         },
         [a, b, id] if a == "profiles" && b == "copy" => copy_profile(id),
+        [a, rest @ ..] if a == "soundwave" => match soundwave::parse(rest) {
+            Ok(o) => match material_line(&o.rules).and_then(|()| soundwave::run(&o)) {
+                Ok((doc, lines)) => {
+                    for l in &lines {
+                        out::line(l);
+                    }
+                    write_for(&doc, &o.out, o.rules.software)
+                }
+                Err(e) => {
+                    out::err_line(&format!("error: {e}"));
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => usage(&e),
+        },
         [a, rest @ ..] if a == "ornament" => match ornament::parse(rest) {
             Ok((opts, path)) => {
                 match material_line(&opts.rules).and_then(|()| ornament::run(&opts)) {

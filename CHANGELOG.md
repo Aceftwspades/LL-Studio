@@ -13,6 +13,13 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Sound waves (`ll-cli soundwave --audio FILE`, PLAN §4a, M2p).** A voice memo or song becomes a one-piece cut: its loudness as bars.
+  - **Formats:** iPhone M4A/AAC, WhatsApp Opus, MP3 and WAV, decoded in pure Rust (Symphonia 0.6.1, with `symphonia-opus` 0.1.3 for Opus; both MPL-2.0, used unmodified). `--from` and `--to` set a trim range in seconds.
+  - **Linear (the default, 200 × 60 mm):** bars mirrored above and below a baseline at least the wood's minimum width (3 mm or more), with a rounded tab and a 4 mm hang hole at each end.
+  - **Radial (`--layout radial`, 120 mm, `--ring` 50 mm):** bars stand out from a ring, clockwise from the top, and it hangs by the ring.
+  - **Bars:** each bar is the RMS of an equal window of the trim range, scaled to the loudest and shaped by `--gamma` (0.7, which lifts quiet speech). Bars are capsules at least the minimum width wide with at least the minimum gap at their feet, 50 µm over both. When the length can't hold `--bars` (default 60), the count is lowered, with a note saying why. A bar too short to clear the baseline with its whole round end is left out, so no thin wedge is cut.
+  - **Cut:** kerfed as every export is, and always one connected piece (tested with the 10 s fixtures for the linear and radial layouts).
+  - **Decoding accuracy:** checked against the fixtures' formula, within 0.05 RMS per 250 ms window. Symphonia's AAC keeps the encoder's start padding, so an M4A's bars start about 65 ms late, which no piece will show; Opus and MP3 are trimmed to the sample.
 - **Truchet corner bridges (PLAN §4, M2b; `ll-cli ornament --pattern truchet --bridges corners`, or the band parameter `bridges: corners`).**
   - **Bridges:** instead of the whole tile grid, only a cross through every other tile corner (x + y even) is kept, out to the four edge midpoints round it. Every midpoint, where the arcs cross the grid, has one such corner, so the arcs stay tied, and the curves read far more clearly.
   - **Loops:** a loop with the even corners inside, most often a circle of four arcs round one corner, would come loose. The generator checks the walls' connectivity and adds the full grid row through each loose piece, then rebuilds; 20 seeds pass connectivity, minimum width and minimum gap.

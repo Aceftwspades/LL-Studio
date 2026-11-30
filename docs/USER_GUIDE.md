@@ -70,6 +70,9 @@ In the app, **Inlay…** on Home opens the inlay window: give it the motif SVG (
 ### Lamp shades
 Cut the T8b bend test (`ll-cli test-cut bend`) first. In the app, **Lamp shade…** on Home opens the lamp window: pick the shape, size, mount and bulb, watch the preview, and Export. On the command line: `ll-cli lamp --diameter 200 --height 180 --bulb A19` writes the hinged panels, the top ring with its seam strips, and the bottom ring with the socket spider. Add `--top-diameter 160` for a tapered (frustum) shade: its panels come out as curved sectors. `--sides 6` makes a hexagonal prism instead (`--diameter` across the corners): the panels fold at hinge zones at the corners (`--fold-radius`, default 20 mm), so check that radius on your bend test. Add `--window-svg motif.svg` to cut the motif through the prism's flats (the light shows through it). `--mount` picks how it's held: `uno` (a table lamp's socket shade ring, the default), `harp` (the top ring sits on a harp's finial), `pendant` (hangs from a pendant cord set), or `puck:70` (a low-voltage LED puck on the bottom ring). Open `lamp_wrap-preview.svg` to see the shade assembled before you cut (don't import it into LightBurn). A shade that would put the bulb closer than 40 mm to the wood at its narrower end is refused. LED bulbs only.
 
+### Sound waves
+`ll-cli soundwave --audio memo.m4a --from 0.5 --to 9 --out wave.svg` turns a voice memo (iPhone M4A, WhatsApp Opus, MP3 or WAV) into a 200 × 60 mm sound wave with hang holes at both ends; `--layout radial` makes a 120 mm sunburst round a ring instead. `--bars` sets how many bars (it says if your wood's minimum width and gap allow fewer), and `--gamma` below 1 lifts quiet speech.
+
 ## 3. Wood: ply and solid hardwood
 
 - `--material ID` (or the app's material picker). `ll-cli profiles` lists them: ply, basswood, mahogany, cherry, walnut, oak, padauk, purpleheart.
