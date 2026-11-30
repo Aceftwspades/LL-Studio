@@ -45,6 +45,7 @@ const THICKNESS: i32 = 3_000;
 
 mod first_run;
 mod home;
+mod lamp;
 mod palette;
 mod prefs;
 mod render3d;
@@ -282,6 +283,7 @@ pub(crate) struct App {
     last_total: String,
     /// The Preferences window.
     prefs: Prefs,
+    lamp: lamp::LampState,
     /// First-run step (0 = done or skipped).
     first_run_step: u8,
     first_run_thickness: String,
@@ -366,6 +368,7 @@ impl App {
             last_export: Vec::new(),
             last_total: String::new(),
             prefs: Prefs::default(),
+            lamp: lamp::LampState::default(),
             first_run_step: 0,
             first_run_thickness: String::new(),
             palette_open: false,
@@ -2422,6 +2425,7 @@ impl eframe::App for App {
         self.results_window(&ctx);
         self.home_confirm(&ctx);
         self.prefs_window(&ctx);
+        self.lamp_window(&ctx);
         self.first_run_window(&ctx);
         self.palette_window(&ctx);
         self.poll();

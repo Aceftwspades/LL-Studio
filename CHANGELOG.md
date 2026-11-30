@@ -13,6 +13,11 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Lamp shades in the app.** Home has a **Lamp shade…** button that opens a window with the CLI's settings:
+  - **Settings:** cylinder, frustum or prism; sizes; sides and fold radius; height; link; mount (table socket ring, table harp, pendant, LED puck); bulb or puck size.
+  - **Preview:** the wrap preview is drawn live beside them, with the summary, steps and errors, recomputed as you change a value. The kerf comes from the current wood.
+  - **Export:** writes the panels and rings to the export folder in your laser software's file layout, plus `lamp_wrap-preview.svg`.
+  - **Engine:** the generator moved from `ll-cli` to `ll-engine::lamp` so both use the same code. Its messages no longer name command-line options.
 - **Lamp mounts (`ll-cli lamp --mount uno|harp|pendant|puck[:MM]`, PLAN §5.0).** `uno` is the default, the table lamp as before: an E26 socket's shade ring through the bottom ring's spider. `pendant` is the same as `--pendant`.
   - **harp:** puts the spider on the top ring with a 7 mm hole for the harp's 1/4-27 finial stud. The steps size the harp as the shade's height − 10 mm, in inches too, so the bottom edge just hides the saddle.
   - **puck:** seats a low-voltage LED puck (default 70 mm) on the bottom ring's hub, with an 8 mm cable hole and a 10 mm wall clearance in place of the bulb's 40 mm. When there's no room for the spider's windows round the puck, that ring is a solid disc, with a note.
@@ -321,3 +326,6 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 - `ll-cli ornament` and `ll-cli stack` now run through the same engine pipeline the app will use: profiles, then composition, cover, construction, finalize, checks, the export gate and the sheet layout, with results cached between steps. The files they write are unchanged, byte for byte, and a test checks that on Linux and Windows. Band problems are now reported in words (for example "the lace pattern: `petals`: 2 is outside 3–72").
 
 [Unreleased]: https://github.com/aceftwspades/LL-Studio/commits/main
+
+### Fixed
+- Home's "Your setup" and the test-cut message always said LightBurn; they now name the laser software you chose.

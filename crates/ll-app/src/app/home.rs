@@ -94,6 +94,13 @@ impl App {
                 self.claim_new(io::now_ms());
                 self.screen = Screen::Editor;
             }
+            if ui
+                .button("Lamp shade…")
+                .on_hover_text("A lamp shade from flexure panels: cylinder, tapered or prism, with its rings and the bulb clearance checked")
+                .clicked()
+            {
+                self.lamp.open = true;
+            }
             let l = ui.label("Open").id;
             ui.add(
                 egui::TextEdit::singleline(&mut self.open_text)
@@ -133,7 +140,8 @@ impl App {
                                     io::save_shell(&self.shell);
                                 }
                                 self.message = format!(
-                                    "Wrote {path} and what to measure next to it. Cut it in LightBurn, then Enter results here."
+                                    "Wrote {path} and what to measure next to it. Cut it in {}, then Enter results here.",
+                                    ll_export::adapter::name(self.software)
                                 );
                             }
                             Err(e) => self.message = e,
@@ -223,7 +231,10 @@ impl App {
                     format!("{} ({state})", m.name)
                 })
                 .unwrap_or_default();
-            cols[1].label(format!("{machine} · LightBurn"));
+            cols[1].label(format!(
+                "{machine} · {}",
+                ll_export::adapter::name(self.software)
+            ));
             cols[1].label(material);
             cols[1].label("Sheets: 12 × 12 in");
             cols[1].label(format!("Files go to {}", self.export_dir));

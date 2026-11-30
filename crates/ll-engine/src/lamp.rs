@@ -232,12 +232,12 @@ impl Prism {
             (f64::from(l.fold) * 2.0 * half).round() as i32,
         );
         if l.fold < l.thickness {
-            return Err("--fold-radius must be at least the ply's thickness".to_owned());
+            return Err("the fold radius must be at least the ply's thickness".to_owned());
         }
         // A seam strip glues behind each panel joint, mid-flat.
         if flat < 2 * END + 2 * SPACING {
             return Err(format!(
-                "{n} sides at {} mm across leave flats of only {} mm between the folds: use fewer sides, a larger shade or a smaller --fold-radius",
+                "{n} sides at {} mm across leave flats of only {} mm between the folds: use fewer sides, a larger shade or a smaller fold radius",
                 mm(l.diameter),
                 mm(flat)
             ));
@@ -711,9 +711,9 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
             mm(need_clear)
         ),
         if prism.is_some() {
-            format!("1. Fold each panel slowly at its hinge zones (a {} mm radius at the ply's middle); a link that cracked in your T8b bend test at that radius needs a wider link (--link) or a larger --fold-radius.", mm(l.fold))
+            format!("1. Fold each panel slowly at its hinge zones (a {} mm radius at the ply's middle); a link that cracked in your T8b bend test at that radius needs a wider link or a larger fold radius.", mm(l.fold))
         } else {
-            "1. Bend each panel slowly round a former near the shade's size; a link that cracked in your T8b bend test at this radius needs a wider link (--link).".to_owned()
+            "1. Bend each panel slowly round a former near the shade's size; a link that cracked in your T8b bend test at this radius needs a wider link.".to_owned()
         },
         "2. Glue the panels to the two rings (outer edges inside the panels' solid bands), joining their ends over the seam strips behind each joint; tape round while the glue sets.".to_owned(),
         match l.mount {
