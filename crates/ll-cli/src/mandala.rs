@@ -773,7 +773,8 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     .ok_or("--region needs NAME=FAMILY@LAYER, e.g. head=islamic@5")?;
                 let (family, at) = rest.split_once('@').unwrap_or((rest, "front"));
                 let known = [
-                    "lace", "web", "flower", "rosette", "islamic", "voronoi", "truchet", "solid",
+                    "lace", "web", "flower", "rosette", "islamic", "voronoi", "truchet", "penrose",
+                    "solid",
                 ];
                 if !known.contains(&family) {
                     return Err(format!(

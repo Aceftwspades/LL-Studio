@@ -54,8 +54,9 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 10] = [
-    "lace", "frame", "web", "flower", "vortex", "rosette", "islamic", "voronoi", "truchet", "dots",
+pub const FAMILIES: [&str; 11] = [
+    "lace", "frame", "web", "flower", "vortex", "rosette", "islamic", "voronoi", "truchet",
+    "penrose", "dots",
 ];
 
 struct Params<'a>(&'a BTreeMap<ParamKey, ParamValue>);
@@ -288,6 +289,37 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 return Err(bad("centre_hole", "leaves no room for the pattern"));
             }
             let (c, opened) = crate::truchet::truchet(&spec, ctx.min_gap, ctx.tol)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                contours: c,
+                shapes: opened.holes,
+                solid: opened.solid,
+            })
+        }
+        "penrose" => {
+            let base = crate::penrose::PenroseSpec::lace_160();
+            let rim = p.len(
+                "rim",
+                scaled(base.rim, d, 160_000).max(8_000),
+                (1_000, d / 2),
+            )?;
+            let spec = crate::penrose::PenroseSpec {
+                diameter: d,
+                rim,
+                edge: p.len(
+                    "edge",
+                    scaled(base.edge, d, 160_000).max(10_000),
+                    (6_000, d / 3),
+                )?,
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                corner: p.len("corner", base.corner, (0, 20_000))?,
+                centre_hole: p.len("centre_hole", 0, any)?,
+                hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
+            };
+            if spec.centre_hole / 2 + 6_000 >= d / 2 - rim {
+                return Err(bad("centre_hole", "leaves no room for the pattern"));
+            }
+            let (c, opened) = crate::penrose::penrose(&spec, ctx.min_gap, ctx.tol)
                 .map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
                 contours: c,
@@ -608,7 +640,7 @@ mod tests {
         .unwrap();
         assert_ne!(drop, holes(&band("lace", &[]), &circle(70), &CTX).unwrap());
         assert!(matches!(
-            holes(&band("penrose", &[]), &circle(70), &CTX),
+            holes(&band("spectre", &[]), &circle(70), &CTX),
             Err(FamilyError::Unknown(_))
         ));
         // A rectangle draws in its inscribed circle: a 70 × 90 rect makes

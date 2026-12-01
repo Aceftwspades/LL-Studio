@@ -76,6 +76,11 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - **puck:** seats a low-voltage LED puck (default 70 mm) on the bottom ring's hub, with an 8 mm cable hole and a 10 mm wall clearance in place of the bulb's 40 mm. When there's no room for the spider's windows round the puck, that ring is a solid disc, with a note.
   - **Holes:** each mount sets its own default centre hole; `--socket-hole` still overrides it.
   - **Bulb mounts:** a spider with no room for its windows is refused.
+- **Penrose lace (`--pattern penrose`, the `penrose` family, PLAN §4 / M3a tile sources).** The P3 tiling of thick (72°) and thin (36°) rhombs, which never repeats, with its edges as walls and every rhomb opened.
+  - **Tiling:** made by subdividing a wheel of ten golden (Robinson) triangles by φ until the edge is about `edge` (16 mm on a 160 mm piece, scaled), with the five-fold star at the centre.
+  - **Rim:** rhombs that the rim clips too thin to open stay solid, with an info note.
+  - **Where:** in ornaments, mandala regions and the app's region list.
+  - **Tests:** the edges are all one length, and 12, 16 and 22 mm edges cut clean (connectivity, minimum width, minimum gap).
 - **Lamp shadow preview (the plan's shadow-lantern projection).** `ll-cli lamp` also writes `lamp_shadow-preview.svg`, a picture and not a cut file: the light the shade's openings throw on a wall 500 mm away.
   - **Light:** from a point at the shade's middle, through every slot and window facing the wall (more than 25° from edge-on), drawn light on dark as seen from behind the lamp.
   - **Turning:** the shade is turned so its largest opening, a window if it has one, faces the wall.

@@ -1628,7 +1628,8 @@ impl App {
                     .selected_text(if fam.is_empty() { "none" } else { fam.as_str() })
                     .show_ui(ui, |ui| {
                         for f in [
-                            "", "lace", "web", "rosette", "islamic", "voronoi", "truchet", "solid",
+                            "", "lace", "web", "rosette", "islamic", "voronoi", "truchet",
+                            "penrose", "solid",
                         ] {
                             ui.selectable_value(
                                 &mut fam,
