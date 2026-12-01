@@ -278,6 +278,11 @@ pub(crate) struct App {
     finish: Option<&'static str>,
     /// Canvas mode.
     view: View,
+    /// The 2D view the D key goes back to from 3D.
+    view_2d: View,
+    /// Save a mock-up picture with each export (UI_DESIGN §3.4: Export's
+    /// Mock-up PNG).
+    mockup_on_export: bool,
     /// Copies of a one-layer piece to export (an ornament set).
     copies: usize,
     /// An order CSV for named copies (one-layer pieces); empty: none.
@@ -373,6 +378,8 @@ impl App {
             confirm_home: false,
             finish: None,
             view: View::Stack,
+            view_2d: View::Stack,
+            mockup_on_export: false,
             copies: 1,
             names_path: String::new(),
             software,
@@ -1132,8 +1139,13 @@ impl App {
                 " {u} saved offcut(s) take the small parts, saving fresh sheets: the in-offcut files say which leftover goes back on the bed."
             ),
         };
+        let picture = if self.mockup_on_export {
+            format!(" {}", self.save_picture())
+        } else {
+            String::new()
+        };
         self.message = format!(
-            "Exported {written} sheet(s) to {}{sheet_msg}. Cut them in file order (front first): {total} of cutting.{offcut_msg}",
+            "Exported {written} sheet(s) to {}{sheet_msg}. Cut them in file order (front first): {total} of cutting.{offcut_msg}{picture}",
             self.export_dir
         );
     }
@@ -2034,6 +2046,8 @@ impl App {
             {
                 self.export_sheets();
             }
+            ui.checkbox(&mut self.mockup_on_export, "Mock-up")
+                .on_hover_text("Save a mock-up picture (a 2400 × 1800 PNG of the 3D view) with the sheets");
             if ui.button("Save project").clicked() {
                 self.engine.send(Msg::Save);
             }
@@ -2049,8 +2063,18 @@ impl App {
             ui.selectable_value(&mut self.view, View::Sheets, "Sheets");
             ui.selectable_value(&mut self.view, View::CutIt, "Cut it");
             ui.selectable_value(&mut self.view, View::Render3D, "3D")
-                .on_hover_text("The assembled piece in 3D: drag to turn it, scroll to zoom");
+                .on_hover_text("The assembled piece in 3D: drag to turn it, scroll to zoom (D)");
         });
+        // D: into 3D and back to the 2D view it came from (not while typing).
+        let d = ui.input(|i| i.key_pressed(egui::Key::D) && i.modifiers.is_none());
+        if d && !ui.ctx().egui_wants_keyboard_input() {
+            if self.view == View::Render3D {
+                self.view = self.view_2d;
+            } else {
+                self.view_2d = self.view;
+                self.view = View::Render3D;
+            }
+        }
         match self.view {
             View::Stack => self.canvas_stack(ui),
             View::Exploded => self.canvas_exploded(ui),
@@ -2763,6 +2787,17 @@ mod tests {
             h.query_by_label("Pattern: flower").is_some(),
             "the back is a Flower of Life"
         );
+        // D: into the 3D view (its toolbar) and back to the 2D one.
+        h.key_press(egui::Key::D);
+        h.run_steps(2);
+        assert!(
+            h.query_by_label("Smoke stain").is_some(),
+            "D opens the 3D view"
+        );
+        h.key_press(egui::Key::D);
+        h.run_steps(2);
+        assert!(h.query_by_label("Smoke stain").is_none(), "D goes back");
+        let _ = h.get_by_label("Mock-up");
         // Unsaved: Home asks first; Cancel stays.
         assert!(h.query_by_label_contains("(unsaved)").is_some());
         h.get_by_label("Home").click();

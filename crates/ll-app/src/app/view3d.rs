@@ -339,7 +339,7 @@ impl App {
     /// Renders this view at 2× of 2400 × 1800 with a 4096² shadow map, in
     /// tiles a modest GPU can hold, averages it down and writes a PNG into
     /// the export folder.
-    fn save_picture(&mut self) -> String {
+    pub(super) fn save_picture(&mut self) -> String {
         let Some(rs) = self.render_state.clone() else {
             return "Pictures need the wgpu renderer.".to_owned();
         };
