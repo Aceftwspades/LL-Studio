@@ -58,6 +58,8 @@ Regenerate both with your T7 kerf first (`--kerf K`), or `--material walnut-3mm-
 ### M2p pieces
 - [ ] **Sound wave**: `ll-cli soundwave --audio YOUR-MEMO.m4a --out wave.svg` (or the app's Sound wave… window) from a real 10 s voice memo. Check: every bar stays attached and none snaps when handled; the hang holes take a cord. Tell me if the bars look too busy or too sparse (`--bars`, `--gamma`).
 - [ ] **Star map**: with the BSC5 `catalog` file, `ll-cli starmap --catalog catalog --date … --time … --tz … --lat … --lon … --out sky.svg` for a night you can check against Stellarium or a planisphere. Check: the Plough / Orion etc. sit where the app's sky shows them (north up, east left); the smallest holes drop out; the dots read as stars. Tell me the smallest hole that dropped out.
+- [ ] **Name sign** (optional): `ll-cli sign --text "YOUR NAME" --height 25 --out sign.svg` on a 12″ sheet. Check: every stencil bridge survives cutting and handling; the counters (O, B, e) stay put; the letters read clearly from across a room. Tell me the smallest capital height that still cut cleanly.
+- [ ] **Named ornaments** (optional): a CSV of a few names, `ll-cli ornament --names names.csv --diameter 70 --out named.svg`. Check: the engraved names are readable at that size and sit inside the rim; tell me the power and speed you engraved them at.
 
 ## 2. Automated tests still to write (developer)
 
