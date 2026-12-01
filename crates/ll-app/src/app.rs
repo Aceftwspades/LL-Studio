@@ -50,6 +50,7 @@ mod lamp;
 mod palette;
 mod prefs;
 mod render3d;
+mod sign;
 mod soundwave;
 mod starmap;
 
@@ -290,6 +291,7 @@ pub(crate) struct App {
     inlay: inlay::InlayState,
     wave: soundwave::WaveState,
     stars: starmap::StarState,
+    sign: sign::SignState,
     /// First-run step (0 = done or skipped).
     first_run_step: u8,
     first_run_thickness: String,
@@ -378,6 +380,7 @@ impl App {
             inlay: inlay::InlayState::default(),
             wave: soundwave::WaveState::default(),
             stars: starmap::StarState::default(),
+            sign: sign::SignState::default(),
             first_run_step: 0,
             first_run_thickness: String::new(),
             palette_open: false,
@@ -2492,6 +2495,7 @@ impl eframe::App for App {
         self.inlay_window(&ctx);
         self.wave_window(&ctx);
         self.star_window(&ctx);
+        self.sign_window(&ctx);
         self.first_run_window(&ctx);
         self.palette_window(&ctx);
         self.poll();

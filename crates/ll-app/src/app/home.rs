@@ -95,6 +95,13 @@ impl App {
                 self.screen = Screen::Editor;
             }
             if ui
+                .button("Name sign…")
+                .on_hover_text("Words on a plate, stencil-cut or engraved, with hang holes")
+                .clicked()
+            {
+                self.sign.open = true;
+            }
+            if ui
                 .button("Star map…")
                 .on_hover_text("The night sky over a place at a moment, stars as holes")
                 .clicked()
