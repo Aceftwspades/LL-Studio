@@ -25,6 +25,11 @@ struct U {
     // x: the layers' thickness, mm; yz: this tile's place in the whole
     // picture, pixels.
     p4: vec4<f32>,
+    // A lamp's bulb: xyz its centre, mm; w its power (0: off).
+    p5: vec4<f32>,
+    // x: the bulb's radius; y: the shade's distance from it, mm; z: the
+    // transmission map's face, texels; w: 1 at night (the room dark).
+    p6: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 
@@ -32,10 +37,12 @@ struct VIn {
     @location(0) p: vec3<f32>,
     @location(1) n: vec3<f32>,
     @location(2) wall: f32,
+    // Where the point lay in the flat, mm.
+    @location(7) uv: vec2<f32>,
     @location(3) at: vec3<f32>,
     @location(4) col: vec3<f32>,
     // x: art layer (-1: another part); y: kind (0 wood, 1 opal acrylic,
-    // 2 plain, 3 the backdrop).
+    // 2 plain, 3 the backdrop, 4 a bulb's glass).
     @location(5) info: vec2<f32>,
     // Where the part's origin lies in its wood's grain, mm.
     @location(6) grain: vec2<f32>,
@@ -82,6 +89,68 @@ struct SOut {{
     )
 }
 
+/// The transmission map's pass, one cube face at a time (bulb.rs): 0
+/// wherever something stops the bulb's light, the bulb's own glass
+/// excepted; solo and the cut-away leave out what they leave out of the
+/// picture.
+pub(crate) fn cube() -> String {
+    format!(
+        "{COMMON}
+struct Face {{
+    vp: mat4x4<f32>,
+}};
+@group(1) @binding(0) var<uniform> face: Face;
+
+struct COut {{
+    @builtin(position) pos: vec4<f32>,
+    @location(0) x: f32,
+    @location(1) @interpolate(flat) info: vec2<f32>,
+}};
+
+@vertex fn vs(i: VIn) -> COut {{
+    var o: COut;
+    let w = place(i);
+    o.pos = face.vp * vec4<f32>(w, 1.0);
+    o.x = w.x;
+    o.info = i.info;
+    return o;
+}}
+
+@fragment fn fs(v: COut) -> @location(0) vec4<f32> {{
+    if (v.info.y > 3.5) {{
+        discard;
+    }}
+    if (u.p0.y >= 0.0 && abs(v.info.x - u.p0.y) > 0.5) {{
+        discard;
+    }}
+    if (v.x > u.p0.z) {{
+        discard;
+    }}
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+}}
+"
+    )
+}
+
+/// One level of the transmission map's mip chain from the level above:
+/// each texel the mean of its four, sampled bilinearly at their shared
+/// corner.
+pub(crate) const MIP: &str = r"
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((i << 1u) & 2u) * 2.0 - 1.0;
+    let y = f32(i & 2u) * 2.0 - 1.0;
+    return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+@fragment fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(src)) / 2.0;
+    return textureSampleLevel(src, samp, p.xy / size, 0.0);
+}
+";
+
 /// The scene pass: lit, shadowed, in linear HDR.
 pub(crate) fn scene() -> String {
     let (range, fade) = (crate::field::RANGE, crate::field::RANGE / 2.0);
@@ -91,6 +160,27 @@ pub(crate) fn scene() -> String {
 @group(0) @binding(2) var scmp: sampler_comparison;
 @group(0) @binding(3) var fields: texture_2d_array<f32>;
 @group(0) @binding(4) var fsamp: sampler;
+@group(0) @binding(5) var trans: texture_cube<f32>;
+@group(0) @binding(6) var tsamp: sampler;
+
+// A lamp's bulb's light at w (bulb.rs): warm white, falling off with the
+// square of the distance. The room sees it through the shade: the
+// transmission map, blurred by the bulb's size seen past the shade (the
+// penumbra's tan, in the map's texels, picks the level).
+fn bulb(w: vec3<f32>, n: vec3<f32>, room: bool) -> vec3<f32> {{
+    let to = u.p5.xyz - w;
+    let d = max(length(to), 1.0);
+    let l = to / d;
+    let ndl = max(dot(n, l), 0.0);
+    var t = 1.0;
+    if (room) {{
+        let ds = max(u.p6.y, 1.0);
+        let cone = u.p6.x * max(d - ds, 0.0) / (ds * d);
+        let lod = log2(max(cone * u.p6.z, 1.0));
+        t = textureSampleLevel(trans, tsamp, -l, lod).r;
+    }}
+    return vec3<f32>(1.0, 0.76, 0.52) * u.p5.w * ndl * t / (d * d);
+}}
 
 // The signed distance (mm) from xy to art layer k's nearest cut: negative
 // on its material, positive over its holes and outside it (field.rs).
@@ -130,7 +220,7 @@ struct VOut {{
     o.col = i.col;
     o.wall = i.wall;
     o.info = i.info;
-    o.g = i.p.xy + i.grain;
+    o.g = i.uv + i.grain;
     return o;
 }}
 
@@ -226,6 +316,10 @@ fn grain(xy: vec2<f32>) -> f32 {{
     }}
     let n = normalize(v.n);
     let view = normalize(u.cam.xyz - v.w);
+    // A lit bulb glows.
+    if (kind > 3.5 && u.p6.w > 0.5) {{
+        return vec4<f32>(v.col * 8.0 * u.p1.z, 1.0);
+    }}
     // Seen through the cut: the inside of a slab, a flat core colour.
     if (!backdrop && dot(n, view) < 0.0) {{
         return vec4<f32>(v.col * 0.55 * u.p1.z, 1.0);
@@ -276,8 +370,14 @@ fn grain(xy: vec2<f32>) -> f32 {{
     let key = max(dot(n, l), 0.0) * s;
     let fill = max(dot(n, normalize(vec3<f32>(0.6, -0.15, 0.8))), 0.0);
     let ambient = 0.14 + 0.08 * n.z + 0.04 * n.y;
-    let light = key * 2.8 + (fill * 0.26 + ambient) * sky;
-    return vec4<f32>(albedo * light * u.p1.z, 1.0);
+    // At night the room's light is a glimmer and the bulb lights the scene.
+    let night = u.p6.w;
+    let light = key * 2.8 * mix(1.0, 0.005, night) + (fill * 0.26 + ambient) * sky * mix(1.0, 0.02, night);
+    var c = albedo * light;
+    if (u.p5.w > 0.0) {{
+        c = c + albedo * bulb(v.w, n, backdrop);
+    }}
+    return vec4<f32>(c * u.p1.z, 1.0);
 }}
 "
     )

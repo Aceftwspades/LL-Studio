@@ -143,6 +143,29 @@ pub(crate) fn ortho(l: f32, r: f32, b: f32, t: f32, near: f32, far: f32) -> Mat4
     ]
 }
 
+/// The view and projection that render face `k` of a cube map seen from
+/// `eye` (WebGPU's layers: +x, −x, +y, −y, +z, −z), 90° across: the
+/// classic look directions and up vectors, with y flipped, since a WebGPU
+/// target's first row is its top, where an OpenGL one's is its bottom.
+#[must_use]
+pub(crate) fn cube_face(k: usize, eye: [f32; 3], near: f32, far: f32) -> Mat4 {
+    let (dir, up) = match k {
+        0 => ([1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+        1 => ([-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+        2 => ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        3 => ([0.0, -1.0, 0.0], [0.0, 0.0, -1.0]),
+        4 => ([0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
+        _ => ([0.0, 0.0, -1.0], [0.0, -1.0, 0.0]),
+    };
+    let target = [eye[0] + dir[0], eye[1] + dir[1], eye[2] + dir[2]];
+    let mut p = perspective(core::f32::consts::FRAC_PI_2, 1.0, near, far);
+    // y flipped: the second row negated.
+    for c in 0..4 {
+        p[c * 4 + 1] = -p[c * 4 + 1];
+    }
+    mul(&p, &look_at(eye, target, up))
+}
+
 /// `m` applied to the point `p` (w = 1), divided through.
 #[cfg(test)]
 #[must_use]
@@ -182,5 +205,58 @@ mod tests {
             (q[0] - 0.5).abs() < 1e-5 && (q[1] + 0.5).abs() < 1e-5 && (q[2] - 0.5).abs() < 1e-5,
             "{q:?}"
         );
+    }
+
+    /// WebGPU's (Vulkan's) cube map lookup: the face a direction lands on
+    /// and where on it, (s, t) from the face's top left.
+    fn lookup(r: [f32; 3]) -> (usize, f32, f32) {
+        let (ax, ay, az) = (r[0].abs(), r[1].abs(), r[2].abs());
+        let (face, sc, tc, ma) = if ax >= ay && ax >= az {
+            if r[0] > 0.0 {
+                (0, -r[2], -r[1], ax)
+            } else {
+                (1, r[2], -r[1], ax)
+            }
+        } else if ay >= az {
+            if r[1] > 0.0 {
+                (2, r[0], r[2], ay)
+            } else {
+                (3, r[0], -r[2], ay)
+            }
+        } else if r[2] > 0.0 {
+            (4, r[0], -r[1], az)
+        } else {
+            (5, -r[0], -r[1], az)
+        };
+        (face, (sc / ma + 1.0) / 2.0, (tc / ma + 1.0) / 2.0)
+    }
+
+    #[test]
+    fn each_cube_face_renders_what_the_lookup_reads_there() {
+        let eye = [10.0, -20.0, 30.0];
+        for d in [
+            [1.0, 0.3, -0.2],
+            [-1.0, -0.4, 0.5],
+            [0.2, 1.0, 0.7],
+            [-0.6, -1.0, 0.1],
+            [0.5, -0.3, 1.0],
+            [0.4, 0.6, -1.0],
+        ] {
+            let (k, s, t) = lookup(d);
+            let p = project(
+                &cube_face(k, eye, 1.0, 1_000.0),
+                [
+                    eye[0] + d[0] * 50.0,
+                    eye[1] + d[1] * 50.0,
+                    eye[2] + d[2] * 50.0,
+                ],
+            );
+            // On the target: x right from 0, rows down from the top.
+            let (ps, pt) = ((p[0] + 1.0) / 2.0, (1.0 - p[1]) / 2.0);
+            assert!(
+                (ps - s).abs() < 1e-5 && (pt - t).abs() < 1e-5 && (0.0..1.0).contains(&p[2]),
+                "face {k}: rendered at ({ps}, {pt}), read at ({s}, {t})"
+            );
+        }
     }
 }

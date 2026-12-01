@@ -17,9 +17,12 @@
 //! No file system, environment or clock: the shells hand it a device (the
 //! app's, or [`headless`]) and write the stills.
 
+mod bulb;
 mod field;
 mod math;
 mod shaders;
+
+pub use bulb::Bulb;
 
 use wgpu::util::DeviceExt as _;
 
@@ -47,6 +50,8 @@ pub enum Finish {
     Acrylic,
     /// A plain colour (printed parts, hardware).
     Plain,
+    /// A lamp's bulb: frosted glass by day, glowing at night.
+    Emissive,
 }
 
 impl Finish {
@@ -55,6 +60,7 @@ impl Finish {
             Self::Wood => 0.0,
             Self::Acrylic => 1.0,
             Self::Plain => 2.0,
+            Self::Emissive => 4.0,
         }
     }
 }
@@ -110,6 +116,9 @@ pub struct View {
     /// A transparent background (with no wall) instead of grey, for
     /// putting the piece into another picture.
     pub transparent: bool,
+    /// Night: the room's light down to a glimmer and a lamp's bulb on
+    /// (with [`Renderer::set_bulb`]).
+    pub night: bool,
 }
 
 impl Default for View {
@@ -127,6 +136,7 @@ impl Default for View {
             halo: 0.5,
             contact: 1.0,
             transparent: false,
+            night: false,
         }
     }
 }
@@ -145,8 +155,9 @@ struct MeshGpu {
 struct SceneGpu {
     meshes: Vec<MeshGpu>,
     instances: wgpu::Buffer,
-    /// The backdrop: a quad's vertices, its one instance, its indices.
-    wall: (wgpu::Buffer, wgpu::Buffer, wgpu::Buffer),
+    /// The backdrop (the wall, or a lamp's room): its quads' vertices, its
+    /// one instance, its indices and how many.
+    wall: (wgpu::Buffer, wgpu::Buffer, wgpu::Buffer, u32),
     /// x, y centre; radius in the plane; z from back to front.
     bounds: ([f32; 2], f32, [f32; 2]),
     /// The cut fields' half-size (mm) and layer count; the layers' pitch,
@@ -190,19 +201,28 @@ pub struct Renderer {
     shadow_size: u32,
     scene: Option<SceneGpu>,
     targets: Option<Targets>,
+    /// The cut fields the scene pass reads.
+    fields_view: wgpu::TextureView,
+    /// A lamp's light: the transmission map's kit, and the bulb's map.
+    kit: bulb::Kit,
+    bulb: Option<bulb::Gpu>,
 }
 
-const VERTEX_STRIDE: u64 = 7 * 4;
+const VERTEX_STRIDE: u64 = 9 * 4;
 /// A still's tiles are at most this many pixels across: 4× MSAA HDR at
 /// 2048² is about 200 MB, which an integrated GPU can spare.
 pub const TILE: u32 = 2_048;
-/// Two matrices and seven vectors (`shaders::COMMON`'s `U`).
-const UNIFORM_BYTES: u64 = (2 * 16 + 7 * 4) * 4;
+/// Two matrices and nine vectors (`shaders::COMMON`'s `U`).
+const UNIFORM_BYTES: u64 = (2 * 16 + 9 * 4) * 4;
 const INSTANCE_STRIDE: u64 = 10 * 4;
 
 fn layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
-    const V: [wgpu::VertexAttribute; 3] =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32];
+    const V: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+        0 => Float32x3,
+        1 => Float32x3,
+        2 => Float32,
+        7 => Float32x2
+    ];
     const I: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
         3 => Float32x3,
         4 => Float32x3,
@@ -284,6 +304,22 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
         let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -342,10 +378,19 @@ impl Renderer {
         let none = device
             .create_texture(&fields_descriptor(1, 1))
             .create_view(&fields_view());
+        let kit = bulb::Kit::new(device, &shadow_layout);
         let scene_bind = scene_bind_group(
             device,
             &scene_layout,
-            (&uniform, &shadow_view, &cmp, &none, &linear),
+            &Binds {
+                uniform: &uniform,
+                shadow: &shadow_view,
+                compare: &cmp,
+                fields: &none,
+                linear: &linear,
+                trans: &kit.none,
+                tsamp: &kit.sampler,
+            },
         );
         let shadow_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ll-render shadow"),
@@ -480,7 +525,94 @@ impl Renderer {
             shadow_size,
             scene: None,
             targets: None,
+            fields_view: none,
+            kit,
+            bulb: None,
         }
+    }
+
+    /// The scene pass's bindings, again (after the fields or the bulb
+    /// changed).
+    fn rebind(&mut self, device: &wgpu::Device) {
+        let trans = self.bulb.as_ref().map_or(&self.kit.none, |b| &b.view);
+        let bind = scene_bind_group(
+            device,
+            &self.scene_layout,
+            &Binds {
+                uniform: &self.uniform,
+                shadow: &self.shadow_view,
+                compare: &self.compare,
+                fields: &self.fields_view,
+                linear: &self.linear,
+                trans,
+                tsamp: &self.kit.sampler,
+            },
+        );
+        self.scene_bind = bind;
+    }
+
+    /// Lights the scene with a lamp's `bulb` (its room in place of the
+    /// wall), or puts it out (`None`). [`View::night`] switches it on.
+    /// Call it before or after [`Renderer::set_scene`].
+    pub fn set_bulb(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bulb: Option<Bulb>) {
+        self.bulb = bulb.map(|b| self.kit.make(device, queue, b, self.shadow_size / 2));
+        if let Some((centre, radius, z)) = self.scene.as_ref().map(|s| s.bounds) {
+            let wall = self.backdrop(device, centre, radius, z[0]);
+            if let Some(s) = self.scene.as_mut() {
+                s.wall = wall;
+            }
+        }
+        self.rebind(device);
+    }
+
+    /// The backdrop: the wall a little behind the piece, or a lamp's room.
+    fn backdrop(
+        &self,
+        device: &wgpu::Device,
+        centre: [f32; 2],
+        radius: f32,
+        back: f32,
+    ) -> (wgpu::Buffer, wgpu::Buffer, wgpu::Buffer, u32) {
+        let (v, idx, z) = if let Some(b) = &self.bulb {
+            let (v, idx) = bulb::room(&b.bulb, centre, (radius * 10.0).max(1_500.0));
+            (v, idx, 0.0)
+        } else {
+            // A quad well past the piece, behind the stack.
+            let (w, (cx, cy)) = (radius * 3.0, (centre[0], centre[1]));
+            let v: Vec<f32> = [
+                [cx - w, cy - w],
+                [cx + w, cy - w],
+                [cx + w, cy + w],
+                [cx - w, cy + w],
+            ]
+            .iter()
+            .flat_map(|p| [p[0], p[1], 0.0, 0.0, 0.0, 1.0, 0.0, p[0], p[1]])
+            .collect();
+            (v, vec![0_u32, 1, 2, 0, 2, 3], back - WALL_GAP)
+        };
+        let inst = [0.0, 0.0, z, 0.78, 0.76, 0.72, -1.0, 3.0, 0.0, 0.0];
+        let idx_bytes: Vec<u8> = idx.iter().flat_map(|x| x.to_le_bytes()).collect();
+        (
+            bulb::buffer(
+                device,
+                "ll-render wall",
+                &bytes(&v),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            bulb::buffer(
+                device,
+                "ll-render wall instance",
+                &bytes(&inst),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            bulb::buffer(
+                device,
+                "ll-render wall indices",
+                &idx_bytes,
+                wgpu::BufferUsages::INDEX,
+            ),
+            u32::try_from(idx.len()).unwrap_or(0),
+        )
     }
 
     /// Uploads `meshes` (each extruded with its back face at z = 0) and the
@@ -528,7 +660,11 @@ impl Renderer {
             let v: Vec<f32> = m
                 .vertices
                 .iter()
-                .flat_map(|v| [v.p[0], v.p[1], v.p[2], v.n[0], v.n[1], v.n[2], v.wall])
+                .flat_map(|v| {
+                    [
+                        v.p[0], v.p[1], v.p[2], v.n[0], v.n[1], v.n[2], v.wall, v.uv[0], v.uv[1],
+                    ]
+                })
                 .collect();
             let idx: Vec<u8> = m
                 .cap
@@ -560,38 +696,7 @@ impl Renderer {
         }
         let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         let radius = libm::hypotf(hi[0] - lo[0], hi[1] - lo[1]) / 2.0;
-        // The wall: a quad well past the piece, behind the stack.
-        let (w, z) = (radius * 3.0, lo[2] - WALL_GAP);
-        let (cx, cy) = (centre[0], centre[1]);
-        let quad: Vec<f32> = [
-            [cx - w, cy - w],
-            [cx + w, cy - w],
-            [cx + w, cy + w],
-            [cx - w, cy + w],
-        ]
-        .iter()
-        .flat_map(|p| [p[0], p[1], 0.0, 0.0, 0.0, 1.0, 0.0])
-        .collect();
-        let wall_inst = [0.0, 0.0, z, 0.78, 0.76, 0.72, -1.0, 3.0, 0.0, 0.0];
-        let wall_v = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("ll-render wall"),
-            contents: &bytes(&quad),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let wall_i = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("ll-render wall instance"),
-            contents: &bytes(&wall_inst),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let wall_idx: Vec<u8> = [0_u32, 1, 2, 0, 2, 3]
-            .iter()
-            .flat_map(|x| x.to_le_bytes())
-            .collect();
-        let wall_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("ll-render wall indices"),
-            contents: &wall_idx,
-            usage: wgpu::BufferUsages::INDEX,
-        });
+        let wall = self.backdrop(device, centre, radius.max(1.0), lo[2]);
         let (half, layers, stack, data) = cut_fields(meshes, instances, centre, (lo, hi));
         let size = field::grid(half, layers as usize);
         let tex = device.create_texture_with_data(
@@ -600,17 +705,8 @@ impl Renderer {
             wgpu::util::TextureDataOrder::LayerMajor,
             &data,
         );
-        self.scene_bind = scene_bind_group(
-            device,
-            &self.scene_layout,
-            (
-                &self.uniform,
-                &self.shadow_view,
-                &self.compare,
-                &tex.create_view(&fields_view()),
-                &self.linear,
-            ),
-        );
+        self.fields_view = tex.create_view(&fields_view());
+        self.rebind(device);
         self.scene = Some(SceneGpu {
             meshes: gpu,
             instances: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -618,7 +714,7 @@ impl Renderer {
                 contents: &bytes(&inst),
                 usage: wgpu::BufferUsages::VERTEX,
             }),
-            wall: (wall_v, wall_i, wall_ib),
+            wall,
             bounds: (centre, radius.max(1.0), [lo[2], hi[2]]),
             fields: (half, layers, stack),
         });
@@ -724,7 +820,12 @@ impl Renderer {
             target[2] + fit * libm::cosf(yaw) * libm::cosf(pitch),
         ];
         let v = math::look_at(eye, target, [0.0, 1.0, 0.0]);
-        let reach = radius * 3.0 + depth;
+        // A lamp's room reaches well past the shade.
+        let reach = if self.bulb.is_some() {
+            (radius * 3.0 + depth).max(4_000.0)
+        } else {
+            radius * 3.0 + depth
+        };
         let p = math::perspective(FOV, aspect, (fit - reach).max(fit * 0.05), fit + reach);
         let view_proj = math::mul(crop, &math::mul(&p, &v));
         // The light: orthographic along its direction, fitted to the piece
@@ -767,6 +868,16 @@ impl Renderer {
         ]);
         u.extend_from_slice(&[centre[0], centre[1], stack[0], stack[1]]);
         u.extend_from_slice(&[stack[2], at[0], at[1], 0.0]);
+        match &self.bulb {
+            Some(g) => {
+                let (b, on) = (g.bulb, view.night);
+                u.extend_from_slice(&[b.at[0], b.at[1], b.at[2], if on { b.power() } else { 0.0 }]);
+                #[expect(clippy::cast_precision_loss, reason = "a texture size")]
+                let size = g.size as f32;
+                u.extend_from_slice(&[b.radius, b.shade, size, if on { 1.0 } else { 0.0 }]);
+            }
+            None => u.extend_from_slice(&[0.0; 8]),
+        }
         u
     }
 
@@ -915,6 +1026,9 @@ impl Renderer {
             pass.set_bind_group(0, &self.shadow_bind, &[]);
             draw(&mut pass);
         }
+        if shadow && let Some(g) = &self.bulb {
+            self.kit.encode(&mut enc, g, &self.shadow_bind, &draw);
+        }
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ll-render scene"),
@@ -954,7 +1068,7 @@ impl Renderer {
                 pass.set_vertex_buffer(0, scene.wall.0.slice(..));
                 pass.set_vertex_buffer(1, scene.wall.1.slice(..));
                 pass.set_index_buffer(scene.wall.2.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..6, 0, 0..1);
+                pass.draw_indexed(0..scene.wall.3, 0, 0..1);
             }
             draw(&mut pass);
         }
@@ -1156,18 +1270,23 @@ fn fields_view() -> wgpu::TextureViewDescriptor<'static> {
     }
 }
 
-/// The scene pass's bindings: uniforms, the shadow map and its compare
-/// sampler, the cut fields and their sampler.
+/// What the scene pass reads: uniforms, the shadow map and its compare
+/// sampler, the cut fields and their sampler, a lamp's transmission map
+/// and its sampler.
+struct Binds<'a> {
+    uniform: &'a wgpu::Buffer,
+    shadow: &'a wgpu::TextureView,
+    compare: &'a wgpu::Sampler,
+    fields: &'a wgpu::TextureView,
+    linear: &'a wgpu::Sampler,
+    trans: &'a wgpu::TextureView,
+    tsamp: &'a wgpu::Sampler,
+}
+
 fn scene_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    (uniform, shadow, compare, fields, linear): (
-        &wgpu::Buffer,
-        &wgpu::TextureView,
-        &wgpu::Sampler,
-        &wgpu::TextureView,
-        &wgpu::Sampler,
-    ),
+    b: &Binds<'_>,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("ll-render scene"),
@@ -1175,23 +1294,31 @@ fn scene_bind_group(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: uniform.as_entire_binding(),
+                resource: b.uniform.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(shadow),
+                resource: wgpu::BindingResource::TextureView(b.shadow),
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::Sampler(compare),
+                resource: wgpu::BindingResource::Sampler(b.compare),
             },
             wgpu::BindGroupEntry {
                 binding: 3,
-                resource: wgpu::BindingResource::TextureView(fields),
+                resource: wgpu::BindingResource::TextureView(b.fields),
             },
             wgpu::BindGroupEntry {
                 binding: 4,
-                resource: wgpu::BindingResource::Sampler(linear),
+                resource: wgpu::BindingResource::Sampler(b.linear),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(b.trans),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::Sampler(b.tsamp),
             },
         ],
     })
@@ -1409,6 +1536,7 @@ mod tests {
         halo: 0.5,
         contact: 1.0,
         transparent: false,
+        night: false,
     };
 
     fn at(img: &(Vec<u8>, [u32; 2]), x: u32, y: u32) -> [u8; 3] {
@@ -1573,6 +1701,128 @@ mod tests {
                 .zip(&opaque[i..i + 3])
                 .all(|(a, b)| a.abs_diff(*b) <= 2)
         );
+    }
+
+    /// A 104 mm box of 3 mm plates round a small bulb at the origin, a
+    /// 20 mm hole in its back face (toward the wall) at `hole` (x, y mm),
+    /// at night: the brightness of the picture's bands.
+    fn lantern(hole: (i32, i32)) -> Option<(Vec<u8>, [u32; 2])> {
+        use ll_core::compose::cut_holes;
+        use ll_core::geom::{Contour, Point};
+        let (device, queue) = headless()?;
+        let sq = |cx: i32, cy: i32, h: i32| {
+            Contour::polygon(&[
+                Point::new(cx - h, cy - h),
+                Point::new(cx + h, cy - h),
+                Point::new(cx + h, cy + h),
+                Point::new(cx - h, cy + h),
+            ])
+            .unwrap()
+        };
+        let solid = cut_holes(&[sq(0, 0, 52_000)], &[], 10, 0).unwrap().material;
+        let holed = cut_holes(
+            &[sq(0, 0, 52_000)],
+            &[sq(hole.0 * 1_000, -hole.1 * 1_000, 10_000)],
+            10,
+            0,
+        )
+        .unwrap()
+        .material;
+        // Each face a flat "bend": the plate's (u, v) (µm, v down) onto it.
+        let face = |m: &[ll_core::ops::Shape], f: &dyn Fn(f64, f64) -> [f64; 3], out: [f64; 3]| {
+            ll_mesh::bent(m, ll_mesh::Strips::Across(1e9), 3.0, f, &move |_| out)
+        };
+        let back = face(&holed, &|u, v| [u / 1e3, -v / 1e3, -50.0], [0.0, 0.0, -1.0]);
+        let front = face(&solid, &|u, v| [u / 1e3, -v / 1e3, 50.0], [0.0, 0.0, 1.0]);
+        let right = face(&solid, &|u, v| [50.0, -v / 1e3, u / 1e3], [1.0, 0.0, 0.0]);
+        let left = face(&solid, &|u, v| [-50.0, -v / 1e3, u / 1e3], [-1.0, 0.0, 0.0]);
+        let top = face(&solid, &|u, v| [u / 1e3, 50.0, v / 1e3], [0.0, 1.0, 0.0]);
+        let under = face(&solid, &|u, v| [u / 1e3, -50.0, v / 1e3], [0.0, -1.0, 0.0]);
+        let glass = ll_mesh::sphere(3.0, 16);
+        let wood = [0.62, 0.43, 0.25];
+        let part = |mesh, finish| Instance {
+            mesh,
+            at: [0.0; 3],
+            color: wood,
+            layer: None,
+            finish,
+            grain: [0.0; 2],
+        };
+        let mut r = Renderer::new(&device, 1_024);
+        r.set_bulb(
+            &device,
+            &queue,
+            Some(Bulb {
+                at: [0.0; 3],
+                radius: 1.0,
+                shade: 50.0,
+                wall: -500.0,
+                ceiling: 600.0,
+                floor: -600.0,
+            }),
+        );
+        let parts: Vec<Instance> = (0..6)
+            .map(|k| part(k, Finish::Wood))
+            .chain([part(6, Finish::Emissive)])
+            .collect();
+        r.set_scene(
+            &device,
+            &queue,
+            &[back, front, right, left, top, under, glass],
+            &parts,
+        );
+        let view = View {
+            zoom: 0.3,
+            night: true,
+            ..STRAIGHT_ON
+        };
+        r.render(&device, &queue, [320, 240], &view)?;
+        r.read_rgba(&device, &queue)
+    }
+
+    /// The brightest pixel in the box `[x0, x1) × [y0, y1)` (fractions of
+    /// the picture).
+    fn band(img: &(Vec<u8>, [u32; 2]), x: (f32, f32), y: (f32, f32)) -> u32 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a test"
+        )]
+        let px = |f: f32, n: u32| (f * n as f32) as u32;
+        let [w, h] = img.1;
+        let mut best = 0;
+        for yy in px(y.0, h)..px(y.1, h) {
+            for xx in px(x.0, w)..px(x.1, w) {
+                best = best.max(lum(at(img, xx, yy)));
+            }
+        }
+        best
+    }
+
+    #[test]
+    fn a_bulb_throws_its_light_through_the_hole_onto_the_wall() {
+        let gpu = headless();
+        assert!(gpu.is_some() || !cfg!(feature = "require-gpu"));
+        if gpu.is_none() {
+            return;
+        }
+        // The hole 40 mm right of centre: the light lands on the wall right
+        // of the box (400 mm out), not left; none goes elsewhere.
+        let img = lantern((40, 0)).expect("the render failed");
+        let (r, l) = (
+            band(&img, (0.72, 0.97), (0.3, 0.7)),
+            band(&img, (0.03, 0.28), (0.3, 0.7)),
+        );
+        assert!(r > l * 3, "right of the box {r}, left {l}");
+        // At night the rest of the wall is dark.
+        assert!(l < 150, "{l}");
+        // 25 mm up: above the box, not below.
+        let img = lantern((0, 25)).expect("the render failed");
+        let (u, d) = (
+            band(&img, (0.42, 0.58), (0.05, 0.3)),
+            band(&img, (0.42, 0.58), (0.7, 0.95)),
+        );
+        assert!(u > d * 3, "above {u}, below {d}");
     }
 
     #[test]

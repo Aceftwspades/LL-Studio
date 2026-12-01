@@ -13,6 +13,9 @@ ll-mesh.workspace = true
 pollster = "=1.0.3"
 wgpu = "=30.0.2"
 
+[dev-dependencies]
+ll-core.workspace = true
+
 [features]
 # The render tests fail instead of skipping when there's no GPU (CI's Linux
 # job installs lavapipe and turns this on).

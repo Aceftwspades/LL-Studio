@@ -329,6 +329,147 @@ impl Bend {
     }
 }
 
+/// How far a strip's chord may stray from the true curve, µm.
+const SAG: f64 = 5.0;
+
+/// The assembled shade as slabs for the 3D view, in the renderer's frame
+/// (mm; y up, the shade's bottom edge at y = 0 and its axis on y).
+#[derive(Clone, Debug, Default)]
+pub struct Shade3d {
+    /// The slabs: the panels bent, the rings flat, the bulb's glass.
+    pub slabs: Vec<ll_mesh::Slab>,
+    /// Each slab's part.
+    pub parts: Vec<ShadePart>,
+    /// The light's centre and its glowing radius, mm.
+    pub light: ([f32; 3], f32),
+    /// The panels' nearest distance from the light's centre, mm (they
+    /// shape the light on the room; the shadows blur with the light's size
+    /// seen from there).
+    pub near: f32,
+    /// The shade's height and its widest radius, mm.
+    pub size: (f32, f32),
+}
+
+/// One part of [`Shade3d`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadePart {
+    /// Index into [`Shade3d::slabs`].
+    pub slab: usize,
+    /// What it is.
+    pub kind: ShadeKind,
+    /// Where it sits (the bulb's centre; 0 for the rest), mm.
+    pub at: [f32; 3],
+    /// Where its flat lies in the wood's grain, mm: each panel and ring
+    /// its own piece of board.
+    pub grain: [f32; 2],
+}
+
+/// What a [`ShadePart`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShadeKind {
+    /// A panel, bent round.
+    Panel,
+    /// A ring (the open end's, or the spider's).
+    Ring,
+    /// The bulb's (or puck's) glass.
+    Bulb,
+}
+
+impl Shade {
+    /// The shade's slabs (PLAN §9.1's wrapped lamp-shade view): each panel
+    /// bent along its development, split so no strip's chord strays more
+    /// than 5 µm from the curve; the rings flat at their ends; the glass.
+    #[must_use]
+    pub fn to_3d(&self) -> Shade3d {
+        let h = self.height;
+        let t = self.thickness;
+        #[expect(clippy::cast_possible_truncation, reason = "mm, well within f32")]
+        let mm = |v: f64| (v / 1_000.0) as f32;
+        let strips = match self.bend {
+            Bend::Cylinder { r } => ll_mesh::Strips::Across(libm::sqrt(8.0 * r * SAG)),
+            Bend::Prism { n, arc, .. } => {
+                let rc = arc / (2.0 * core::f64::consts::PI / f64::from(n));
+                ll_mesh::Strips::Across(libm::sqrt(8.0 * rc.max(1_000.0) * SAG))
+            }
+            Bend::Frustum { r_big, rb, .. } => {
+                ll_mesh::Strips::Rays(libm::sqrt(8.0 * rb * SAG) / r_big)
+            }
+        };
+        let out = |p: [f64; 3]| [p[0], 0.0, p[2]];
+        let mut d = Shade3d {
+            size: (mm(h), 0.0),
+            ..Shade3d::default()
+        };
+        let bend = self.bend;
+        for (k, (material, turn)) in self.panels.iter().enumerate() {
+            let turn = *turn;
+            let map = move |u: f64, v: f64| {
+                let q = bend.at(u, v, turn);
+                [q[0] / 1_000.0, (h - q[2]) / 1_000.0, q[1] / 1_000.0]
+            };
+            d.slabs
+                .push(ll_mesh::bent(material, strips, mm(t), &map, &out));
+            #[expect(clippy::cast_precision_loss, reason = "a few panels")]
+            let grain = [400.0 * k as f32, 0.0];
+            d.parts.push(ShadePart {
+                slab: d.slabs.len() - 1,
+                kind: ShadeKind::Panel,
+                at: [0.0; 3],
+                grain,
+            });
+        }
+        for (k, (material, v, turn)) in self.rings.iter().enumerate() {
+            let (c, sn) = (libm::cos(*turn), libm::sin(*turn));
+            let y = (h - v - t / 2.0) / 1_000.0;
+            // As cut: x across, y away from the viewer; turned about the axis.
+            let map = move |xs: f64, ys: f64| {
+                let (x, z) = (xs, -ys);
+                [(x * c + z * sn) / 1_000.0, y, (-x * sn + z * c) / 1_000.0]
+            };
+            let up = |_: [f64; 3]| [0.0, 1.0, 0.0];
+            d.slabs.push(ll_mesh::bent(
+                material,
+                ll_mesh::Strips::Across(1e12),
+                mm(t),
+                &map,
+                &up,
+            ));
+            #[expect(clippy::cast_precision_loss, reason = "two rings")]
+            let grain = [400.0 * (self.panels.len() + k) as f32, 300.0];
+            d.parts.push(ShadePart {
+                slab: d.slabs.len() - 1,
+                kind: ShadeKind::Ring,
+                at: [0.0; 3],
+                grain,
+            });
+        }
+        let (dia, lv) = self.light;
+        let centre = [0.0, mm(h - lv), 0.0];
+        d.light = (centre, mm(dia / 2.0));
+        let mut near = f32::INFINITY;
+        let mut widest = 0.0_f32;
+        for (k, s) in d.slabs.iter().enumerate() {
+            for v in &s.vertices {
+                widest = widest.max(libm::hypotf(v.p[0], v.p[2]));
+                if k < self.panels.len() {
+                    let q = [v.p[0] - centre[0], v.p[1] - centre[1], v.p[2] - centre[2]];
+                    near = near.min(libm::sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]));
+                }
+            }
+        }
+        d.near = if near.is_finite() { near } else { 1.0 };
+        d.size.1 = widest;
+        d.slabs.push(ll_mesh::sphere(mm(dia / 2.0).max(1.0), 32));
+        d.parts.push(ShadePart {
+            slab: d.slabs.len() - 1,
+            kind: ShadeKind::Bulb,
+            at: centre,
+            grain: [0.0; 2],
+        });
+        d
+    }
+}
+
 /// A prism's mid-surface point `u` along the unroll (from the middle of
 /// the flat facing the viewer), `v` down: (x, z, v).
 fn prism_at(n: u32, a_mid: f64, flat: f64, arc: f64, u: f64, v: f64) -> [f64; 3] {
@@ -2258,6 +2399,48 @@ mod tests {
         // u = 0 is a flat's middle, facing the viewer (+z).
         let q = p.shade.bend.at(0.0, 0.0, 0.0);
         assert!(q[0].abs() < 1e-6 && q[1] > 0.0);
+    }
+
+    #[test]
+    fn the_shade_in_3d_is_true_to_its_size_and_closed_round_the_bulb() {
+        let m = make(&lamp()).unwrap();
+        let d = m.shade.to_3d();
+        // 3 panels, 2 rings, the bulb.
+        let kinds: Vec<ShadeKind> = d.parts.iter().map(|p| p.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ShadeKind::Panel,
+                ShadeKind::Panel,
+                ShadeKind::Panel,
+                ShadeKind::Ring,
+                ShadeKind::Ring,
+                ShadeKind::Bulb
+            ]
+        );
+        // The panels' outer faces 1.5 mm outside the 98.5 mm mid-surface,
+        // from the bottom edge (y = 0) to the top (180 mm).
+        for p in d.parts.iter().filter(|p| p.kind == ShadeKind::Panel) {
+            let s = &d.slabs[p.slab];
+            let outer = &s.vertices[..s.cap_n as usize];
+            assert!(
+                outer
+                    .iter()
+                    .all(|v| (libm::hypotf(v.p[0], v.p[2]) - 100.0).abs() < 0.01)
+            );
+            assert!(outer.iter().all(|v| (-0.01..=180.01).contains(&v.p[1])));
+        }
+        // The rings flat at the ends: the top one's top face at 180 mm.
+        let top = &d.slabs[d.parts[3].slab];
+        let ys: Vec<f32> = top.vertices.iter().map(|v| v.p[1]).collect();
+        let hi = ys.iter().copied().fold(f32::MIN, f32::max);
+        assert!((hi - 180.0).abs() < 0.01, "{hi}");
+        // The bulb at the middle; the panels' inner face (the 200 mm shade
+        // less the 3 mm ply) 97 mm from its centre at the nearest, level
+        // with it.
+        assert_eq!(d.light, ([0.0, 90.0, 0.0], 30.0));
+        assert!((d.near - 97.0).abs() < 0.05, "{}", d.near);
+        assert!((d.size.1 - 100.0).abs() < 0.1);
     }
 
     #[test]
