@@ -16,6 +16,14 @@ struct U {
     // x: 1 when the grain runs along x; y: the stack's back, mm;
     // z: exposure; w: the light's angular size (tan).
     p1: vec4<f32>,
+    // x: smoke halo; y: contact shading; z: the cut fields' half-size, mm;
+    // w: art layers.
+    p2: vec4<f32>,
+    // xy: the cut fields' centre, mm; z: layer to layer, mm; w: the back
+    // layer's back face, mm.
+    p3: vec4<f32>,
+    // x: the layers' thickness, mm.
+    p4: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 
@@ -73,10 +81,31 @@ struct SOut {{
 
 /// The scene pass: lit, shadowed, in linear HDR.
 pub(crate) fn scene() -> String {
+    let (range, fade) = (crate::field::RANGE, crate::field::RANGE / 2.0);
     format!(
         "{COMMON}
 @group(0) @binding(1) var smap: texture_depth_2d;
 @group(0) @binding(2) var scmp: sampler_comparison;
+@group(0) @binding(3) var fields: texture_2d_array<f32>;
+@group(0) @binding(4) var fsamp: sampler;
+
+// The signed distance (mm) from xy to art layer k's nearest cut: negative
+// on its material, positive over its holes and outside it (field.rs).
+fn cut_distance(xy: vec2<f32>, k: i32) -> f32 {{
+    let h = u.p2.z;
+    let uv = vec2<f32>(xy.x - u.p3.x + h, u.p3.y + h - xy.y) / (2.0 * h);
+    return textureSampleLevel(fields, fsamp, uv, k, 0.0).r;
+}}
+
+// The share of the sky hidden by a sheet whose front face is `height` mm
+// above this point and whose cut edge is `d` mm away (d < 0: under it):
+// the view factor of a half-plane with its edge wall, ½(1 − d/√(d² + h²)).
+// A glued layer's 3 mm wall hides half the sky at its foot and 15% of it
+// 3 mm out. It fades to nothing where the field runs out.
+fn occluded(d: f32, height: f32) -> f32 {{
+    let f = 0.5 * (1.0 - d / sqrt(d * d + height * height));
+    return f * (1.0 - smoothstep({fade:?}, {range:?}, d));
+}}
 
 struct VOut {{
     @builtin(position) pos: vec4<f32>,
@@ -191,12 +220,43 @@ fn grain(xy: vec2<f32>) -> f32 {{
             albedo = albedo * grain(v.w.xy);
         }}
     }}
+    // The cut fields (PLAN §9.1). `sky`: how much sky light gets here.
+    var sky = 1.0;
+    let layers = i32(u.p2.w + 0.5);
+    let spread = 1.0 + u.p0.x;
+    if (kind < 0.5 && layer >= 0.0 && n.z > 0.5) {{
+        let k = i32(layer + 0.5);
+        if (k < layers && u.p2.x > 0.0) {{
+            // The smoke stain on the beam's entry face, round its own cuts.
+            let d = abs(cut_distance(v.w.xy, k));
+            let smoke = u.p2.x * exp(-d / 1.2);
+            albedo = mix(albedo, albedo * vec3<f32>(0.45, 0.33, 0.22), smoke);
+        }}
+        // Contact shading from the two layers in front (unless soloed).
+        if (u.p0.y < 0.0 && u.p2.y > 0.0) {{
+            for (var j = 1; j <= 2; j = j + 1) {{
+                if (k + j < layers) {{
+                    let d = cut_distance(v.w.xy, k + j);
+                    sky = sky * (1.0 - occluded(d, f32(j) * u.p3.z * spread));
+                }}
+            }}
+        }}
+    }}
+    if (backdrop && layers > 0 && u.p2.y > 0.0 && v.w.x < u.p0.z) {{
+        // The piece's contact shadow on the wall: from its back layer, or
+        // the soloed one.
+        let k = select(0, i32(u.p0.y + 0.5), u.p0.y >= 0.0);
+        let back = u.p1.y;
+        let z = back + (u.p3.w + f32(k) * u.p3.z - back) * spread;
+        sky = 1.0 - occluded(cut_distance(v.w.xy, k), z + u.p4.x - v.w.z);
+    }}
+    sky = mix(1.0, sky, u.p2.y);
     let l = normalize(u.light.xyz);
     let s = shadow(v.w, n);
     let key = max(dot(n, l), 0.0) * s;
     let fill = max(dot(n, normalize(vec3<f32>(0.6, -0.15, 0.8))), 0.0);
     let ambient = 0.14 + 0.08 * n.z + 0.04 * n.y;
-    let light = key * 2.8 + fill * 0.26 + ambient;
+    let light = key * 2.8 + (fill * 0.26 + ambient) * sky;
     return vec4<f32>(albedo * light * u.p1.z, 1.0);
 }}
 "

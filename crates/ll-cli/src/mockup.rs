@@ -78,6 +78,12 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
                     .filter(|e: &f32| (0.0..=1.0).contains(e))
                     .ok_or("--explode is 0 (assembled) to 1")?;
             }
+            "--halo" => {
+                o.view.halo = val
+                    .and_then(|v| v.parse().ok())
+                    .filter(|e: &f32| (0.0..=1.0).contains(e))
+                    .ok_or("--halo is 0 (masked: no smoke stain) to 1")?;
+            }
             "--no-wall" => {
                 o.view.wall = false;
                 i += 1;
@@ -204,7 +210,7 @@ pub(crate) fn run(o: &Options) -> Result<Rendered, String> {
     let (device, queue) = ll_render::headless()
         .ok_or("no GPU found (on Linux without one, install mesa-vulkan-drivers for its software renderer)")?;
     let mut r = ll_render::Renderer::new(&device, 4_096);
-    r.set_scene(&device, &d.slabs, &instances);
+    r.set_scene(&device, &queue, &d.slabs, &instances);
     let k = o.supersample;
     r.render(&device, &queue, [o.size[0] * k, o.size[1] * k], &o.view)
         .ok_or("the render failed")?;

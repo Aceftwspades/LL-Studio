@@ -104,11 +104,13 @@ USAGE:
                                         100 × 100 mm) and mirrored inserts (default walnut); --gap
                                         is your per-side gap from the T8c ladder (default 0)
     ll-cli mockup [--project FILE | mandala options] [--out FILE.png] [--size WxH] [--yaw DEG]
-                  [--pitch DEG] [--explode 0-1] [--stain tunnel|ombre|alternate] [--no-wall]
-                  [--supersample N]
+                  [--pitch DEG] [--explode 0-1] [--stain tunnel|ombre|alternate] [--halo 0-1]
+                  [--no-wall] [--supersample N]
                                         a PNG mock-up of the assembled piece (1600 × 1200 px):
                                         every part at its true depth, wood-toned, soft shadows on
-                                        the wall behind (needs a GPU, or lavapipe on Linux)
+                                        the wall behind, smoke stain by the cuts (--halo 0 for
+                                        masked work; default 0.5), contact shading where layers
+                                        meet (needs a GPU, or lavapipe on Linux)
     ll-cli sign --text WORDS [--height MM] [--style cut|engrave] [--sheet WxH] [--material ID] [--out FILE]
                                         words on a plate with two hang holes: letters cut through
                                         as stencils (bridges hold each counter), capitals 40 mm,

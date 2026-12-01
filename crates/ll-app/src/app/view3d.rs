@@ -16,7 +16,7 @@ pub(super) struct View3D {
     texture: Option<(egui::TextureId, [u32; 2])>,
     /// What the scene was built from, and what was last rendered.
     built: Option<u64>,
-    shown: Option<(u64, [u32; 2], [u32; 8])>,
+    shown: Option<(u64, [u32; 2], [u32; 10])>,
     pub(super) view: View,
     /// Parts drawn and the stack's depth, mm, for the caption.
     caption: String,
@@ -45,7 +45,7 @@ impl Default for View3D {
 }
 
 /// The view as bits, to tell when it changed.
-fn bits(v: &View) -> [u32; 8] {
+fn bits(v: &View) -> [u32; 10] {
     [
         v.yaw.to_bits(),
         v.pitch.to_bits(),
@@ -55,6 +55,8 @@ fn bits(v: &View) -> [u32; 8] {
         v.cut.map_or(u32::MAX, f32::to_bits),
         u32::from(v.wall) | (u32::from(v.grain_along_x) << 1),
         v.exposure.to_bits(),
+        v.halo.to_bits(),
+        v.contact.to_bits(),
     ]
 }
 
@@ -138,6 +140,14 @@ impl App {
                 v.cut = None;
             }
             ui.checkbox(&mut v.wall, "Wall");
+            let mut smoke = v.halo > 0.0;
+            if ui
+                .checkbox(&mut smoke, "Smoke stain")
+                .on_hover_text("The tan stain the laser's smoke leaves round the cuts on the face it enters; untick it for masked work")
+                .changed()
+            {
+                v.halo = if smoke { View::default().halo } else { 0.0 };
+            }
             if ui
                 .button("Save picture")
                 .on_hover_text("A 2400 × 1800 px PNG of this view in the export folder")
@@ -199,7 +209,7 @@ impl App {
                 (rect.height() * ppp * k).clamp(16.0, 4096.0) as u32,
             ]
         };
-        if !self.build_scene(&rs.device) {
+        if !self.build_scene(&rs.device, &rs.queue) {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -256,7 +266,7 @@ impl App {
 
     /// (Re)builds the scene when the design, thickness, wood or stain
     /// changed; false while there's nothing to show yet.
-    fn build_scene(&mut self, device: &wgpu::Device) -> bool {
+    fn build_scene(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
         let Some((rev, _, e)) = &self.eval else {
             return false;
         };
@@ -288,7 +298,7 @@ impl App {
             .view3d
             .renderer
             .get_or_insert_with(|| Renderer::new(device, 2_048));
-        r.set_scene(device, &d.slabs, &inst);
+        r.set_scene(device, queue, &d.slabs, &inst);
         self.view3d.caption = format!(
             "{} parts, {} mm deep",
             d.parts.len(),
@@ -317,7 +327,12 @@ impl App {
         let sc = scene(&self.doc.project.piece, self.thickness(), super::STOCK);
         let d = drawn(&sc, &meshes);
         let mut r = Renderer::new(&rs.device, 4_096);
-        r.set_scene(&rs.device, &d.slabs, &instances(&d, &wood, &stain));
+        r.set_scene(
+            &rs.device,
+            &rs.queue,
+            &d.slabs,
+            &instances(&d, &wood, &stain),
+        );
         if r.render(&rs.device, &rs.queue, [4_800, 3_600], &self.view3d.view)
             .is_none()
         {

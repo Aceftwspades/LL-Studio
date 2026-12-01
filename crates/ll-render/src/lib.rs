@@ -17,6 +17,7 @@
 //! No file system, environment or clock: the shells hand it a device (the
 //! app's, or [`headless`]) and write the stills.
 
+mod field;
 mod math;
 mod shaders;
 
@@ -96,6 +97,12 @@ pub struct View {
     pub grain_along_x: bool,
     /// Exposure (1: normal).
     pub exposure: f32,
+    /// The smoke stain round the cuts on the beam's entry face (the front):
+    /// 0 none (masked), 1 heavy.
+    pub halo: f32,
+    /// Contact shading: how much the layers in front shade the sky light
+    /// a face sees (1 the physical amount, 0 off).
+    pub contact: f32,
 }
 
 impl Default for View {
@@ -110,6 +117,8 @@ impl Default for View {
             wall: true,
             grain_along_x: true,
             exposure: 1.0,
+            halo: 0.5,
+            contact: 1.0,
         }
     }
 }
@@ -132,6 +141,9 @@ struct SceneGpu {
     wall: (wgpu::Buffer, wgpu::Buffer, wgpu::Buffer),
     /// x, y centre; radius in the plane; z from back to front.
     bounds: ([f32; 2], f32, [f32; 2]),
+    /// The cut fields' half-size (mm) and layer count; the layers' pitch,
+    /// the back layer's back face and the thickness (mm).
+    fields: (f32, u32, [f32; 3]),
 }
 
 struct Targets {
@@ -148,6 +160,9 @@ struct Targets {
 
 /// The renderer: pipelines and targets, kept across frames.
 pub struct Renderer {
+    scene_layout: wgpu::BindGroupLayout,
+    compare: wgpu::Sampler,
+    linear: wgpu::Sampler,
     scene_pipe: wgpu::RenderPipeline,
     shadow_pipe: wgpu::RenderPipeline,
     tonemap_pipe: wgpu::RenderPipeline,
@@ -162,6 +177,8 @@ pub struct Renderer {
 }
 
 const VERTEX_STRIDE: u64 = 7 * 4;
+/// Two matrices and seven vectors (`shaders::COMMON`'s `U`).
+const UNIFORM_BYTES: u64 = (2 * 16 + 7 * 4) * 4;
 const INSTANCE_STRIDE: u64 = 8 * 4;
 
 fn layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
@@ -194,7 +211,7 @@ impl Renderer {
     pub fn new(device: &wgpu::Device, shadow_size: u32) -> Self {
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ll-render uniforms"),
-            size: 192,
+            size: UNIFORM_BYTES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -226,6 +243,22 @@ impl Renderer {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -273,24 +306,24 @@ impl Renderer {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        let scene_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ll-render scene"),
-            layout: &scene_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&shadow_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&cmp),
-                },
-            ],
+        let linear = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ll-render cut fields"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
         });
+        // No scene yet, so no fields: a placeholder the shader never reads
+        // (it reads only the scene's layers).
+        let none = device
+            .create_texture(&fields_descriptor(1, 1))
+            .create_view(&fields_view());
+        let scene_bind = scene_bind_group(
+            device,
+            &scene_layout,
+            (&uniform, &shadow_view, &cmp, &none, &linear),
+        );
         let shadow_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ll-render shadow"),
             layout: &shadow_layout,
@@ -410,6 +443,9 @@ impl Renderer {
             cache: None,
         });
         Self {
+            scene_layout,
+            compare: cmp,
+            linear,
             scene_pipe,
             shadow_pipe,
             tonemap_pipe,
@@ -425,10 +461,12 @@ impl Renderer {
     }
 
     /// Uploads `meshes` (each extruded with its back face at z = 0) and the
-    /// `instances` placing them.
+    /// `instances` placing them, and builds each art layer's cut field (for
+    /// the smoke halo and the contact shading).
     pub fn set_scene(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         meshes: &[ll_mesh::Slab],
         instances: &[Instance],
     ) {
@@ -529,6 +567,25 @@ impl Renderer {
             contents: &wall_idx,
             usage: wgpu::BufferUsages::INDEX,
         });
+        let (half, layers, stack, data) = cut_fields(meshes, instances, centre, (lo, hi));
+        let size = field::grid(half, layers as usize);
+        let tex = device.create_texture_with_data(
+            queue,
+            &fields_descriptor(size, layers),
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &data,
+        );
+        self.scene_bind = scene_bind_group(
+            device,
+            &self.scene_layout,
+            (
+                &self.uniform,
+                &self.shadow_view,
+                &self.compare,
+                &tex.create_view(&fields_view()),
+                &self.linear,
+            ),
+        );
         self.scene = Some(SceneGpu {
             meshes: gpu,
             instances: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -538,6 +595,7 @@ impl Renderer {
             }),
             wall: (wall_v, wall_i, wall_ib),
             bounds: (centre, radius.max(1.0), [lo[2], hi[2]]),
+            fields: (half, layers, stack),
         });
     }
 
@@ -624,6 +682,10 @@ impl Renderer {
             .scene
             .as_ref()
             .map_or(([0.0, 0.0], 100.0, [0.0, 10.0]), |s| s.bounds);
+        let (half, layers, stack) = self
+            .scene
+            .as_ref()
+            .map_or((1.0, 0, [3.0, 0.0, 3.0]), |s| s.fields);
         let explode = view.explode.clamp(0.0, 1.0) * 3.0;
         let depth = (z[1] - z[0]) * (1.0 + explode);
         let target = [centre[0], centre[1], z[0] + depth / 2.0];
@@ -657,7 +719,7 @@ impl Renderer {
         });
         #[expect(clippy::cast_precision_loss, reason = "a layer index")]
         let solo = view.solo.map_or(-1.0, |s| s as f32);
-        let mut u = Vec::with_capacity(48);
+        let mut u = Vec::with_capacity(60);
         u.extend_from_slice(&view_proj);
         u.extend_from_slice(&light_vp);
         u.extend_from_slice(&[eye[0], eye[1], eye[2], 1.0]);
@@ -669,6 +731,16 @@ impl Renderer {
             view.exposure,
             0.035,
         ]);
+        #[expect(clippy::cast_precision_loss, reason = "a layer count")]
+        let layers = layers as f32;
+        u.extend_from_slice(&[
+            view.halo.clamp(0.0, 1.0),
+            view.contact.clamp(0.0, 1.0),
+            half,
+            layers,
+        ]);
+        u.extend_from_slice(&[centre[0], centre[1], stack[0], stack[1]]);
+        u.extend_from_slice(&[stack[2], 0.0, 0.0, 0.0]);
         u
     }
 
@@ -851,6 +923,159 @@ impl Renderer {
     }
 }
 
+/// Each art layer's cut field over the piece's square (PLAN §9.1), its
+/// cuts being its walls' top edges where its instances sit, computed in
+/// parallel: the square's half-size, the layer count, the stack's pitch,
+/// back and thickness (mm), and the fields as half floats, layer by layer.
+fn cut_fields(
+    meshes: &[ll_mesh::Slab],
+    instances: &[Instance],
+    centre: [f32; 2],
+    (lo, hi): ([f32; 3], [f32; 3]),
+) -> (f32, u32, [f32; 3], Vec<u8>) {
+    let half = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(1.0) / 2.0 + field::RANGE;
+    let layers = instances
+        .iter()
+        .filter(|i| i.mesh < meshes.len())
+        .filter_map(|i| i.layer)
+        .max()
+        .map_or(0, |m| m + 1);
+    let size = field::grid(half, layers as usize);
+    let edges = |k: u32| {
+        let mut e = Vec::new();
+        for i in instances
+            .iter()
+            .filter(|i| i.layer == Some(k) && i.mesh < meshes.len())
+        {
+            let m = &meshes[i.mesh];
+            for q in m.walls.chunks_exact(6) {
+                // A wall quad's top edge runs from its first vertex to its
+                // fourth (ll-mesh).
+                let (a, b) = (m.vertices[q[0] as usize].p, m.vertices[q[5] as usize].p);
+                e.push((
+                    [a[0] + i.at[0], a[1] + i.at[1]],
+                    [b[0] + i.at[0], b[1] + i.at[1]],
+                ));
+            }
+        }
+        e
+    };
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let mut fields: Vec<Vec<u16>> = vec![Vec::new(); layers as usize];
+    std::thread::scope(|s| {
+        let chunk = fields.len().div_ceil(workers).max(1);
+        for (c, part) in fields.chunks_mut(chunk).enumerate() {
+            let edges = &edges;
+            s.spawn(move || {
+                for (j, f) in part.iter_mut().enumerate() {
+                    let k = u32::try_from(c * chunk + j).unwrap_or(0);
+                    *f = field::field(&edges(k), centre, half, size);
+                }
+            });
+        }
+    });
+    let mut data: Vec<u8> = fields
+        .iter()
+        .flatten()
+        .flat_map(|h| h.to_le_bytes())
+        .collect();
+    if data.is_empty() {
+        // No art layers: one field, far from any cut.
+        data = vec![0; (size * size * 2) as usize];
+    }
+    // The stack: layer k's back face is at back + k · pitch.
+    let back_of = |k: u32| {
+        instances
+            .iter()
+            .filter(|i| i.layer == Some(k))
+            .map(|i| i.at[2])
+            .reduce(f32::min)
+    };
+    let thick = instances
+        .iter()
+        .find(|i| i.layer.is_some() && i.mesh < meshes.len())
+        .and_then(|i| {
+            meshes[i.mesh]
+                .vertices
+                .iter()
+                .map(|v| v.p[2])
+                .reduce(f32::max)
+        })
+        .unwrap_or(3.0);
+    let back = back_of(0).unwrap_or(lo[2]);
+    #[expect(clippy::cast_precision_loss, reason = "a layer count")]
+    let pitch = match back_of(layers.saturating_sub(1)) {
+        Some(front) if layers > 1 => (front - back) / (layers - 1) as f32,
+        _ => thick,
+    };
+    (half, layers, [pitch, back, thick], data)
+}
+
+fn fields_descriptor(size: u32, layers: u32) -> wgpu::TextureDescriptor<'static> {
+    wgpu::TextureDescriptor {
+        label: Some("ll-render cut fields"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: layers.max(1),
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    }
+}
+
+fn fields_view() -> wgpu::TextureViewDescriptor<'static> {
+    wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    }
+}
+
+/// The scene pass's bindings: uniforms, the shadow map and its compare
+/// sampler, the cut fields and their sampler.
+fn scene_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    (uniform, shadow, compare, fields, linear): (
+        &wgpu::Buffer,
+        &wgpu::TextureView,
+        &wgpu::Sampler,
+        &wgpu::TextureView,
+        &wgpu::Sampler,
+    ),
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ll-render scene"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(shadow),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(compare),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(fields),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::Sampler(linear),
+            },
+        ],
+    })
+}
+
 /// sRGB (0–255) to linear light.
 fn linear(c: [u8; 3]) -> [f32; 3] {
     c.map(|v| {
@@ -994,10 +1219,12 @@ mod tests {
         }
     }
 
-    /// Renders a back plate and a front plate with a big hole on 6 mm
-    /// spacers; `None` without a GPU (or lavapipe). With one, a failed
-    /// render fails the test.
-    fn render(view: &View) -> Option<(Vec<u8>, [u32; 2])> {
+    /// Renders a 100 mm back plate and a front plate with a 60 mm hole,
+    /// whose back face is `front_z` mm up (3: glued; 9: on 6 mm spacers),
+    /// at 320 × 240 straight on unless `view` says otherwise; `None`
+    /// without a GPU (or lavapipe). With one, a failed render fails the
+    /// test.
+    fn render(front_z: f32, view: &View) -> Option<(Vec<u8>, [u32; 2])> {
         let gpu = headless();
         assert!(
             gpu.is_some() || !cfg!(feature = "require-gpu"),
@@ -1010,6 +1237,7 @@ mod tests {
         let mut r = Renderer::new(&device, 1_024);
         r.set_scene(
             &device,
+            &queue,
             &[back, front],
             &[
                 Instance {
@@ -1021,7 +1249,7 @@ mod tests {
                 },
                 Instance {
                     mesh: 1,
-                    at: [0.0, 0.0, 9.0],
+                    at: [0.0, 0.0, front_z],
                     color: wood,
                     layer: Some(1),
                     finish: Finish::Wood,
@@ -1035,48 +1263,119 @@ mod tests {
         Some(r.read_rgba(&device, &queue).expect("the read-back failed"))
     }
 
+    const STRAIGHT_ON: View = View {
+        yaw: 0.0,
+        pitch: 0.0,
+        zoom: 1.0,
+        explode: 0.0,
+        solo: None,
+        cut: None,
+        wall: true,
+        grain_along_x: true,
+        exposure: 1.0,
+        halo: 0.5,
+        contact: 1.0,
+    };
+
     fn at(img: &(Vec<u8>, [u32; 2]), x: u32, y: u32) -> [u8; 3] {
         let i = ((y * img.1[0] + x) * 4) as usize;
         [img.0[i], img.0[i + 1], img.0[i + 2]]
     }
 
+    fn lum(p: [u8; 3]) -> u32 {
+        u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2])
+    }
+
+    /// Summed brightness along the middle row from `x0` to `x1`.
+    fn row(img: &(Vec<u8>, [u32; 2]), x0: u32, x1: u32) -> u32 {
+        (x0..=x1).map(|x| lum(at(img, x, 120))).sum()
+    }
+
+    // Straight on, 1.48 px a mm: the hole's edges are at x ≈ 116 and 204
+    // on the middle row.
+
     #[test]
     fn a_stack_renders_lit_and_shadowed() {
-        let Some(img) = render(&View {
-            yaw: 0.0,
-            pitch: 0.0,
-            ..View::default()
-        }) else {
+        let Some(img) = render(9.0, &STRAIGHT_ON) else {
             return; // no GPU here
         };
         assert_eq!(img.1, [320, 240]);
-        // Straight on: the centre looks through the front plate's hole at the
-        // back plate, wood-coloured (red over blue), and in the front
-        // plate's shadow on one side (the light is upper left).
+        // The centre looks through the front plate's hole at the back
+        // plate, wood-coloured (red over blue).
         let c = at(&img, 160, 120);
         assert!(c[0] > c[2] + 20, "wood at the centre: {c:?}");
         // The corner is the wall, lighter grey and neutral.
         let w = at(&img, 4, 4);
         assert!(w[0].abs_diff(w[2]) < 40, "the wall: {w:?}");
-        // Somewhere in the hole the front plate's shadow falls on the back
-        // one: the hole's lower right is darker than its upper left.
-        let (ul, lr) = (at(&img, 135, 95), at(&img, 185, 145));
-        let lum = |p: [u8; 3]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
-        assert!(
-            lum(ul) != lum(lr),
-            "shading varies across the hole: {ul:?} {lr:?}"
-        );
+        // The light is upper left, so the front plate's rim shades the
+        // back plate inside the hole's left edge (4 to 6 mm of it), and the
+        // right edge is lit.
+        let (shade, lit) = (lum(at(&img, 119, 120)), lum(at(&img, 200, 120)));
+        assert!(shade + 60 < lit, "shadow {shade}, light {lit}");
         // Solo the back layer: the front plate's rim is gone, so where it
-        // was (the left edge of the piece) shows the back plate.
-        let solo = render(&View {
-            yaw: 0.0,
-            pitch: 0.0,
-            solo: Some(0),
-            ..View::default()
-        })
+        // was shows the back plate.
+        let solo = render(
+            9.0,
+            &View {
+                solo: Some(0),
+                ..STRAIGHT_ON
+            },
+        )
         .unwrap_or_default();
         assert_eq!(solo.0.len(), img.0.len());
         assert_ne!(solo.0, img.0, "solo changes the picture");
+    }
+
+    #[test]
+    fn the_smoke_halo_stains_the_wood_by_its_cuts() {
+        let Some(with) = render(9.0, &STRAIGHT_ON) else {
+            return;
+        };
+        let without = render(
+            9.0,
+            &View {
+                halo: 0.0,
+                ..STRAIGHT_ON
+            },
+        )
+        .unwrap_or_default();
+        // The front plate's face just outside its hole (1 to 3 mm from the
+        // cut) is darker with the halo…
+        let (a, b) = (row(&with, 206, 209), row(&without, 206, 209));
+        assert!(a + 8 < b, "by the cut: {a} with, {b} without");
+        // …and the same 10 mm from any cut.
+        let (a, b) = (row(&with, 218, 220), row(&without, 218, 220));
+        assert!(a.abs_diff(b) <= 6, "far from it: {a} with, {b} without");
+    }
+
+    #[test]
+    fn glued_layers_shade_the_face_behind_at_their_edges() {
+        let glued = View {
+            halo: 0.0,
+            ..STRAIGHT_ON
+        };
+        let Some(with) = render(3.0, &glued) else {
+            return;
+        };
+        let without = render(
+            3.0,
+            &View {
+                contact: 0.0,
+                ..glued
+            },
+        )
+        .unwrap_or_default();
+        // Inside the hole, by its edges, the back plate sees less sky: a
+        // 3 mm wall hides half of it at its foot. That shows most in the
+        // 2 mm the rim shades from the key light (by the left edge), and
+        // faintly where the key light falls (by the right).
+        let (a, b) = (row(&with, 116, 117), row(&without, 116, 117));
+        assert!(a * 10 < b * 9, "by the left edge: {a} with, {b} without");
+        let (a, b) = (row(&with, 199, 203), row(&without, 199, 203));
+        assert!(a < b, "by the right edge: {a} with, {b} without");
+        // At the hole's centre, 30 mm from its edges, nothing changes.
+        let (a, b) = (lum(at(&with, 160, 120)), lum(at(&without, 160, 120)));
+        assert!(a.abs_diff(b) <= 3, "the centre: {a} with, {b} without");
     }
 
     #[test]

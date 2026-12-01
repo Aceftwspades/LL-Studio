@@ -64,6 +64,7 @@ Regenerate both with your T7 kerf first (`--kerf K`), or `--material walnut-3mm-
 ### M2c checks (on your PC)
 - [ ] **3D view speed**: open the 7-layer spaced mandala sample, choose **3D**, and turn it by dragging for a few seconds. Note the "ms a frame" in the caption once you let go (under 33 ms is the plan's 30 frames a second). Tell me the number and your graphics card (or "Intel/AMD built-in").
 - [ ] **Mock-up**: **Save picture** in the 3D view of your first cut piece. Would you show it, or gift it with the piece? Tell me what looks wrong (wood colour, char, shadows, light).
+- [ ] **Smoke stain**: hold a cut layer next to the 3D view of it (zoomed in on a few holes). Is the tan halo round the cuts about as wide and as dark as on your wood? Say "wider", "narrower", "darker" or "lighter", and whether you sealed or masked first.
 
 ## 2. Automated tests still to write (developer)
 
