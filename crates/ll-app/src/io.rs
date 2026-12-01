@@ -201,6 +201,24 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// A monotonic stopwatch for timing work in the shell (the 3D view's frame
+/// time).
+pub(crate) struct Stopwatch(std::time::Instant);
+
+impl Stopwatch {
+    /// Starts it.
+    pub(crate) fn start() -> Self {
+        Self(std::time::Instant::now())
+    }
+
+    /// Milliseconds since it started.
+    pub(crate) fn ms(&self) -> f32 {
+        #[expect(clippy::cast_precision_loss, reason = "a frame's microseconds")]
+        let us = self.0.elapsed().as_micros() as f32;
+        us / 1_000.0
+    }
+}
+
 /// The recovery folder: `%APPDATA%\LL Studio\recovery` on Windows,
 /// `$XDG_DATA_HOME/ll-studio/recovery` (or `~/.local/share/…`) elsewhere.
 pub(crate) fn recovery_root() -> Option<PathBuf> {

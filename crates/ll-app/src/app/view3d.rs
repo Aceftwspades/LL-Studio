@@ -20,6 +20,8 @@ pub(super) struct View3D {
     pub(super) view: View,
     /// Parts drawn and the stack's depth, mm, for the caption.
     caption: String,
+    /// Time per frame, ms (rendered and waited for), smoothed.
+    frame_ms: Option<f32>,
     message: String,
 }
 
@@ -36,6 +38,7 @@ impl Default for View3D {
                 ..View::default()
             },
             caption: String::new(),
+            frame_ms: None,
             message: String::new(),
         }
     }
@@ -143,7 +146,11 @@ impl App {
                 self.view3d.message = self.save_picture();
             }
             if !self.view3d.caption.is_empty() {
-                ui.label(&self.view3d.caption);
+                let fps = self.view3d.frame_ms.map_or_else(String::new, |ms| {
+                    format!(" · {ms:.0} ms a frame")
+                });
+                ui.label(format!("{}{fps}", self.view3d.caption))
+                    .on_hover_text("The time to draw one frame on this computer, waiting for the graphics card to finish (under 33 ms is 30 frames a second)");
             }
             if !self.view3d.message.is_empty() {
                 ui.label(&self.view3d.message);
@@ -152,6 +159,9 @@ impl App {
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, egui::Sense::drag());
         let v = &mut self.view3d.view;
+        // While turning or zooming, half the pixels (a slow GPU keeps up);
+        // full size again once the view settles.
+        let mut moving = response.dragged();
         if response.dragged() {
             let d = response.drag_delta();
             v.yaw = (v.yaw + d.x * 0.008).clamp(-1.3, 1.3);
@@ -161,6 +171,7 @@ impl App {
             let scroll = ui.ctx().input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 v.zoom = (v.zoom * libm::expf(scroll * 0.002)).clamp(0.5, 8.0);
+                moving = true;
             }
         }
         v.grain_along_x = !self.shell.grain_y;
@@ -181,10 +192,13 @@ impl App {
             clippy::cast_sign_loss,
             reason = "a window's size in pixels, clamped"
         )]
-        let size = [
-            (rect.width() * ppp).clamp(16.0, 4096.0) as u32,
-            (rect.height() * ppp).clamp(16.0, 4096.0) as u32,
-        ];
+        let size = {
+            let k = if moving { 0.5 } else { 1.0 };
+            [
+                (rect.width() * ppp * k).clamp(16.0, 4096.0) as u32,
+                (rect.height() * ppp * k).clamp(16.0, 4096.0) as u32,
+            ]
+        };
         if !self.build_scene(&rs.device) {
             painter.text(
                 rect.center(),
@@ -202,9 +216,15 @@ impl App {
             let Some(r) = v3.renderer.as_mut() else {
                 return;
             };
+            let started = io::Stopwatch::start();
             let Some(out) = r.render(&rs.device, &rs.queue, size, &v3.view) else {
                 return;
             };
+            // How long the frame took, the GPU included (a wait here is
+            // cheap next to the frame itself).
+            let _ = rs.device.poll(wgpu::PollType::wait_indefinitely());
+            let ms = started.ms();
+            v3.frame_ms = Some(v3.frame_ms.map_or(ms, |m| m * 0.8 + ms * 0.2));
             let mut egui_r = rs.renderer.write();
             v3.texture = Some(match v3.texture {
                 Some((id, s)) if s == size => (id, s),

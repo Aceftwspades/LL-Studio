@@ -61,6 +61,10 @@ Regenerate both with your T7 kerf first (`--kerf K`), or `--material walnut-3mm-
 - [ ] **Name sign** (optional): `ll-cli sign --text "YOUR NAME" --height 25 --out sign.svg` on a 12″ sheet. Check: every stencil bridge survives cutting and handling; the counters (O, B, e) stay put; the letters read clearly from across a room. Tell me the smallest capital height that still cut cleanly.
 - [ ] **Named ornaments** (optional): a CSV of a few names, `ll-cli ornament --names names.csv --diameter 70 --out named.svg`. Check: the engraved names are readable at that size and sit inside the rim; tell me the power and speed you engraved them at.
 
+### M2c checks (on your PC)
+- [ ] **3D view speed**: open the 7-layer spaced mandala sample, choose **3D**, and turn it by dragging for a few seconds. Note the "ms a frame" in the caption once you let go (under 33 ms is the plan's 30 frames a second). Tell me the number and your graphics card (or "Intel/AMD built-in").
+- [ ] **Mock-up**: **Save picture** in the 3D view of your first cut piece. Would you show it, or gift it with the piece? Tell me what looks wrong (wood colour, char, shadows, light).
+
 ## 2. Automated tests still to write (developer)
 
 Planned in ARCHITECTURE/ENGINEERING but not written yet. Each lands with the code it covers.
