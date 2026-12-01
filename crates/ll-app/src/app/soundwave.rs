@@ -24,6 +24,7 @@ pub(super) struct WaveState {
     ring: f64,
     bars: usize,
     gamma: f64,
+    qr: String,
     message: String,
 }
 
@@ -42,6 +43,7 @@ impl Default for WaveState {
             ring: 50.0,
             bars: 60,
             gamma: 0.7,
+            qr: String::new(),
             message: String::new(),
         }
     }
@@ -80,7 +82,12 @@ impl App {
             baseline: p.min_width.max(3_000),
             gamma: s.gamma,
         };
-        ll_engine::soundwave::piece(&spec, &l.windows(s.bars, s.from, to), p.kerf())
+        ll_engine::soundwave::piece(
+            &spec,
+            &l.windows(s.bars, s.from, to),
+            p.kerf(),
+            (!s.radial).then_some(s.qr.as_str()),
+        )
     }
 
     pub(super) fn wave_window(&mut self, ctx: &egui::Context) {
@@ -187,6 +194,14 @@ impl App {
                             .labelled_by(l)
                             .on_hover_text("Below 1 lifts the quiet parts; 1 is true loudness");
                         });
+                        if !s.radial {
+                            ui.horizontal(|ui| {
+                                let l = ui.label("QR link").id;
+                                ui.add(egui::TextEdit::singleline(&mut s.qr).hint_text("optional").desired_width(170.0))
+                                    .labelled_by(l)
+                                    .on_hover_text("A link engraved as a QR code on a plate past the right tab. Test it with your phone first; \"QR Code\" is a registered trademark of DENSO WAVE INCORPORATED");
+                            });
+                        }
                         ui.add_space(6.0);
                         if ui
                             .add_enabled(matches!(made, Some(Ok(_))), egui::Button::new("Export"))

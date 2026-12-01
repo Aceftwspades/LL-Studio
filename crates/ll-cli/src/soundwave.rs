@@ -16,6 +16,7 @@ pub(crate) struct Options {
     ring: i32,
     bars: usize,
     gamma: f64,
+    qr: Option<String>,
     pub(crate) rules: Rules,
     thickness: i32,
     pub(crate) out: String,
@@ -33,6 +34,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
         ring: 50_000,
         bars: 60,
         gamma: 0.7,
+        qr: None,
         rules: Rules::default(),
         thickness: 3_000,
         out: "ll-soundwave.svg".to_owned(),
@@ -71,6 +73,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
                     .filter(|g: &f64| (0.2..=2.0).contains(g))
                     .ok_or("--gamma is 0.2 to 2 (below 1 lifts quiet parts)")?;
             }
+            "--qr" => o.qr = Some(val.ok_or("--qr needs a link")?.clone()),
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
             "--software" => crate::piece::software(&mut o.rules, val)?,
             "--thickness" => o.thickness = um(val, name)?,
@@ -119,7 +122,7 @@ pub(crate) fn run(o: &Options) -> Result<(Document, Vec<String>), String> {
         gamma: o.gamma,
     };
     let levels = loud.windows(o.bars, o.from, to);
-    let made = ll_engine::soundwave::piece(&spec, &levels, p.kerf())?;
+    let made = ll_engine::soundwave::piece(&spec, &levels, p.kerf(), o.qr.as_deref())?;
     let (w, doc) = (made.wave, made.doc);
     let (sx, sy) = made.size;
     let mut lines = vec![format!(
@@ -136,6 +139,9 @@ pub(crate) fn run(o: &Options) -> Result<(Document, Vec<String>), String> {
         }
     )];
     lines.extend(w.notes.iter().map(|n| format!("note: {n}")));
+    if o.qr.is_some() {
+        lines.push("The QR code is engraved on a plate past the right tab: test it with your phone before cutting, and keep the link alive (a dead link can't be fixed once it's cut). \"QR Code\" is a registered trademark of DENSO WAVE INCORPORATED.".to_owned());
+    }
     Ok((doc, lines))
 }
 
@@ -147,7 +153,10 @@ mod tests {
     fn a_voice_memo_becomes_one_linted_piece() {
         let memo = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/audio/memo.m4a");
         let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        for extra in [&[][..], &["--layout", "radial", "--bars", "48"][..]] {
+        for extra in [
+            &["--qr", "https://example.com/our-song"][..],
+            &["--layout", "radial", "--bars", "48"][..],
+        ] {
             let mut a = args(&["--audio", memo, "--from", "0.5", "--to", "9"]);
             a.extend(args(extra));
             let o = parse(&a).unwrap();

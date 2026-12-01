@@ -108,7 +108,7 @@ USAGE:
                                         than --mag (5) as holes by magnitude, fainter ones engraved;
                                         FILE is the Yale Bright Star Catalogue (VizieR V/50 `catalog`)
     ll-cli soundwave --audio FILE [--from S] [--to S] [--layout linear|radial]
-                [--size WxH | --diameter MM [--ring MM]] [--bars N] [--gamma G]
+                [--size WxH | --diameter MM [--ring MM]] [--bars N] [--gamma G] [--qr LINK]
                 [--material ID] [--thickness MM] [--out FILE]
                                         a sound wave from a voice memo or song (M4A, Opus, MP3,
                                         WAV): bars on a baseline with hang holes (200 × 60 mm), or

@@ -8,6 +8,7 @@ pub mod islamic;
 pub mod label;
 pub mod lace;
 pub mod nest;
+pub mod qr;
 pub mod recipe;
 pub mod rosette;
 pub mod soundwave;
