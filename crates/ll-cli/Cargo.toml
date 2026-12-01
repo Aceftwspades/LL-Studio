@@ -18,7 +18,10 @@ ll-engine.workspace = true
 ll-export.workspace = true
 ll-gen.workspace = true
 ll-io.workspace = true
+ll-mesh.workspace = true
 ll-model.workspace = true
+ll-render.workspace = true
+png = "=0.18.1"
 
 [dev-dependencies]
 blake3 = "=1.8.7"

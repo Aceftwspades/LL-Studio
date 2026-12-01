@@ -1,0 +1,265 @@
+//! `ll-cli mockup` (PLAN §9.1, M2c): a PNG mock-up of the assembled piece,
+//! rendered without a window: every part at its true place, wood-toned,
+//! lit from the upper left with soft shadows on the wall behind.
+
+use crate::piece::Rules;
+use ll_engine::key::Lod;
+use ll_engine::pipeline::Evaluator;
+use ll_engine::scene::{Role, drawn, scene};
+use ll_model::project::Piece;
+use ll_render::{Finish, Instance, View};
+
+/// What to render.
+pub(crate) struct Options {
+    /// A saved project, or the mandala command's options.
+    project: Option<String>,
+    mandala: Option<crate::mandala::Options>,
+    rules: Rules,
+    thickness: i32,
+    stock: (i32, i32),
+    finish: Option<String>,
+    size: [u32; 2],
+    supersample: u32,
+    pub(crate) view: View,
+    pub(crate) out: String,
+}
+
+fn degrees(v: Option<&String>, name: &str) -> Result<f32, String> {
+    v.and_then(|v| v.parse::<f32>().ok())
+        .filter(|d| d.abs() <= 80.0)
+        .map(f32::to_radians)
+        .ok_or_else(|| format!("{name} needs degrees, −80 to 80"))
+}
+
+/// Parses the options: the mock-up's own, the rest for the mandala.
+pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
+    let mut o = Options {
+        project: None,
+        mandala: None,
+        rules: Rules::default(),
+        thickness: 3_000,
+        stock: (304_800, 304_800),
+        finish: None,
+        size: [1_600, 1_200],
+        supersample: 2,
+        view: View {
+            yaw: 20f32.to_radians(),
+            pitch: 14f32.to_radians(),
+            ..View::default()
+        },
+        out: "ll-mockup.png".to_owned(),
+    };
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let (name, val) = (args[i].as_str(), args.get(i + 1));
+        match name {
+            "--project" => o.project = Some(val.ok_or("--project needs a .llproj file")?.clone()),
+            "--out" => o.out = val.ok_or("--out needs a .png file")?.clone(),
+            "--size" => {
+                let (w, h) = val
+                    .and_then(|v| v.split_once('x'))
+                    .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
+                    .filter(|&(w, h)| (64..=4_096).contains(&w) && (64..=4_096).contains(&h))
+                    .ok_or("--size needs WxH in pixels, 64 to 4096 each, e.g. 1600x1200")?;
+                o.size = [w, h];
+            }
+            "--supersample" => {
+                o.supersample = val
+                    .and_then(|v| v.parse().ok())
+                    .filter(|k| (1..=4).contains(k))
+                    .ok_or("--supersample is 1 to 4")?;
+            }
+            "--yaw" => o.view.yaw = degrees(val, name)?,
+            "--pitch" => o.view.pitch = degrees(val, name)?,
+            "--explode" => {
+                o.view.explode = val
+                    .and_then(|v| v.parse().ok())
+                    .filter(|e: &f32| (0.0..=1.0).contains(e))
+                    .ok_or("--explode is 0 (assembled) to 1")?;
+            }
+            "--no-wall" => {
+                o.view.wall = false;
+                i += 1;
+                continue;
+            }
+            "--stain" => {
+                o.finish = Some(
+                    val.ok_or("--stain needs tunnel, ombre or alternate")?
+                        .clone(),
+                );
+            }
+            _ => {
+                // Not ours: the mandala's (a flag, or a flag and its value).
+                rest.push(args[i].clone());
+                if let Some(v) = val
+                    && !v.starts_with("--")
+                {
+                    rest.push(v.clone());
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        i += 2;
+    }
+    if o.project.is_some() {
+        // A project carries its own design; only the wood can be given.
+        let mut j = 0;
+        while j < rest.len() {
+            match rest[j].as_str() {
+                "--material" => {
+                    o.rules.material = rest.get(j + 1).cloned().ok_or("--material needs an id")?;
+                }
+                "--thickness" => o.thickness = crate::piece::um(rest.get(j + 1), "--thickness")?,
+                other => {
+                    return Err(format!(
+                        "with --project, `{other}` isn't used (give it the wood only)"
+                    ));
+                }
+            }
+            j += 2;
+        }
+    } else {
+        let (m, _) = crate::mandala::parse(&rest)?;
+        o.rules = m.rules.clone();
+        o.thickness = m.thickness;
+        o.stock = m.stock;
+        if o.finish.is_none() {
+            o.finish.clone_from(&m.finish);
+        }
+        o.mandala = Some(m);
+    }
+    if o.finish
+        .as_deref()
+        .is_some_and(|f| !["tunnel", "ombre", "alternate"].contains(&f))
+    {
+        return Err("--stain is tunnel, ombre or alternate".to_owned());
+    }
+    o.view.grain_along_x = o.rules.grain_along_x;
+    Ok(o)
+}
+
+/// Renders the mock-up: RGBA pixels and their size, and lines to print.
+/// A rendered mock-up: RGBA pixels, their size, lines to print.
+type Rendered = (Vec<u8>, [u32; 2], Vec<String>);
+
+pub(crate) fn run(o: &Options) -> Result<Rendered, String> {
+    let piece: Piece = match (&o.project, &o.mandala) {
+        (Some(path), _) => {
+            let bytes =
+                crate::out::read_bytes(path).map_err(|e| format!("couldn't read {path}: {e}"))?;
+            let loaded = ll_io::project_file::from_bytes(&bytes).map_err(|e| e.to_string())?;
+            (*loaded.document.project.piece).clone()
+        }
+        (None, Some(m)) => crate::mandala::piece(m),
+        (None, None) => return Err("nothing to render".to_owned()),
+    };
+    let profiles = o.rules.profiles(o.thickness)?;
+    let material = o.rules.material()?;
+    let eval = Evaluator::new(1 << 30)
+        .with_meshes()
+        .evaluate(&piece, &profiles, Lod::Full)
+        .map_err(|e| e.to_string())?;
+    let meshes: Vec<Option<&ll_mesh::Mesh2D>> = eval
+        .layers
+        .iter()
+        .map(|l| l.mesh.as_ref().map(ll_engine::pipeline::Up::mesh))
+        .collect();
+    let sc = scene(&piece, o.thickness, o.stock);
+    let d = drawn(&sc, &meshes);
+    let n = piece.layers.len();
+    let tone = ll_render::wood_tone(&format!("{} {}", material.id, material.name));
+    let stain = o
+        .finish
+        .as_deref()
+        .and_then(|f| ll_export::assembly::stain_strengths(f, n))
+        .unwrap_or_else(|| vec![0.0; n]);
+    let instances: Vec<Instance> = d
+        .parts
+        .iter()
+        .map(|&(mesh, at, role)| {
+            let (color, layer, finish) = match role {
+                Role::Layer(i) => (
+                    ll_render::stained(tone, stain.get(i).copied().unwrap_or(0.0)),
+                    u32::try_from(i).ok(),
+                    Finish::Wood,
+                ),
+                Role::Diffuser => ([0.86, 0.86, 0.84], None, Finish::Acrylic),
+                Role::Spacer | Role::FrameRing | Role::FrameLip | Role::FrameBack => {
+                    (tone.map(|c| c * 0.92), None, Finish::Wood)
+                }
+            };
+            Instance {
+                mesh,
+                at,
+                color,
+                layer,
+                finish,
+            }
+        })
+        .collect();
+    let (device, queue) = ll_render::headless()
+        .ok_or("no GPU found (on Linux without one, install mesa-vulkan-drivers for its software renderer)")?;
+    let mut r = ll_render::Renderer::new(&device, 4_096);
+    r.set_scene(&device, &d.slabs, &instances);
+    let k = o.supersample;
+    r.render(&device, &queue, [o.size[0] * k, o.size[1] * k], &o.view)
+        .ok_or("the render failed")?;
+    let (px, size) = r
+        .read_rgba(&device, &queue)
+        .ok_or("couldn't read the picture back")?;
+    let (px, size) = ll_render::downsample(&px, size, k);
+    let tri: usize = d.slabs.iter().map(ll_mesh::Slab::triangles).sum();
+    let lines = vec![format!(
+        "{} parts ({} layers), {} mm deep, {} triangles; {}×{} px from {}× supersampling.",
+        d.parts.len(),
+        n,
+        ll_export::svg::write::mm(sc.depth),
+        tri,
+        size[0],
+        size[1],
+        k
+    )];
+    Ok((px, size, lines))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_mandala_mockup_renders() {
+        if ll_render::headless().is_none() {
+            return; // no GPU here
+        }
+        let args: Vec<String> = [
+            "--layers",
+            "3",
+            "--diameter",
+            "120",
+            "--size",
+            "160x120",
+            "--supersample",
+            "1",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let o = parse(&args).unwrap();
+        let (px, size, lines) = run(&o).unwrap();
+        assert_eq!(size, [160, 120]);
+        assert_eq!(px.len(), 160 * 120 * 4);
+        // The piece is there: not one flat colour.
+        let first = &px[..3];
+        assert!(
+            px.chunks_exact(4).any(|p| &p[..3] != first),
+            "a blank picture"
+        );
+        // 3 layers on 6 mm gaps of 3 mm discs: 3 × 3 + 2 × 6 = 21 mm deep.
+        assert!(lines[0].contains("21 mm deep"), "{}", lines[0]);
+        assert!(parse(&["--size".to_owned(), "9x9".to_owned()]).is_err());
+    }
+}

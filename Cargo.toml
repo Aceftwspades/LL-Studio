@@ -19,6 +19,7 @@ ll-mesh = { path = "crates/ll-mesh" }
 ll-export = { path = "crates/ll-export" }
 ll-engine = { path = "crates/ll-engine" }
 ll-io = { path = "crates/ll-io" }
+ll-render = { path = "crates/ll-render" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

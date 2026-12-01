@@ -1,0 +1,17 @@
+[package]
+name = "ll-render"
+description = "LL Studio's 3D preview renderer (wgpu): HDR + MSAA, AgX, soft shadows, PNG stills. No fs, env or clock."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+libm = "=0.2.16"
+ll-mesh.workspace = true
+pollster = "=1.0.3"
+wgpu = "=30.0.2"
+
+[lints]
+workspace = true

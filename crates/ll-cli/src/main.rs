@@ -7,6 +7,7 @@ mod bendfit;
 mod catalog;
 mod coupon;
 mod inlay;
+mod mockup;
 mod sign;
 mod soundwave;
 mod starmap;
@@ -102,6 +103,12 @@ USAGE:
                                         as through-pockets in the ground board (default basswood,
                                         100 × 100 mm) and mirrored inserts (default walnut); --gap
                                         is your per-side gap from the T8c ladder (default 0)
+    ll-cli mockup [--project FILE | mandala options] [--out FILE.png] [--size WxH] [--yaw DEG]
+                  [--pitch DEG] [--explode 0-1] [--stain tunnel|ombre|alternate] [--no-wall]
+                  [--supersample N]
+                                        a PNG mock-up of the assembled piece (1600 × 1200 px):
+                                        every part at its true depth, wood-toned, soft shadows on
+                                        the wall behind (needs a GPU, or lavapipe on Linux)
     ll-cli sign --text WORDS [--height MM] [--style cut|engrave] [--sheet WxH] [--material ID] [--out FILE]
                                         words on a plate with two hang holes: letters cut through
                                         as stencils (bridges hold each counter), capitals 40 mm,
@@ -850,6 +857,27 @@ fn run(args: &[String]) -> ExitCode {
             Err(e) => usage(&e),
         },
         [a, b, id] if a == "profiles" && b == "copy" => copy_profile(id),
+        [a, rest @ ..] if a == "mockup" => match mockup::parse(rest) {
+            Ok(o) => match mockup::run(&o) {
+                Ok((px, size, lines)) => {
+                    for l in &lines {
+                        out::line(l);
+                    }
+                    match out::write_png(&o.out, &px, size) {
+                        Ok(()) => out::line(&format!("wrote {}", o.out)),
+                        Err(e) => {
+                            out::err_line(&format!("couldn't write {}: {e}", o.out));
+                            ExitCode::FAILURE
+                        }
+                    }
+                }
+                Err(e) => {
+                    out::err_line(&format!("error: {e}"));
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => usage(&e),
+        },
         [a, rest @ ..] if a == "sign" => match sign::parse(rest) {
             Ok(o) => match material_line(&o.rules).and_then(|()| sign::run(&o)) {
                 Ok((doc, lines)) => {

@@ -224,6 +224,48 @@ pub fn scene(piece: &Piece, thickness: i32, stock: (i32, i32)) -> Scene {
     }
 }
 
+/// The scene as slabs to draw: each distinct (outline, thickness) meshed
+/// and extruded once, with its back face at z = 0, and every part placed.
+#[derive(Clone, Debug, Default)]
+pub struct Drawn {
+    /// The slabs.
+    pub slabs: Vec<ll_mesh::Slab>,
+    /// Every part: its slab, its offset (mm; z its back face), its role.
+    pub parts: Vec<(usize, [f32; 3], Role)>,
+}
+
+/// `scene`'s parts as slabs, the art layers from `layer_meshes` (their
+/// evaluated meshes; a missing one is left out).
+#[must_use]
+pub fn drawn(scene: &Scene, layer_meshes: &[Option<&ll_mesh::Mesh2D>]) -> Drawn {
+    let mut out = Drawn::default();
+    let mut made = std::collections::BTreeMap::<(usize, i32), usize>::new();
+    #[expect(clippy::cast_precision_loss, reason = "µm to mm, well within f32")]
+    let mm = |v: i32| v as f32 / 1_000.0;
+    for part in &scene.parts {
+        let key = (part.outline, part.thick);
+        let slab = if let Some(&k) = made.get(&key) {
+            k
+        } else {
+            let mesh = match &scene.outlines[part.outline] {
+                Outline::Layer(i) => match layer_meshes.get(*i).copied().flatten() {
+                    Some(m) => m.clone(),
+                    None => continue,
+                },
+                Outline::Shapes(s) => ll_mesh::triangulate(s),
+            };
+            out.slabs.push(ll_mesh::extrude(&mesh, 0.0, mm(part.thick)));
+            made.insert(key, out.slabs.len() - 1);
+            out.slabs.len() - 1
+        };
+        // The layer plane's y points down (as in the cut files); the slabs'
+        // y points up.
+        out.parts
+            .push((slab, [mm(part.at.0), -mm(part.at.1), mm(part.z)], part.role));
+    }
+    out
+}
+
 /// A spacer disc at the origin, as material.
 fn spacer_shape() -> Vec<Shape> {
     let mut ring = flatten(
@@ -294,5 +336,31 @@ mod tests {
         // 6 discs of 3 mm reach the 18 mm gap; the diffuser behind them.
         assert_eq!(d.z, -18_000 - 3_000);
         assert_eq!(s.depth, 21_000 + 21_000);
+    }
+
+    #[test]
+    fn the_scene_becomes_slabs_meshed_once() {
+        let gap = Um::new_checked(6_000).unwrap();
+        let p = piece(3, Assembly::Spaced { gap });
+        let s = scene(&p, 3_000, (304_800, 304_800));
+        // Stand-in layer meshes: a 10 mm square each.
+        let sq = ll_mesh::Mesh2D {
+            vertices: vec![[0, 0], [10_000, 0], [10_000, 10_000], [0, 10_000]],
+            indices: vec![0, 1, 2, 0, 2, 3],
+        };
+        let d = drawn(&s, &[Some(&sq), Some(&sq), None]);
+        // Two layers drawn (the third has no mesh), 2 gaps × 4 × 2 spacers.
+        let layers = d
+            .parts
+            .iter()
+            .filter(|q| matches!(q.2, Role::Layer(_)))
+            .count();
+        assert_eq!(layers, 2);
+        assert_eq!(d.parts.iter().filter(|q| q.2 == Role::Spacer).count(), 16);
+        // One slab per layer drawn and one spacer disc for all 16.
+        assert_eq!(d.slabs.len(), 3);
+        // The second layer's back face at 3 + 6 mm.
+        let second = d.parts.iter().find(|q| q.2 == Role::Layer(1)).unwrap();
+        assert!((second.1[2] - 9.0).abs() < 1e-6);
     }
 }

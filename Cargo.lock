@@ -2233,7 +2233,10 @@ dependencies = [
  "ll-export",
  "ll-gen",
  "ll-io",
+ "ll-mesh",
  "ll-model",
+ "ll-render",
+ "png",
 ]
 
 [[package]]
@@ -2332,6 +2335,16 @@ dependencies = [
  "serde",
  "smallvec",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ll-render"
+version = "0.0.0"
+dependencies = [
+ "libm",
+ "ll-mesh",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]

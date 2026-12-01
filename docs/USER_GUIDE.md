@@ -80,6 +80,9 @@ In the app, **Star map…** on Home takes the same settings and previews the dis
 ### Name signs
 `ll-cli sign --text "The Robinsons" --out sign.svg` makes a plate with the words cut through as stencil letters (a bridge holds the middle of each O, B, e …) and two hang holes; `--height` sets the capitals (40 mm), `--style engrave` engraves them instead.
 
+### Mock-up pictures
+`ll-cli mockup --project piece.llproj --out piece.png` (or the same options as `ll-cli mandala`) renders the assembled piece as a photo-like PNG: every layer at its true depth, the wood toned, soft shadows on the wall behind. `--stain tunnel` previews a stain plan, `--yaw`/`--pitch` turn the view, `--explode 0.6` spreads the layers apart, `--no-wall` drops the wall.
+
 ## 3. Wood: ply and solid hardwood
 
 - `--material ID` (or the app's material picker). `ll-cli profiles` lists them: ply, basswood, mahogany, cherry, walnut, oak, padauk, purpleheart.

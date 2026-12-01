@@ -59,6 +59,27 @@ pub(crate) fn read_file(path: &str) -> std::io::Result<String> {
     std::fs::read_to_string(path)
 }
 
+/// Writes RGBA pixels as a PNG (sRGB).
+pub(crate) fn write_png(path: &str, rgba: &[u8], [w, h]: [u32; 2]) -> std::io::Result<()> {
+    let mut bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut bytes, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+        let mut writer = enc.write_header().map_err(std::io::Error::other)?;
+        writer
+            .write_image_data(rgba)
+            .map_err(std::io::Error::other)?;
+    }
+    if let Some(dir) = std::path::Path::new(path).parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, bytes)
+}
+
 /// Reads a file's bytes (audio).
 pub(crate) fn read_bytes(path: &str) -> std::io::Result<Vec<u8>> {
     std::fs::read(path)

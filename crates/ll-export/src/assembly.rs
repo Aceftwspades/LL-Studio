@@ -169,6 +169,30 @@ fn side_svg(s: &Side) -> String {
     o
 }
 
+/// The stain plan's strengths, 0 (clear) to 1 (full stain), back to front:
+/// the numbers behind [`finish_plan`]'s words (for the 3D preview).
+#[must_use]
+pub fn stain_strengths(preset: &str, n: usize) -> Option<Vec<f32>> {
+    let words = finish_plan(preset, n)?;
+    Some(
+        words
+            .iter()
+            .map(|w| {
+                if w.starts_with("full-strength") {
+                    1.0
+                } else if w.starts_with("clear") {
+                    0.0
+                } else {
+                    w.strip_prefix("stain ")
+                        .and_then(|r| r.split('%').next())
+                        .and_then(|p| p.parse::<f32>().ok())
+                        .map_or(0.0, |p| p / 100.0)
+                }
+            })
+            .collect(),
+    )
+}
+
 /// A stain plan for `n` layers (PLAN §7.4 presets), back to front:
 /// `tunnel` (dark back → light front), `ombre` (light back → dark front) or
 /// `alternate` (dark and light by turns, the front light). One stain, mixed

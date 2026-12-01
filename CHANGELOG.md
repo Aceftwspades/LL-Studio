@@ -238,6 +238,17 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
     - **Frame:** the frame's rings reach from the back to the stack's depth, with the lip on top and the back panel behind.
     - **Backlit:** the diffuser stands on its spacer stacks behind the back layer.
     - **Test:** 7 spaced layers of 3.1 mm on 6 mm gaps come to exactly 58.9 mm (PLAN §13.7: within 0.1 mm).
+  - **The renderer (`ll-render`, a new wgpu-only crate):** no file system, environment or clock, so it renders on the app's device or headless.
+    - **Passes:** a shadow map from the key light; the scene into a 4× MSAA `Rgba16Float` target with 32-bit depth (MSAA keeps 1 mm bridges solid), resolved; then an AgX tone map with a mild punchy look into an sRGB texture.
+    - **Light:** a key light from the upper left, with soft shadows whose blur grows with the distance to the blocker (a cheap PCSS), so each layer's shadow on the one behind it softens with the gap. Fill and ambient light come on top.
+    - **Materials:** wood faces get procedural grain along the sheet's grain direction. Cut walls are charred, darkest where the beam entered. There is opal acrylic for a diffuser, and a wall behind for the piece to hang on.
+    - **Tools:** exploded view, one-layer solo and a cut-away, where the inside of a slab seen through the cut shows a flat core colour.
+    - **Colours:** woods are toned by name (birch ply by default; walnut, cherry, oak, maple, padauk, purpleheart, mahogany, beech, basswood), and the stain plans darken layers by their strength.
+    - **Stills:** pixels can be read back and averaged down in linear light for supersampled stills.
+  - **PNG mock-ups (`ll-cli mockup`):** renders a saved project (`--project`) or any mandala options to a PNG: 1600 × 1200 px by default, from 2× supersampling with a 4096² shadow map.
+    - **Options:** `--yaw` and `--pitch` in degrees, `--explode`, `--stain tunnel|ombre|alternate`, `--no-wall`, `--size`, `--supersample`.
+    - **Hardware:** it needs a GPU, or lavapipe on Linux. A 5-layer 200 mm mandala (172,112 triangles) takes about 4 s on lavapipe.
+    - **Tests:** renderer tests check that a lit, shadowed two-plate stack renders and that solo changes the picture. Both skip without a GPU.
 - **Truchet lace (M2b):** `ll-cli ornament --pattern truchet [--seed N] [--two-colour]`. Quarter-circle tiles, each turned at random by the band's seed. Truchet arcs alone form closed loops that would fall out of wood, so the tile grid stays as thin walls that bridge every piece to its neighbours. `--two-colour` opens one colour of the Truchet two-colouring and leaves the other solid. Twenty seeds, both fills, cut clean.
 - **Voronoi lace (M2b).** Organic cells from evenly spaced random seeds (Poisson-disc sampling), with the band's seed driving them, so each re-roll is a new, reproducible pattern. Each Voronoi edge is built once from the Delaunay triangulation, so shared corners are exact, and the cells are noded and opened like every lace.
   - **Single pieces:** `ll-cli ornament --pattern voronoi [--seed N]`.
