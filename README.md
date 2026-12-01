@@ -2,7 +2,14 @@
 
 A layered geometric pattern generator for laser cutting. It makes mandalas, sacred geometry, vortices, Islamic stars, Voronoi lace, Truchet, fractals, shader-style shapes and moiré, optionally clipped into silhouettes, plus backlit and edge-lit LED pieces with WLED export. Output is LightBurn-ready SVG (with adapters for other laser software) that cuts and assembles correctly on diode and CO₂ lasers, on any sheet size.
 
-**Status:** M2a in progress. Layered mandalas (lace, rosette, vortex, aligned), spaced or glued, cut on 12 in sheets or boards, with the desktop app and the CLI. **Start with [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md)** (the workshop guide). `CHANGELOG.md` lists every change, and `docs/TESTS_TODO.md` the workshop tests still to do. Repo: `aceftwspades/LL-Studio` (crates use the `ll-` prefix).
+**Status:** M2a, M2b, M2f, M2p and M2c are built; their workshop tests (`docs/TESTS_TODO.md`) are still to do, and M3a (tile sets and the first algorithmic pack) is next.
+- **Layered pieces:** mandalas (lace, rosette, vortex, aligned, Islamic stars, Voronoi, Truchet, Penrose), spaced or glued, framed or backlit, cut on 12 in sheets or boards, in one wood or several.
+- **Single pieces:** ornaments.
+- **Personalised pieces:** sound waves, star maps, text, name signs and batch names from a CSV.
+- **Other forms:** inlays and lamp shades.
+- **3D preview:** the 3D view and PNG mock-ups: the assembled piece at its true depth, and a lamp shade lit by its bulb in a room.
+
+All of it runs in the desktop app and the CLI. **Start with [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md)** (the workshop guide). `CHANGELOG.md` lists every change, and `docs/TESTS_TODO.md` the workshop tests still to do. Repo: `aceftwspades/LL-Studio` (crates use the `ll-` prefix).
 
 Docs:
 - [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md): the workshop guide, from test cut to finished piece
