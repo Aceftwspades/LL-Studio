@@ -16,6 +16,7 @@ pub mod soundwave;
 pub mod stack;
 pub mod starmap;
 pub mod text;
+pub mod tiles;
 pub mod truchet;
 pub mod voronoi;
 pub mod vortex;
