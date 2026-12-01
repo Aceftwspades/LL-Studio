@@ -51,6 +51,7 @@ mod palette;
 mod prefs;
 mod render3d;
 mod soundwave;
+mod starmap;
 
 /// How the canvas shows the piece (UI_DESIGN §3.4: 2D stack, exploded,
 /// sheet layout).
@@ -288,6 +289,7 @@ pub(crate) struct App {
     lamp: lamp::LampState,
     inlay: inlay::InlayState,
     wave: soundwave::WaveState,
+    stars: starmap::StarState,
     /// First-run step (0 = done or skipped).
     first_run_step: u8,
     first_run_thickness: String,
@@ -375,6 +377,7 @@ impl App {
             lamp: lamp::LampState::default(),
             inlay: inlay::InlayState::default(),
             wave: soundwave::WaveState::default(),
+            stars: starmap::StarState::default(),
             first_run_step: 0,
             first_run_thickness: String::new(),
             palette_open: false,
@@ -2488,6 +2491,7 @@ impl eframe::App for App {
         self.lamp_window(&ctx);
         self.inlay_window(&ctx);
         self.wave_window(&ctx);
+        self.star_window(&ctx);
         self.first_run_window(&ctx);
         self.palette_window(&ctx);
         self.poll();

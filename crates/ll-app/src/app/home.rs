@@ -95,6 +95,13 @@ impl App {
                 self.screen = Screen::Editor;
             }
             if ui
+                .button("Star map…")
+                .on_hover_text("The night sky over a place at a moment, stars as holes")
+                .clicked()
+            {
+                self.stars.open = true;
+            }
+            if ui
                 .button("Sound wave…")
                 .on_hover_text("A voice memo or song as a sound wave, cut in one piece")
                 .clicked()
