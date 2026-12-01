@@ -44,7 +44,7 @@ Everything here is checked against the cut files the tools write. Values marked 
 
 | Piece | Command |
 |---|---|
-| One ornament | `ll-cli ornament --pattern lace\|web\|flower\|rosette\|islamic\|voronoi\|truchet` (rosette: `--bands petals,zigzag,scallop`; islamic: `--tiling square\|hex\|octagon\|cairo`) |
+| One ornament | `ll-cli ornament --pattern lace\|web\|flower\|rosette\|islamic\|voronoi\|truchet\|penrose` (rosette: `--bands petals,zigzag,scallop`; islamic: `--tiling square\|hex\|octagon\|cairo`) |
 | A set of ornaments | `ll-cli ornament ... --copies 16 --out set.svg` → `set-01.svg`, … (16 × 70 mm fit a 12 in sheet) |
 | Layered mandala | `ll-cli mandala --style lace\|rosette\|vortex\|aligned\|islamic\|voronoi --layers 7 --diameter 260 --out-dir DIR` |
 
