@@ -21,7 +21,7 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 - **Personalisation text (`ll_gen::text`, PLAN §4a).** Words as outlines in Inter SemiBold, bundled with its SIL Open Font License 1.1 text in `crates/ll-gen/assets/fonts/` and read with `ttf-parser`.
   - **Glyphs:** sized by capital height, curves flattened, and contours combined even–odd so counters stay open.
   - **Arcs:** a line can be bent round a circle, upright along the bottom.
-  - **Kerning:** not applied yet. Stencil-connected cut text is still to come; the star map's label is engraved.
+  - **Kerning:** the font's own (its GPOS `kern` pair adjustments), so pairs like A–V tuck together.
 - **Star maps (`ll-cli starmap`, PLAN §4a, M2p).** The sky over a place at a moment, cut as a 200 mm disc (`--diameter`) with a 12 mm rim (`--rim`), a hang hole and the horizon scored.
   - **Time:** `--date`, `--time` and `--tz` take an IANA zone, read with jiff's bundled time-zone database, so historical rules hold on every computer (London in January 1970 was UTC+1, British Standard Time). A local time skipped or repeated by a clock change is noted, taking the later or the first offset.
   - **Positions:** J2000 positions are precessed to the date (IAU 1976), turned by the local sidereal time (IAU 1982 GMST) into altitude and azimuth, and drawn in a stereographic projection about the zenith, north up and east on the left, as seen looking up.

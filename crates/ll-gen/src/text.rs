@@ -4,8 +4,8 @@
 //!
 //! - **Size:** set by the capital height, so "5 mm" text has 5 mm capitals.
 //! - **Shapes:** each glyph's contours combine even–odd, so counters (the
-//!   hole in an O) stay open. Advances come from the font; kerning is left
-//!   out.
+//!   hole in an O) stay open. Advances and kerning (the font's GPOS `kern`
+//!   pair adjustments) come from the font.
 //! - **On an arc:** [`on_arc`] bends a line of text round a circle, upright
 //!   along the bottom, for a rim.
 
@@ -97,6 +97,49 @@ impl ttf_parser::OutlineBuilder for Pen {
     }
 }
 
+/// The font's kerning between glyphs `a` and `b`, design units: the first
+/// glyph's x-advance adjustment in the GPOS `kern` feature's pair lookups.
+fn kern(face: &ttf_parser::Face<'_>, a: ttf_parser::GlyphId, b: ttf_parser::GlyphId) -> i16 {
+    use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
+    let Some(gpos) = face.tables().gpos else {
+        return 0;
+    };
+    let tag = ttf_parser::Tag::from_bytes(b"kern");
+    for feature in gpos.features.into_iter().filter(|f| f.tag == tag) {
+        for li in feature.lookup_indices {
+            let Some(lookup) = gpos.lookups.get(li) else {
+                continue;
+            };
+            for k in 0..lookup.subtables.len() {
+                let Some(PositioningSubtable::Pair(pair)) =
+                    lookup.subtables.get::<PositioningSubtable<'_>>(k)
+                else {
+                    continue;
+                };
+                let found = match pair {
+                    PairAdjustment::Format1 { coverage, sets } => coverage
+                        .get(a)
+                        .and_then(|i| sets.get(i))
+                        .and_then(|set| set.get(b))
+                        .map(|(v, _)| v.x_advance),
+                    PairAdjustment::Format2 {
+                        coverage,
+                        classes,
+                        matrix,
+                    } => coverage
+                        .get(a)
+                        .and_then(|_| matrix.get((classes.0.get(a), classes.1.get(b))))
+                        .map(|(v, _)| v.x_advance),
+                };
+                if let Some(v) = found {
+                    return v;
+                }
+            }
+        }
+    }
+    0
+}
+
 /// `text` as outlines with `cap` µm capitals.
 ///
 /// # Errors
@@ -116,10 +159,15 @@ pub fn spaced(text: &str, cap: i32, extra: i32) -> Result<Line, String> {
     let k = f64::from(cap) / f64::from(cap_units.max(1));
     let mut x = 0.0;
     let mut shapes: Vec<Shape> = Vec::new();
+    let mut prev: Option<ttf_parser::GlyphId> = None;
     for ch in text.chars() {
         let g = face
             .glyph_index(ch)
             .ok_or_else(|| format!("the font has no `{ch}`"))?;
+        if let Some(p) = prev {
+            x += f64::from(kern(&face, p, g)) * k;
+        }
+        prev = Some(g);
         let mut pen = Pen {
             k,
             x0: x,
@@ -263,5 +311,20 @@ mod tests {
         // one.
         assert_eq!(st.len(), 3);
         assert!(st.iter().all(|s| s.len() == 1), "no rings left inside");
+    }
+
+    #[test]
+    fn kerning_tucks_av_together() {
+        let face = ttf_parser::Face::parse(FONT, 0).unwrap();
+        let g = |c| face.glyph_index(c).unwrap();
+        // Inter kerns A–V tighter, and H–H not at all.
+        assert!(
+            kern(&face, g('A'), g('V')) < 0,
+            "{}",
+            kern(&face, g('A'), g('V'))
+        );
+        assert_eq!(kern(&face, g('H'), g('H')), 0);
+        let (av, hh) = (line("AV", 10_000).unwrap(), line("AVA", 10_000).unwrap());
+        assert!(hh.width > av.width);
     }
 }
