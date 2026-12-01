@@ -27,6 +27,8 @@ pub struct MapOptions {
     pub moon: bool,
     /// A lace rim.
     pub lace: bool,
+    /// Words engraved along the bottom of the rim (a name, a date).
+    pub label: Option<String>,
 }
 
 /// The disc for the moment `unix` (UTC) at `lat`, `lon`, cut from wood `p`:
@@ -77,7 +79,35 @@ pub fn piece(
     // The moon's phase in the rim at the bottom, opposite the hang hole:
     // its lit part cut through, or its outline scored when too thin.
     let (lit, waxing) = moon_phase(julian_day(unix));
-    let moon_at = (0, o.diameter / 2 - o.rim / 2);
+    // The label along the bottom of the rim; the moon then moves up beside
+    // the hang hole (20° clockwise from the top).
+    let label = match o.label.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => {
+            let cap = (o.rim * 45 / 100).min(5_000);
+            let baseline = o.diameter / 2 - (o.rim - cap) / 2;
+            let l = ll_gen::text::line(t, cap)?;
+            let half = ll_gen::text::arc_half_angle(&l, baseline);
+            if half > 1.2 {
+                return Err(format!(
+                    "the label is too long for the rim ({} mm of text)",
+                    mm(l.width)
+                ));
+            }
+            Some((ll_gen::text::on_arc(&l, baseline), half))
+        }
+        None => None,
+    };
+    let moon_angle = if label.is_some() {
+        20f64.to_radians()
+    } else {
+        core::f64::consts::PI
+    };
+    let moon_r = f64::from(o.diameter / 2 - o.rim / 2);
+    #[expect(clippy::cast_possible_truncation, reason = "within the rim, µm")]
+    let moon_at = (
+        libm::round(moon_r * libm::sin(moon_angle)) as i32,
+        libm::round(-moon_r * libm::cos(moon_angle)) as i32,
+    );
     let moon_d = (o.rim - 4_000).min(10_000);
     let mut moon_scored = Vec::new();
     let mut moon_line = None;
@@ -107,11 +137,22 @@ pub fn piece(
         let mid = f64::from(radius + o.diameter / 2) / 2.0;
         let keep =
             (f64::from(moon_d.max(4_000)) / 2.0 + 2.0 * f64::from(p.min_width) + 2_000.0) / mid;
-        let skip: Vec<f64> = if o.moon {
-            vec![0.0, core::f64::consts::PI]
-        } else {
-            vec![0.0]
-        };
+        let mut skip = vec![0.0];
+        if o.moon {
+            skip.push(moon_angle);
+        }
+        // The label's span, in steps no wider than `keep`.
+        if let Some((_, half)) = &label {
+            let n = libm::ceil(half / keep).max(1.0);
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a few steps"
+            )]
+            for k in 0..=(2 * n as u32) {
+                skip.push(core::f64::consts::PI - half + half * f64::from(k) / n);
+            }
+        }
         for h in lace_rim(radius, o.diameter / 2, p.min_width, p.min_gap, &skip, keep) {
             holes.push(vec![h.into_iter().map(|(x, y)| Point::new(x, y)).collect()]);
             lace_holes += 1;
@@ -130,6 +171,18 @@ pub fn piece(
         .iter()
         .map(|&(x, y)| circle(x + off, y + off, 1_000))
         .collect();
+    let mut dots = dots;
+    if let Some((shapes, _)) = &label {
+        for ring in shapes.iter().flatten() {
+            let pts: Vec<Point> = ring
+                .iter()
+                .map(|q| Point::new(q.x + off, q.y + off))
+                .collect();
+            if let Some(c) = ll_core::finalize::refit(&pts, true, 10) {
+                dots.push(c);
+            }
+        }
+    }
     let mut horizon = vec![circle(off, off, 2 * radius)];
     horizon.extend(moon_scored.into_iter().map(|c| c.translated(off, off)));
     let doc = Document {

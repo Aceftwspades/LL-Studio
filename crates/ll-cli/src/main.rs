@@ -102,7 +102,7 @@ USAGE:
                                         100 × 100 mm) and mirrored inserts (default walnut); --gap
                                         is your per-side gap from the T8c ladder (default 0)
     ll-cli starmap --catalog FILE --date YYYY-MM-DD [--time HH:MM] --tz ZONE --lat DEG --lon DEG
-                [--diameter MM] [--rim MM] [--mag M] [--max-hole MM] [--min-hole MM] [--moon] [--lace-rim]
+                [--diameter MM] [--rim MM] [--mag M] [--max-hole MM] [--min-hole MM] [--moon] [--lace-rim] [--label TEXT]
                 [--material ID] [--out FILE]
                                         the sky over a place at a moment (200 mm): stars brighter
                                         than --mag (5) as holes by magnitude, fainter ones engraved;

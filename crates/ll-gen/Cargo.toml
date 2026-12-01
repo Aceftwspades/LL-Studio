@@ -8,6 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+ttf-parser = { version = "=0.25.1", default-features = false, features = ["std"] }
 libm = "=0.2.16"
 ll-core.workspace = true
 ll-model.workspace = true

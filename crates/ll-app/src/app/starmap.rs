@@ -28,6 +28,7 @@ pub(super) struct StarState {
     min_hole: f64,
     moon: bool,
     lace: bool,
+    label: String,
     message: String,
     /// The last result and the settings it came from.
     made: Option<(String, Made)>,
@@ -49,6 +50,7 @@ impl Default for StarState {
             min_hole: 2.8,
             moon: true,
             lace: false,
+            label: String::new(),
             message: String::new(),
             made: None,
         }
@@ -85,6 +87,7 @@ impl App {
                 min_hole: um(s.min_hole),
                 moon: s.moon,
                 lace: s.lace,
+                label: Some(s.label.clone()),
             },
             &p,
         )?;
@@ -116,8 +119,9 @@ impl App {
         }
         let s = &self.stars;
         let key = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             s.catalog,
+            s.label,
             s.date,
             s.time,
             s.zone,
@@ -175,6 +179,7 @@ impl App {
                         num(ui, "Smallest hole", &mut s.min_hole, (0.8, 5.0), 0.05, " mm");
                         ui.checkbox(&mut s.moon, "Moon phase in the rim");
                         ui.checkbox(&mut s.lace, "Lace rim");
+                        text(ui, "Label", &mut s.label, "a name or a date", "Engraved along the bottom of the rim");
                         ui.add_space(6.0);
                         if ui
                             .add_enabled(matches!(s.made, Some((_, Ok(_)))), egui::Button::new("Export"))

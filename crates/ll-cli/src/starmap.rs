@@ -22,6 +22,7 @@ pub(crate) struct Options {
     moon: bool,
     lace: bool,
     rim_set: bool,
+    label: Option<String>,
     pub(crate) rules: Rules,
     thickness: i32,
     pub(crate) out: String,
@@ -46,6 +47,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
         moon: false,
         lace: false,
         rim_set: false,
+        label: None,
         rules: Rules::default(),
         thickness: 3_000,
         out: "ll-starmap.svg".to_owned(),
@@ -71,6 +73,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
                 o.rim = um(val, name)?;
                 o.rim_set = true;
             }
+            "--label" => o.label = Some(text()?),
             "--lace-rim" => {
                 o.lace = true;
                 i += 1;
@@ -140,6 +143,7 @@ pub(crate) fn run(o: &Options) -> Result<(Document, Vec<String>), String> {
             min_hole: o.min_hole,
             moon: o.moon,
             lace: o.lace,
+            label: o.label.clone(),
         },
         &p,
     )?;
@@ -210,6 +214,8 @@ mod tests {
             "-0.1278",
             "--moon",
             "--lace-rim",
+            "--label",
+            "Midsummer 2024",
         ]))
         .unwrap();
         let (doc, lines) = run(&o).unwrap();
