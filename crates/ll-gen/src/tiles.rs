@@ -410,7 +410,8 @@ mod tests {
     #[test]
     fn the_matching_arcs_cross_every_shared_edge_at_one_point() {
         let (tiles, long) = penrose_tiles(Tiling::KitesDarts, 150_000.0, 30_000.0);
-        // Each tile's arc ends, on its edges.
+        // Each tile's arc ends, on its edges (to 2 µm).
+        #[expect(clippy::cast_possible_truncation, reason = "a test, within a metre")]
         let key = |p: P| {
             (
                 libm::round(p[0] / 2.0) as i64,
@@ -421,7 +422,8 @@ mod tests {
             let (x, y) = (key(a), key(b));
             if x <= y { (x, y) } else { (y, x) }
         };
-        let mut ends: BTreeMap<((i64, i64), (i64, i64)), Vec<Vec<(i64, i64)>>> = BTreeMap::new();
+        type Ends = BTreeMap<((i64, i64), (i64, i64)), Vec<Vec<(i64, i64)>>>;
+        let mut ends: Ends = BTreeMap::new();
         for t in &tiles {
             let arcs = t.arcs(long);
             assert_eq!(arcs.len(), 2);
