@@ -2218,6 +2218,8 @@ dependencies = [
  "ll-io",
  "ll-mesh",
  "ll-model",
+ "ll-render",
+ "png",
  "ron",
  "serde",
 ]

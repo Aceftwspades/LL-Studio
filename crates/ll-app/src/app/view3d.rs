@@ -1,0 +1,359 @@
+//! The 3D view (PLAN §9.1, M2c): the assembled piece rendered by
+//! `ll-render` into a texture egui shows, with an exploded view, one layer
+//! solo, a cut-away and Save picture.
+
+use super::App;
+use crate::io;
+use eframe::egui;
+use eframe::egui_wgpu::wgpu;
+use ll_engine::scene::{Role, drawn, scene};
+use ll_render::{Finish, Instance, Renderer, View};
+
+/// The view's state, kept across frames.
+pub(super) struct View3D {
+    renderer: Option<Renderer>,
+    /// The egui texture showing the output, and the size it was bound at.
+    texture: Option<(egui::TextureId, [u32; 2])>,
+    /// What the scene was built from, and what was last rendered.
+    built: Option<u64>,
+    shown: Option<(u64, [u32; 2], [u32; 8])>,
+    pub(super) view: View,
+    /// Parts drawn and the stack's depth, mm, for the caption.
+    caption: String,
+    message: String,
+}
+
+impl Default for View3D {
+    fn default() -> Self {
+        Self {
+            renderer: None,
+            texture: None,
+            built: None,
+            shown: None,
+            view: View {
+                yaw: 20f32.to_radians(),
+                pitch: 14f32.to_radians(),
+                ..View::default()
+            },
+            caption: String::new(),
+            message: String::new(),
+        }
+    }
+}
+
+/// The view as bits, to tell when it changed.
+fn bits(v: &View) -> [u32; 8] {
+    [
+        v.yaw.to_bits(),
+        v.pitch.to_bits(),
+        v.zoom.to_bits(),
+        v.explode.to_bits(),
+        v.solo.map_or(u32::MAX, |s| s),
+        v.cut.map_or(u32::MAX, f32::to_bits),
+        u32::from(v.wall) | (u32::from(v.grain_along_x) << 1),
+        v.exposure.to_bits(),
+    ]
+}
+
+/// Instances for the drawn parts: wood-toned by `wood`, layers stained by
+/// `stain` (one strength per layer, back to front).
+pub(super) fn instances(d: &ll_engine::scene::Drawn, wood: &str, stain: &[f32]) -> Vec<Instance> {
+    let tone = ll_render::wood_tone(wood);
+    d.parts
+        .iter()
+        .map(|&(mesh, at, role)| {
+            let (color, layer, finish) = match role {
+                Role::Layer(i) => (
+                    ll_render::stained(tone, stain.get(i).copied().unwrap_or(0.0)),
+                    u32::try_from(i).ok(),
+                    Finish::Wood,
+                ),
+                Role::Diffuser => ([0.86, 0.86, 0.84], None, Finish::Acrylic),
+                Role::Spacer | Role::FrameRing | Role::FrameLip | Role::FrameBack => {
+                    (tone.map(|c| c * 0.92), None, Finish::Wood)
+                }
+            };
+            Instance {
+                mesh,
+                at,
+                color,
+                layer,
+                finish,
+            }
+        })
+        .collect()
+}
+
+impl App {
+    /// The wood's name (for its tone) and the stain plan's strengths.
+    fn look(&self, n: usize) -> (String, Vec<f32>) {
+        let wood = self
+            .profiles
+            .as_ref()
+            .and_then(|b| b.material(&self.material))
+            .map_or_else(|| self.material.clone(), |m| format!("{} {}", m.id, m.name));
+        let stain = self
+            .finish
+            .and_then(|f| ll_export::assembly::stain_strengths(f, n))
+            .unwrap_or_else(|| vec![0.0; n]);
+        (wood, stain)
+    }
+
+    pub(super) fn canvas_3d(&mut self, ui: &mut egui::Ui) {
+        let n_layers = self.doc.project.piece.layers.len();
+        ui.horizontal(|ui| {
+            let v = &mut self.view3d.view;
+            let l = ui.label("Exploded").id;
+            ui.add(egui::Slider::new(&mut v.explode, 0.0..=1.0).show_value(false))
+                .labelled_by(l)
+                .on_hover_text("Spread the layers apart to see how the piece goes together");
+            let solo = ui.label("Layer").id;
+            egui::ComboBox::from_id_salt("solo")
+                .selected_text(
+                    v.solo
+                        .map_or_else(|| "all".to_owned(), |s| format!("{} only", s + 1)),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut v.solo, None, "all");
+                    for k in 0..n_layers {
+                        let k = u32::try_from(k).unwrap_or(0);
+                        ui.selectable_value(&mut v.solo, Some(k), format!("{} only", k + 1));
+                    }
+                })
+                .response
+                .labelled_by(solo);
+            let mut cut = v.cut.is_some();
+            ui.checkbox(&mut cut, "Cut away")
+                .on_hover_text("Slice the piece to see its layers in section");
+            if cut {
+                let mut c = v.cut.unwrap_or(0.5);
+                let l = ui.label("at").id;
+                ui.add(egui::Slider::new(&mut c, 0.0..=1.0).show_value(false))
+                    .labelled_by(l);
+                v.cut = Some(c);
+            } else {
+                v.cut = None;
+            }
+            ui.checkbox(&mut v.wall, "Wall");
+            if ui
+                .button("Save picture")
+                .on_hover_text("A 2400 × 1800 px PNG of this view in the export folder")
+                .clicked()
+            {
+                self.view3d.message = self.save_picture();
+            }
+            if !self.view3d.caption.is_empty() {
+                ui.label(&self.view3d.caption);
+            }
+            if !self.view3d.message.is_empty() {
+                ui.label(&self.view3d.message);
+            }
+        });
+        let rect = ui.available_rect_before_wrap();
+        let response = ui.allocate_rect(rect, egui::Sense::drag());
+        let v = &mut self.view3d.view;
+        if response.dragged() {
+            let d = response.drag_delta();
+            v.yaw = (v.yaw + d.x * 0.008).clamp(-1.3, 1.3);
+            v.pitch = (v.pitch + d.y * 0.008).clamp(-1.3, 1.3);
+        }
+        if response.hovered() {
+            let scroll = ui.ctx().input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                v.zoom = (v.zoom * libm::expf(scroll * 0.002)).clamp(0.5, 8.0);
+            }
+        }
+        v.grain_along_x = !self.shell.grain_y;
+        let painter = ui.painter_at(rect);
+        let Some(rs) = self.render_state.clone() else {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "The 3D view needs the wgpu renderer.",
+                egui::FontId::proportional(18.0),
+                egui::Color32::DARK_GRAY,
+            );
+            return;
+        };
+        let ppp = ui.ctx().pixels_per_point();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a window's size in pixels, clamped"
+        )]
+        let size = [
+            (rect.width() * ppp).clamp(16.0, 4096.0) as u32,
+            (rect.height() * ppp).clamp(16.0, 4096.0) as u32,
+        ];
+        if !self.build_scene(&rs.device) {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Generating…",
+                egui::FontId::proportional(18.0),
+                egui::Color32::DARK_GRAY,
+            );
+            return;
+        }
+        let key = self.view3d.built.unwrap_or(0);
+        let state = (key, size, bits(&self.view3d.view));
+        let v3 = &mut self.view3d;
+        if v3.shown != Some(state) {
+            let Some(r) = v3.renderer.as_mut() else {
+                return;
+            };
+            let Some(out) = r.render(&rs.device, &rs.queue, size, &v3.view) else {
+                return;
+            };
+            let mut egui_r = rs.renderer.write();
+            v3.texture = Some(match v3.texture {
+                Some((id, s)) if s == size => (id, s),
+                Some((id, _)) => {
+                    egui_r.update_egui_texture_from_wgpu_texture(
+                        &rs.device,
+                        out,
+                        wgpu::FilterMode::Linear,
+                        id,
+                    );
+                    (id, size)
+                }
+                None => (
+                    egui_r.register_native_texture(&rs.device, out, wgpu::FilterMode::Linear),
+                    size,
+                ),
+            });
+            v3.shown = Some(state);
+        }
+        if let Some((id, _)) = v3.texture {
+            painter.image(
+                id,
+                rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
+    }
+
+    /// (Re)builds the scene when the design, thickness, wood or stain
+    /// changed; false while there's nothing to show yet.
+    fn build_scene(&mut self, device: &wgpu::Device) -> bool {
+        let Some((rev, _, e)) = &self.eval else {
+            return false;
+        };
+        let n = e.layers.len();
+        let (wood, stain) = self.look(n);
+        let key = {
+            let mut h: u64 = rev.0 ^ (u64::from(self.thickness().unsigned_abs()) << 40);
+            for b in wood.bytes().chain(self.finish.unwrap_or("").bytes()) {
+                h = h.rotate_left(5) ^ u64::from(b);
+            }
+            h
+        };
+        if self.view3d.built == Some(key) && self.view3d.renderer.is_some() {
+            return true;
+        }
+        let meshes: Vec<Option<&ll_mesh::Mesh2D>> = e
+            .layers
+            .iter()
+            .map(|l| l.mesh.as_ref().map(ll_engine::pipeline::Up::mesh))
+            .collect();
+        if meshes.iter().all(Option::is_none) {
+            return false;
+        }
+        let piece = &self.doc.project.piece;
+        let sc = scene(piece, self.thickness(), super::STOCK);
+        let d = drawn(&sc, &meshes);
+        let inst = instances(&d, &wood, &stain);
+        let r = self
+            .view3d
+            .renderer
+            .get_or_insert_with(|| Renderer::new(device, 2_048));
+        r.set_scene(device, &d.slabs, &inst);
+        self.view3d.caption = format!(
+            "{} parts, {} mm deep",
+            d.parts.len(),
+            ll_export::svg::write::mm(sc.depth)
+        );
+        self.view3d.built = Some(key);
+        self.view3d.shown = None;
+        true
+    }
+
+    /// Renders this view at 2× of 2400 × 1800 with a 4096² shadow map,
+    /// averages it down and writes a PNG into the export folder.
+    fn save_picture(&mut self) -> String {
+        let Some(rs) = self.render_state.clone() else {
+            return "Pictures need the wgpu renderer.".to_owned();
+        };
+        let Some((_, _, e)) = &self.eval else {
+            return "Nothing to picture yet.".to_owned();
+        };
+        let meshes: Vec<Option<&ll_mesh::Mesh2D>> = e
+            .layers
+            .iter()
+            .map(|l| l.mesh.as_ref().map(ll_engine::pipeline::Up::mesh))
+            .collect();
+        let (wood, stain) = self.look(e.layers.len());
+        let sc = scene(&self.doc.project.piece, self.thickness(), super::STOCK);
+        let d = drawn(&sc, &meshes);
+        let mut r = Renderer::new(&rs.device, 4_096);
+        r.set_scene(&rs.device, &d.slabs, &instances(&d, &wood, &stain));
+        if r.render(&rs.device, &rs.queue, [4_800, 3_600], &self.view3d.view)
+            .is_none()
+        {
+            return "The picture couldn't be rendered.".to_owned();
+        }
+        let Some((px, size)) = r.read_rgba(&rs.device, &rs.queue) else {
+            return "The picture couldn't be read back.".to_owned();
+        };
+        let (px, size) = ll_render::downsample(&px, size, 2);
+        let name = format!(
+            "{}_mockup.png",
+            self.doc.project.name.replace([' ', '/', '\\'], "-")
+        );
+        match io::write_png(&self.export_dir, &name, &px, size) {
+            Ok(path) => format!("Saved {path}"),
+            Err(e) => e,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layers_take_the_wood_and_the_stain_and_parts_their_finish() {
+        let sq = ll_mesh::Mesh2D {
+            vertices: vec![[0, 0], [10_000, 0], [10_000, 10_000], [0, 10_000]],
+            indices: vec![0, 1, 2, 0, 2, 3],
+        };
+        let mut p = ll_gen::recipe::mandala_piece(2, 120_000, 6_000, ll_gen::recipe::Wood::PLY);
+        p.make.backlit = true;
+        let sc = scene(&p, 3_000, (304_800, 304_800));
+        let d = drawn(&sc, &[Some(&sq), Some(&sq)]);
+        let inst = instances(&d, "walnut-3mm-20w Walnut 3 mm", &[1.0, 0.0]);
+        let walnut = ll_render::wood_tone("walnut");
+        let front = inst.iter().find(|i| i.layer == Some(1)).unwrap();
+        let want = ll_render::stained(walnut, 0.0);
+        assert!(
+            front
+                .color
+                .iter()
+                .zip(want)
+                .all(|(a, b)| (a - b).abs() < 1e-6),
+            "unstained walnut"
+        );
+        let back = inst.iter().find(|i| i.layer == Some(0)).unwrap();
+        assert!(
+            back.color[0] < front.color[0],
+            "the back layer is stained darker"
+        );
+        assert!(
+            inst.iter().any(|i| i.finish == Finish::Acrylic),
+            "the diffuser"
+        );
+        // Solo-able: layers carry their index, other parts none.
+        assert_eq!(inst.iter().filter(|i| i.layer.is_some()).count(), 2);
+    }
+}

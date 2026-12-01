@@ -109,6 +109,28 @@ pub(crate) fn write_text(dir: &str, name: &str, text: &str) -> Result<String, St
     Ok(path.display().to_string())
 }
 
+/// Writes RGBA pixels as a PNG into `dir`; returns the path written.
+pub(crate) fn write_png(
+    dir: &str,
+    name: &str,
+    rgba: &[u8],
+    [w, h]: [u32; 2],
+) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut bytes, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+        let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+        writer.write_image_data(rgba).map_err(|e| e.to_string())?;
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("couldn't create {dir}: {e}"))?;
+    let path = PathBuf::from(dir).join(name);
+    write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
 /// The saved offcuts of `material` at `thickness` (none in tests).
 pub(crate) fn offcuts_for(material: &str, thickness: i32) -> Vec<ll_model::offcut::Offcut> {
     let Some(dir) = profile_dir().filter(|_| !cfg!(test)) else {

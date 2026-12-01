@@ -39,12 +39,33 @@ fn place(i: VIn) -> vec3<f32> {
 }
 ";
 
-/// The shadow pass: depth from the light.
+/// The shadow pass: depth from the light. Cut-away and solo leave the
+/// same parts out of the shadow as out of the picture.
 pub(crate) fn shadow() -> String {
     format!(
         "{COMMON}
-@vertex fn vs(i: VIn) -> @builtin(position) vec4<f32> {{
-    return u.light_vp * vec4<f32>(place(i), 1.0);
+struct SOut {{
+    @builtin(position) pos: vec4<f32>,
+    @location(0) x: f32,
+    @location(1) @interpolate(flat) info: vec2<f32>,
+}};
+
+@vertex fn vs(i: VIn) -> SOut {{
+    var o: SOut;
+    let w = place(i);
+    o.pos = u.light_vp * vec4<f32>(w, 1.0);
+    o.x = w.x;
+    o.info = i.info;
+    return o;
+}}
+
+@fragment fn fs(v: SOut) {{
+    if (u.p0.y >= 0.0 && abs(v.info.x - u.p0.y) > 0.5) {{
+        discard;
+    }}
+    if (v.x > u.p0.z) {{
+        discard;
+    }}
 }}
 "
     )

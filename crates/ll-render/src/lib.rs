@@ -22,8 +22,11 @@ mod shaders;
 
 use wgpu::util::DeviceExt as _;
 
-/// The output texture's format (what egui shows and stills read).
-pub const OUTPUT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// The output texture's format: what egui shows (it wants `Rgba8Unorm`
+/// holding sRGB-encoded values) and stills read back.
+pub const OUTPUT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// The tone map writes through an sRGB view of it, which encodes.
+const OUTPUT_SRGB: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
@@ -138,7 +141,9 @@ struct Targets {
     hdr: wgpu::TextureView,
     tonemap_bind: wgpu::BindGroup,
     output: wgpu::Texture,
+    /// For egui (plain) and for the tone map (sRGB).
     output_view: wgpu::TextureView,
+    output_srgb: wgpu::TextureView,
 }
 
 /// The renderer: pipelines and targets, kept across frames.
@@ -227,7 +232,9 @@ impl Renderer {
         });
         let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ll-render shadow"),
-            entries: &[uniform_entry(wgpu::ShaderStages::VERTEX)],
+            entries: &[uniform_entry(
+                wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+            )],
         });
         let tonemap_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ll-render tone map"),
@@ -360,7 +367,12 @@ impl Renderer {
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &vb,
             },
-            fragment: None,
+            fragment: Some(wgpu::FragmentState {
+                module: &shadow_mod,
+                entry_point: Some("fs"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[],
+            }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(depth_state(wgpu::DepthBiasState {
                 constant: 2,
@@ -386,7 +398,7 @@ impl Renderer {
                 entry_point: Some("fs"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: OUTPUT,
+                    format: OUTPUT_SRGB,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -538,7 +550,7 @@ impl Renderer {
             height: size[1],
             depth_or_array_layers: 1,
         };
-        let tex = |label, format, samples, usage| {
+        let tex = |label, format: wgpu::TextureFormat, samples, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: extent,
@@ -547,7 +559,11 @@ impl Renderer {
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage,
-                view_formats: &[],
+                view_formats: if format == OUTPUT {
+                    &[OUTPUT_SRGB]
+                } else {
+                    &[]
+                },
             })
         };
         let view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor::default());
@@ -593,6 +609,10 @@ impl Renderer {
             hdr: hdr_view,
             tonemap_bind,
             output_view: view(&output),
+            output_srgb: output.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(OUTPUT_SRGB),
+                ..Default::default()
+            }),
             output,
         });
     }
@@ -653,7 +673,8 @@ impl Renderer {
     }
 
     /// Renders the scene for `view` at `size` pixels into the output
-    /// texture, and returns its view (for egui) .
+    /// texture, and returns its view for egui (`Rgba8Unorm`, sRGB-encoded,
+    /// as `egui_wgpu`'s native textures must be).
     pub fn render(
         &mut self,
         device: &wgpu::Device,
@@ -748,7 +769,7 @@ impl Renderer {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ll-render tone map"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.output_view,
+                    view: &t.output_srgb,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -769,7 +790,7 @@ impl Renderer {
         Some(&t.output_view)
     }
 
-    /// The output's pixels (RGBA, 8 bits, sRGB, rows top to bottom), read
+    /// The output's pixels (RGBA, 8 bits, sRGB-encoded, rows top to bottom), read
     /// back after [`Renderer::render`] (blocks until the GPU is done).
     #[must_use]
     pub fn read_rgba(
@@ -974,7 +995,8 @@ mod tests {
     }
 
     /// Renders a back plate and a front plate with a big hole on 6 mm
-    /// spacers; `None` without a GPU (or lavapipe).
+    /// spacers; `None` without a GPU (or lavapipe). With one, a failed
+    /// render fails the test.
     fn render(view: &View) -> Option<(Vec<u8>, [u32; 2])> {
         let (device, queue) = headless()?;
         let back = ll_mesh::extrude(&plate(50_000, 1), 0.0, 3.0);
@@ -1001,8 +1023,11 @@ mod tests {
                 },
             ],
         );
-        r.render(&device, &queue, [320, 240], view)?;
-        r.read_rgba(&device, &queue)
+        assert!(
+            r.render(&device, &queue, [320, 240], view).is_some(),
+            "the render failed"
+        );
+        Some(r.read_rgba(&device, &queue).expect("the read-back failed"))
     }
 
     fn at(img: &(Vec<u8>, [u32; 2]), x: u32, y: u32) -> [u8; 3] {

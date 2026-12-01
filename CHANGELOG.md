@@ -245,6 +245,10 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
     - **Tools:** exploded view, one-layer solo and a cut-away, where the inside of a slab seen through the cut shows a flat core colour.
     - **Colours:** woods are toned by name (birch ply by default; walnut, cherry, oak, maple, padauk, purpleheart, mahogany, beech, basswood), and the stain plans darken layers by their strength.
     - **Stills:** pixels can be read back and averaged down in linear light for supersampled stills.
+  - **The app's 3D view on `ll-render`** (the renderer spike is gone). It builds the assembled scene (layers, spacers, frame, diffuser) from the evaluation's meshes, in the current wood and stain plan. The scene is rebuilt only when the design, thickness, wood or stain changes, and the view re-renders only when it changes.
+    - **Controls:** drag to turn, scroll to zoom. **Exploded** (slider), **Layer** (all, or one alone), **Cut away** (with a slider for where), **Wall**, and **Save picture**, which renders 2× of 2400 × 1800 with a 4096² shadow map, averages it down and writes `<project>_mockup.png` to the export folder. The caption gives the parts and the depth (55 parts, 57 mm for the 7-layer sample).
+    - **Shadows:** cut-away and solo leave the same parts out of the shadow as out of the picture.
+    - **Colours:** egui's native textures must be `Rgba8Unorm` holding sRGB-encoded values. The output is that texture, written through an sRGB view, so the app shows the same colours as the PNGs.
   - **PNG mock-ups (`ll-cli mockup`):** renders a saved project (`--project`) or any mandala options to a PNG: 1600 × 1200 px by default, from 2× supersampling with a 4096² shadow map.
     - **Options:** `--yaw` and `--pitch` in degrees, `--explode`, `--stain tunnel|ombre|alternate`, `--no-wall`, `--size`, `--supersample`.
     - **Hardware:** it needs a GPU, or lavapipe on Linux. A 5-layer 200 mm mandala (172,112 triangles) takes about 4 s on lavapipe.
