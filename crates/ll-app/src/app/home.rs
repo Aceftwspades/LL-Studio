@@ -129,6 +129,13 @@ impl App {
             {
                 self.lamp.open = true;
             }
+            if ui
+                .button("Tile panel…")
+                .on_hover_text("A wall-art panel of Penrose tiles, a pattern that never repeats: every edge cut once for the tiles either side, and a back board")
+                .clicked()
+            {
+                self.tiles.open = true;
+            }
             let l = ui.label("Open").id;
             ui.add(
                 egui::TextEdit::singleline(&mut self.open_text)

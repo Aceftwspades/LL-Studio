@@ -52,6 +52,7 @@ mod prefs;
 mod sign;
 mod soundwave;
 mod starmap;
+mod tiles;
 mod view3d;
 
 /// How the canvas shows the piece (UI_DESIGN §3.4: 2D stack, exploded,
@@ -295,6 +296,7 @@ pub(crate) struct App {
     /// The Preferences window.
     prefs: Prefs,
     lamp: lamp::LampState,
+    tiles: tiles::TilesState,
     inlay: inlay::InlayState,
     wave: soundwave::WaveState,
     stars: starmap::StarState,
@@ -387,6 +389,7 @@ impl App {
             last_total: String::new(),
             prefs: Prefs::default(),
             lamp: lamp::LampState::default(),
+            tiles: tiles::TilesState::default(),
             inlay: inlay::InlayState::default(),
             wave: soundwave::WaveState::default(),
             stars: starmap::StarState::default(),
@@ -2529,6 +2532,7 @@ impl eframe::App for App {
         self.home_confirm(&ctx);
         self.prefs_window(&ctx);
         self.lamp_window(&ctx);
+        self.tiles_window(&ctx);
         self.inlay_window(&ctx);
         self.wave_window(&ctx);
         self.star_window(&ctx);
@@ -2734,6 +2738,24 @@ mod tests {
             h.query_by_label("Accept all notes").is_none(),
             "every note is accepted"
         );
+    }
+
+    #[test]
+    fn the_tile_panel_window_opens_from_home_and_sums_up_the_panel() {
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(1440.0, 900.0))
+            .build_eframe(|cc| App::new(&cc.egui_ctx));
+        h.run_steps(2);
+        h.get_by_label("Tile panel…").click();
+        h.run_steps(3);
+        let _ = h.get_by_label("Kites & darts");
+        assert!(
+            h.query_by_label_contains("kites, ").is_some(),
+            "the summary counts the kites"
+        );
+        h.get_by_label("Rhombs").click();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("thick rhombs").is_some());
     }
 
     #[test]

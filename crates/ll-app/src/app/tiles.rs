@@ -1,0 +1,218 @@
+//! The tile-panel window (PLAN §5.0's tile sets, M3a; UI_DESIGN §3.3): a
+//! wall-art panel of Penrose tiles, its pieces previewed, and Export.
+
+use super::App;
+use crate::io;
+use eframe::egui;
+use egui::{Color32, Pos2, Stroke};
+use ll_engine::pipeline::ProfilesIn;
+use ll_engine::tiles::{Fill, Frame, Made, TileSet, make};
+use ll_gen::tiles::{TileKind, Tiling};
+
+/// The window's settings, mm.
+pub(super) struct TilesState {
+    pub(super) open: bool,
+    tiling: Tiling,
+    frame: Frame,
+    size: f64,
+    edge: f64,
+    border: f64,
+    whole: bool,
+    two_woods: bool,
+    message: String,
+}
+
+impl Default for TilesState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            tiling: Tiling::KitesDarts,
+            frame: Frame::Circle,
+            size: 280.0,
+            edge: 40.0,
+            border: 8.0,
+            whole: false,
+            two_woods: false,
+            message: String::new(),
+        }
+    }
+}
+
+#[expect(clippy::cast_possible_truncation, reason = "a panel's size in µm")]
+fn um(mm: f64) -> i32 {
+    (mm * 1_000.0).round() as i32
+}
+
+impl App {
+    /// The panel the window describes, with the current wood's kerf.
+    fn tiles_spec(&self) -> TileSet {
+        let s = &self.tiles;
+        let kerf = self
+            .profiles
+            .as_ref()
+            .and_then(|b| b.material(&self.material))
+            .map_or(0, |m| {
+                let k = ProfilesIn::new(m, self.thickness()).kerf();
+                (k.release.0 + k.release.1) / 2
+            });
+        TileSet {
+            tiling: s.tiling,
+            frame: s.frame,
+            size: um(s.size),
+            edge: um(s.edge),
+            border: um(s.border),
+            fill: if s.whole { Fill::Whole } else { Fill::Clip },
+            two_woods: s.two_woods,
+            sheet: super::STOCK,
+            kerf,
+        }
+    }
+
+    pub(super) fn tiles_window(&mut self, ctx: &egui::Context) {
+        if !self.tiles.open {
+            return;
+        }
+        let made: Result<Made, String> = make(&self.tiles_spec());
+        let mut open = true;
+        let mut export = false;
+        egui::Window::new("Tile panel")
+            .open(&mut open)
+            .default_width(720.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(260.0);
+                        let s = &mut self.tiles;
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut s.tiling, Tiling::KitesDarts, "Kites & darts");
+                            ui.selectable_value(&mut s.tiling, Tiling::Rhombs, "Rhombs");
+                        });
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut s.frame, Frame::Circle, "Circle");
+                            ui.selectable_value(&mut s.frame, Frame::Square, "Square");
+                        });
+                        let num = |ui: &mut egui::Ui, label: &str, v: &mut f64, r: (f64, f64), hover: &str| {
+                            ui.horizontal(|ui| {
+                                let l = ui.label(label).id;
+                                ui.add(egui::DragValue::new(v).range(r.0..=r.1).speed(1.0).suffix(" mm"))
+                                    .labelled_by(l)
+                                    .on_hover_text(hover);
+                            });
+                        };
+                        num(ui, "Across", &mut s.size, (80.0, 295.0), "The panel's size: the disc's diameter or the square's side");
+                        num(ui, "Tile edge", &mut s.edge, (15.0, 120.0), "The tiles' long edge, about: the tiling steps by the golden ratio");
+                        num(ui, "Border", &mut s.border, (4.0, 40.0), "The frame round the tiles");
+                        ui.checkbox(&mut s.whole, "Whole tiles only")
+                            .on_hover_text("Keep whole tiles, the border following them, instead of filling the frame to the border");
+                        ui.checkbox(&mut s.two_woods, "Two woods")
+                            .on_hover_text("Cut the panel twice in two woods and swap one kind of tile between them");
+                        ui.add_space(6.0);
+                        if ui
+                            .add_enabled(made.is_ok(), egui::Button::new("Export"))
+                            .on_hover_text("Write the panel and its back board to the export folder")
+                            .clicked()
+                        {
+                            export = true;
+                        }
+                        if !s.message.is_empty() {
+                            ui.label(&s.message);
+                        }
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| match &made {
+                        Ok(m) => {
+                            preview(ui, m);
+                            for line in &m.lines {
+                                ui.label(line);
+                            }
+                        }
+                        Err(e) => {
+                            ui.colored_label(ui.visuals().error_fg_color, e);
+                        }
+                    });
+                });
+            });
+        if export && let Ok(m) = &made {
+            self.tiles.message = self.write_tiles(m);
+        }
+        self.tiles.open = open;
+    }
+
+    /// Writes the cut files as the laser software wants them.
+    fn write_tiles(&self, m: &Made) -> String {
+        let mut n = 0;
+        for (name, doc) in &m.sheets {
+            let stem = name.strip_suffix(".svg").unwrap_or(name).to_owned();
+            for (suffix, d) in ll_export::adapter::files(doc, self.software) {
+                let file = if suffix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{stem}_{suffix}.svg")
+                };
+                if let Err(e) = io::write_sheet(&self.export_dir, &file, &d) {
+                    return e;
+                }
+                n += 1;
+            }
+        }
+        format!("Wrote {n} cut file(s) to {}", self.export_dir)
+    }
+}
+
+/// The pieces, coloured by kind, scaled to fit 420 × 420 points.
+fn preview(ui: &mut egui::Ui, m: &Made) {
+    let (resp, painter) = ui.allocate_painter(egui::vec2(420.0, 420.0), egui::Sense::hover());
+    let r = resp.rect;
+    painter.rect_filled(r, 4.0, ui.visuals().extreme_bg_color);
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for p in m.pieces.iter().flat_map(|(_, poly)| poly) {
+        (x0, y0, x1, y1) = (x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1]));
+    }
+    if x1 <= x0 {
+        return;
+    }
+    let k =
+        ((f64::from(r.width()) - 20.0) / (x1 - x0)).min((f64::from(r.height()) - 20.0) / (y1 - y0));
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    #[expect(clippy::cast_possible_truncation, reason = "screen points")]
+    let at = |p: &[f64; 2]| {
+        Pos2::new(
+            r.center().x + ((p[0] - cx) * k) as f32,
+            r.center().y + ((p[1] - cy) * k) as f32,
+        )
+    };
+    let ink = ui.visuals().text_color();
+    for (kind, poly) in &m.pieces {
+        let fill = match kind {
+            TileKind::Kite | TileKind::Thick => Color32::from_rgb(0xc8, 0xa0, 0x6e),
+            TileKind::Dart | TileKind::Thin => Color32::from_rgb(0x6e, 0x4a, 0x2c),
+        };
+        let pts: Vec<Pos2> = poly.iter().map(at).collect();
+        fill_polygon(&painter, &pts, fill);
+        painter.add(egui::Shape::closed_line(
+            pts,
+            Stroke::new(0.6, ink.gamma_multiply(0.6)),
+        ));
+    }
+}
+
+/// `pts` filled (darts are concave, and egui fills only convex shapes):
+/// triangulated, as a mesh.
+fn fill_polygon(painter: &egui::Painter, pts: &[Pos2], colour: Color32) {
+    #[expect(clippy::cast_possible_truncation, reason = "screen points × 100")]
+    let mut ring: Vec<ll_core::geom::Point> = pts
+        .iter()
+        .map(|p| ll_core::geom::Point::new((p.x * 100.0) as i32, (p.y * 100.0) as i32))
+        .collect();
+    if ll_core::flatten::area2(&ring) < 0 {
+        ring.reverse();
+    }
+    let m = ll_mesh::triangulate(&[vec![ring]]);
+    let mut mesh = egui::Mesh::default();
+    #[expect(clippy::cast_precision_loss, reason = "screen points")]
+    for v in &m.vertices {
+        mesh.colored_vertex(Pos2::new(v[0] as f32 / 100.0, v[1] as f32 / 100.0), colour);
+    }
+    mesh.indices = m.indices;
+    painter.add(egui::Shape::mesh(mesh));
+}
