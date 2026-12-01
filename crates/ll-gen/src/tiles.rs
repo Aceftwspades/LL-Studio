@@ -82,6 +82,76 @@ impl Tile {
         (a / 2.0).abs()
     }
 
+    /// The corner angles inside it, degrees, in corner order.
+    #[must_use]
+    pub fn angles(&self) -> [f64; 4] {
+        let c = &self.corners;
+        let mut out = [0.0; 4];
+        for (i, o) in out.iter_mut().enumerate() {
+            let (prev, p, next) = (c[(i + 3) % 4], c[i], c[(i + 1) % 4]);
+            let a = libm::atan2(prev[1] - p[1], prev[0] - p[0])
+                - libm::atan2(next[1] - p[1], next[0] - p[0]);
+            let mut deg = a.to_degrees();
+            while deg < 0.0 {
+                deg += 360.0;
+            }
+            *o = deg;
+        }
+        out
+    }
+
+    /// Conway's matching arcs on a kite or a dart (long edge `long`), as
+    /// polylines in 2° steps; none on a rhomb. Laid on a tiling they join
+    /// into continuous curves, crossing every edge at the same point from
+    /// both tiles:
+    /// - a kite's round its head (radius `long`/φ, across the long edges)
+    ///   and round its tail (`long`/φ², across the short edges);
+    /// - a dart's round its tip (`long`/φ²) and round its reflex corner
+    ///   (`long`/φ³).
+    #[must_use]
+    pub fn arcs(&self, long: f64) -> Vec<Vec<[f64; 2]>> {
+        let a = self.angles();
+        // The corner by its angle (the far one, opposite, is the other
+        // arc's centre).
+        let find = |deg: f64| a.iter().position(|&x| (x - deg).abs() < 1.0);
+        let (near, far, r_near, r_far) = match self.kind {
+            TileKind::Kite => match find(144.0) {
+                Some(t) => ((t + 2) % 4, t, long / PHI, long / (PHI * PHI)),
+                None => return Vec::new(),
+            },
+            TileKind::Dart => match find(216.0) {
+                Some(r) => ((r + 2) % 4, r, long / (PHI * PHI), long / (PHI * PHI * PHI)),
+                None => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        let c = &self.corners;
+        let arc = |k: usize, radius: f64| {
+            // From the direction of the next corner round to the previous
+            // one, the inside of the tile (corners run anticlockwise).
+            let p = c[k];
+            let (next, prev) = (c[(k + 1) % 4], c[(k + 3) % 4]);
+            let from = libm::atan2(next[1] - p[1], next[0] - p[0]);
+            let mut span = libm::atan2(prev[1] - p[1], prev[0] - p[0]) - from;
+            while span < 0.0 {
+                span += core::f64::consts::TAU;
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a few hundred steps"
+            )]
+            let steps = (span.to_degrees() / 2.0).ceil().max(1.0) as u32;
+            (0..=steps)
+                .map(|i| {
+                    let t = from + span * f64::from(i) / f64::from(steps);
+                    [p[0] + radius * libm::cos(t), p[1] + radius * libm::sin(t)]
+                })
+                .collect::<Vec<_>>()
+        };
+        vec![arc(near, r_near), arc(far, r_far)]
+    }
+
     /// Whether `p` is inside it (its edges count as inside).
     #[must_use]
     pub fn contains(&self, p: [f64; 2]) -> bool {
@@ -335,6 +405,56 @@ mod tests {
             let n = tiles.iter().filter(|t| t.contains(p)).count();
             assert_eq!(n, 1, "{p:?} in {n} tiles");
         }
+    }
+
+    #[test]
+    fn the_matching_arcs_cross_every_shared_edge_at_one_point() {
+        let (tiles, long) = penrose_tiles(Tiling::KitesDarts, 150_000.0, 30_000.0);
+        // Each tile's arc ends, on its edges.
+        let key = |p: P| {
+            (
+                libm::round(p[0] / 2.0) as i64,
+                libm::round(p[1] / 2.0) as i64,
+            )
+        };
+        let edge_key = |a: P, b: P| {
+            let (x, y) = (key(a), key(b));
+            if x <= y { (x, y) } else { (y, x) }
+        };
+        let mut ends: BTreeMap<((i64, i64), (i64, i64)), Vec<Vec<(i64, i64)>>> = BTreeMap::new();
+        for t in &tiles {
+            let arcs = t.arcs(long);
+            assert_eq!(arcs.len(), 2);
+            for e in 0..4 {
+                let (a, b) = (t.corners[e], t.corners[(e + 1) % 4]);
+                let mut on: Vec<(i64, i64)> = Vec::new();
+                for arc in &arcs {
+                    for &p in [arc[0], arc[arc.len() - 1]].iter() {
+                        // On the segment a–b?
+                        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                        let len = libm::hypot(dx, dy);
+                        let cross = ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / len;
+                        let along = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len;
+                        if cross < 1.0 && along > 1.0 && along < len - 1.0 {
+                            on.push(key(p));
+                        }
+                    }
+                }
+                on.sort_unstable();
+                ends.entry(edge_key(a, b)).or_default().push(on);
+            }
+        }
+        // Every arc crosses each edge once…
+        let mut shared = 0;
+        for (e, sides) in &ends {
+            assert!(sides.iter().all(|s| s.len() == 1), "{e:?}: {sides:?}");
+            // …and where two tiles share it, at the same point.
+            if let [x, y] = &sides[..] {
+                assert_eq!(x, y, "the arcs break at {e:?}");
+                shared += 1;
+            }
+        }
+        assert!(shared > 100, "{shared}");
     }
 
     #[test]

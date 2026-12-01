@@ -143,14 +143,15 @@ USAGE:
                                         --clear-bulb: a filament bulb's sharper shadows, where a
                                         frosted bulb's glow blurs them)
     ll-cli tiles [--tiling kites|rhombs] [--shape circle|square] [--size MM] [--edge MM]
-                 [--border MM] [--whole] [--two-woods] [--material ID] [--thickness MM]
+                 [--border MM] [--whole] [--arcs] [--two-woods] [--material ID] [--thickness MM]
                  [--sheet WxH] [--out-dir DIR]
                                         a wall-art panel of Penrose tiles (kites and darts, or
                                         rhombs; never repeating), 280 mm across by default: the
                                         tiling fills the frame to its border (--whole: whole
                                         tiles only), every edge cut once for the tiles either
                                         side, and a back board with their places scored;
-                                        --two-woods cuts it twice to swap the darts
+                                        --two-woods cuts it twice to swap the darts; --arcs
+                                        scores the matching arcs, curves running across the tiles
     ll-cli offcuts [clear | drop ID]    the saved offcuts (leftover sheet areas), or forget them
     ll-cli time-calibrate --estimated MIN --actual MIN [--machine ID]
                                         after timing a sheet: corrects every cutting-time estimate

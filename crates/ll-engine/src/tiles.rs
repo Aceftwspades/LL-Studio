@@ -18,6 +18,9 @@
 //!   the gluing guide.
 //! - **Two woods:** the panel cut twice, in two woods; swap every dart (or
 //!   thin rhomb) between them and each panel has both woods.
+//! - **Matching arcs** (kites and darts): Conway's arcs scored on every
+//!   tile, joining into continuous curves across the panel (PLAN §4's
+//!   matching-rule engravings).
 //!
 //! Lengths are µm; the cut files' y points down.
 
@@ -70,6 +73,8 @@ pub struct TileSet {
     pub fill: Fill,
     /// Cut twice, in two woods, one kind of tile swapped between them.
     pub two_woods: bool,
+    /// Score the matching arcs on the tiles (kites and darts).
+    pub arcs: bool,
     /// The sheet.
     pub sheet: (i32, i32),
     /// The release kerf (the frame's outer edge is grown by half of it).
@@ -437,19 +442,62 @@ pub fn make(t: &TileSet) -> Result<Made, String> {
             t.size + 2 * grow,
         ),
     };
+    // The matching arcs, scored first, inside the border.
+    let mut arcs: Vec<Contour> = Vec::new();
+    if t.arcs {
+        let limit = match t.fill {
+            Fill::Clip => inner,
+            Fill::Whole => half,
+        };
+        for tile in &kept {
+            for arc in tile.arcs(long) {
+                let mut run: Vec<Point> = Vec::new();
+                let mut flush = |run: &mut Vec<Point>| {
+                    if run.len() > 1 {
+                        arcs.push(Contour {
+                            start: run[0],
+                            segs: run[1..].iter().map(|&to| Seg::Line { to }).collect(),
+                            closed: false,
+                        });
+                    }
+                    run.clear();
+                };
+                for w in arc.windows(2) {
+                    match clip_segment(w[0], w[1], t.frame, limit) {
+                        Some((u, v)) => {
+                            let (u, v) = (at(u), at(v));
+                            if run.last() != Some(&u) {
+                                flush(&mut run);
+                                run.push(u);
+                            }
+                            run.push(v);
+                        }
+                        None => flush(&mut run),
+                    }
+                }
+                flush(&mut run);
+            }
+        }
+    }
+    let mut paths = Vec::new();
+    if !arcs.is_empty() {
+        paths.push(PathItem {
+            op: Op::Score,
+            contours: arcs,
+        });
+    }
+    paths.push(PathItem {
+        op: Op::Shared,
+        contours: cut_runs.clone(),
+    });
+    paths.push(PathItem {
+        op: Op::Release,
+        contours: vec![outline(t.kerf / 2)],
+    });
     let panel = Document {
         width_um: t.sheet.0,
         height_um: t.sheet.1,
-        paths: vec![
-            PathItem {
-                op: Op::Shared,
-                contours: cut_runs.clone(),
-            },
-            PathItem {
-                op: Op::Release,
-                contours: vec![outline(t.kerf / 2)],
-            },
-        ],
+        paths,
     };
     let back = Document {
         width_um: t.sheet.0,
@@ -567,6 +615,7 @@ mod tests {
             border: 8_000,
             fill: Fill::Clip,
             two_woods: false,
+            arcs: false,
             sheet: (304_800, 304_800),
             kerf: 170,
         }
@@ -717,6 +766,36 @@ mod tests {
             poly.iter()
                 .all(|c| (lo..=hi).contains(&c[0]) && (lo..=hi).contains(&c[1]))
         }));
+    }
+
+    #[test]
+    fn the_matching_arcs_are_scored_inside_the_border() {
+        let m = make(&TileSet {
+            arcs: true,
+            ..set()
+        })
+        .unwrap();
+        let d = &m.sheets[0].1;
+        assert!(lint(&write(d)).is_empty(), "{:?}", lint(&write(d)));
+        // Scored first, before the cuts.
+        assert_eq!(d.paths[0].op, Op::Score);
+        let (cx, cy) = (145_000.0, 145_000.0);
+        let mut n = 0;
+        for c in &d.paths[0].contours {
+            for p in std::iter::once(c.start).chain(c.segs.iter().map(|s| s.to())) {
+                n += 1;
+                assert!(libm::hypot(f64::from(p.x) - cx, f64::from(p.y) - cy) <= 132_001.0);
+            }
+        }
+        assert!(n > 1_000, "{n}");
+        // Rhombs have none.
+        let r = make(&TileSet {
+            arcs: true,
+            tiling: Tiling::Rhombs,
+            ..set()
+        })
+        .unwrap();
+        assert!(r.sheets[0].1.paths.iter().all(|p| p.op != Op::Score));
     }
 
     #[test]

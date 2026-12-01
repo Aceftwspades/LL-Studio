@@ -24,6 +24,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
             border: 8_000,
             fill: Fill::Clip,
             two_woods: false,
+            arcs: false,
             sheet: (304_800, 304_800),
             kerf: 0,
         },
@@ -54,6 +55,11 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
             "--border" => o.set.border = um(val, name)?,
             "--whole" => {
                 o.set.fill = Fill::Whole;
+                i += 1;
+                continue;
+            }
+            "--arcs" => {
+                o.set.arcs = true;
                 i += 1;
                 continue;
             }

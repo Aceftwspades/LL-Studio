@@ -19,6 +19,7 @@ pub(super) struct TilesState {
     border: f64,
     whole: bool,
     two_woods: bool,
+    arcs: bool,
     message: String,
 }
 
@@ -33,6 +34,7 @@ impl Default for TilesState {
             border: 8.0,
             whole: false,
             two_woods: false,
+            arcs: false,
             message: String::new(),
         }
     }
@@ -63,6 +65,7 @@ impl App {
             border: um(s.border),
             fill: if s.whole { Fill::Whole } else { Fill::Clip },
             two_woods: s.two_woods,
+            arcs: s.arcs,
             sheet: super::STOCK,
             kerf,
         }
@@ -104,6 +107,10 @@ impl App {
                         num(ui, "Border", &mut s.border, (4.0, 40.0), "The frame round the tiles");
                         ui.checkbox(&mut s.whole, "Whole tiles only")
                             .on_hover_text("Keep whole tiles, the border following them, instead of filling the frame to the border");
+                        if s.tiling == Tiling::KitesDarts {
+                            ui.checkbox(&mut s.arcs, "Matching arcs")
+                                .on_hover_text("Score Conway's arcs on the tiles: they join into curves running across the panel");
+                        }
                         ui.checkbox(&mut s.two_woods, "Two woods")
                             .on_hover_text("Cut the panel twice in two woods and swap one kind of tile between them");
                         ui.add_space(6.0);
