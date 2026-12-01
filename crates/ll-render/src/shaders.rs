@@ -22,7 +22,8 @@ struct U {
     // xy: the cut fields' centre, mm; z: layer to layer, mm; w: the back
     // layer's back face, mm.
     p3: vec4<f32>,
-    // x: the layers' thickness, mm.
+    // x: the layers' thickness, mm; yz: this tile's place in the whole
+    // picture, pixels.
     p4: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
@@ -145,8 +146,14 @@ var<private> DISC: array<vec2<f32>, 16> = array<vec2<f32>, 16>(
 // Soft shadows: PCF whose radius grows with the distance from the blocker
 // (a cheap PCSS), so a layer's shadow on the one behind it blurs with the
 // gap: the depth cue (PLAN §9.1).
-fn shadow(w: vec3<f32>, n: vec3<f32>) -> f32 {{
+fn shadow(w: vec3<f32>, n: vec3<f32>, px: vec2<f32>) -> f32 {{
     let texel = u.light.w;
+    // The disc turned per pixel (interleaved gradient noise, by the pixel's
+    // place in the whole picture): where a lace's holes line up with the
+    // taps, a fixed disc leaves speckles in a wide penumbra; turned, they
+    // become fine noise that supersampling averages away.
+    let turn = 6.2831853 * fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715))));
+    let rot = mat2x2<f32>(cos(turn), sin(turn), -sin(turn), cos(turn));
     let lp = u.light_vp * vec4<f32>(w + n * texel * 1.5, 1.0);
     let ndc = lp.xyz / lp.w;
     let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
@@ -159,7 +166,7 @@ fn shadow(w: vec3<f32>, n: vec3<f32>) -> f32 {{
     var sum = 0.0;
     var cnt = 0.0;
     for (var k = 0; k < 16; k = k + 1) {{
-        let q = clamp(vec2<i32>((uv + DISC[k] * 10.0 / size) * size), vec2<i32>(0, 0), top);
+        let q = clamp(vec2<i32>((uv + rot * DISC[k] * 10.0 / size) * size), vec2<i32>(0, 0), top);
         let b = textureLoad(smap, q, 0);
         if (b < d) {{
             sum = sum + b;
@@ -173,7 +180,7 @@ fn shadow(w: vec3<f32>, n: vec3<f32>) -> f32 {{
     let r = clamp(gap_mm * u.p1.w / texel + 1.0, 1.0, 16.0);
     var lit = 0.0;
     for (var k = 0; k < 16; k = k + 1) {{
-        lit = lit + textureSampleCompareLevel(smap, scmp, uv + DISC[k] * r / size, d);
+        lit = lit + textureSampleCompareLevel(smap, scmp, uv + rot * DISC[k] * r / size, d);
     }}
     return lit / 16.0;
 }}
@@ -265,7 +272,7 @@ fn grain(xy: vec2<f32>) -> f32 {{
     }}
     sky = mix(1.0, sky, u.p2.y);
     let l = normalize(u.light.xyz);
-    let s = shadow(v.w, n);
+    let s = shadow(v.w, n, v.pos.xy + u.p4.yz);
     let key = max(dot(n, l), 0.0) * s;
     let fill = max(dot(n, normalize(vec3<f32>(0.6, -0.15, 0.8))), 0.0);
     let ambient = 0.14 + 0.08 * n.z + 0.04 * n.y;
@@ -323,8 +330,12 @@ fn agx_eotf(c: vec3<f32>) -> vec3<f32> {
     return pow(max(outset * c, vec3<f32>(0.0)), vec3<f32>(2.2));
 }
 
+// The resolved colour is premultiplied where the background is clear (a
+// transparent still): unpremultiplied first, since the tone map isn't
+// linear.
 @fragment fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    let c = textureLoad(hdr, vec2<i32>(p.xy), 0).rgb;
-    return vec4<f32>(agx_eotf(look(agx(c))), 1.0);
+    let c = textureLoad(hdr, vec2<i32>(p.xy), 0);
+    let a = clamp(c.a, 0.0, 1.0);
+    return vec4<f32>(agx_eotf(look(agx(c.rgb / max(a, 1e-4)))), a);
 }
 ";

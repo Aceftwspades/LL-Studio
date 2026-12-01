@@ -53,7 +53,7 @@ fn bits(v: &View) -> [u32; 10] {
         v.explode.to_bits(),
         v.solo.map_or(u32::MAX, |s| s),
         v.cut.map_or(u32::MAX, f32::to_bits),
-        u32::from(v.wall) | (u32::from(v.grain_along_x) << 1),
+        u32::from(v.wall) | (u32::from(v.grain_along_x) << 1) | (u32::from(v.transparent) << 2),
         v.exposure.to_bits(),
         v.halo.to_bits(),
         v.contact.to_bits(),
@@ -336,8 +336,9 @@ impl App {
         true
     }
 
-    /// Renders this view at 2× of 2400 × 1800 with a 4096² shadow map,
-    /// averages it down and writes a PNG into the export folder.
+    /// Renders this view at 2× of 2400 × 1800 with a 4096² shadow map, in
+    /// tiles a modest GPU can hold, averages it down and writes a PNG into
+    /// the export folder.
     fn save_picture(&mut self) -> String {
         let Some(rs) = self.render_state.clone() else {
             return "Pictures need the wgpu renderer.".to_owned();
@@ -365,15 +366,10 @@ impl App {
             &d.slabs,
             &instances(&d, &own, &woods, &stain),
         );
-        if r.render(&rs.device, &rs.queue, [4_800, 3_600], &self.view3d.view)
-            .is_none()
-        {
+        let Some((px, size)) = r.still(&rs.device, &rs.queue, [2_400, 1_800], 2, &self.view3d.view)
+        else {
             return "The picture couldn't be rendered.".to_owned();
-        }
-        let Some((px, size)) = r.read_rgba(&rs.device, &rs.queue) else {
-            return "The picture couldn't be read back.".to_owned();
         };
-        let (px, size) = ll_render::downsample(&px, size, 2);
         let name = format!(
             "{}_mockup.png",
             self.doc.project.name.replace([' ', '/', '\\'], "-")

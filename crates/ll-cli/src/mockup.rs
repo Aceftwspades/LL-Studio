@@ -60,8 +60,8 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
                 let (w, h) = val
                     .and_then(|v| v.split_once('x'))
                     .and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)))
-                    .filter(|&(w, h)| (64..=4_096).contains(&w) && (64..=4_096).contains(&h))
-                    .ok_or("--size needs WxH in pixels, 64 to 4096 each, e.g. 1600x1200")?;
+                    .filter(|&(w, h)| (64..=8_192).contains(&w) && (64..=8_192).contains(&h))
+                    .ok_or("--size needs WxH in pixels, 64 to 8192 each, e.g. 1600x1200")?;
                 o.size = [w, h];
             }
             "--supersample" => {
@@ -85,6 +85,12 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
                     .ok_or("--halo is 0 (masked: no smoke stain) to 1")?;
             }
             "--no-wall" => {
+                o.view.wall = false;
+                i += 1;
+                continue;
+            }
+            "--transparent" => {
+                o.view.transparent = true;
                 o.view.wall = false;
                 i += 1;
                 continue;
@@ -227,12 +233,9 @@ pub(crate) fn run(o: &Options) -> Result<Rendered, String> {
     let mut r = ll_render::Renderer::new(&device, 4_096);
     r.set_scene(&device, &queue, &d.slabs, &instances);
     let k = o.supersample;
-    r.render(&device, &queue, [o.size[0] * k, o.size[1] * k], &o.view)
-        .ok_or("the render failed")?;
     let (px, size) = r
-        .read_rgba(&device, &queue)
-        .ok_or("couldn't read the picture back")?;
-    let (px, size) = ll_render::downsample(&px, size, k);
+        .still(&device, &queue, o.size, k, &o.view)
+        .ok_or("the render failed")?;
     let tri: usize = d.slabs.iter().map(ll_mesh::Slab::triangles).sum();
     let lines = vec![format!(
         "{} parts ({} layers), {} mm deep, {} triangles; {}×{} px from {}× supersampling.",

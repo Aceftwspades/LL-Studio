@@ -107,6 +107,9 @@ pub struct View {
     /// Contact shading: how much the layers in front shade the sky light
     /// a face sees (1 the physical amount, 0 off).
     pub contact: f32,
+    /// A transparent background (with no wall) instead of grey, for
+    /// putting the piece into another picture.
+    pub transparent: bool,
 }
 
 impl Default for View {
@@ -123,6 +126,7 @@ impl Default for View {
             exposure: 1.0,
             halo: 0.5,
             contact: 1.0,
+            transparent: false,
         }
     }
 }
@@ -148,6 +152,14 @@ struct SceneGpu {
     /// The cut fields' half-size (mm) and layer count; the layers' pitch,
     /// the back layer's back face and the thickness (mm).
     fields: (f32, u32, [f32; 3]),
+}
+
+/// Which part of the camera's picture a draw covers: the whole picture's
+/// aspect, the crop to this part, and where it starts (pixels).
+struct Frame {
+    aspect: f32,
+    crop: math::Mat4,
+    at: [f32; 2],
 }
 
 struct Targets {
@@ -181,6 +193,9 @@ pub struct Renderer {
 }
 
 const VERTEX_STRIDE: u64 = 7 * 4;
+/// A still's tiles are at most this many pixels across: 4× MSAA HDR at
+/// 2048² is about 200 MB, which an integrated GPU can spare.
+pub const TILE: u32 = 2_048;
 /// Two matrices and seven vectors (`shaders::COMMON`'s `U`).
 const UNIFORM_BYTES: u64 = (2 * 16 + 7 * 4) * 4;
 const INSTANCE_STRIDE: u64 = 10 * 4;
@@ -686,8 +701,9 @@ impl Renderer {
     }
 
     /// The camera and light matrices and the uniforms for `view` at
-    /// `aspect`.
-    fn uniforms(&self, view: &View, aspect: f32) -> Vec<f32> {
+    /// `aspect`, the camera's picture cropped by `crop` (a tile, `at`
+    /// pixels into the whole picture).
+    fn uniforms(&self, view: &View, aspect: f32, crop: &math::Mat4, at: [f32; 2]) -> Vec<f32> {
         let (centre, radius, z) = self
             .scene
             .as_ref()
@@ -710,7 +726,7 @@ impl Renderer {
         let v = math::look_at(eye, target, [0.0, 1.0, 0.0]);
         let reach = radius * 3.0 + depth;
         let p = math::perspective(FOV, aspect, (fit - reach).max(fit * 0.05), fit + reach);
-        let view_proj = math::mul(&p, &v);
+        let view_proj = math::mul(crop, &math::mul(&p, &v));
         // The light: orthographic along its direction, fitted to the piece
         // and the part of the wall its shadow can reach.
         let l = math::normalize(LIGHT);
@@ -750,7 +766,7 @@ impl Renderer {
             layers,
         ]);
         u.extend_from_slice(&[centre[0], centre[1], stack[0], stack[1]]);
-        u.extend_from_slice(&[stack[2], 0.0, 0.0, 0.0]);
+        u.extend_from_slice(&[stack[2], at[0], at[1], 0.0]);
         u
     }
 
@@ -765,10 +781,101 @@ impl Renderer {
         view: &View,
     ) -> Option<&wgpu::TextureView> {
         let size = [size[0].clamp(16, 8_192), size[1].clamp(16, 8_192)];
-        self.targets(device, size);
         #[expect(clippy::cast_precision_loss, reason = "pixel sizes")]
         let aspect = size[0] as f32 / size[1] as f32;
-        queue.write_buffer(&self.uniform, 0, &bytes(&self.uniforms(view, aspect)));
+        let whole = Frame {
+            aspect,
+            crop: math::IDENTITY,
+            at: [0.0, 0.0],
+        };
+        self.draw(device, queue, size, &whole, view, true)?;
+        Some(&self.targets.as_ref()?.output_view)
+    }
+
+    /// A still of `size` pixels (RGBA, 8 bits, sRGB-encoded, straight
+    /// alpha), rendered `supersample` times larger (1–4) and averaged down
+    /// in linear light (PLAN §9.1). It's rendered in tiles of at most
+    /// [`TILE`] pixels, each averaged down as it's read back, so neither
+    /// the GPU's texture limit nor memory caps its size. The shadow map is
+    /// drawn once, for every tile.
+    #[must_use]
+    pub fn still(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: [u32; 2],
+        supersample: u32,
+        view: &View,
+    ) -> Option<(Vec<u8>, [u32; 2])> {
+        let tile = TILE.min(device.limits().max_texture_dimension_2d);
+        self.still_tiled(device, queue, size, supersample, view, tile)
+    }
+
+    fn still_tiled(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: [u32; 2],
+        supersample: u32,
+        view: &View,
+        tile: u32,
+    ) -> Option<(Vec<u8>, [u32; 2])> {
+        let k = supersample.clamp(1, 4);
+        let size = [size[0].max(1), size[1].max(1)];
+        let full = [size[0] * k, size[1] * k];
+        // A tile's edge: a whole number of output pixels.
+        let step = (tile / k).max(16) * k;
+        #[expect(clippy::cast_precision_loss, reason = "pixel sizes")]
+        let (fw, fh) = (full[0] as f32, full[1] as f32);
+        let mut out = vec![0_u8; size[0] as usize * size[1] as usize * 4];
+        let mut first = true;
+        for ty in (0..full[1]).step_by(step as usize) {
+            for tx in (0..full[0]).step_by(step as usize) {
+                let (w, h) = (step.min(full[0] - tx), step.min(full[1] - ty));
+                // Pixel rows run down, device y up.
+                #[expect(clippy::cast_precision_loss, reason = "pixel sizes")]
+                let crop = math::crop(
+                    -1.0 + 2.0 * tx as f32 / fw,
+                    1.0 - 2.0 * (ty + h) as f32 / fh,
+                    -1.0 + 2.0 * (tx + w) as f32 / fw,
+                    1.0 - 2.0 * ty as f32 / fh,
+                );
+                #[expect(clippy::cast_precision_loss, reason = "pixel offsets")]
+                let tile = Frame {
+                    aspect: fw / fh,
+                    crop,
+                    at: [tx as f32, ty as f32],
+                };
+                self.draw(device, queue, [w, h], &tile, view, first)?;
+                first = false;
+                let (px, got) = self.read_rgba(device, queue)?;
+                let (small, [sw, sh]) = downsample(&px, got, k);
+                let (ox, oy) = ((tx / k) as usize, (ty / k) as usize);
+                for row in 0..sh as usize {
+                    let to = ((oy + row) * size[0] as usize + ox) * 4;
+                    let from = row * sw as usize * 4;
+                    out[to..to + sw as usize * 4]
+                        .copy_from_slice(&small[from..from + sw as usize * 4]);
+                }
+            }
+        }
+        Some((out, size))
+    }
+
+    /// Draws the scene into targets of `size` pixels: `frame`'s part of the
+    /// camera's picture, and the shadow map first when `shadow`.
+    fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        size: [u32; 2],
+        frame: &Frame,
+        view: &View,
+        shadow: bool,
+    ) -> Option<()> {
+        self.targets(device, size);
+        let u = self.uniforms(view, frame.aspect, &frame.crop, frame.at);
+        queue.write_buffer(&self.uniform, 0, &bytes(&u));
         let (scene, t) = (self.scene.as_ref()?, self.targets.as_ref()?);
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("ll-render"),
@@ -788,7 +895,7 @@ impl Renderer {
                 pass.draw_indexed(m.cap..m.cap + m.walls, 0, m.instances.clone());
             }
         };
-        {
+        if shadow {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ll-render shadow"),
                 color_attachments: &[],
@@ -816,11 +923,15 @@ impl Renderer {
                     depth_slice: None,
                     resolve_target: Some(&t.hdr),
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.55,
-                            g: 0.53,
-                            b: 0.50,
-                            a: 1.0,
+                        load: wgpu::LoadOp::Clear(if view.transparent {
+                            wgpu::Color::TRANSPARENT
+                        } else {
+                            wgpu::Color {
+                                r: 0.55,
+                                g: 0.53,
+                                b: 0.50,
+                                a: 1.0,
+                            }
                         }),
                         store: wgpu::StoreOp::Discard,
                     },
@@ -839,7 +950,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.scene_pipe);
             pass.set_bind_group(0, &self.scene_bind, &[]);
-            if view.wall {
+            if view.wall && !view.transparent {
                 pass.set_vertex_buffer(0, scene.wall.0.slice(..));
                 pass.set_vertex_buffer(1, scene.wall.1.slice(..));
                 pass.set_index_buffer(scene.wall.2.slice(..), wgpu::IndexFormat::Uint32);
@@ -869,7 +980,7 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
         queue.submit([enc.finish()]);
-        Some(&t.output_view)
+        Some(())
     }
 
     /// The output's pixels (RGBA, 8 bits, sRGB-encoded, rows top to bottom), read
@@ -1182,17 +1293,21 @@ pub fn downsample(rgba: &[u8], [w, h]: [u32; 2], k: u32) -> (Vec<u8>, [u32; 2]) 
     let n = (k * k) as f32;
     for y in 0..oh {
         for x in 0..ow {
+            // Colours weighted by their alpha (straight alpha: a clear
+            // pixel's colour means nothing); opaque pixels weigh alike.
             let mut acc = [0.0_f32; 4];
             for dy in 0..k {
                 for dx in 0..k {
                     let i = (((y * k + dy) * w + x * k + dx) * 4) as usize;
+                    let a = f32::from(rgba[i + 3]);
                     for c in 0..3 {
-                        acc[c] += lin(rgba[i + c]);
+                        acc[c] += lin(rgba[i + c]) * a;
                     }
-                    acc[3] += f32::from(rgba[i + 3]);
+                    acc[3] += a;
                 }
             }
-            out.extend_from_slice(&[enc(acc[0] / n), enc(acc[1] / n), enc(acc[2] / n)]);
+            let wt = acc[3].max(1e-6);
+            out.extend_from_slice(&[enc(acc[0] / wt), enc(acc[1] / wt), enc(acc[2] / wt)]);
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
@@ -1235,6 +1350,16 @@ mod tests {
     /// without a GPU (or lavapipe). With one, a failed render fails the
     /// test.
     fn render(front_z: f32, view: &View) -> Option<(Vec<u8>, [u32; 2])> {
+        let (mut r, device, queue) = stack(front_z)?;
+        assert!(
+            r.render(&device, &queue, [320, 240], view).is_some(),
+            "the render failed"
+        );
+        Some(r.read_rgba(&device, &queue).expect("the read-back failed"))
+    }
+
+    /// The two-plate scene, set up.
+    fn stack(front_z: f32) -> Option<(Renderer, wgpu::Device, wgpu::Queue)> {
         let gpu = headless();
         assert!(
             gpu.is_some() || !cfg!(feature = "require-gpu"),
@@ -1268,11 +1393,7 @@ mod tests {
                 },
             ],
         );
-        assert!(
-            r.render(&device, &queue, [320, 240], view).is_some(),
-            "the render failed"
-        );
-        Some(r.read_rgba(&device, &queue).expect("the read-back failed"))
+        Some((r, device, queue))
     }
 
     const STRAIGHT_ON: View = View {
@@ -1287,6 +1408,7 @@ mod tests {
         exposure: 1.0,
         halo: 0.5,
         contact: 1.0,
+        transparent: false,
     };
 
     fn at(img: &(Vec<u8>, [u32; 2]), x: u32, y: u32) -> [u8; 3] {
@@ -1388,6 +1510,79 @@ mod tests {
         // At the hole's centre, 30 mm from its edges, nothing changes.
         let (a, b) = (lum(at(&with, 160, 120)), lum(at(&without, 160, 120)));
         assert!(a.abs_diff(b) <= 3, "the centre: {a} with, {b} without");
+    }
+
+    #[test]
+    fn a_still_in_tiles_is_the_picture_in_one() {
+        let Some((mut r, device, queue)) = stack(9.0) else {
+            return;
+        };
+        let one = r.still_tiled(&device, &queue, [320, 240], 2, &STRAIGHT_ON, 4_096);
+        // Tiles of 96 px (48 of the output): 7 × 5, the last ones partial.
+        let tiled = r.still_tiled(&device, &queue, [320, 240], 2, &STRAIGHT_ON, 96);
+        let (one, tiled) = (one.unwrap(), tiled.unwrap());
+        assert_eq!((one.1, tiled.1), ([320, 240], [320, 240]));
+        let worst = one
+            .0
+            .iter()
+            .zip(&tiled.0)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        // The same pixels, but for the odd last bit of rounding.
+        let off = one
+            .0
+            .iter()
+            .zip(&tiled.0)
+            .filter(|(a, b)| a.abs_diff(**b) > 2)
+            .count();
+        assert!(
+            off * 1_000 < one.0.len(),
+            "{off} values differ (worst {worst})"
+        );
+        // Past the 8192 px a texture may hold: 2 × 4400 wide, in tiles.
+        let wide = r
+            .still(&device, &queue, [4_400, 64], 2, &STRAIGHT_ON)
+            .unwrap();
+        assert_eq!(wide.1, [4_400, 64]);
+    }
+
+    #[test]
+    fn a_transparent_still_is_clear_round_the_piece() {
+        let Some((mut r, device, queue)) = stack(9.0) else {
+            return;
+        };
+        let view = View {
+            transparent: true,
+            ..STRAIGHT_ON
+        };
+        let (px, [w, _]) = r.still(&device, &queue, [320, 240], 2, &view).unwrap();
+        let alpha = |x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
+        assert_eq!(alpha(2, 2), 0, "the corner is clear");
+        assert_eq!(alpha(160, 120), 255, "the piece is solid");
+        // Its colour is the opaque picture's: not darkened by the clear
+        // background.
+        let opaque = r
+            .still(&device, &queue, [320, 240], 2, &STRAIGHT_ON)
+            .unwrap()
+            .0;
+        let i = ((120 * w + 160) * 4) as usize;
+        assert!(
+            px[i..i + 3]
+                .iter()
+                .zip(&opaque[i..i + 3])
+                .all(|(a, b)| a.abs_diff(*b) <= 2)
+        );
+    }
+
+    #[test]
+    fn clear_pixels_add_no_colour_when_averaged() {
+        // One opaque red pixel and three clear black ones: a quarter-opaque
+        // red, not a dark one.
+        let px = [255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let (o, _) = downsample(&px, [2, 2], 2);
+        assert_eq!(&o[..3], &[255, 0, 0]);
+        assert!((i32::from(o[3]) - 64).abs() <= 1, "{o:?}");
     }
 
     #[test]

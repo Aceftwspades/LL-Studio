@@ -65,6 +65,37 @@ pub(crate) fn look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> Mat4 {
     ]
 }
 
+/// The identity.
+pub(crate) const IDENTITY: Mat4 = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
+
+/// The rectangle `[x0, x1] × [y0, y1]` of normalised device coordinates
+/// stretched over the whole target: applied after a projection, it renders
+/// one tile of a bigger picture.
+#[must_use]
+pub(crate) fn crop(x0: f32, y0: f32, x1: f32, y1: f32) -> Mat4 {
+    let (w, h) = (x1 - x0, y1 - y0);
+    [
+        2.0 / w,
+        0.0,
+        0.0,
+        0.0, //
+        0.0,
+        2.0 / h,
+        0.0,
+        0.0, //
+        0.0,
+        0.0,
+        1.0,
+        0.0, //
+        -(x0 + x1) / w,
+        -(y0 + y1) / h,
+        0.0,
+        1.0,
+    ]
+}
+
 /// Perspective: vertical field of view `fovy` (radians).
 #[must_use]
 pub(crate) fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
