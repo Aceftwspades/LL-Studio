@@ -13,6 +13,10 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Name signs with stencil letters (`ll-cli sign --text WORDS`, PLAN §4a "cut as stencil-connected text").** Words on a rounded plate with two hang holes.
+  - **Cut (the default):** the letters are cut through. Each counter, the middle of an O, B or e, is held by a vertical bridge the wood's minimum width wide, so nothing falls out. The letters are spaced the minimum width further apart, so the wood between them holds too.
+  - **Checks:** connectivity, minimum width and minimum gap. Specks at the font's sharp corners are left out, since a wedge tip just chars. A size too small for the wood gets a note to go larger. Capitals default to 40 mm, where Inter's thinnest strokes clear a 2.5 mm minimum gap.
+  - **Engraved (`--style engrave`):** the words are engraved instead of cut.
 - **Named ornaments from an order CSV (`ll-cli ornament --names FILE`, PLAN §4a batch mode).** One ornament per row, with the name from the first column or the column headed `name`. Quoted commas are kept, and blank rows are skipped. The copies nest on stock sheets as `--copies` does, and each name is engraved along the bottom of its own rim, in the CSV's order (left to right, top to bottom). A name too long for the rim is refused. A 25-row CSV gives 25 named 55 mm ornaments on one 12″ sheet (PLAN §13.6, tested).
 - **Personalisation text (`ll_gen::text`, PLAN §4a).** Words as outlines in Inter SemiBold, bundled with its SIL Open Font License 1.1 text in `crates/ll-gen/assets/fonts/` and read with `ttf-parser`.
   - **Glyphs:** sized by capital height, curves flattened, and contours combined even–odd so counters stay open.

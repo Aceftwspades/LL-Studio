@@ -7,6 +7,7 @@ mod bendfit;
 mod catalog;
 mod coupon;
 mod inlay;
+mod sign;
 mod soundwave;
 mod starmap;
 use ll_engine::lamp;
@@ -101,6 +102,10 @@ USAGE:
                                         as through-pockets in the ground board (default basswood,
                                         100 × 100 mm) and mirrored inserts (default walnut); --gap
                                         is your per-side gap from the T8c ladder (default 0)
+    ll-cli sign --text WORDS [--height MM] [--style cut|engrave] [--material ID] [--out FILE]
+                                        words on a plate with two hang holes: letters cut through
+                                        as stencils (bridges hold each counter), capitals 40 mm,
+                                        or engraved
     ll-cli starmap --catalog FILE --date YYYY-MM-DD [--time HH:MM] --tz ZONE --lat DEG --lon DEG
                 [--diameter MM] [--rim MM] [--mag M] [--max-hole MM] [--min-hole MM] [--moon] [--lace-rim] [--label TEXT]
                 [--material ID] [--out FILE]
@@ -837,6 +842,21 @@ fn run(args: &[String]) -> ExitCode {
             Err(e) => usage(&e),
         },
         [a, b, id] if a == "profiles" && b == "copy" => copy_profile(id),
+        [a, rest @ ..] if a == "sign" => match sign::parse(rest) {
+            Ok(o) => match material_line(&o.rules).and_then(|()| sign::run(&o)) {
+                Ok((doc, lines)) => {
+                    for l in &lines {
+                        out::line(l);
+                    }
+                    write_for(&doc, &o.out, o.rules.software)
+                }
+                Err(e) => {
+                    out::err_line(&format!("error: {e}"));
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => usage(&e),
+        },
         [a, rest @ ..] if a == "starmap" => match starmap::parse(rest) {
             Ok(o) => match material_line(&o.rules).and_then(|()| starmap::run(&o)) {
                 Ok((doc, lines)) => {
