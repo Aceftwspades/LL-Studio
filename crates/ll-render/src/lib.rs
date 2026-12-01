@@ -998,7 +998,12 @@ mod tests {
     /// spacers; `None` without a GPU (or lavapipe). With one, a failed
     /// render fails the test.
     fn render(view: &View) -> Option<(Vec<u8>, [u32; 2])> {
-        let (device, queue) = headless()?;
+        let gpu = headless();
+        assert!(
+            gpu.is_some() || !cfg!(feature = "require-gpu"),
+            "require-gpu is on but no adapter was found (install mesa-vulkan-drivers)"
+        );
+        let (device, queue) = gpu?;
         let back = ll_mesh::extrude(&plate(50_000, 1), 0.0, 3.0);
         let front = ll_mesh::extrude(&plate(50_000, 30_000), 0.0, 3.0);
         let wood = [0.62, 0.43, 0.25];

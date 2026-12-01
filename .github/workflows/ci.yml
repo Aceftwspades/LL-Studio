@@ -71,7 +71,14 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      - run: cargo nextest run --workspace --locked --profile ci
+      # The 3D renderer's smoke test (ENGINEERING §9): lavapipe, Vulkan on
+      # the CPU, and the GPU tests made mandatory on Linux.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q mesa-vulkan-drivers
+      - if: runner.os == 'Linux'
+        run: cargo nextest run --workspace --locked --profile ci --features ll-render/require-gpu
+      - if: runner.os != 'Linux'
+        run: cargo nextest run --workspace --locked --profile ci
       - run: cargo xtask corpus-hash hashes-${{ matrix.os }}.json
       - uses: actions/upload-artifact@v4
         with:
