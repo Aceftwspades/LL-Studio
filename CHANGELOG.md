@@ -373,4 +373,5 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 [Unreleased]: https://github.com/aceftwspades/LL-Studio/commits/main
 
 ### Fixed
+- CI's `cargo deny` failed on RUSTSEC-2026-0192 (`ttf-parser` unmaintained). It's ignored with a reason in `deny.toml`: eframe pulls it in through winit, and `ll-gen` only reads its bundled font with it.
 - Home's "Your setup" and the test-cut message always said LightBurn; they now name the laser software you chose.

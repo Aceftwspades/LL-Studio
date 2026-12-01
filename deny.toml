@@ -5,6 +5,13 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+  # ttf-parser is unmaintained (2026-11). eframe needs it (winit →
+  # sctk-adwaita → ab_glyph), and ll-gen uses it only to read the Inter font
+  # bundled in the repo (trusted input, no user fonts). Revisit when egui
+  # moves off it; ll-gen can switch to skrifa then.
+  { id = "RUSTSEC-2026-0192", reason = "transitive via eframe; ll-gen parses only its bundled font" },
+]
 
 [licenses]
 version = 2
