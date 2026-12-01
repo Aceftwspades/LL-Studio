@@ -12,6 +12,7 @@ pub mod fingerprint;
 pub mod inlay;
 pub mod key;
 pub mod lamp;
+pub mod names;
 pub mod pipeline;
 pub mod sign;
 pub mod soundwave;

@@ -280,6 +280,8 @@ pub(crate) struct App {
     view: View,
     /// Copies of a one-layer piece to export (an ornament set).
     copies: usize,
+    /// An order CSV for named copies (one-layer pieces); empty: none.
+    names_path: String,
     /// The laser software the files are for.
     software: LaserSoftware,
     /// The last export: (file, contents, time), and the total time.
@@ -372,6 +374,7 @@ impl App {
             finish: None,
             view: View::Stack,
             copies: 1,
+            names_path: String::new(),
             software,
             last_export: Vec::new(),
             last_total: String::new(),
@@ -858,6 +861,25 @@ impl App {
         }
     }
 
+    /// The names in the order CSV, if one is given.
+    fn names(&self) -> Option<Result<Vec<String>, String>> {
+        let path = self.names_path.trim();
+        if path.is_empty() {
+            return None;
+        }
+        Some(io::read_text(path).and_then(|t| {
+            let n = ll_engine::names::from_csv(&t);
+            if n.is_empty() || n.len() > 200 {
+                Err(format!(
+                    "{path}: 1 to 200 names, one per row (got {})",
+                    n.len()
+                ))
+            } else {
+                Ok(n)
+            }
+        }))
+    }
+
     /// A sheet's file name and its contents in words (shared by the export
     /// and the Cut it steps, so they always agree).
     fn sheet_name(&self, k: usize, parts: &[PartKind]) -> (String, String) {
@@ -953,7 +975,14 @@ impl App {
     /// saved offcuts of this material offered to spacers and fence arcs.
     fn export_sheets(&mut self) {
         let copies = if self.doc.project.piece.layers.len() == 1 {
-            self.copies
+            match self.names() {
+                Some(Ok(n)) => n.len(),
+                Some(Err(e)) => {
+                    self.message = e;
+                    return;
+                }
+                None => self.copies,
+            }
         } else {
             1
         };
@@ -972,6 +1001,46 @@ impl App {
         glue_maps: Vec<ll_export::assembly::GlueMap>,
         steps: Vec<String>,
     ) {
+        // Named copies: each name engraved along its ornament's rim.
+        let named;
+        let sheets = match self.names() {
+            Some(Ok(names)) if self.doc.project.piece.layers.len() == 1 => {
+                let piece = &self.doc.project.piece;
+                let rim = piece
+                    .layers
+                    .first()
+                    .and_then(|l| l.bands.first())
+                    .and_then(|b| b.params.get(&ParamKey("rim".to_owned())))
+                    .and_then(|v| match v {
+                        ParamValue::Len(u) => Some(u.get()),
+                        _ => None,
+                    })
+                    .unwrap_or(6_000);
+                let mut docs: Vec<_> = sheets.iter().map(|s| s.doc.clone()).collect();
+                let r = if names.len() > 1 {
+                    ll_engine::names::engrave(piece, STOCK, &names, rim, &mut docs)
+                } else {
+                    docs.first_mut().map_or(Ok(()), |d| {
+                        ll_engine::names::engrave_one(piece, &names[0], rim, d)
+                    })
+                };
+                if let Err(e) = r {
+                    self.message = format!("Not exported: {e}");
+                    return;
+                }
+                named = sheets
+                    .iter()
+                    .zip(docs)
+                    .map(|(s, doc)| NestedSheet { doc, ..s.clone() })
+                    .collect::<Vec<_>>();
+                &named[..]
+            }
+            Some(Err(e)) => {
+                self.message = e;
+                return;
+            }
+            _ => sheets,
+        };
         let mut written = 0;
         let mut files = Vec::new();
         let (cut, motion) = self.time_model();
@@ -1942,9 +2011,20 @@ impl App {
             }
             if self.doc.project.piece.layers.len() == 1 {
                 let l = ui.label("copies").id;
-                ui.add(egui::DragValue::new(&mut self.copies).range(1..=200))
-                    .on_hover_text("How many to nest on the sheets (an ornament set)")
-                    .labelled_by(l);
+                ui.add_enabled(
+                    self.names_path.trim().is_empty(),
+                    egui::DragValue::new(&mut self.copies).range(1..=200),
+                )
+                .on_hover_text("How many to nest on the sheets (an ornament set)")
+                .labelled_by(l);
+                let n = ui.label("names").id;
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.names_path)
+                        .hint_text("order CSV (optional)")
+                        .desired_width(150.0),
+                )
+                .on_hover_text("A CSV with a name per row (the first column, or the one headed `name`): one copy each, its name engraved along the bottom of its rim")
+                .labelled_by(n);
             }
             if ui
                 .button("Export sheets")

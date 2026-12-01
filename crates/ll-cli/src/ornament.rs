@@ -324,95 +324,18 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
     })
 }
 
-/// The names in an order CSV: the first column, or the one headed `name`;
-/// blank rows skipped, surrounding quotes and spaces trimmed.
-fn names_from_csv(text: &str) -> Vec<String> {
-    let cells = |l: &str| -> Vec<String> {
-        let (mut out, mut cur, mut quoted) = (Vec::new(), String::new(), false);
-        for ch in l.chars() {
-            match ch {
-                '"' => quoted = !quoted,
-                ',' if !quoted => out.push(core::mem::take(&mut cur).trim().to_owned()),
-                c => cur.push(c),
-            }
-        }
-        out.push(cur.trim().to_owned());
-        out
-    };
-    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let Some(first) = lines.next() else {
-        return Vec::new();
-    };
-    let head = cells(first);
-    let (col, skip_head) = match head.iter().position(|c| c.eq_ignore_ascii_case("name")) {
-        Some(i) => (i, true),
-        None => (0, false),
-    };
-    let rows = (!skip_head).then_some(first).into_iter().chain(lines);
-    rows.filter_map(|l| cells(l).get(col).cloned().filter(|c| !c.is_empty()))
-        .collect()
-}
-
-/// Engraves each copy's name along the bottom of its rim, in nesting order.
+/// Engraves each copy's name (in nesting order) via the engine.
 fn engrave_names(
     p: &ll_model::project::Piece,
     opts: &Options,
     made: &mut crate::piece::Made,
 ) -> Result<(), String> {
-    let (w, _) = p.outline.size();
-    let rim = opts.spec.rim;
-    let cap = (rim * 45 / 100).clamp(1_500, 5_000);
-    let baseline = w / 2 - (rim - cap) / 2;
-    let places: Vec<(usize, i32, i32)> = if opts.copies > 1 {
-        ll_engine::export::plan_copies(p, opts.stock, opts.copies)?
-            .iter()
-            .map(|q| (q.sheet, q.x + q.w / 2, q.y + q.h / 2))
-            .collect()
+    if opts.copies > 1 {
+        ll_engine::names::engrave(p, opts.stock, &opts.names, opts.spec.rim, &mut made.sheets)
     } else {
-        let d = made.doc.as_ref().ok_or("no ornament to name")?;
-        vec![(0, d.width_um / 2, d.height_um / 2)]
-    };
-    for (name, (sheet, cx, cy)) in opts.names.iter().zip(places) {
-        let l = ll_gen::text::line(name, cap)?;
-        if ll_gen::text::arc_half_angle(&l, baseline) > 1.3 {
-            return Err(format!(
-                "“{name}” is too long for a {} mm ornament's rim",
-                ll_export::svg::write::mm(w)
-            ));
-        }
-        let contours: Vec<ll_core::geom::Contour> = ll_gen::text::on_arc(&l, baseline)
-            .iter()
-            .flatten()
-            .filter_map(|r| {
-                let pts: Vec<ll_core::geom::Point> = r
-                    .iter()
-                    .map(|q| ll_core::geom::Point::new(q.x + cx, q.y + cy))
-                    .collect();
-                ll_core::finalize::refit(&pts, true, 10)
-            })
-            .collect();
-        let doc = if opts.copies > 1 {
-            made.sheets.get_mut(sheet)
-        } else {
-            made.doc.as_mut()
-        }
-        .ok_or("a name's sheet is missing")?;
-        match doc
-            .paths
-            .iter_mut()
-            .find(|q| q.op == ll_export::svg::Op::Engrave)
-        {
-            Some(item) => item.contours.extend(contours),
-            None => doc.paths.insert(
-                0,
-                ll_export::svg::write::PathItem {
-                    op: ll_export::svg::Op::Engrave,
-                    contours,
-                },
-            ),
-        }
+        let d = made.doc.as_mut().ok_or("no ornament to name")?;
+        ll_engine::names::engrave_one(p, &opts.names[0], opts.spec.rim, d)
     }
-    Ok(())
 }
 
 /// Parses `--name value` options over the defaults.
@@ -569,7 +492,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 let f = val.ok_or("--names needs a CSV file")?;
                 let text =
                     crate::out::read_file(f).map_err(|e| format!("couldn't read {f}: {e}"))?;
-                o.names = names_from_csv(&text);
+                o.names = ll_engine::names::from_csv(&text);
                 if o.names.is_empty() || o.names.len() > 200 {
                     return Err(format!(
                         "{f}: 1 to 200 names, one per row (got {})",
@@ -939,10 +862,10 @@ mod tests {
     #[test]
     fn an_order_csv_gives_named_ornaments_on_one_sheet() {
         assert_eq!(
-            names_from_csv("order,name,date\n1,\"Ava, Jr\",2024\n2, Ben ,2024\n\n"),
+            ll_engine::names::from_csv("order,name,date\n1,\"Ava, Jr\",2024\n2, Ben ,2024\n\n"),
             ["Ava, Jr", "Ben"]
         );
-        assert_eq!(names_from_csv("Ava\nBen\n"), ["Ava", "Ben"]);
+        assert_eq!(ll_engine::names::from_csv("Ava\nBen\n"), ["Ava", "Ben"]);
         let names: Vec<String> = (1..=25).map(|k| format!("Name {k}")).collect();
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
