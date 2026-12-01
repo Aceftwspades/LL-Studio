@@ -15,3 +15,4 @@ pub mod lamp;
 pub mod pipeline;
 pub mod soundwave;
 pub mod stages;
+pub mod starmap;
