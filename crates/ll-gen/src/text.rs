@@ -102,6 +102,15 @@ impl ttf_parser::OutlineBuilder for Pen {
 /// # Errors
 /// A character the font hasn't got, or a geometry failure.
 pub fn line(text: &str, cap: i32) -> Result<Line, String> {
+    spaced(text, cap, 0)
+}
+
+/// `text` as outlines with `cap` µm capitals and `extra` µm more between
+/// letters (for cut text, the wood between them).
+///
+/// # Errors
+/// A character the font hasn't got, or a geometry failure.
+pub fn spaced(text: &str, cap: i32, extra: i32) -> Result<Line, String> {
     let face = ttf_parser::Face::parse(FONT, 0).map_err(|e| e.to_string())?;
     let cap_units = face.capital_height().unwrap_or(face.ascender());
     let k = f64::from(cap) / f64::from(cap_units.max(1));
@@ -130,11 +139,48 @@ pub fn line(text: &str, cap: i32) -> Result<Line, String> {
             glyph = boolean(&all, &both, Bool::Difference).map_err(e)?;
         }
         shapes.extend(glyph);
-        x += f64::from(face.glyph_hor_advance(g).unwrap_or(0)) * k;
+        x += f64::from(face.glyph_hor_advance(g).unwrap_or(0)) * k + f64::from(extra);
     }
     #[expect(clippy::cast_possible_truncation, reason = "a line's width, µm")]
     let width = libm::round(x) as i32;
     Ok(Line { shapes, width })
+}
+
+/// `l` as stencil holes: each glyph with a counter (the middle of an O) is
+/// split by a vertical bridge `bridge` µm wide through the counter's
+/// middle, top to bottom, so the counter stays tied to the wood. Glyphs
+/// without counters are unchanged.
+///
+/// # Errors
+/// A geometry failure.
+pub fn stencil(l: &Line, bridge: i32) -> Result<Vec<Shape>, String> {
+    let mut out = Vec::new();
+    for g in &l.shapes {
+        if g.len() < 2 {
+            out.push(g.clone());
+            continue;
+        }
+        let ys = g.iter().flatten().map(|p| p.y);
+        let (lo, hi) = (
+            ys.clone().min().unwrap_or(0) - 1_000,
+            ys.max().unwrap_or(0) + 1_000,
+        );
+        let mut cut: Vec<Shape> = vec![g.clone()];
+        for counter in &g[1..] {
+            let xs = counter.iter().map(|p| p.x);
+            let cx = (xs.clone().min().unwrap_or(0) + xs.max().unwrap_or(0)) / 2;
+            let bar = vec![vec![
+                Point::new(cx - bridge / 2, lo),
+                Point::new(cx + bridge / 2, lo),
+                Point::new(cx + bridge / 2, hi),
+                Point::new(cx - bridge / 2, hi),
+            ]];
+            cut = boolean(&cut, &[bar], Bool::Difference).map_err(|e| e.to_string())?;
+        }
+        // The counters themselves are wood, not holes: drop the inner rings.
+        out.extend(cut.into_iter().map(|s| vec![s[0].clone()]));
+    }
+    Ok(out)
 }
 
 /// `l` bent round a circle about the origin (SVG axes, y down), upright
@@ -207,5 +253,15 @@ mod tests {
             assert!(p.y > 0, "on the bottom half");
         }
         assert!(arc_half_angle(&l, 95_000) < 0.4);
+    }
+
+    #[test]
+    fn a_stencil_o_keeps_its_middle() {
+        let l = line("OH", 30_000).unwrap();
+        let st = stencil(&l, 2_500).unwrap();
+        // The O splits into two holes either side of its bridge; the H stays
+        // one.
+        assert_eq!(st.len(), 3);
+        assert!(st.iter().all(|s| s.len() == 1), "no rings left inside");
     }
 }

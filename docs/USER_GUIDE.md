@@ -77,6 +77,9 @@ In the app, **Sound wave…** on Home: drop the recording on the window, set the
 ### Star maps
 In the app, **Star map…** on Home takes the same settings and previews the disc as you change them. Download the Yale Bright Star Catalogue's `catalog` file from VizieR (catalogue V/50, at cdsarc.cds.unistra.fr), then `ll-cli starmap --catalog catalog --date 2024-06-21 --time 22:30 --tz Europe/London --lat 51.5074 --lon -0.1278 --out sky.svg`. Use the IANA zone name for the place (it knows its past clock changes). Bright stars are holes, faint ones engraved dots; lower `--min-hole` to the smallest hole that dropped out on your extras sheet for more holes. `--moon` cuts that night's moon phase into the rim, `--lace-rim` adds a ring of lace holes, and `--label "Alice & Sam · 12 June 2024"` engraves your words along the bottom.
 
+### Name signs
+`ll-cli sign --text "The Robinsons" --out sign.svg` makes a plate with the words cut through as stencil letters (a bridge holds the middle of each O, B, e …) and two hang holes; `--height` sets the capitals (40 mm), `--style engrave` engraves them instead.
+
 ## 3. Wood: ply and solid hardwood
 
 - `--material ID` (or the app's material picker). `ll-cli profiles` lists them: ply, basswood, mahogany, cherry, walnut, oak, padauk, purpleheart.
