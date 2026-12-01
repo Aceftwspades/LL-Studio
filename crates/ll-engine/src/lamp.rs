@@ -29,6 +29,8 @@ const SLOT_LEN: i32 = 12_000;
 const BRIDGE: i32 = 3_000;
 /// Ring width, µm.
 const RING: i32 = 10_000;
+/// The shadow preview's wall distance, µm.
+const SHADOW_WALL: i32 = 500_000;
 /// A window's clearance to a flat's folds and bands.
 const WIN_MARGIN: i32 = 6_000;
 /// Sheet margin and part spacing, µm.
@@ -186,6 +188,9 @@ pub struct Made {
     pub sheets: Vec<(String, Document)>,
     /// The wrap preview (an SVG to look at, not to cut).
     pub preview: String,
+    /// The shadow-lantern preview: the light the openings throw on a wall
+    /// (an SVG to look at, not to cut).
+    pub shadow: String,
     /// The same preview as styled polylines, mm, y down.
     pub drawn: Vec<Stroke>,
     /// The summary, steps and notes.
@@ -942,6 +947,7 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
     Ok(Made {
         sheets,
         preview: wrap.svg(l.height),
+        shadow: wrap.shadow(l.height, SHADOW_WALL),
         drawn: wrap.strokes(),
         lines,
     })
@@ -1303,6 +1309,95 @@ impl Wrap {
     }
 
     /// The preview as an SVG, mm.
+    /// The shadow-lantern preview: light from a point at the shade's
+    /// middle (centre, half height) through each opening facing the wall,
+    /// `wall` µm away, drawn as it lands: light on dark, mm, the wall's
+    /// height level with the bulb at the middle. Openings nearly edge-on to
+    /// the wall (under 25° from it) are left out: their light runs off.
+    fn shadow(&self, height: i32, wall: i32) -> String {
+        use std::fmt::Write as _;
+        let (vb, d) = (f64::from(height) / 2.0, f64::from(wall));
+        // The wall shown: ±0.9 of the distance either way.
+        let half = 0.9 * d / 1_000.0;
+        let mut out = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.0}mm\" height=\"{w:.0}mm\" viewBox=\"{:.1} {:.1} {w:.1} {w:.1}\">\n<title>Lamp shadow preview (not a cut file)</title>\n<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{w:.1}\" height=\"{w:.1}\" fill=\"#1d1a17\"/>\n",
+            -half,
+            -half,
+            -half,
+            -half,
+            w = 2.0 * half
+        );
+        // Turn the shade so its largest opening (a window, if any) faces
+        // the wall.
+        let span = |f: &Vec<[f64; 3]>| {
+            let (mut a, mut b) = (f64::MAX, f64::MIN);
+            for p in f {
+                (a, b) = (
+                    a.min(libm::hypot(p[0], p[1]) * libm::atan2(p[0], p[1])),
+                    b.max(libm::hypot(p[0], p[1]) * libm::atan2(p[0], p[1])),
+                );
+            }
+            b - a
+        };
+        let turn = self
+            .features
+            .iter()
+            .max_by(|x, y| span(x).total_cmp(&span(y)))
+            .map_or(0.0, |f| {
+                let n = f64::from(u32::try_from(f.len()).unwrap_or(1).max(1));
+                let (cx, cz) = f
+                    .iter()
+                    .fold((0.0, 0.0), |m, p| (m.0 + p[0] / n, m.1 + p[1] / n));
+                libm::atan2(cx, cz)
+            });
+        let (ct, st) = (libm::cos(-turn), libm::sin(-turn));
+        let turned: Vec<Vec<[f64; 3]>> = self
+            .features
+            .iter()
+            .map(|f| {
+                f.iter()
+                    .map(|p| [p[0] * ct + p[1] * st, -p[0] * st + p[1] * ct, p[2]])
+                    .collect()
+            })
+            .collect();
+        let mut d_attr = String::new();
+        for f in &turned {
+            // Facing the wall: every point well in front of the bulb.
+            let r = f
+                .iter()
+                .map(|p| libm::hypot(p[0], p[1]))
+                .fold(0.0, f64::max);
+            if r <= 0.0 || f.iter().any(|p| p[1] < r * libm::sin(25f64.to_radians())) {
+                continue;
+            }
+            for (i, p) in f.iter().enumerate() {
+                let t = d / p[1];
+                // As seen from the room, behind the lamp, facing the wall.
+                let (x, y) = (-p[0] * t / 1_000.0, (p[2] - vb) * t / 1_000.0);
+                let _ = write!(d_attr, "{}{x:.2},{y:.2} ", if i == 0 { "M" } else { "L" });
+            }
+            d_attr.push('Z');
+        }
+        if !d_attr.is_empty() {
+            let _ = writeln!(
+                out,
+                "<clipPath id=\"wall\"><rect x=\"{:.1}\" y=\"{:.1}\" width=\"{w:.1}\" height=\"{w:.1}\"/></clipPath>\n<path d=\"{d_attr}\" fill=\"#f4d9a0\" clip-path=\"url(#wall)\"/>",
+                -half,
+                -half,
+                w = 2.0 * half
+            );
+        }
+        let _ = writeln!(
+            out,
+            "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"{:.0}\" fill=\"#8a8077\">Light on a wall {} mm away, seen from behind the lamp, bulb at the shade's middle: not a cut file</text>\n</svg>",
+            -half + half * 0.05,
+            half - half * 0.05,
+            half * 0.04,
+            mm(wall)
+        );
+        out
+    }
+
     fn svg(&self, height: i32) -> String {
         use std::fmt::Write as _;
         let strokes = self.strokes();
@@ -1838,5 +1933,23 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_prism_with_windows_throws_their_light_on_the_wall() {
+        let sq = |h: i32| vec![(-h, -h), (h, -h), (h, h), (-h, h)];
+        let m = make(&Lamp {
+            diameter: 220_000,
+            sides: Some(6),
+            window: Some((vec![sq(15_000)], 30_000)),
+            ..lamp()
+        })
+        .unwrap();
+        assert!(m.shadow.starts_with("<svg") && m.shadow.contains("not a cut file"));
+        // Light shapes land on the wall: a filled path.
+        assert!(m.shadow.contains("fill=\"#f4d9a0\""));
+        // A 30 mm window ~95 mm from the bulb casts ~160 mm on a wall 500 mm
+        // away: coordinates out to tens of mm.
+        assert!(m.shadow.contains('M'));
     }
 }

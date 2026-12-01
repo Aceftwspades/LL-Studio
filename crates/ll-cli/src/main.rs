@@ -732,6 +732,14 @@ fn run(args: &[String]) -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                     out::line(&format!("wrote {path} (a preview, not a cut file)"));
+                    let path = format!("{dir}/lamp_shadow-preview.svg");
+                    if let Err(e) = out::write_file(&path, &made.shadow) {
+                        out::err_line(&format!("couldn't write {path}: {e}"));
+                        return ExitCode::FAILURE;
+                    }
+                    out::line(&format!(
+                        "wrote {path} (the light on a wall, not a cut file)"
+                    ));
                     for line in &made.lines {
                         out::line(line);
                     }
