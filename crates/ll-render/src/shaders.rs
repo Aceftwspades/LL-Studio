@@ -36,6 +36,8 @@ struct VIn {
     // x: art layer (-1: another part); y: kind (0 wood, 1 opal acrylic,
     // 2 plain, 3 the backdrop).
     @location(5) info: vec2<f32>,
+    // Where the part's origin lies in its wood's grain, mm.
+    @location(6) grain: vec2<f32>,
 };
 
 // Exploded view: every part's back face moves out from the stack's back
@@ -114,6 +116,8 @@ struct VOut {{
     @location(2) col: vec3<f32>,
     @location(3) wall: f32,
     @location(4) @interpolate(flat) info: vec2<f32>,
+    // In the wood's grain, mm.
+    @location(5) g: vec2<f32>,
 }};
 
 @vertex fn vs(i: VIn) -> VOut {{
@@ -125,6 +129,7 @@ struct VOut {{
     o.col = i.col;
     o.wall = i.wall;
     o.info = i.info;
+    o.g = i.p.xy + i.grain;
     return o;
 }}
 
@@ -173,8 +178,14 @@ fn shadow(w: vec3<f32>, n: vec3<f32>) -> f32 {{
     return lit / 16.0;
 }}
 
+// An integer hash of a cell (exact on every GPU, at any distance from the
+// origin, where the usual fract(sin(…)) loses its precision).
 fn hash(p: vec2<f32>) -> f32 {{
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+    let c = bitcast<vec2<u32>>(vec2<i32>(floor(p)));
+    var h = (c.x * 1597334677u) ^ (c.y * 3812015801u);
+    h = (h ^ (h >> 16u)) * 2246822519u;
+    h = h ^ (h >> 13u);
+    return f32(h >> 8u) / 16777216.0;
 }}
 
 fn noise(p: vec2<f32>) -> f32 {{
@@ -189,7 +200,9 @@ fn noise(p: vec2<f32>) -> f32 {{
 fn grain(xy: vec2<f32>) -> f32 {{
     let g = select(xy.yx, xy, u.p1.x > 0.5);
     let wobble = noise(vec2<f32>(g.x * 0.02, g.y * 0.08)) * 6.0 + noise(g * 0.3) * 0.6;
-    let lines = 0.5 + 0.5 * sin((g.y + wobble) * 3.7);
+    // The phase reduced to one turn first: sheets lie metres out.
+    let phase = (g.y + wobble) * 3.7;
+    let lines = 0.5 + 0.5 * sin(phase - floor(phase / 6.2831853) * 6.2831853);
     let fleck = noise(vec2<f32>(g.x * 0.6, g.y * 4.0));
     return mix(0.94, 1.05, lines * 0.7 + fleck * 0.3);
 }}
@@ -217,7 +230,7 @@ fn grain(xy: vec2<f32>) -> f32 {{
             // Char across the wall's depth: darkest where the beam entered.
             albedo = mix(vec3<f32>(0.030, 0.016, 0.008), vec3<f32>(0.085, 0.047, 0.024), v.wall);
         }} else {{
-            albedo = albedo * grain(v.w.xy);
+            albedo = albedo * grain(v.g);
         }}
     }}
     // The cut fields (PLAN §9.1). `sky`: how much sky light gets here.

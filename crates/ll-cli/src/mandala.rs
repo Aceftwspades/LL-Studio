@@ -238,7 +238,7 @@ fn assembly_words(o: &Options) -> String {
 }
 
 /// The other woods named by `--layer-material`, in order of first mention.
-fn other_woods(o: &Options) -> Result<Vec<MaterialProfile>, String> {
+pub(crate) fn other_woods(o: &Options) -> Result<Vec<MaterialProfile>, String> {
     let b = &crate::catalog::get()?.profiles;
     let mut out: Vec<MaterialProfile> = Vec::new();
     for (_, id) in &o.layer_materials {
@@ -255,7 +255,11 @@ fn other_woods(o: &Options) -> Result<Vec<MaterialProfile>, String> {
 }
 
 /// Each layer's wood (0 = the piece's own; k = `other_woods()[k - 1]`).
-fn wood_of_layers(o: &Options, n: usize, others: &[MaterialProfile]) -> Result<Vec<usize>, String> {
+pub(crate) fn wood_of_layers(
+    o: &Options,
+    n: usize,
+    others: &[MaterialProfile],
+) -> Result<Vec<usize>, String> {
     let mut of = vec![0; n];
     for (k, id) in &o.layer_materials {
         let i = if *k == 0 { n.saturating_sub(1) } else { k - 1 };

@@ -73,6 +73,10 @@ pub struct Instance {
     pub layer: Option<u32>,
     /// Its material.
     pub finish: Finish,
+    /// Where the part's own origin lies in its wood's grain, mm (its place
+    /// on the sheet it was cut from): parts cut side by side share their
+    /// sheet's figure.
+    pub grain: [f32; 2],
 }
 
 /// How to look at the scene.
@@ -179,13 +183,17 @@ pub struct Renderer {
 const VERTEX_STRIDE: u64 = 7 * 4;
 /// Two matrices and seven vectors (`shaders::COMMON`'s `U`).
 const UNIFORM_BYTES: u64 = (2 * 16 + 7 * 4) * 4;
-const INSTANCE_STRIDE: u64 = 8 * 4;
+const INSTANCE_STRIDE: u64 = 10 * 4;
 
 fn layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
     const V: [wgpu::VertexAttribute; 3] =
         wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32];
-    const I: [wgpu::VertexAttribute; 3] =
-        wgpu::vertex_attr_array![3 => Float32x3, 4 => Float32x3, 5 => Float32x2];
+    const I: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+        3 => Float32x3,
+        4 => Float32x3,
+        5 => Float32x2,
+        6 => Float32x2
+    ];
     [
         wgpu::VertexBufferLayout {
             array_stride: VERTEX_STRIDE,
@@ -473,7 +481,7 @@ impl Renderer {
         let mut order: Vec<&Instance> =
             instances.iter().filter(|i| i.mesh < meshes.len()).collect();
         order.sort_by_key(|i| i.mesh);
-        let mut inst = Vec::with_capacity(order.len() * 8);
+        let mut inst = Vec::with_capacity(order.len() * 10);
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
         for i in &order {
             #[expect(clippy::cast_precision_loss, reason = "a layer index")]
@@ -487,6 +495,8 @@ impl Renderer {
                 i.color[2],
                 layer,
                 i.finish.code(),
+                i.grain[0],
+                i.grain[1],
             ]);
             for v in &meshes[i.mesh].vertices {
                 for k in 0..3 {
@@ -531,7 +541,7 @@ impl Renderer {
         }
         if inst.is_empty() {
             (lo, hi) = ([-50.0, -50.0, 0.0], [50.0, 50.0, 3.0]);
-            inst.extend_from_slice(&[0.0; 8]);
+            inst.extend_from_slice(&[0.0; 10]);
         }
         let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         let radius = libm::hypotf(hi[0] - lo[0], hi[1] - lo[1]) / 2.0;
@@ -547,7 +557,7 @@ impl Renderer {
         .iter()
         .flat_map(|p| [p[0], p[1], 0.0, 0.0, 0.0, 1.0, 0.0])
         .collect();
-        let wall_inst = [0.0, 0.0, z, 0.78, 0.76, 0.72, -1.0, 3.0];
+        let wall_inst = [0.0, 0.0, z, 0.78, 0.76, 0.72, -1.0, 3.0, 0.0, 0.0];
         let wall_v = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ll-render wall"),
             contents: &bytes(&quad),
@@ -1094,7 +1104,7 @@ fn linear(c: [u8; 3]) -> [f32; 3] {
 pub fn wood_tone(name: &str) -> [f32; 3] {
     let n = name.to_ascii_lowercase();
     let srgb = [
-        ("walnut", [104, 72, 50]),
+        ("walnut", [82, 58, 44]),
         ("cherry", [172, 104, 70]),
         ("oak", [204, 166, 116]),
         ("maple", [236, 214, 176]),
@@ -1246,6 +1256,7 @@ mod tests {
                     color: wood,
                     layer: Some(0),
                     finish: Finish::Wood,
+                    grain: [40.0, 50.0],
                 },
                 Instance {
                     mesh: 1,
@@ -1253,6 +1264,7 @@ mod tests {
                     color: wood,
                     layer: Some(1),
                     finish: Finish::Wood,
+                    grain: [140.0, 50.0],
                 },
             ],
         );

@@ -6,7 +6,7 @@ use super::App;
 use crate::io;
 use eframe::egui;
 use eframe::egui_wgpu::wgpu;
-use ll_engine::scene::{Role, drawn, scene};
+use ll_engine::scene::{Role, drawn, scene_woods};
 use ll_render::{Finish, Instance, Renderer, View};
 
 /// The view's state, kept across frames.
@@ -60,16 +60,26 @@ fn bits(v: &View) -> [u32; 10] {
     ]
 }
 
-/// Instances for the drawn parts: wood-toned by `wood`, layers stained by
-/// `stain` (one strength per layer, back to front).
-pub(super) fn instances(d: &ll_engine::scene::Drawn, wood: &str, stain: &[f32]) -> Vec<Instance> {
-    let tone = ll_render::wood_tone(wood);
+/// Instances for the drawn parts: each layer toned by its wood in `woods`
+/// (back to front; missing: `own`) and stained by `stain` (one strength
+/// per layer), the spacers and frame in `own` (they're cut from the
+/// piece's own wood), each part's grain where it was cut.
+pub(super) fn instances(
+    d: &ll_engine::scene::Drawn,
+    own: &str,
+    woods: &[String],
+    stain: &[f32],
+) -> Vec<Instance> {
+    let tone = ll_render::wood_tone(own);
     d.parts
         .iter()
-        .map(|&(mesh, at, role)| {
-            let (color, layer, finish) = match role {
+        .map(|q| {
+            let (color, layer, finish) = match q.role {
                 Role::Layer(i) => (
-                    ll_render::stained(tone, stain.get(i).copied().unwrap_or(0.0)),
+                    ll_render::stained(
+                        woods.get(i).map_or(tone, |w| ll_render::wood_tone(w)),
+                        stain.get(i).copied().unwrap_or(0.0),
+                    ),
                     u32::try_from(i).ok(),
                     Finish::Wood,
                 ),
@@ -79,29 +89,36 @@ pub(super) fn instances(d: &ll_engine::scene::Drawn, wood: &str, stain: &[f32]) 
                 }
             };
             Instance {
-                mesh,
-                at,
+                mesh: q.slab,
+                at: q.at,
                 color,
                 layer,
                 finish,
+                grain: q.grain,
             }
         })
         .collect()
 }
 
 impl App {
-    /// The wood's name (for its tone) and the stain plan's strengths.
-    fn look(&self, n: usize) -> (String, Vec<f32>) {
-        let wood = self
+    /// The piece's wood by name (for its tone), each of the `n` layers'
+    /// (the front one in its own wood, if set), and the stain plan's
+    /// strengths.
+    fn look(&self, n: usize) -> (String, Vec<String>, Vec<f32>) {
+        let own = self
             .profiles
             .as_ref()
             .and_then(|b| b.material(&self.material))
             .map_or_else(|| self.material.clone(), |m| format!("{} {}", m.id, m.name));
+        let mut woods = vec![own.clone(); n];
+        if let (Some(f), Some(last)) = (self.front_material(), woods.last_mut()) {
+            *last = format!("{} {}", f.id, f.name);
+        }
         let stain = self
             .finish
             .and_then(|f| ll_export::assembly::stain_strengths(f, n))
             .unwrap_or_else(|| vec![0.0; n]);
-        (wood, stain)
+        (own, woods, stain)
     }
 
     pub(super) fn canvas_3d(&mut self, ui: &mut egui::Ui) {
@@ -271,10 +288,15 @@ impl App {
             return false;
         };
         let n = e.layers.len();
-        let (wood, stain) = self.look(n);
+        let (own, woods, stain) = self.look(n);
         let key = {
             let mut h: u64 = rev.0 ^ (u64::from(self.thickness().unsigned_abs()) << 40);
-            for b in wood.bytes().chain(self.finish.unwrap_or("").bytes()) {
+            let named = woods.iter().flat_map(|w| w.bytes().chain([0]));
+            for b in own
+                .bytes()
+                .chain(named)
+                .chain(self.finish.unwrap_or("").bytes())
+            {
                 h = h.rotate_left(5) ^ u64::from(b);
             }
             h
@@ -291,9 +313,14 @@ impl App {
             return false;
         }
         let piece = &self.doc.project.piece;
-        let sc = scene(piece, self.thickness(), super::STOCK);
+        let sc = scene_woods(
+            piece,
+            self.thickness(),
+            super::STOCK,
+            &self.woods().of_layer,
+        );
         let d = drawn(&sc, &meshes);
-        let inst = instances(&d, &wood, &stain);
+        let inst = instances(&d, &own, &woods, &stain);
         let r = self
             .view3d
             .renderer
@@ -323,15 +350,20 @@ impl App {
             .iter()
             .map(|l| l.mesh.as_ref().map(ll_engine::pipeline::Up::mesh))
             .collect();
-        let (wood, stain) = self.look(e.layers.len());
-        let sc = scene(&self.doc.project.piece, self.thickness(), super::STOCK);
+        let (own, woods, stain) = self.look(e.layers.len());
+        let sc = scene_woods(
+            &self.doc.project.piece,
+            self.thickness(),
+            super::STOCK,
+            &self.woods().of_layer,
+        );
         let d = drawn(&sc, &meshes);
         let mut r = Renderer::new(&rs.device, 4_096);
         r.set_scene(
             &rs.device,
             &rs.queue,
             &d.slabs,
-            &instances(&d, &wood, &stain),
+            &instances(&d, &own, &woods, &stain),
         );
         if r.render(&rs.device, &rs.queue, [4_800, 3_600], &self.view3d.view)
             .is_none()
@@ -356,6 +388,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ll_engine::scene::scene;
 
     #[test]
     fn layers_take_the_wood_and_the_stain_and_parts_their_finish() {
@@ -367,7 +400,8 @@ mod tests {
         p.make.backlit = true;
         let sc = scene(&p, 3_000, (304_800, 304_800));
         let d = drawn(&sc, &[Some(&sq), Some(&sq)]);
-        let inst = instances(&d, "walnut-3mm-20w Walnut 3 mm", &[1.0, 0.0]);
+        let walnut_name = "walnut-3mm-20w Walnut 3 mm".to_owned();
+        let inst = instances(&d, &walnut_name, &[], &[1.0, 0.0]);
         let walnut = ll_render::wood_tone("walnut");
         let front = inst.iter().find(|i| i.layer == Some(1)).unwrap();
         let want = ll_render::stained(walnut, 0.0);
@@ -390,5 +424,31 @@ mod tests {
         );
         // Solo-able: layers carry their index, other parts none.
         assert_eq!(inst.iter().filter(|i| i.layer.is_some()).count(), 2);
+        // A front layer in another wood takes its tone; the spacers stay
+        // in the piece's own.
+        let two = instances(
+            &d,
+            &walnut_name,
+            &[walnut_name.clone(), "maple".to_owned()],
+            &[],
+        );
+        let front = two.iter().find(|i| i.layer == Some(1)).unwrap();
+        let maple = ll_render::wood_tone("maple");
+        assert!(
+            front
+                .color
+                .iter()
+                .zip(maple)
+                .all(|(a, b)| (a - b).abs() < 1e-6)
+        );
+        let spacer = two
+            .iter()
+            .find(|i| i.layer.is_none() && i.finish == Finish::Wood)
+            .unwrap();
+        assert!((spacer.color[0] - walnut[0] * 0.92).abs() < 1e-6);
+        // Every part's grain is where it was cut: the two layers apart.
+        let back_grain = two.iter().find(|i| i.layer == Some(0)).unwrap().grain;
+        let apart = (front.grain[0] - back_grain[0]).abs() + (front.grain[1] - back_grain[1]).abs();
+        assert!(apart > 1.0, "{:?} {back_grain:?}", front.grain);
     }
 }

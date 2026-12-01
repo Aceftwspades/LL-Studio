@@ -11,6 +11,11 @@
 //!   the lip on top, and the back panel behind, if asked for.
 //! - **Backlit:** the diffuser stands on its spacer stacks behind the back
 //!   layer.
+//! - **Grain:** every wooden part knows where it was cut, from the sheet
+//!   plan the export cuts (PLAN §9.1: grain in sheet coordinates), so
+//!   parts nested side by side share their sheet's grain, a frame ring
+//!   shares the grain of the layer it was cut around, and stacked layers
+//!   don't all show the same figure.
 //!
 //! Lengths are µm; z is 0 at the back of the back layer and grows towards
 //! the viewer.
@@ -62,6 +67,9 @@ pub struct Part {
     pub z: i32,
     /// Its thickness.
     pub thick: i32,
+    /// Where its origin was cut, in its wood's grain, µm (x right, y down,
+    /// as in the cut files): its sheet's place plus its own on the sheet.
+    pub grain: (i32, i32),
 }
 
 /// The assembled piece.
@@ -100,9 +108,17 @@ fn grown(piece: &Piece, by: i32) -> Option<Vec<Shape>> {
 }
 
 /// The scene for `piece` cut from stock `thickness` µm thick (sheets of
-/// `stock`, which decides whether the frame fits).
+/// `stock`, which decides whether the frame fits), all in one wood.
 #[must_use]
 pub fn scene(piece: &Piece, thickness: i32, stock: (i32, i32)) -> Scene {
+    scene_woods(piece, thickness, stock, &[])
+}
+
+/// [`scene`] for a piece cut from more than one wood: `wood_of[i]` is
+/// layer i's wood, as for [`crate::export::plan_sheets_woods`] (each wood
+/// is nested on its own sheets, which is where the grain comes from).
+#[must_use]
+pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[usize]) -> Scene {
     let t = thickness.max(1);
     let n = piece.layers.len();
     let gap = real_gap(piece, t);
@@ -122,6 +138,7 @@ pub fn scene(piece: &Piece, thickness: i32, stock: (i32, i32)) -> Scene {
                     at: (c.x, c.y),
                     z: -(k + 1) * t,
                     thick: t,
+                    grain: (0, 0),
                 });
             }
         }
@@ -134,6 +151,7 @@ pub fn scene(piece: &Piece, thickness: i32, stock: (i32, i32)) -> Scene {
                 at: (0, 0),
                 z: -per * t - 3_000,
                 thick: 3_000,
+                grain: (0, 0),
             });
             back = -per * t - 3_000;
         }
@@ -146,6 +164,7 @@ pub fn scene(piece: &Piece, thickness: i32, stock: (i32, i32)) -> Scene {
             at: (0, 0),
             z,
             thick: t,
+            grain: (0, 0),
         });
     }
     // Spacer stacks in every gap.
@@ -162,6 +181,7 @@ pub fn scene(piece: &Piece, thickness: i32, stock: (i32, i32)) -> Scene {
                         at: (c.x, c.y),
                         z: z0 + k * t,
                         thick: t,
+                        grain: (0, 0),
                     });
                 }
             }
@@ -191,6 +211,7 @@ pub fn scene(piece: &Piece, thickness: i32, stock: (i32, i32)) -> Scene {
                     at: (0, 0),
                     z: i32::try_from(k).unwrap_or(0) * t,
                     thick: t,
+                    grain: (0, 0),
                 });
             }
             let ring_top = i32::try_from(rings).unwrap_or(0) * t;
@@ -200,6 +221,7 @@ pub fn scene(piece: &Piece, thickness: i32, stock: (i32, i32)) -> Scene {
                 at: (0, 0),
                 z: ring_top,
                 thick: t,
+                grain: (0, 0),
             });
             top = top.max(ring_top + t);
             if piece.make.frame_back {
@@ -211,16 +233,95 @@ pub fn scene(piece: &Piece, thickness: i32, stock: (i32, i32)) -> Scene {
                     at: (0, 0),
                     z: -t,
                     thick: t,
+                    grain: (0, 0),
                 });
                 back = back.min(-t);
             }
         }
     }
+    grain_from_plan(piece, t, stock, wood_of, &mut parts);
     Scene {
         outlines,
         parts,
         depth: top - back,
         front,
+    }
+}
+
+/// Fills in every part's [`Part::grain`] from the sheet plan the export
+/// cuts (no offcuts: they only take spacers and fence arcs).
+///
+/// - **Sheets** sit side by side in one big board's grain, a gap apart and
+///   offset across the grain too, so no two sheets' figure lines up.
+/// - **Layers** are where their boxes are. A frame ring at a layer's level
+///   is the ring cut around that layer, so it shares the layer's place;
+///   the other rings, the lip, the back panel and the spacers take the
+///   plan's places for their kind, in order.
+/// - Anything the plan doesn't place (it can't, or ran short) gets a place
+///   of its own past the last sheet.
+fn grain_from_plan(
+    piece: &Piece,
+    t: i32,
+    stock: (i32, i32),
+    wood_of: &[usize],
+    parts: &mut [Part],
+) {
+    use crate::export::PartKind;
+    let plan = crate::export::plan_sheets_woods(piece, t, stock, &[], wood_of)
+        .map(|p| p.parts)
+        .unwrap_or_default();
+    let sheet_at = |k: usize| {
+        let k = i32::try_from(k).unwrap_or(0);
+        (
+            k.saturating_mul(stock.0.saturating_add(97_000)),
+            k.saturating_mul(stock.1.saturating_add(61_000)),
+        )
+    };
+    let place = |p: &crate::export::PlannedPart| {
+        let s = sheet_at(p.sheet);
+        (s.0 + p.x + p.w / 2, s.1 + p.y + p.h / 2)
+    };
+    let mut layers = std::collections::BTreeMap::new();
+    let (mut spacers, mut rings, mut lip, mut back) = (Vec::new(), Vec::new(), None, None);
+    for p in &plan {
+        match p.kind {
+            PartKind::Layer(i) => {
+                layers.insert(i, place(p));
+            }
+            PartKind::Spacer => spacers.push(place(p)),
+            PartKind::FrameRing => rings.push(place(p)),
+            PartKind::FrameLip => lip = Some(place(p)),
+            PartKind::FrameBack => back = Some(place(p)),
+            _ => {}
+        }
+    }
+    let beyond = plan.iter().map(|p| p.sheet + 1).max().unwrap_or(0);
+    let mut spare = (0..).map(|k: usize| {
+        let s = sheet_at(beyond + k / 4);
+        let q = i32::try_from(k % 4).unwrap_or(0);
+        (s.0 + (1 + q) * stock.0 / 5, s.1 + stock.1 / 2)
+    });
+    let layer_z: Vec<(i32, usize)> = parts
+        .iter()
+        .filter_map(|p| match p.role {
+            Role::Layer(i) => Some((p.z, i)),
+            _ => None,
+        })
+        .collect();
+    let (mut spacers, mut rings) = (spacers.into_iter(), rings.into_iter());
+    for part in parts.iter_mut() {
+        let at = match part.role {
+            Role::Layer(i) => layers.get(&i).copied(),
+            Role::Spacer => spacers.next(),
+            Role::FrameRing => match layer_z.iter().find(|&&(z, _)| z == part.z) {
+                Some(&(_, i)) => layers.get(&i).copied(),
+                None => rings.next(),
+            },
+            Role::FrameLip => lip,
+            Role::FrameBack => back,
+            Role::Diffuser => Some((0, 0)),
+        };
+        part.grain = at.unwrap_or_else(|| spare.next().unwrap_or((0, 0)));
     }
 }
 
@@ -230,8 +331,21 @@ pub fn scene(piece: &Piece, thickness: i32, stock: (i32, i32)) -> Scene {
 pub struct Drawn {
     /// The slabs.
     pub slabs: Vec<ll_mesh::Slab>,
-    /// Every part: its slab, its offset (mm; z its back face), its role.
-    pub parts: Vec<(usize, [f32; 3], Role)>,
+    /// Every part.
+    pub parts: Vec<DrawnPart>,
+}
+
+/// One part to draw, in the renderer's frame (mm, y up).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawnPart {
+    /// Index into [`Drawn::slabs`].
+    pub slab: usize,
+    /// Its offset; z is its back face.
+    pub at: [f32; 3],
+    /// What it is.
+    pub role: Role,
+    /// Where its origin lies in its wood's grain ([`Part::grain`], y up).
+    pub grain: [f32; 2],
 }
 
 /// `scene`'s parts as slabs, the art layers from `layer_meshes` (their
@@ -260,8 +374,12 @@ pub fn drawn(scene: &Scene, layer_meshes: &[Option<&ll_mesh::Mesh2D>]) -> Drawn 
         };
         // The layer plane's y points down (as in the cut files); the slabs'
         // y points up.
-        out.parts
-            .push((slab, [mm(part.at.0), -mm(part.at.1), mm(part.z)], part.role));
+        out.parts.push(DrawnPart {
+            slab,
+            at: [mm(part.at.0), -mm(part.at.1), mm(part.z)],
+            role: part.role,
+            grain: [mm(part.grain.0), -mm(part.grain.1)],
+        });
     }
     out
 }
@@ -353,14 +471,90 @@ mod tests {
         let layers = d
             .parts
             .iter()
-            .filter(|q| matches!(q.2, Role::Layer(_)))
+            .filter(|q| matches!(q.role, Role::Layer(_)))
             .count();
         assert_eq!(layers, 2);
-        assert_eq!(d.parts.iter().filter(|q| q.2 == Role::Spacer).count(), 16);
+        assert_eq!(
+            d.parts.iter().filter(|q| q.role == Role::Spacer).count(),
+            16
+        );
         // One slab per layer drawn and one spacer disc for all 16.
         assert_eq!(d.slabs.len(), 3);
         // The second layer's back face at 3 + 6 mm.
-        let second = d.parts.iter().find(|q| q.2 == Role::Layer(1)).unwrap();
-        assert!((second.1[2] - 9.0).abs() < 1e-6);
+        let second = d.parts.iter().find(|q| q.role == Role::Layer(1)).unwrap();
+        assert!((second.at[2] - 9.0).abs() < 1e-6);
+        // Its grain origin: its place in the plan, y flipped like the rest.
+        let planned = s.parts.iter().find(|q| q.role == Role::Layer(1)).unwrap();
+        #[expect(clippy::cast_precision_loss, reason = "a test")]
+        let want = [
+            planned.grain.0 as f32 / 1_000.0,
+            -(planned.grain.1 as f32) / 1_000.0,
+        ];
+        assert!(
+            second
+                .grain
+                .iter()
+                .zip(want)
+                .all(|(a, b)| (a - b).abs() < 1e-3),
+            "{:?} {want:?}",
+            second.grain
+        );
+    }
+
+    #[test]
+    fn each_part_takes_its_grain_from_where_it_was_cut() {
+        use crate::export::{PartKind, plan_sheets};
+        let gap = Um::new_checked(6_000).unwrap();
+        let stock = (304_800, 304_800);
+        let mut p = piece(3, Assembly::Spaced { gap });
+        p.make.frame = true;
+        let s = scene(&p, 3_000, stock);
+        let plan = plan_sheets(&p, 3_000, stock).unwrap();
+        let of = |r: Role| -> Vec<(i32, i32)> {
+            s.parts
+                .iter()
+                .filter(|q| q.role == r)
+                .map(|q| q.grain)
+                .collect()
+        };
+        // Every layer at its box's centre on its sheet (sheet k shifted by
+        // k × (stock + 97 mm, stock + 61 mm)).
+        for i in 0..3 {
+            let b = plan.iter().find(|q| q.kind == PartKind::Layer(i)).unwrap();
+            let k = i32::try_from(b.sheet).unwrap();
+            let want = (
+                k * (stock.0 + 97_000) + b.x + b.w / 2,
+                k * (stock.1 + 61_000) + b.y + b.h / 2,
+            );
+            assert_eq!(of(Role::Layer(i)), vec![want], "layer {i}");
+        }
+        // No two layers share a figure.
+        let mut layers: Vec<(i32, i32)> = (0..3).flat_map(|i| of(Role::Layer(i))).collect();
+        layers.dedup();
+        assert_eq!(layers.len(), 3);
+        // The ring at each layer's level was cut around it: the same place.
+        // The other four are the plan's plain rings.
+        let rings = of(Role::FrameRing);
+        assert_eq!(rings.len(), 7);
+        for i in 0..3 {
+            let z = s.parts.iter().find(|q| q.role == Role::Layer(i)).unwrap().z;
+            let ring = s
+                .parts
+                .iter()
+                .find(|q| q.role == Role::FrameRing && q.z == z)
+                .unwrap();
+            assert_eq!(ring.grain, of(Role::Layer(i))[0]);
+        }
+        let plain = plan
+            .iter()
+            .filter(|q| q.kind == PartKind::FrameRing)
+            .count();
+        assert_eq!(plain, 4);
+        // Spacers: each its own place (2 gaps × 4 stacks × 2 discs).
+        let mut sp = of(Role::Spacer);
+        assert_eq!(sp.len(), 16);
+        sp.sort_unstable();
+        sp.dedup();
+        assert_eq!(sp.len(), 16);
     }
 }

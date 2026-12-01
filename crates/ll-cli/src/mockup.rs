@@ -5,7 +5,7 @@
 use crate::piece::Rules;
 use ll_engine::key::Lod;
 use ll_engine::pipeline::Evaluator;
-use ll_engine::scene::{Role, drawn, scene};
+use ll_engine::scene::{Role, drawn, scene_woods};
 use ll_model::project::Piece;
 use ll_render::{Finish, Instance, View};
 
@@ -174,10 +174,24 @@ pub(crate) fn run(o: &Options) -> Result<Rendered, String> {
         .iter()
         .map(|l| l.mesh.as_ref().map(ll_engine::pipeline::Up::mesh))
         .collect();
-    let sc = scene(&piece, o.thickness, o.stock);
-    let d = drawn(&sc, &meshes);
     let n = piece.layers.len();
+    // Each layer's wood (`--layer-material`), for its tone and its sheets.
+    let (wood_of, others) = match &o.mandala {
+        Some(m) => {
+            let others = crate::mandala::other_woods(m)?;
+            (crate::mandala::wood_of_layers(m, n, &others)?, others)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
+    let sc = scene_woods(&piece, o.thickness, o.stock, &wood_of);
+    let d = drawn(&sc, &meshes);
     let tone = ll_render::wood_tone(&format!("{} {}", material.id, material.name));
+    let tone_of = |i: usize| match wood_of.get(i).copied().unwrap_or(0) {
+        0 => tone,
+        g => others.get(g - 1).map_or(tone, |m| {
+            ll_render::wood_tone(&format!("{} {}", m.id, m.name))
+        }),
+    };
     let stain = o
         .finish
         .as_deref()
@@ -186,10 +200,10 @@ pub(crate) fn run(o: &Options) -> Result<Rendered, String> {
     let instances: Vec<Instance> = d
         .parts
         .iter()
-        .map(|&(mesh, at, role)| {
-            let (color, layer, finish) = match role {
+        .map(|q| {
+            let (color, layer, finish) = match q.role {
                 Role::Layer(i) => (
-                    ll_render::stained(tone, stain.get(i).copied().unwrap_or(0.0)),
+                    ll_render::stained(tone_of(i), stain.get(i).copied().unwrap_or(0.0)),
                     u32::try_from(i).ok(),
                     Finish::Wood,
                 ),
@@ -199,11 +213,12 @@ pub(crate) fn run(o: &Options) -> Result<Rendered, String> {
                 }
             };
             Instance {
-                mesh,
-                at,
+                mesh: q.slab,
+                at: q.at,
                 color,
                 layer,
                 finish,
+                grain: q.grain,
             }
         })
         .collect();
