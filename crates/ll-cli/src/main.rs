@@ -11,6 +11,7 @@ mod mockup;
 mod sign;
 mod soundwave;
 mod starmap;
+mod tiles;
 use ll_engine::lamp;
 mod mandala;
 mod offcuts;
@@ -141,6 +142,15 @@ USAGE:
                                         wall, ceiling and table (--day: by daylight;
                                         --clear-bulb: a filament bulb's sharper shadows, where a
                                         frosted bulb's glow blurs them)
+    ll-cli tiles [--tiling kites|rhombs] [--shape circle|square] [--size MM] [--edge MM]
+                 [--border MM] [--whole] [--two-woods] [--material ID] [--thickness MM]
+                 [--sheet WxH] [--out-dir DIR]
+                                        a wall-art panel of Penrose tiles (kites and darts, or
+                                        rhombs; never repeating), 280 mm across by default: the
+                                        tiling fills the frame to its border (--whole: whole
+                                        tiles only), every edge cut once for the tiles either
+                                        side, and a back board with their places scored;
+                                        --two-woods cuts it twice to swap the darts
     ll-cli offcuts [clear | drop ID]    the saved offcuts (leftover sheet areas), or forget them
     ll-cli time-calibrate --estimated MIN --actual MIN [--machine ID]
                                         after timing a sheet: corrects every cutting-time estimate
@@ -935,6 +945,27 @@ fn run(args: &[String]) -> ExitCode {
                         out::line(l);
                     }
                     write_for(&doc, &o.out, o.rules.software)
+                }
+                Err(e) => {
+                    out::err_line(&format!("error: {e}"));
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => usage(&e),
+        },
+        [a, rest @ ..] if a == "tiles" => match tiles::parse(rest) {
+            Ok(o) => match material_line(&o.rules).and_then(|()| tiles::run(&o)) {
+                Ok(made) => {
+                    for line in &made.lines {
+                        out::line(line);
+                    }
+                    for (name, doc) in &made.sheets {
+                        let code = write_for(doc, &format!("{}/{name}", o.dir), o.rules.software);
+                        if code != ExitCode::SUCCESS {
+                            return code;
+                        }
+                    }
+                    ExitCode::SUCCESS
                 }
                 Err(e) => {
                     out::err_line(&format!("error: {e}"));

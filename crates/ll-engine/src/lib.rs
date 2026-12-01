@@ -19,3 +19,4 @@ pub mod sign;
 pub mod soundwave;
 pub mod stages;
 pub mod starmap;
+pub mod tiles;

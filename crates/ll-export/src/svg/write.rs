@@ -97,9 +97,12 @@ pub fn write(doc: &Document) -> String {
     for p in &doc.paths {
         let colour = p.op.colour();
         let fill = if p.op == Op::Engrave { colour } else { "none" };
+        let tag =
+            p.op.tag()
+                .map_or_else(String::new, |t| format!(" data-ll=\"{t}\""));
         let _ = writeln!(
             out,
-            "  <path d=\"{}\" fill=\"{fill}\" stroke=\"{colour}\" stroke-width=\"0.1\"/>",
+            "  <path d=\"{}\" fill=\"{fill}\" stroke=\"{colour}\" stroke-width=\"0.1\"{tag}/>",
             d_attr(&p.contours)
         );
     }

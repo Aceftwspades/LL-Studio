@@ -315,11 +315,22 @@ pub fn lint(text: &str) -> Vec<LintError> {
                     ctx.err(line, "<path> must be self-closing");
                 }
                 for (n, _) in &parsed {
-                    if !["d", "fill", "stroke", "stroke-width"].contains(&n.as_str()) {
+                    if !["d", "fill", "stroke", "stroke-width", "data-ll"].contains(&n.as_str()) {
                         ctx.err(line, format!("attribute `{n}` is not allowed on <path> (no transforms, styles or ids)"));
                     }
                 }
-                let op = get("stroke").and_then(Op::from_colour);
+                let mut op = get("stroke").and_then(Op::from_colour);
+                // A shared edge (common-line mode): tagged, on the cut layer.
+                match get("data-ll") {
+                    None => {}
+                    Some("shared") if op == Some(Op::Cut) => op = Some(Op::Shared),
+                    Some(t) => ctx.err(
+                        line,
+                        format!(
+                            "`data-ll=\"{t}\"` must be `shared`, on a cut-layer (#FF0000) path"
+                        ),
+                    ),
+                }
                 if op.is_none() {
                     ctx.err(
                         line,
@@ -474,5 +485,58 @@ mod tests {
         for bad in ["1.2345", "1e3", ".5", "5.", "", "-", "1,5"] {
             assert_eq!(num_um(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn shared_edges_may_be_open_but_only_tagged_and_red() {
+        let path = |extra: &str, stroke: &str| {
+            OK.replace(
+                "<path d=\"M60,40 A25,25 0 0 1 10,40 A25,25 0 0 1 60,40 Z\" fill=\"none\" stroke=\"#FF0000\" stroke-width=\"0.1\"/>",
+                &format!("<path d=\"M10,10 L50,10 L50,40\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"0.1\"{extra}/>"),
+            )
+        };
+        // Tagged and red: an open run of shared edges is fine.
+        assert!(
+            lint(&path(" data-ll=\"shared\"", "#FF0000")).is_empty(),
+            "{:?}",
+            lint(&path(" data-ll=\"shared\"", "#FF0000"))
+        );
+        // Untagged, it's a broken cut.
+        assert!(errs(&path("", "#FF0000")).contains("must be closed"));
+        // The tag on another layer, or another tag, is refused.
+        assert!(errs(&path(" data-ll=\"shared\"", "#00E000")).contains("cut-layer"));
+        assert!(errs(&path(" data-ll=\"other\"", "#FF0000")).contains("must be `shared`"));
+    }
+
+    #[test]
+    fn the_writer_tags_shared_edges() {
+        use crate::svg::write::{Document, PathItem, write};
+        use ll_core::geom::{Contour, Point, Seg};
+        let open = Contour {
+            start: Point::new(10_000, 10_000),
+            segs: vec![
+                Seg::Line {
+                    to: Point::new(50_000, 10_000),
+                },
+                Seg::Line {
+                    to: Point::new(50_000, 40_000),
+                },
+            ],
+            closed: false,
+        };
+        let doc = Document {
+            width_um: 120_000,
+            height_um: 80_000,
+            paths: vec![PathItem {
+                op: Op::Shared,
+                contours: vec![open],
+            }],
+        };
+        let text = write(&doc);
+        assert!(
+            text.contains("stroke=\"#FF0000\"") && text.contains("data-ll=\"shared\""),
+            "{text}"
+        );
+        assert!(lint(&text).is_empty(), "{:?}", lint(&text));
     }
 }

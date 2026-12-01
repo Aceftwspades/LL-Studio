@@ -65,7 +65,10 @@ pub fn files(doc: &Document, software: LaserSoftware) -> Vec<(String, Document)>
         let paths: Vec<PathItem> = doc
             .paths
             .iter()
-            .filter(|p| p.op == op && !p.contours.is_empty())
+            // Shared edges cut with the holes.
+            .filter(|p| {
+                (p.op == op || (op == Op::Cut && p.op == Op::Shared)) && !p.contours.is_empty()
+            })
             .cloned()
             .collect();
         if !paths.is_empty() {
