@@ -14,7 +14,9 @@
 //! - **Bulb clearance (HARD):** at least 40 mm from the bulb to the wood,
 //!   all round (PLAN §5.0); a shade too narrow for its bulb is refused.
 
+use ll_core::compose::cut_holes;
 use ll_core::geom::{Contour, Point, Seg};
+use ll_core::ops::Shape;
 use ll_export::shapes::{circle, rect};
 use ll_export::svg::Op;
 use ll_export::svg::write::{Document, PathItem, mm};
@@ -193,8 +195,174 @@ pub struct Made {
     pub shadow: String,
     /// The same preview as styled polylines, mm, y down.
     pub drawn: Vec<Stroke>,
+    /// The assembled shade, for the 3D view.
+    pub shade: Shade,
     /// The summary, steps and notes.
     pub lines: Vec<String>,
+}
+
+/// The assembled shade, for the 3D view (PLAN §9.1: the wrapped lamp-shade
+/// view and its shadow): each panel's material flat in its development
+/// and how it bends round the shade, the rings flat at their ends, and the
+/// light. Lengths are µm; the shade's frame is the wrap preview's: x
+/// across, z toward the viewer, v down from the top edge.
+#[derive(Clone, Debug, Default)]
+pub struct Shade {
+    /// Each panel's material (its outline less its slots and windows) in
+    /// the development, and its turn about the cone's apex (frustums; 0
+    /// otherwise).
+    pub panels: Vec<(Vec<Shape>, f64)>,
+    /// How the panels bend.
+    pub bend: Bend,
+    /// Each ring's material, centred and flat as cut (x across, y away
+    /// from the viewer), the v of its top face, and its turn about the
+    /// shade's axis (radians from +z toward +x).
+    pub rings: Vec<(Vec<Shape>, f64, f64)>,
+    /// The shade's height.
+    pub height: f64,
+    /// The ply's thickness.
+    pub thickness: f64,
+    /// The light: its diameter (the bulb's glass envelope, or the puck)
+    /// and the v of its centre.
+    pub light: (f64, f64),
+}
+
+/// How a flat panel bends into the shade (the wrap preview's mappings).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Bend {
+    /// Round a cylinder of mid-surface radius `r`; u runs along the strip
+    /// of panels.
+    Cylinder {
+        /// The mid-surface radius.
+        r: f64,
+    },
+    /// Round a cone: a panel's development has the apex at the origin and
+    /// its axis down +y, between radii `r_small` and `r_big`; `rb` is the
+    /// shade's mid-surface radius at its big end.
+    Frustum {
+        /// The development's outer radius.
+        r_big: f64,
+        /// Its inner radius.
+        r_small: f64,
+        /// The big end's mid-surface radius in the shade.
+        rb: f64,
+        /// The slant height.
+        slant: f64,
+        /// The height.
+        h: f64,
+        /// The narrow end is the top.
+        narrow_top: bool,
+    },
+    /// Folded into a prism of `n` sides; u runs along the unrolled
+    /// mid-surface from the middle of the flat facing the viewer.
+    Prism {
+        /// Sides.
+        n: u32,
+        /// The mid-surface's apothem.
+        a_mid: f64,
+        /// One flat between folds, and one fold, unrolled.
+        flat: f64,
+        /// One fold, unrolled.
+        arc: f64,
+    },
+}
+
+impl Default for Bend {
+    fn default() -> Self {
+        Self::Cylinder { r: 1.0 }
+    }
+}
+
+impl Bend {
+    /// Development point (u, v) of a panel turned by `turn` on the shade's
+    /// mid-surface: (x, z, v).
+    #[must_use]
+    pub fn at(&self, u: f64, v: f64, turn: f64) -> [f64; 3] {
+        match *self {
+            Self::Cylinder { r } => {
+                let t = u / r;
+                [r * libm::sin(t), r * libm::cos(t), v]
+            }
+            Self::Frustum {
+                r_big,
+                r_small,
+                rb,
+                slant,
+                h,
+                narrow_top,
+            } => {
+                let rho = libm::hypot(u, v);
+                let t = (libm::atan2(u, v) + turn) * r_big / rb;
+                let r = rho * rb / r_big;
+                let down = (rho - r_small) / slant * h;
+                [
+                    r * libm::sin(t),
+                    r * libm::cos(t),
+                    if narrow_top { down } else { h - down },
+                ]
+            }
+            Self::Prism {
+                n,
+                a_mid,
+                flat,
+                arc,
+            } => prism_at(n, a_mid, flat, arc, u, v),
+        }
+    }
+
+    /// A frustum's panels are split along rays from the apex for meshing,
+    /// the rest along u.
+    #[must_use]
+    pub const fn radial(&self) -> bool {
+        matches!(self, Self::Frustum { .. })
+    }
+
+    /// The development's largest radius of curvature in the bend's
+    /// direction across (for how finely to split it): a cone's big end.
+    #[must_use]
+    pub const fn reach(&self) -> f64 {
+        match *self {
+            Self::Cylinder { r } => r,
+            Self::Frustum { r_big, .. } => r_big,
+            Self::Prism { a_mid, .. } => a_mid,
+        }
+    }
+}
+
+/// A prism's mid-surface point `u` along the unroll (from the middle of
+/// the flat facing the viewer), `v` down: (x, z, v).
+fn prism_at(n: u32, a_mid: f64, flat: f64, arc: f64, u: f64, v: f64) -> [f64; 3] {
+    use core::f64::consts::PI;
+    let half = PI / f64::from(n);
+    let rc = arc / (2.0 * half);
+    let nrm = |b: f64| (libm::sin(b), libm::cos(b));
+    let unit = flat + arc;
+    let j = libm::floor(u / unit);
+    let w = u - j * unit;
+    let b = j * 2.0 * half;
+    let (x, z) = if w < flat / 2.0 {
+        let (nn, tt) = (nrm(b), (libm::cos(b), -libm::sin(b)));
+        (a_mid * nn.0 + w * tt.0, a_mid * nn.1 + w * tt.1)
+    } else if w < flat / 2.0 + arc {
+        let c = (a_mid - rc) / libm::cos(half);
+        let cn = nrm(b + half);
+        let pn = nrm(b + (w - flat / 2.0) / rc);
+        (c * cn.0 + rc * pn.0, c * cn.1 + rc * pn.1)
+    } else {
+        let b = b + 2.0 * half;
+        let s = w - flat / 2.0 - arc - flat / 2.0;
+        let (nn, tt) = (nrm(b), (libm::cos(b), -libm::sin(b)));
+        (a_mid * nn.0 + s * tt.0, a_mid * nn.1 + s * tt.1)
+    };
+    [x, z, v]
+}
+
+/// Material: `outline` less `holes` (for the 3D view; the cut files keep
+/// their own kerf-grown contours).
+fn material(outline: &[Contour], holes: &[Contour]) -> Vec<Shape> {
+    cut_holes(outline, holes, 10, 0)
+        .map(|c| c.material)
+        .unwrap_or_default()
 }
 
 /// What a preview line is.
@@ -350,33 +518,18 @@ impl Prism {
     /// A point `u` along the unrolled mid-surface (from the middle of the
     /// flat facing the viewer), `v` down from the top: (x, z, v).
     fn at(&self, u: f64, v: f64) -> [f64; 3] {
-        use core::f64::consts::PI;
-        let n = f64::from(self.n);
-        let half = PI / n;
-        // The mid-surface: half the ply in from the outside.
-        let a_mid = f64::from(self.a_in + self.a_out) / 2.0;
-        let (flat, arc) = (f64::from(self.flat), f64::from(self.arc));
-        let rc = arc / (2.0 * half);
-        let nrm = |b: f64| (libm::sin(b), libm::cos(b));
-        let unit = flat + arc;
-        let j = libm::floor(u / unit);
-        let w = u - j * unit;
-        let b = j * 2.0 * half;
-        let (x, z) = if w < flat / 2.0 {
-            let (nn, tt) = (nrm(b), (libm::cos(b), -libm::sin(b)));
-            (a_mid * nn.0 + w * tt.0, a_mid * nn.1 + w * tt.1)
-        } else if w < flat / 2.0 + arc {
-            let c = (a_mid - rc) / libm::cos(half);
-            let cn = nrm(b + half);
-            let pn = nrm(b + (w - flat / 2.0) / rc);
-            (c * cn.0 + rc * pn.0, c * cn.1 + rc * pn.1)
-        } else {
-            let b = b + 2.0 * half;
-            let s = w - flat / 2.0 - arc - flat / 2.0;
-            let (nn, tt) = (nrm(b), (libm::cos(b), -libm::sin(b)));
-            (a_mid * nn.0 + s * tt.0, a_mid * nn.1 + s * tt.1)
-        };
-        [x, z, v]
+        let b = self.bend();
+        b.at(u, v, 0.0)
+    }
+
+    /// Its bend: the mid-surface is half the ply in from the outside.
+    fn bend(&self) -> Bend {
+        Bend::Prism {
+            n: self.n,
+            a_mid: f64::from(self.a_in + self.a_out) / 2.0,
+            flat: f64::from(self.flat),
+            arc: f64::from(self.arc),
+        }
     }
 
     /// The panels: each starts and ends mid-flat, holding as many corners
@@ -388,7 +541,9 @@ impl Prism {
         (kr, ki): (i32, i32),
         sheets: &mut Vec<(String, Document)>,
         wrap: &mut Wrap,
+        shade: &mut Shade,
     ) -> Result<(i32, i32, String), String> {
+        shade.bend = self.bend();
         // The window: within each whole flat, WIN_MARGIN clear of the folds
         // and the bands.
         let room = (self.flat - 2 * WIN_MARGIN).min(l.height - 2 * BAND - 2 * WIN_MARGIN);
@@ -458,6 +613,14 @@ impl Prism {
                         cut.extend(crate::inlay::place(w, cx, y + l.height / 2));
                     }
                 }
+                // The 3D view: this panel's material in the development.
+                let holes: Vec<Contour> = cut[feat_start..]
+                    .iter()
+                    .map(|c| c.translated(u0 - x, -y))
+                    .collect();
+                shade
+                    .panels
+                    .push((material(&[rect(u0, 0, k * unit, l.height)], &holes), 0.0));
                 // The preview: this panel's cuts round the prism.
                 for c in &cut[feat_start..] {
                     wrap.feature(
@@ -652,8 +815,13 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
         );
     }
     let mut wrap = Wrap::default();
+    let mut shade = Shade {
+        height: f64::from(l.height),
+        thickness: f64::from(l.thickness),
+        ..Shade::default()
+    };
     let (panels, slant, info) = if let Some(p) = &prism {
-        p.panels(l, usable, (kr, ki), &mut sheets, &mut wrap)?
+        p.panels(l, usable, (kr, ki), &mut sheets, &mut wrap, &mut shade)?
     } else if top == l.diameter {
         // Circumference at the ply's mid-plane.
         #[expect(clippy::cast_possible_truncation, reason = "under a metre")]
@@ -662,18 +830,20 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
         let pw = circ / panels;
         // The preview: the strip of panels round the mid-surface.
         let r = f64::from(panels * pw) / (2.0 * core::f64::consts::PI);
-        let at = |u: f64, v: f64| {
-            let t = u / r;
-            [r * libm::sin(t), r * libm::cos(t), v]
-        };
+        shade.bend = Bend::Cylinder { r };
+        let at = |u: f64, v: f64| shade.bend.at(u, v, 0.0);
         for k in 0..panels {
-            for c in slots(
+            let holes = slots(
                 k * pw + if l.fingers { FINGER } else { 0 },
                 0,
                 pw - if l.fingers { FINGER } else { 0 },
                 l.height,
                 l.link,
-            ) {
+            );
+            shade
+                .panels
+                .push((material(&[rect(k * pw, 0, pw, l.height)], &holes), 0.0));
+            for c in holes {
                 wrap.feature(
                     c.vertices()
                         .map(|p| at(f64::from(p.x), f64::from(p.y)))
@@ -722,7 +892,7 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
             ),
         )
     } else {
-        frustum(l, top, usable, kr, &mut sheets, &mut wrap)?
+        frustum(l, top, usable, kr, &mut sheets, &mut wrap, &mut shade)?
     };
     // The top ring on one sheet, with the seam strips beside it; the
     // bottom ring (spider and socket hole) on the next. Each ring's outer
@@ -944,11 +1114,42 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
             mm(r_min)
         ));
     }
+    // The 3D view's rings, centred, without kerf: the open end's and the
+    // spider's, each flush with its end of the shade. A prism's ring turns
+    // half a side so its corners sit in the folds.
+    let ring_turn = prism
+        .as_ref()
+        .map_or(0.0, |p| core::f64::consts::PI / f64::from(p.n));
+    let open = material(
+        &[outline(open_d, 0, (0, 0)).0],
+        &[outline(open_d, -RING, (0, 0)).0],
+    );
+    let mut holes = if solid {
+        Vec::new()
+    } else {
+        windows((0, 0), rb - RING, hub / 2, RING, 0)
+    };
+    holes.push(circle(0, 0, socket_hole));
+    let spider = material(&[outline(spider_d, 0, (0, 0)).0], &holes);
+    let (top_v, bottom_v) = (0.0, f64::from(l.height - l.thickness));
+    let (spider_v, open_v) = if spider_top {
+        (top_v, bottom_v)
+    } else {
+        (bottom_v, top_v)
+    };
+    shade.rings = vec![(open, open_v, ring_turn), (spider, spider_v, ring_turn)];
+    // The light at the shade's middle (as the shadow preview has it); a
+    // puck on the bottom ring's hub.
+    shade.light = match l.mount {
+        Mount::Puck(d) => (f64::from(d), f64::from(l.height - l.thickness - 5_000)),
+        _ => (f64::from(l.bulb), f64::from(l.height) / 2.0),
+    };
     Ok(Made {
         sheets,
         preview: wrap.svg(l.height),
         shadow: wrap.shadow(l.height, SHADOW_WALL),
         drawn: wrap.strokes(),
+        shade,
         lines,
     })
 }
@@ -964,6 +1165,7 @@ fn frustum(
     kr: i32,
     sheets: &mut Vec<(String, Document)>,
     wrap: &mut Wrap,
+    shade: &mut Shade,
 ) -> Result<(i32, i32, String), String> {
     use core::f64::consts::PI;
     let h = f64::from(l.height);
@@ -1091,17 +1293,44 @@ fn frustum(
     // The preview: each panel's slots round the cone, panel k turned by
     // k·φ in the development; θ = φ·R/r round the shade.
     let narrow_top = top < l.diameter;
-    let at = |x: f64, y: f64, turn: f64| {
-        let rho = libm::hypot(x, y);
-        let t = (libm::atan2(x, y) + turn) * r_big / rb;
-        let r = rho * rb / r_big;
-        let down = (rho - r_small) / slant * h;
-        [
-            r * libm::sin(t),
-            r * libm::cos(t),
-            if narrow_top { down } else { h - down },
-        ]
+    shade.bend = Bend::Frustum {
+        r_big,
+        r_small,
+        rb,
+        slant,
+        h,
+        narrow_top,
     };
+    let bend = shade.bend;
+    let at = |x: f64, y: f64, turn: f64| bend.at(x, y, turn);
+    // The 3D view's panel: the sector (no kerf) less its slots, in its own
+    // development (apex at the origin); every panel is the same, turned.
+    let ring_pts = |pts: &[(f64, f64)]| -> Option<Contour> {
+        #[expect(clippy::cast_possible_truncation, reason = "within a metre")]
+        let p: Vec<Point> = pts
+            .iter()
+            .map(|q| Point::new(q.0.round() as i32, q.1.round() as i32))
+            .collect();
+        Contour::polygon(&p)
+    };
+    let sector: Vec<(f64, f64)> = (0..=steps)
+        .map(|k| pt(r_big, -phi / 2.0 + phi * f64::from(k) / f64::from(steps)))
+        .chain(
+            (0..=steps)
+                .rev()
+                .map(|k| pt(r_small, -phi / 2.0 + phi * f64::from(k) / f64::from(steps))),
+        )
+        .collect();
+    let one = material(
+        &ring_pts(&sector).into_iter().collect::<Vec<_>>(),
+        &slots_f
+            .iter()
+            .filter_map(|q| ring_pts(q))
+            .collect::<Vec<_>>(),
+    );
+    for k in 0..panels {
+        shade.panels.push((one.clone(), f64::from(k) * phi));
+    }
     for k in 0..panels {
         let turn = f64::from(k) * phi;
         for sl in &slots_f {
@@ -1933,6 +2162,102 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    /// The shade's material area, µm².
+    fn area(m: &[Shape]) -> f64 {
+        ll_core::ops::total_area2(m) as f64 / 2.0
+    }
+
+    #[test]
+    fn the_shade_for_the_3d_view_is_its_panels_bent_and_its_rings() {
+        let l = lamp();
+        let m = make(&l).unwrap();
+        let s = &m.shade;
+        // 3 panels round the mid-surface radius (197 mm across): every
+        // development corner lands on it.
+        assert_eq!(s.panels.len(), 3);
+        let Bend::Cylinder { r } = s.bend else {
+            panic!("{:?}", s.bend)
+        };
+        assert!((r - 98_500.0).abs() < 50.0, "{r}");
+        for (shape, turn) in &s.panels {
+            assert!(turn.abs() < 1e-12);
+            for p in shape.iter().flatten().flatten() {
+                let q = s.bend.at(f64::from(p.x), f64::from(p.y), 0.0);
+                assert!((libm::hypot(q[0], q[1]) - r).abs() < 1.0);
+                assert!((0.0..=f64::from(l.height)).contains(&q[2]));
+            }
+        }
+        // Each panel: its 206 × 180 mm less the hinge slots (0.4 mm wide).
+        let full = 206_298.0 * 180_000.0;
+        for (shape, _) in &s.panels {
+            let a = area(shape);
+            assert!(a < full && a > full * 0.85, "{a} of {full}");
+        }
+        // The strip closes: its two ends meet.
+        let (a, b) = (
+            s.bend.at(0.0, 0.0, 0.0),
+            s.bend.at(3.0 * 206_298.0, 0.0, 0.0),
+        );
+        assert!(libm::hypot(a[0] - b[0], a[1] - b[1]) < 1.0);
+        // Two rings: the open one at the top, flush; the spider (with its
+        // socket hole) at the bottom, an uno mount's.
+        assert_eq!(s.rings.len(), 2);
+        assert!((s.rings[0].1 - 0.0).abs() < 1e-9);
+        assert!((s.rings[1].1 - f64::from(l.height - l.thickness)).abs() < 1e-9);
+        assert!(s.rings.iter().all(|r| area(&r.0) > 0.0));
+        assert!(area(&s.rings[1].0) > area(&s.rings[0].0));
+        // The bulb at the shade's middle.
+        assert_eq!(s.light, (60_000.0, 90_000.0));
+    }
+
+    #[test]
+    fn a_frustums_panels_bend_onto_the_cone_and_a_prisms_rings_sit_in_its_folds() {
+        let l = Lamp {
+            top: Some(160_000),
+            ..lamp()
+        };
+        let m = make(&l).unwrap();
+        let s = &m.shade;
+        assert!(s.bend.radial());
+        // Every point on the cone: its radius runs straight from the top's
+        // (narrow) to the bottom's mid-surface radius.
+        let (r_top, r_bot) = (80_000.0 - 3_000.0, 100_000.0 - 3_000.0);
+        for (shape, turn) in &s.panels {
+            for p in shape.iter().flatten().flatten() {
+                let q = s.bend.at(f64::from(p.x), f64::from(p.y), *turn);
+                let f = q[2] / f64::from(l.height);
+                let want = r_top + (r_bot - r_top) * f;
+                // The mid-surface sits half the ply out, measured square.
+                let r = libm::hypot(q[0], q[1]);
+                assert!((r - want - 1_500.0).abs() < 200.0, "{r} at {f}, {want}");
+            }
+        }
+        // The panels go all the way round: turned evenly.
+        let n = s.panels.len();
+        assert!(n >= 2);
+        let first = s.panels[0].0.iter().flatten().flatten().next().unwrap();
+        let q0 = s
+            .bend
+            .at(f64::from(first.x), f64::from(first.y), s.panels[0].1);
+        let qn = s
+            .bend
+            .at(f64::from(first.x), f64::from(first.y), s.panels[n - 1].1);
+        assert!(libm::hypot(q0[0] - qn[0], q0[1] - qn[1]) > 1_000.0);
+        // A hexagonal prism: the rings' corners turn half a side, onto the
+        // folds.
+        let p = make(&Lamp {
+            sides: Some(6),
+            diameter: 220_000,
+            ..lamp()
+        })
+        .unwrap();
+        assert!(matches!(p.shade.bend, Bend::Prism { n: 6, .. }));
+        assert!((p.shade.rings[0].2 - core::f64::consts::PI / 6.0).abs() < 1e-12);
+        // u = 0 is a flat's middle, facing the viewer (+z).
+        let q = p.shade.bend.at(0.0, 0.0, 0.0);
+        assert!(q[0].abs() < 1e-6 && q[1] > 0.0);
     }
 
     #[test]
