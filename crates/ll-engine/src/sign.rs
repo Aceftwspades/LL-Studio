@@ -24,7 +24,10 @@ pub fn piece(
     let extra = if cut { p.min_width } else { 0 };
     let l = ll_gen::text::spaced(text.trim(), cap, extra)?;
     // The plate: the text with a margin of 0.6 capitals, room for descenders.
-    let margin = cap * 6 / 10;
+    // The margin: 0.6 capitals, but room above the letters for a hang hole
+    // with the minimum width of wood either side of it.
+    let hole_d = 5_000;
+    let margin = (cap * 6 / 10).max(2 * p.min_width + hole_d + 1_000);
     let (w, h) = (l.width - extra + 2 * margin, cap * 125 / 100 + 2 * margin);
     let base = margin + cap;
     let place = |s: &Shape| -> Shape {
@@ -38,10 +41,10 @@ pub fn piece(
     };
     let r = (cap / 4).min(10_000);
     let plate = rounded_rect(w, h, r);
-    let hole_d = 5_000;
+    // Hang holes centred in the margin above the letters.
     let hang: Vec<Shape> = [margin / 2 + hole_d / 2, w - margin / 2 - hole_d / 2]
         .iter()
-        .map(|&x| disc((x, margin / 2 + hole_d / 2), hole_d / 2))
+        .map(|&x| disc((x, margin / 2), hole_d / 2))
         .collect();
     // Too big for the sheet: say so, and the capitals that would fit.
     let fits = w + 10_000 <= sheet.0.max(sheet.1) && h + 10_000 <= sheet.0.min(sheet.1);
