@@ -2317,6 +2317,7 @@ name = "ll-mesh"
 version = "0.0.0"
 dependencies = [
  "i_triangle",
+ "libm",
  "ll-core",
  "proptest",
 ]

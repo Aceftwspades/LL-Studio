@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 i_triangle = "=0.51.0"
+libm = "=0.2.16"
 ll-core.workspace = true
 
 [dev-dependencies]
