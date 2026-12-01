@@ -131,11 +131,16 @@ USAGE:
     ll-cli lamp [--diameter MM] [--top-diameter MM | --sides N [--fold-radius MM]
                 [--window-svg FILE [--window-size MM]]] [--mount uno|harp|pendant|puck[:MM]] [--seam strips|fingers] [--accept-flexure-risk] [--height MM] [--link MM] [--bulb A19|A21|G25|G30|G40|MM]
                 [--socket-hole MM] [--material ID] [--thickness MM] [--sheet WxH] [--out-dir DIR]
+                [--mockup FILE.png [--day] [--clear-bulb]]
                                         a cylinder (or, with --top-diameter, a frustum) lamp
                                         shade (default 200 × 180 mm): flexure
                                         panels that bend round it, top and bottom rings (one with
                                         the mount's spider), seam strips; refuses a shade closer
-                                        than 40 mm to the bulb
+                                        than 40 mm to the bulb; --mockup renders it assembled at
+                                        night, its bulb throwing the light through it onto the
+                                        wall, ceiling and table (--day: by daylight;
+                                        --clear-bulb: a filament bulb's sharper shadows, where a
+                                        frosted bulb's glow blurs them)
     ll-cli offcuts [clear | drop ID]    the saved offcuts (leftover sheet areas), or forget them
     ll-cli time-calibrate --estimated MIN --actual MIN [--machine ID]
                                         after timing a sheet: corrects every cutting-time estimate
@@ -174,8 +179,9 @@ fn write_checked(doc: &Document, path: &str) -> ExitCode {
     }
 }
 
-/// Parses `lamp` options: the shade and the output folder.
-fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
+/// Parses `lamp` options: the shade, the output folder, and a mock-up to
+/// render.
+fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String, Option<mockup::LampShot>), String> {
     let mut rules = piece::Rules::default();
     let mut l = lamp::Lamp {
         diameter: 200_000,
@@ -195,10 +201,22 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
         fingers: false,
     };
     let mut dir = ".".to_owned();
+    let (mut shot, mut day, mut clear) = (None, false, false);
     let mut i = 0;
     while i < args.len() {
         let (name, val) = (args[i].as_str(), args.get(i + 1));
         match name {
+            "--mockup" => shot = Some(val.ok_or("--mockup needs a .png file")?.clone()),
+            "--day" => {
+                day = true;
+                i += 1;
+                continue;
+            }
+            "--clear-bulb" => {
+                clear = true;
+                i += 1;
+                continue;
+            }
             "--diameter" => l.diameter = piece::um(val, name)?,
             "--top-diameter" => l.top = Some(piece::um(val, name)?),
             "--sides" => {
@@ -279,7 +297,18 @@ fn lamp_options(args: &[String]) -> Result<(lamp::Lamp, String), String> {
     };
     let k = p.kerf();
     l.kerf = ((k.release.0 + k.release.1) / 2, (k.inner.0 + k.inner.1) / 2);
-    Ok((l, dir))
+    if (day || clear) && shot.is_none() {
+        return Err("--day and --clear-bulb go with --mockup".to_owned());
+    }
+    let shot = shot.map(|out| mockup::LampShot {
+        out,
+        night: !day,
+        clear,
+        size: [1_600, 1_200],
+        supersample: 2,
+        wood: format!("{} {}", m.id, m.name),
+    });
+    Ok((l, dir, shot))
 }
 
 /// Writes `doc` at `path` as `software` wants it: one file, or (LaserGRBL,
@@ -728,7 +757,7 @@ fn run(args: &[String]) -> ExitCode {
         }
         [a] if a == "profiles" => profiles(),
         [a, rest @ ..] if a == "lamp" => match lamp_options(rest) {
-            Ok((l, dir)) => match lamp::make(&l) {
+            Ok((l, dir, shot)) => match lamp::make(&l) {
                 Ok(made) => {
                     for (name, doc) in &made.sheets {
                         let code = write_checked(doc, &format!("{dir}/{name}"));
@@ -752,6 +781,24 @@ fn run(args: &[String]) -> ExitCode {
                     ));
                     for line in &made.lines {
                         out::line(line);
+                    }
+                    if let Some(shot) = &shot {
+                        match mockup::lamp(&made.shade, shot) {
+                            Ok((px, size, lines)) => {
+                                if let Err(e) = out::write_png(&shot.out, &px, size) {
+                                    out::err_line(&format!("couldn't write {}: {e}", shot.out));
+                                    return ExitCode::FAILURE;
+                                }
+                                for line in &lines {
+                                    out::line(line);
+                                }
+                                out::line(&format!("wrote {}", shot.out));
+                            }
+                            Err(e) => {
+                                out::err_line(&format!("error: {e}"));
+                                return ExitCode::FAILURE;
+                            }
+                        }
                     }
                     ExitCode::SUCCESS
                 }

@@ -1,12 +1,15 @@
 //! The lamp-shade window (PLAN §5.0, M2f): the shade's shape, size, bulb
-//! and mount, its CPU 2D wrap preview, and Export.
+//! and mount, its CPU 2D wrap preview, its 3D view by day and at night (M2c:
+//! the light it throws on the room), and Export.
 
 use super::App;
 use crate::io;
 use eframe::egui;
+use eframe::egui_wgpu::{RenderState, wgpu};
 use egui::{Color32, Pos2, Stroke};
-use ll_engine::lamp::{Lamp, Made, Mount, StrokeKind, bulb, make};
+use ll_engine::lamp::{Lamp, Made, Mount, ShadeKind, StrokeKind, bulb, make};
 use ll_engine::pipeline::ProfilesIn;
+use ll_render::{Finish, Instance, Renderer, View};
 
 /// The shade's shape.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -35,6 +38,11 @@ pub(super) struct LampState {
     /// Finger-jointed seams instead of seam strips.
     fingers: bool,
     message: String,
+    /// The preview: the wrap, or the shade in 3D by day or at night.
+    look: Look,
+    /// A clear (filament) bulb in the 3D view.
+    clear: bool,
+    gl: Lamp3d,
 }
 
 impl Default for LampState {
@@ -54,6 +62,9 @@ impl Default for LampState {
             accept_risk: false,
             fingers: false,
             message: String::new(),
+            look: Look::Wrap,
+            clear: false,
+            gl: Lamp3d::default(),
         }
     }
 }
@@ -116,6 +127,34 @@ impl App {
             return;
         }
         let made: Result<Made, String> = self.lamp_spec().and_then(|l| make(&l));
+        // For the 3D view: the wood's tone, and a key for the shade drawn.
+        let wood = self
+            .profiles
+            .as_ref()
+            .and_then(|b| b.material(&self.material))
+            .map_or_else(|| self.material.clone(), |m| format!("{} {}", m.id, m.name));
+        let key = {
+            let s = &self.lamp;
+            let text = format!(
+                "{:?} {:?}",
+                (
+                    s.shape, s.diameter, s.top, s.sides, s.fold, s.height, s.link
+                ),
+                (
+                    &s.bulb,
+                    s.mount,
+                    s.puck,
+                    s.fingers,
+                    s.clear,
+                    &wood,
+                    self.thickness()
+                )
+            );
+            text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            })
+        };
+        let rs = self.render_state.clone();
         let mut open = true;
         let mut export = false;
         egui::Window::new("Lamp shade")
@@ -207,7 +246,25 @@ impl App {
                     ui.separator();
                     ui.vertical(|ui| match &made {
                         Ok(m) => {
-                            preview(ui, m);
+                            let s = &mut self.lamp;
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut s.look, Look::Wrap, "Wrap")
+                                    .on_hover_text("The shade wrapped round, drawn in lines");
+                                ui.selectable_value(&mut s.look, Look::Day, "By day")
+                                    .on_hover_text("The shade assembled, in daylight; drag to turn it");
+                                ui.selectable_value(&mut s.look, Look::Night, "At night")
+                                    .on_hover_text("The bulb on and the room dark: the light the shade throws on the wall, ceiling and table");
+                                if s.look != Look::Wrap {
+                                    ui.checkbox(&mut s.clear, "Clear bulb").on_hover_text(
+                                        "A clear filament bulb throws the cuts' shadows sharp; a frosted one's glow blurs them",
+                                    );
+                                }
+                            });
+                            if s.look == Look::Wrap {
+                                preview(ui, m);
+                            } else {
+                                lamp_3d(ui, m, &mut s.gl, s.look, s.clear, rs.as_ref(), &wood, key);
+                            }
                             for line in &m.lines {
                                 ui.label(line);
                             }
@@ -295,4 +352,178 @@ fn preview(ui: &mut egui::Ui, m: &Made) {
         }
         painter.add(egui::Shape::line(pts, stroke));
     }
+}
+
+/// What the window's preview shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum Look {
+    /// The CPU 2D wrap preview.
+    #[default]
+    Wrap,
+    /// The shade in 3D, by day.
+    Day,
+    /// The shade in 3D at night, its bulb lighting the room through it.
+    Night,
+}
+
+/// The window's 3D view (PLAN §9.1, M2c: the wrapped shade and its
+/// shadow).
+pub(super) struct Lamp3d {
+    renderer: Option<Renderer>,
+    texture: Option<(egui::TextureId, [u32; 2])>,
+    /// The shade the scene was built for.
+    built: Option<u64>,
+    /// What's on screen: the shade, the size, the look and the turn.
+    shown: Option<(u64, [u32; 2], [u32; 3])>,
+    yaw: f32,
+    pitch: f32,
+    caption: String,
+}
+
+impl Default for Lamp3d {
+    fn default() -> Self {
+        Self {
+            renderer: None,
+            texture: None,
+            built: None,
+            shown: None,
+            yaw: 24f32.to_radians(),
+            pitch: 10f32.to_radians(),
+            caption: String::new(),
+        }
+    }
+}
+
+/// The 3D view of `m`'s shade in `wood` (its tone), `key` naming the
+/// shade, at `look`; drag to turn it.
+#[expect(clippy::too_many_arguments, reason = "the view's settings")]
+fn lamp_3d(
+    ui: &mut egui::Ui,
+    m: &Made,
+    gl: &mut Lamp3d,
+    look: Look,
+    clear: bool,
+    rs: Option<&RenderState>,
+    wood: &str,
+    key: u64,
+) {
+    let (resp, painter) = ui.allocate_painter(egui::vec2(420.0, 360.0), egui::Sense::drag());
+    let r = resp.rect;
+    if resp.dragged() {
+        let d = resp.drag_delta();
+        gl.yaw = (gl.yaw + d.x * 0.008).clamp(-1.3, 1.3);
+        gl.pitch = (gl.pitch + d.y * 0.008).clamp(-0.6, 1.2);
+    }
+    let Some(rs) = rs else {
+        painter.text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            "The 3D view needs the wgpu renderer.",
+            egui::FontId::proportional(14.0),
+            ui.visuals().weak_text_color(),
+        );
+        return;
+    };
+    let renderer = gl
+        .renderer
+        .get_or_insert_with(|| Renderer::new(&rs.device, 2_048));
+    if gl.built != Some(key) {
+        let d = m.shade.to_3d();
+        let tone = ll_render::wood_tone(wood);
+        let parts: Vec<Instance> = d
+            .parts
+            .iter()
+            .map(|p| {
+                let bulb = p.kind == ShadeKind::Bulb;
+                Instance {
+                    mesh: p.slab,
+                    at: p.at,
+                    color: if bulb { [0.92, 0.90, 0.86] } else { tone },
+                    layer: None,
+                    finish: if bulb { Finish::Emissive } else { Finish::Wood },
+                    grain: p.grain,
+                }
+            })
+            .collect();
+        // The room: the wall 500 mm behind the bulb, the ceiling 450 mm
+        // above the shade, a table 350 mm below.
+        renderer.set_bulb(
+            &rs.device,
+            &rs.queue,
+            Some(ll_render::Bulb {
+                at: d.light.0,
+                // A clear bulb's light comes from its filament.
+                radius: if clear { d.light.1.min(7.5) } else { d.light.1 },
+                shade: d.near,
+                wall: d.light.0[2] - 500.0,
+                ceiling: d.size.0 + 450.0,
+                floor: -350.0,
+            }),
+        );
+        renderer.set_scene(&rs.device, &rs.queue, &d.slabs, &parts);
+        gl.caption = if clear {
+            "The wall 500 mm behind the bulb; a clear bulb's filament throws the shadows sharp."
+                .to_owned()
+        } else {
+            "The wall 500 mm behind the bulb; a frosted bulb's glow blurs fine cuts into a glow."
+                .to_owned()
+        };
+        gl.built = Some(key);
+        gl.shown = None;
+    }
+    let ppp = ui.ctx().pixels_per_point();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a preview's pixels"
+    )]
+    let size = [(r.width() * ppp) as u32, (r.height() * ppp) as u32];
+    let state = (
+        key,
+        size,
+        [
+            gl.yaw.to_bits(),
+            gl.pitch.to_bits(),
+            u32::from(look == Look::Night),
+        ],
+    );
+    if gl.shown != Some(state) {
+        let view = View {
+            yaw: gl.yaw,
+            pitch: gl.pitch,
+            zoom: 0.5,
+            night: look == Look::Night,
+            ..View::default()
+        };
+        let Some(out) = renderer.render(&rs.device, &rs.queue, size, &view) else {
+            return;
+        };
+        let mut egui_r = rs.renderer.write();
+        gl.texture = Some(match gl.texture {
+            Some((id, s)) if s == size => (id, s),
+            Some((id, _)) => {
+                egui_r.update_egui_texture_from_wgpu_texture(
+                    &rs.device,
+                    out,
+                    wgpu::FilterMode::Linear,
+                    id,
+                );
+                (id, size)
+            }
+            None => (
+                egui_r.register_native_texture(&rs.device, out, wgpu::FilterMode::Linear),
+                size,
+            ),
+        });
+        gl.shown = Some(state);
+    }
+    if let Some((id, _)) = gl.texture {
+        painter.image(
+            id,
+            r,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
+    }
+    ui.label(&gl.caption);
 }

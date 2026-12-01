@@ -831,7 +831,11 @@ impl Renderer {
         // The light: orthographic along its direction, fitted to the piece
         // and the part of the wall its shadow can reach.
         let l = math::normalize(LIGHT);
-        let r = radius * 1.35 + depth;
+        // A lamp's room too: the shade's shadow reaches the wall behind.
+        let r = match &self.bulb {
+            Some(g) => (radius * 1.35 + depth).max((target[2] - g.bulb.wall).abs() * 1.6),
+            None => radius * 1.35 + depth,
+        };
         let from = [
             target[0] + l[0] * r * 2.0,
             target[1] + l[1] * r * 2.0,

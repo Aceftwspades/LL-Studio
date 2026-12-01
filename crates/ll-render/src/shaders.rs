@@ -167,17 +167,34 @@ pub(crate) fn scene() -> String {
 // square of the distance. The room sees it through the shade: the
 // transmission map, blurred by the bulb's size seen past the shade (the
 // penumbra's tan, in the map's texels, picks the level).
-fn bulb(w: vec3<f32>, n: vec3<f32>, room: bool) -> vec3<f32> {{
+fn bulb(w: vec3<f32>, n: vec3<f32>, room: bool, px: vec2<f32>) -> vec3<f32> {{
     let to = u.p5.xyz - w;
     let d = max(length(to), 1.0);
     let l = to / d;
     let ndl = max(dot(n, l), 0.0);
+    if (ndl <= 0.0) {{
+        return vec3<f32>(0.0);
+    }}
     var t = 1.0;
     if (room) {{
+        // The penumbra's half-angle (tan) past the shade, and a dozen taps
+        // over that disc at a level a quarter its size: smooth, where one
+        // tap of a coarse level shows its texels. The disc turns per pixel.
         let ds = max(u.p6.y, 1.0);
         let cone = u.p6.x * max(d - ds, 0.0) / (ds * d);
-        let lod = log2(max(cone * u.p6.z, 1.0));
-        t = textureSampleLevel(trans, tsamp, -l, lod).r;
+        let lod = max(log2(max(cone * u.p6.z, 1.0)) - 2.0, 0.0);
+        let dir = -l;
+        let side = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir.y) > 0.9);
+        let t1 = normalize(cross(dir, side));
+        let t2 = cross(dir, t1);
+        let turn = 6.2831853 * fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715))));
+        let rot = mat2x2<f32>(cos(turn), sin(turn), -sin(turn), cos(turn));
+        var sum = 0.0;
+        for (var k = 0; k < 12; k = k + 1) {{
+            let o = rot * DISC[k] * cone;
+            sum = sum + textureSampleLevel(trans, tsamp, dir + t1 * o.x + t2 * o.y, lod).r;
+        }}
+        t = sum / 12.0;
     }}
     return vec3<f32>(1.0, 0.76, 0.52) * u.p5.w * ndl * t / (d * d);
 }}
@@ -372,10 +389,11 @@ fn grain(xy: vec2<f32>) -> f32 {{
     let ambient = 0.14 + 0.08 * n.z + 0.04 * n.y;
     // At night the room's light is a glimmer and the bulb lights the scene.
     let night = u.p6.w;
-    let light = key * 2.8 * mix(1.0, 0.005, night) + (fill * 0.26 + ambient) * sky * mix(1.0, 0.02, night);
+    // (At night some of the bulb's light comes back off the room.)
+    let light = key * 2.8 * mix(1.0, 0.005, night) + (fill * 0.26 + ambient) * sky * mix(1.0, 0.06, night);
     var c = albedo * light;
     if (u.p5.w > 0.0) {{
-        c = c + albedo * bulb(v.w, n, backdrop);
+        c = c + albedo * bulb(v.w, n, backdrop, v.pos.xy + u.p4.yz);
     }}
     return vec4<f32>(c * u.p1.z, 1.0);
 }}

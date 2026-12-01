@@ -250,9 +250,154 @@ pub(crate) fn run(o: &Options) -> Result<Rendered, String> {
     Ok((px, size, lines))
 }
 
+/// A lamp shade's mock-up (PLAN §9.1: the wrapped shade and the light it
+/// throws): the shade assembled, in a corner of a room 500 mm from the
+/// wall. At night its bulb lights the room through it; by day the room's
+/// light shows the wood.
+pub(crate) struct LampShot {
+    /// The PNG to write.
+    pub(crate) out: String,
+    /// The bulb on, the room dark.
+    pub(crate) night: bool,
+    /// A clear bulb: its light from a filament about 15 mm across, not the
+    /// whole frosted glass, so the shade's shadows land sharp.
+    pub(crate) clear: bool,
+    /// The wood, by name (its tone).
+    pub(crate) wood: String,
+    /// Pixels, and the supersampling.
+    pub(crate) size: [u32; 2],
+    pub(crate) supersample: u32,
+}
+
+/// Renders `shot` of `shade`: RGBA pixels, their size, lines to print.
+pub(crate) fn lamp(shade: &ll_engine::lamp::Shade, shot: &LampShot) -> Result<Rendered, String> {
+    use ll_engine::lamp::ShadeKind;
+    let d = shade.to_3d();
+    let tone = ll_render::wood_tone(&shot.wood);
+    let instances: Vec<Instance> = d
+        .parts
+        .iter()
+        .map(|p| {
+            let bulb = p.kind == ShadeKind::Bulb;
+            Instance {
+                mesh: p.slab,
+                at: p.at,
+                color: if bulb { [0.92, 0.90, 0.86] } else { tone },
+                layer: None,
+                finish: if bulb { Finish::Emissive } else { Finish::Wood },
+                grain: p.grain,
+            }
+        })
+        .collect();
+    let (device, queue) = ll_render::headless()
+        .ok_or("no GPU found (on Linux without one, install mesa-vulkan-drivers for its software renderer)")?;
+    let mut r = ll_render::Renderer::new(&device, 4_096);
+    let (height, _) = d.size;
+    // The room: the wall 500 mm behind the bulb (as the shadow preview
+    // has it), the ceiling 450 mm above the shade, a table 350 mm below.
+    r.set_bulb(
+        &device,
+        &queue,
+        Some(ll_render::Bulb {
+            at: d.light.0,
+            radius: if shot.clear {
+                d.light.1.min(7.5)
+            } else {
+                d.light.1
+            },
+            shade: d.near,
+            wall: d.light.0[2] - 500.0,
+            ceiling: height + 450.0,
+            floor: -350.0,
+        }),
+    );
+    r.set_scene(&device, &queue, &d.slabs, &instances);
+    let view = View {
+        yaw: 24f32.to_radians(),
+        pitch: 10f32.to_radians(),
+        zoom: 0.5,
+        night: shot.night,
+        ..View::default()
+    };
+    let (px, size) = r
+        .still(&device, &queue, shot.size, shot.supersample, &view)
+        .ok_or("the render failed")?;
+    let tri: usize = d.slabs.iter().map(ll_mesh::Slab::triangles).sum();
+    let lines = vec![format!(
+        "the shade assembled, {} by its {} bulb ({:.0} mm glass, {:.0} mm from the panels at the nearest), the wall 500 mm behind; {} triangles; {}×{} px.",
+        if shot.night { "lit at night" } else { "by day" },
+        if shot.clear { "clear" } else { "frosted" },
+        d.light.1 * 2.0,
+        d.near,
+        tri,
+        size[0],
+        size[1]
+    )];
+    Ok((px, size, lines))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lamp_at_night_lights_the_room_through_its_shade() {
+        if ll_render::headless().is_none() {
+            return; // no GPU here
+        }
+        let l = ll_engine::lamp::Lamp {
+            diameter: 200_000,
+            top: None,
+            sides: None,
+            fold: 20_000,
+            window: None,
+            mount: ll_engine::lamp::Mount::Pendant,
+            height: 180_000,
+            thickness: 3_000,
+            link: 1_500,
+            bulb: 60_000,
+            socket_hole: None,
+            sheet: (304_800, 304_800),
+            kerf: (0, 0),
+            stock: ll_engine::lamp::Stock::default(),
+            fingers: false,
+        };
+        let made = ll_engine::lamp::make(&l).unwrap();
+        let shot = |night| LampShot {
+            out: String::new(),
+            night,
+            clear: true,
+            wood: "birch ply".to_owned(),
+            size: [240, 180],
+            supersample: 1,
+        };
+        let (night, size, lines) = lamp(&made.shade, &shot(true)).unwrap();
+        let (day, _, _) = lamp(&made.shade, &shot(false)).unwrap();
+        assert_eq!(size, [240, 180]);
+        assert!(
+            lines[0].contains("lit at night by its clear bulb"),
+            "{}",
+            lines[0]
+        );
+        let lum = |px: &[u8]| -> Vec<u32> {
+            px.chunks_exact(4)
+                .map(|p| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]))
+                .collect()
+        };
+        let (n, d) = (lum(&night), lum(&day));
+        let mean = |v: &[u32]| v.iter().sum::<u32>() / u32::try_from(v.len()).unwrap();
+        // The night room is darker than the day's, but where the pendant
+        // pours its light (on the table under it) it's bright.
+        assert!(
+            mean(&n) * 2 < mean(&d),
+            "night {} day {}",
+            mean(&n),
+            mean(&d)
+        );
+        assert!(n.iter().copied().max().unwrap() > 450);
+        // And not one flat colour.
+        assert!(n.iter().any(|&v| v != n[0]));
+    }
 
     #[test]
     fn a_small_mandala_mockup_renders() {

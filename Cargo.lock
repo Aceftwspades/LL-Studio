@@ -2344,6 +2344,7 @@ name = "ll-render"
 version = "0.0.0"
 dependencies = [
  "libm",
+ "ll-core",
  "ll-mesh",
  "pollster",
  "wgpu",
