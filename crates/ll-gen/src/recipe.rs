@@ -954,6 +954,49 @@ pub fn ripple_mandala(layers: u32, wood: Wood, first_id: u32, sources: u32) -> V
         .collect()
 }
 
+/// A **shape** tunnel (PLAN §4's SDF graph and its iso-level windows, M3b):
+/// one shape (`expr`, see [`crate::sdf`]; none for the default, scaled to
+/// the piece) on every layer, each window the shape grown by `step` µm
+/// more than the one behind it, from the shape itself on the layer in
+/// front of the back; the back cuts the shape shrunk by a step. Separate
+/// parts at the back merge toward the front.
+pub fn shape_mandala(
+    layers: u32,
+    wood: Wood,
+    first_id: u32,
+    expr: Option<&str>,
+    step: i32,
+) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let level = step * (i32::try_from(i).unwrap_or(0) - 1);
+            let mut params = vec![
+                ("level", len(level)),
+                ("rim", len(MANDALA_RIM)),
+                ("wall", len(wood.wall)),
+                ("hang_hole", len(4_000)),
+            ];
+            if let Some(e) = expr {
+                params.push(("shape", ParamValue::Text(e.trim().to_owned())));
+            }
+            (role, vec![band(first_id + i, "shape", params)])
+        })
+        .collect()
+}
+
+/// A shape tunnel as a whole piece (spacer gap `gap` µm), 5 mm a step.
+pub fn shape_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, expr: Option<&str>) -> Piece {
+    piece_from(shape_mandala(layers, wood, 100, expr, 5_000), diameter, gap)
+}
+
 /// A ripple stack as a whole piece (spacer gap `gap` µm).
 pub fn ripple_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, sources: u32) -> Piece {
     piece_from(ripple_mandala(layers, wood, 100, sources), diameter, gap)

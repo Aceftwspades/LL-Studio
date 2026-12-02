@@ -121,6 +121,8 @@ enum Style {
     Chladni,
     /// Interference crests cut to a level per layer.
     Ripple,
+    /// An SDF shape's iso-level windows, growing toward the front.
+    Shape,
 }
 
 impl Style {
@@ -145,6 +147,7 @@ impl Style {
             Style::Julia => "Julia tunnel",
             Style::Chladni => "Chladni figures",
             Style::Ripple => "Ripples",
+            Style::Shape => "Shape (SDF)",
         }
     }
 }
@@ -213,6 +216,7 @@ fn new_document_shaped(
             .unwrap_or_else(|| ll_gen::recipe::mandala_piece(layers, d, gap, wood)),
         Style::Chladni => ll_gen::recipe::chladni_piece(layers, d, gap, wood),
         Style::Ripple => ll_gen::recipe::ripple_piece(layers, d, gap, wood, 6),
+        Style::Shape => ll_gen::recipe::shape_piece(layers, d, gap, wood, None),
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
@@ -1337,6 +1341,7 @@ impl App {
                         Style::Julia,
                         Style::Chladni,
                         Style::Ripple,
+                        Style::Shape,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,
@@ -1905,19 +1910,38 @@ impl App {
                     (_, "fill") => &["petals", "all"],
                     _ => &[],
                 };
-                let mut pick = None;
-                let r = egui::ComboBox::from_id_salt(("text", key.0.clone()))
-                    .selected_text(t.clone())
-                    .show_ui(ui, |ui| {
-                        for o in options {
-                            if ui.selectable_label(t == o, *o).clicked() {
-                                pick = Some(ParamValue::Text((*o).to_owned()));
+                if options.is_empty() {
+                    // Free text (a shape's expression): a draft while you
+                    // type, applied on Enter or on leaving the field.
+                    let id = ui.make_persistent_id(("text-edit", family, key.0.clone()));
+                    let mut draft: String = ui
+                        .data_mut(|d| d.get_temp::<String>(id))
+                        .unwrap_or_else(|| t.clone());
+                    let r = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(280.0));
+                    if r.changed() {
+                        ui.data_mut(|d| d.insert_temp(id, draft.clone()));
+                    }
+                    let commit = r.lost_focus();
+                    if commit {
+                        ui.data_mut(|d| d.remove::<String>(id));
+                    }
+                    resp_value = (commit && draft != *t).then_some(ParamValue::Text(draft));
+                    r
+                } else {
+                    let mut pick = None;
+                    let r = egui::ComboBox::from_id_salt(("text", key.0.clone()))
+                        .selected_text(t.clone())
+                        .show_ui(ui, |ui| {
+                            for o in options {
+                                if ui.selectable_label(t == o, *o).clicked() {
+                                    pick = Some(ParamValue::Text((*o).to_owned()));
+                                }
                             }
-                        }
-                    })
-                    .response;
-                resp_value = pick.filter(|p| p != value);
-                r
+                        })
+                        .response;
+                    resp_value = pick.filter(|p| p != value);
+                    r
+                }
             }
             ParamValue::Bool(b) => {
                 let mut x = *b;

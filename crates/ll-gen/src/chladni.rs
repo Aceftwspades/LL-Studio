@@ -20,19 +20,25 @@
 //!   than a wall, so the holes are cut back until it's a wall wide.
 //! - **Interference:** f = Σ cos(2π·|p − sᵢ|/λ) / k from k point sources
 //!   evenly round a circle; the crests {f ≥ t} are the holes, each opened
-//!   the same way, islands bridged.
+//!   the same way, islands bridged. The level is kept 0.03 clear of the
+//!   field's saddle values (found on a 1 mm grid): a level through a saddle
+//!   pinches two crests together at a point.
 //!
 //! Lengths are µm; the piece is centred on (0, 0), y down.
 
-use crate::field::{Grid, region};
+use crate::field::{Grid, clear_of, region};
 use crate::lace::{circle, round};
 use crate::web::HOLE_MIN;
 use ll_core::arrange::faces::Face;
 use ll_core::arrange::{Opened, open_faces};
-use ll_core::bridge::{bridge_holes, cut_back_thin};
+use ll_core::bridge::{bridge_holes, cut_back_thin, round_points};
 use ll_core::flatten::flatten;
 use ll_core::geom::Contour;
 use ll_core::ops::{Bool, OpError, Shape, boolean};
+
+/// How far an interference level is kept from the field's saddle values
+/// (the field runs −1 to 1).
+const SADDLE_CLEAR: f64 = 0.03;
 
 /// A Chladni figure's parameters, lengths in µm.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,11 +209,14 @@ fn open_and_bridge(
     // Re-opened round the bars, a hole can split at a neck and leave a plug
     // thinner than a wall: cut back once more (it never cuts the sheet
     // apart).
-    opened.holes = if bridged.bars.is_empty() {
+    let holes = if bridged.bars.is_empty() {
         bridged.holes
     } else {
         cut_back_thin(&sheet, &bridged.holes, wall, rc, HOLE_MIN, tol)?
     };
+    // Where two crests merge, the wood between them comes to a point:
+    // rounded.
+    opened.holes = round_points(&holes, wall, HOLE_MIN, tol)?;
     Ok(opened)
 }
 
@@ -242,6 +251,17 @@ pub fn interference(
     let src = sources(spec);
     let lambda = f64::from(spec.wavelength.max(1_000));
     let t = f64::from(spec.level_milli.clamp(-900, 900)) / 1000.0;
+    // Kept 0.03 clear of the field's saddle values (PLAN §4: a level
+    // through a saddle pinches two crests together at a point).
+    let rough = |x: f64, y: f64| {
+        if libm::hypot(x, y) > r {
+            f64::MAX
+        } else {
+            wave_f(&src, lambda, (x, y))
+        }
+    };
+    let coarse = Grid::sample((-r, -r), (r, r), 1_000.0, rough);
+    let t = clear_of(t, &coarse.saddles(), SADDLE_CLEAR);
     // The crests {f ≥ t} are {t − f ≤ 0}.
     let f = |x: f64, y: f64| t - wave_f(&src, lambda, (x, y));
     let faces = cells(&f, r, step, tol)?;
@@ -315,6 +335,42 @@ mod tests {
             let cells = check(spec.diameter, &h, &format!("({n}, {m}, {sign})"));
             assert!(cells >= 6, "({n}, {m}): {cells} cells");
         }
+    }
+
+    #[test]
+    fn interference_levels_keep_clear_of_saddles() {
+        let spec = WaveSpec::ripple_200();
+        let r = 88_000.0;
+        let src = sources(&spec);
+        let rough = |x: f64, y: f64| {
+            if libm::hypot(x, y) > r {
+                f64::MAX
+            } else {
+                wave_f(&src, 24_000.0, (x, y))
+            }
+        };
+        let saddles = Grid::sample((-r, -r), (r, r), 1_000.0, rough).saddles();
+        assert!(saddles.len() >= 3, "{saddles:?}");
+        // A level right on one moves off it; the cut still comes out clean.
+        let on = saddles[0];
+        let moved = clear_of(on, &saddles, SADDLE_CLEAR);
+        assert!(
+            saddles
+                .iter()
+                .all(|s| (moved - s).abs() >= SADDLE_CLEAR - 1e-12)
+        );
+        #[expect(clippy::cast_possible_truncation, reason = "a level in thousandths")]
+        let level_milli = libm::round(on * 1000.0) as i32;
+        let h = interference(
+            &WaveSpec {
+                level_milli,
+                ..WaveSpec::ripple_200()
+            },
+            2_500,
+            10,
+        )
+        .unwrap();
+        check(spec.diameter, &h, "a level on a saddle");
     }
 
     #[test]

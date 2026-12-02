@@ -114,8 +114,9 @@ fn chain(c: &mut Criterion) {
 }
 
 /// The export budget (PLAN §6.3: ≤ 3 s a layer, ≤ 20 s a 7-layer stack)
-/// re-measured on escape-time layers (M3b): a 260 mm Julia tunnel, seven
-/// layers, evaluated cold with full checks.
+/// re-measured on escape-time and Chladni layers (M3b): a 260 mm Julia
+/// tunnel and a 260 mm Chladni stack, seven layers each, evaluated cold
+/// with full checks.
 fn escape_time(c: &mut Criterion) {
     let p = profiles();
     let wood = ll_gen::recipe::Wood::PLY;
@@ -128,6 +129,15 @@ fn escape_time(c: &mut Criterion) {
         b.iter(|| {
             Evaluator::new(1 << 30)
                 .evaluate(black_box(&piece), &p, Lod::Full)
+                .map(|e| e.issues.len())
+        });
+    });
+    // And on Chladni layers: seven figures, coarse to fine.
+    let chladni = ll_gen::recipe::chladni_piece(7, 260_000, 6_000, wood);
+    g.bench_function("chladni_stack_cold_full", |b| {
+        b.iter(|| {
+            Evaluator::new(1 << 30)
+                .evaluate(black_box(&chladni), &p, Lod::Full)
                 .map(|e| e.issues.len())
         });
     });

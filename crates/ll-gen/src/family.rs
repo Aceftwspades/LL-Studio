@@ -54,7 +54,7 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 23] = [
+pub const FAMILIES: [&str; 24] = [
     "lace",
     "frame",
     "web",
@@ -74,6 +74,7 @@ pub const FAMILIES: [&str; 23] = [
     "julia",
     "chladni",
     "interference",
+    "shape",
     "checker",
     "truchet",
     "penrose",
@@ -671,6 +672,39 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 }
             }
             Ok(out)
+        }
+        "shape" => {
+            // A shape of your own keeps its mm; the default scales with
+            // the piece.
+            let text = match band.params.get(&ParamKey("shape".to_owned())) {
+                None => format!(
+                    "scale({}, {})",
+                    f64::from(d) / 200_000.0,
+                    crate::sdf::DEFAULT
+                ),
+                Some(ParamValue::Text(t)) => t.clone(),
+                Some(_) => return Err(bad("shape", "needs an expression, e.g. circle(40)")),
+            };
+            let shape = crate::sdf::parse(&text).map_err(|e| bad("shape", &e.0))?;
+            let rim = p.len("rim", scaled(12_000, d, 200_000).max(8_000), (1_000, d / 2))?;
+            let wall = p.len("wall", 2_500, (500, 20_000))?;
+            let level = p.len("level", 0, (-60_000, 60_000))?;
+            let hang_hole = p.len("hang_hole", 4_000.min(rim - 5_000).max(0), any)?;
+            let holes = crate::sdf::windows(
+                &shape,
+                f64::from(level),
+                f64::from(d / 2 - rim),
+                d,
+                wall,
+                ctx.min_gap,
+                ctx.tol,
+            )
+            .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                contours: crate::julia::hang(d, rim, hang_hole),
+                shapes: holes,
+                ..BandHoles::default()
+            })
         }
         "chladni" => {
             let base = crate::chladni::ChladniSpec::plate_200();

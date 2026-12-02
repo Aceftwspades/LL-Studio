@@ -24,6 +24,7 @@ pub mod penrose;
 pub mod qr;
 pub mod recipe;
 pub mod rosette;
+pub mod sdf;
 pub mod soundwave;
 pub mod stack;
 pub mod starmap;

@@ -341,6 +341,40 @@ pub fn cut_back_thin(
     Ok(holes)
 }
 
+/// `holes` closed by just under half a wall ((`wall` − 8·`tol`)/2): every
+/// point of wood between two holes that meet at a notch (two grown shapes
+/// overlapping) is rounded to about half a wall, as the opening of the wood
+/// rounds it. Run after [`cut_back_thin`], which leaves no wood under
+/// `wall` − 4·`tol` but at such points: grown by the radius, holes that far
+/// apart still miss each other by 4·`tol`, so they never merge (a closing
+/// any closer could join two across a wall at the offset's precision and
+/// leave a sliver through it). Specks under `wall`² inside a hole are
+/// dropped, and so are pieces under `hole_min` µm²: the offsets can return
+/// a sliver of a few µm² where there's no hole at all.
+pub fn round_points(
+    holes: &[Shape],
+    wall: i32,
+    hole_min: i64,
+    tol: i32,
+) -> Result<Vec<Shape>, OpError> {
+    let r = (wall - 8 * tol) / 2;
+    if r <= 0 || holes.is_empty() {
+        return Ok(holes.to_vec());
+    }
+    let speck = i64::from(wall) * i64::from(wall);
+    let mut out = Vec::new();
+    for mut h in offset(&offset(holes, r, tol)?, -r, tol)? {
+        if h.is_empty() || total_area2(std::slice::from_ref(&h)) / 2 < hole_min {
+            continue;
+        }
+        let outer = h.remove(0);
+        h.retain(|ring| area2(ring).abs() / 2 >= speck);
+        h.insert(0, outer);
+        out.push(h);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +441,41 @@ mod tests {
         );
         // Most of the hole is still there.
         assert!(total_area2(&holes) > total_area2(&c) * 9 / 10);
+    }
+
+    #[test]
+    fn a_point_of_wood_between_two_overlapping_holes_is_rounded() {
+        // Two overlapping squares, turned 45°: the hole has two notches,
+        // and the wood comes to a right-angled point in each.
+        let sheet = vec![square(-50_000, -50_000, 100_000)];
+        let diamond = |cx: i32| -> Shape {
+            vec![vec![
+                Point::new(cx, -20_000),
+                Point::new(cx + 20_000, 0),
+                Point::new(cx, 20_000),
+                Point::new(cx - 20_000, 0),
+            ]]
+        };
+        let mut holes = boolean(&[diamond(-12_000), diamond(12_000)], &[], Bool::Union).unwrap();
+        for h in &mut holes {
+            if area2(&h[0]) < 0 {
+                h[0].reverse();
+            }
+        }
+        let round = round_points(&holes, 2_500, 6_000_000, 10).unwrap();
+        let m = boolean(&sheet, &round, Bool::Difference).unwrap();
+        // The grain check (1.5 × a 2.2 mm wall along x) no longer flags the
+        // points.
+        let grain = crate::validate::min_width_grain(&m, 2_200, 1_500, true, 10).unwrap();
+        assert!(grain.is_empty(), "{grain:?}");
+        let before = boolean(&sheet, &holes, Bool::Difference).unwrap();
+        assert!(
+            !crate::validate::min_width_grain(&before, 2_200, 1_500, true, 10)
+                .unwrap()
+                .is_empty()
+        );
+        // Barely any hole lost.
+        assert!(total_area2(&round) * 100 > total_area2(&holes) * 99);
     }
 
     #[test]

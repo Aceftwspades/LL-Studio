@@ -18,7 +18,7 @@ use ll_gen::recipe::{
 use ll_model::issue::Severity;
 use ll_model::project::{Assembly, Piece};
 
-const STYLES: [&str; 18] = [
+const STYLES: [&str; 19] = [
     "lace",
     "rosette",
     "vortex",
@@ -37,6 +37,7 @@ const STYLES: [&str; 18] = [
     "julia",
     "chladni",
     "ripple",
+    "shape",
 ];
 
 fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
@@ -55,6 +56,7 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
             .expect("the rabbit plans at every size"),
         "chladni" => ll_gen::recipe::chladni_piece(layers, diameter, gap, wood),
         "ripple" => ll_gen::recipe::ripple_piece(layers, diameter, gap, wood, 6),
+        "shape" => ll_gen::recipe::shape_piece(layers, diameter, gap, wood, None),
         "fractal" => ll_gen::recipe::fractal_piece(
             layers,
             diameter,

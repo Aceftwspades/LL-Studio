@@ -68,12 +68,124 @@ impl Grid {
         }
     }
 
+    /// `f` sampled as [`Grid::sample`] does at `step`, but finely only
+    /// where its zero level could pass: first on a grid `coarse` steps
+    /// apart, then at `step` only in the coarse cells with a corner where
+    /// |f| ≤ L × the cell's diagonal (`lipschitz` = L bounds how fast f
+    /// changes per µm), or that straddle `f64::MAX` (outside). Elsewhere f
+    /// keeps one sign over the whole cell, so its fine nodes take the
+    /// first corner's value and the loops come out as a full sample's.
+    pub fn sample_adaptive(
+        (x0, y0): (f64, f64),
+        (x1, y1): (f64, f64),
+        step: f64,
+        coarse: usize,
+        lipschitz: f64,
+        f: impl Fn(f64, f64) -> f64,
+    ) -> Self {
+        let k = coarse.max(1);
+        #[expect(clippy::cast_precision_loss, reason = "a small factor")]
+        let cstep = step * k as f64;
+        let rough = Self::sample((x0, y0), (x1, y1), cstep, &f);
+        let (nx, ny) = (rough.nx * k, rough.ny * k);
+        let reach = lipschitz.max(1e-9) * cstep * core::f64::consts::SQRT_2;
+        let mut v = vec![0.0; (nx + 1) * (ny + 1)];
+        let mut done = vec![false; v.len()];
+        let mut placed = vec![false; v.len()];
+        for cj in 0..rough.ny {
+            for ci in 0..rough.nx {
+                let corners = [
+                    rough.at(ci, cj),
+                    rough.at(ci + 1, cj),
+                    rough.at(ci + 1, cj + 1),
+                    rough.at(ci, cj + 1),
+                ];
+                let outside = corners.iter().filter(|c| **c >= f64::MAX).count();
+                let active = (outside > 0 && outside < 4)
+                    || corners.iter().any(|c| *c < f64::MAX && c.abs() <= reach);
+                for jj in 0..=k {
+                    for ii in 0..=k {
+                        let (i, j) = (ci * k + ii, cj * k + jj);
+                        let at = j * (nx + 1) + i;
+                        if active && !done[at] {
+                            #[expect(clippy::cast_precision_loss, reason = "grid indices")]
+                            let (x, y) = (x0 + i as f64 * step, y0 + j as f64 * step);
+                            v[at] = f(x, y);
+                            done[at] = true;
+                        } else if !done[at] && !placed[at] {
+                            v[at] = corners[0];
+                            placed[at] = true;
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            x0,
+            y0,
+            nx,
+            ny,
+            step,
+            v,
+        }
+    }
+
     fn at(&self, i: usize, j: usize) -> f64 {
         self.v[j * (self.nx + 1) + i]
     }
 
     fn pos(&self, i: f64, j: f64) -> (f64, f64) {
         (self.x0 + i * self.step, self.y0 + j * self.step)
+    }
+
+    /// The field's values at its saddles: the interior nodes whose eight
+    /// neighbours, taken round, rise above and fall below them at least
+    /// four times (nodes beside an outside one are skipped).
+    pub fn saddles(&self) -> Vec<f64> {
+        const RING: [(i64, i64); 8] = [
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (-1, 1),
+            (-1, 0),
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+        ];
+        let mut out = Vec::new();
+        for j in 1..self.ny {
+            for i in 1..self.nx {
+                let c = self.at(i, j);
+                if c >= f64::MAX {
+                    continue;
+                }
+                let mut above = [false; 8];
+                let mut ok = true;
+                for (k, (di, dj)) in RING.iter().enumerate() {
+                    let (Ok(x), Ok(y)) = (
+                        usize::try_from(i64::try_from(i).unwrap_or(0) + di),
+                        usize::try_from(i64::try_from(j).unwrap_or(0) + dj),
+                    ) else {
+                        ok = false;
+                        break;
+                    };
+                    let v = self.at(x, y);
+                    if v >= f64::MAX {
+                        ok = false;
+                        break;
+                    }
+                    above[k] = v > c;
+                }
+                if !ok {
+                    continue;
+                }
+                let changes = (0..8).filter(|&k| above[k] != above[(k + 1) % 8]).count();
+                if changes >= 4 {
+                    out.push(c);
+                }
+            }
+        }
+        out
     }
 
     /// The box round the nodes where the field is at most `t` (none if
@@ -250,6 +362,26 @@ impl Grid {
     }
 }
 
+/// `t`, or the nearest level to it at least `delta` from every value in
+/// `critical` (searched out to 40 steps of `delta`/4 either side; `t`
+/// itself if none is clear). A level through a saddle pinches two regions
+/// together at a point: cut there, they'd nearly touch.
+pub fn clear_of(t: f64, critical: &[f64], delta: f64) -> f64 {
+    let clear = |v: f64| critical.iter().all(|c| (v - c).abs() >= delta);
+    if clear(t) {
+        return t;
+    }
+    for k in 1..=40 {
+        let d = f64::from(k) * delta / 4.0;
+        for v in [t + d, t - d] {
+            if clear(v) {
+                return v;
+            }
+        }
+    }
+    t
+}
+
 /// Ramer–Douglas–Peucker on a closed ring, tolerance `tol`.
 fn simplify(ring: &[(f64, f64)], tol: f64) -> Vec<(f64, f64)> {
     fn rdp(p: &[(f64, f64)], tol: f64, out: &mut Vec<(f64, f64)>) {
@@ -311,6 +443,39 @@ pub fn region(loops: &[Vec<(f64, f64)>], tol: f64) -> Result<Vec<Shape>, OpError
 mod tests {
     use super::*;
     use ll_core::ops::total_area2;
+
+    #[test]
+    fn adaptive_sampling_gives_the_full_sample_s_loops() {
+        // A wavy disc, |∇f| ≤ about 1.6: the same region either way.
+        let f = |x: f64, y: f64| {
+            libm::hypot(x, y) - 30_000.0 - 3_000.0 * libm::sin(5.0 * libm::atan2(y, x))
+        };
+        let lo = (-50_000.0, -50_000.0);
+        let hi = (50_000.0, 50_000.0);
+        let full = region(&Grid::sample(lo, hi, 250.0, f).loops(0.0, Some(&f)), 10.0).unwrap();
+        let fast = region(
+            &Grid::sample_adaptive(lo, hi, 250.0, 4, 1.7, f).loops(0.0, Some(&f)),
+            10.0,
+        )
+        .unwrap();
+        assert_eq!(full, fast);
+    }
+
+    #[test]
+    fn saddles_are_found_and_levels_kept_clear_of_them() {
+        // f = x·y has one saddle, at the origin, value 0.
+        let f = |x: f64, y: f64| x * y / 1.0e6;
+        let g = Grid::sample((-10_000.0, -10_000.0), (10_000.0, 10_000.0), 500.0, f);
+        let s = g.saddles();
+        assert_eq!(s.len(), 1, "{s:?}");
+        assert!(s[0].abs() < 1e-9);
+        // A disc's field has none.
+        let disc = |x: f64, y: f64| libm::hypot(x, y);
+        let g = Grid::sample((-10_000.0, -10_000.0), (10_000.0, 10_000.0), 500.0, disc);
+        assert!(g.saddles().is_empty());
+        assert!((clear_of(0.01, &[0.0], 0.05) - 0.06).abs() < 1e-12);
+        assert!((clear_of(0.3, &[0.0], 0.05) - 0.3).abs() < 1e-12);
+    }
 
     #[test]
     fn a_disc_field_contours_to_a_disc() {

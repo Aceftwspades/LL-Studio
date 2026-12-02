@@ -46,7 +46,7 @@ USAGE:
                     [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
-                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|doyle|dotfield|kumiko|hilbert|gosper|julia|chladni|interference|truchet|penrose] [--bands M,M,..] [--circles N] [--doyle P,Q] [--kumiko NAME] [--julia C] [--chladni N,M[,+]] [--sources K] [--level L]
+                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|doyle|dotfield|kumiko|hilbert|gosper|julia|chladni|interference|truchet|penrose] [--bands M,M,..] [--circles N] [--doyle P,Q] [--kumiko NAME] [--julia C] [--chladni N,M[,+]] [--sources K] [--level L] [--shape EXPR [--grow MM]]
                     [--tiling square|hex|octagon|cairo|triangle|trihex|dodeca|dodeca-tri|rhombitri|elongated|rhombille|deltoidal|kisrhombille|triakis] [--seed N] [--two-colour] [--bridges grid|corners]
                     [--copies N | --names CSV] [--sheet WxH] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
                     [--generations N] [--fill petals|all]
@@ -83,6 +83,15 @@ USAGE:
                                         interference: waves from --sources point sources (default
                                         3) round the centre, the crests cut down to --level
                                         (-0.9 to 0.9, default 0), loose wood tied back
+                                        shape: a shape you write as nested calls, in mm and
+                                        degrees, cut as holes (--grow MM grows it, or shrinks it
+                                        if negative): circle(r), box(w,h[,r]), polygon(n,r),
+                                        star(n,outer,inner), line(x1,y1,x2,y2,w); union(..),
+                                        intersect(..), subtract(a,b), smooth(k,..), ring(w,a);
+                                        move(x,y,a), turn(deg,a), scale(s,a), mirror(a),
+                                        polar(n,a), grid(dx,dy,a), twist(deg per 10 mm,a);
+                                        waves(k,spread,wavelength), chladni(n,m). e.g.
+                                        'smooth(6, polar(6, move(44,0, star(5,20,9))), circle(24))'
                                         rosette --bands, innermost first: petals, zigzag, scallop,
                                         spokes, or guilloché and spiral bands: wave, braid,
                                         loops, spiral, lattice, lissajous
@@ -91,7 +100,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -124,6 +133,9 @@ USAGE:
                                         ripple: waves from --sources point sources (default 6),
                                         every layer cutting the crests to its own level, 0 at the
                                         front to 0.6 at the back, so the holes nest;
+                                        shape: a shape of your own (--shape EXPR, as for the
+                                        ornament) on every layer, each window grown 5 mm more
+                                        than the one behind, the back cutting it shrunk by 5;
                                         moire: 2–4 gratings, each offset from the one behind (lines
                                         turned 4°, rings off-centre, spokes 3 more, waves a quarter
                                         wave on), so they beat

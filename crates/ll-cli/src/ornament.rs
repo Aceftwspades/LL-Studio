@@ -58,6 +58,9 @@ pub(crate) struct Options {
     pub(crate) interference: Option<u32>,
     /// `--level`: the interference crests' level, thousandths.
     pub(crate) level: Option<i32>,
+    /// `--pattern shape`: (expression, grown by µm) (None = not a shape;
+    /// no expression = the default).
+    pub(crate) shape: Option<(Option<String>, i32)>,
     /// `--pattern truchet`: (seed, two-colour) (None = not Truchet).
     pub(crate) truchet: Option<(u64, bool)>,
     /// `--bridges corners`: Truchet corner bridges instead of the grid.
@@ -190,6 +193,7 @@ impl Default for Options {
             chladni: None,
             interference: None,
             level: None,
+            shape: None,
             penrose: false,
             sunflower: false,
             apollonian: None,
@@ -296,7 +300,18 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
             seed: 0,
         })
     };
-    if let Some((n, m, sign)) = opts.chladni {
+    if let Some((expr, grow)) = &opts.shape {
+        let mut params = vec![("level", len(*grow)?)];
+        if let Some(e) = expr {
+            params.push(("shape", ParamValue::Text(e.clone())));
+        }
+        let band = field_band("shape", params);
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if let Some((n, m, sign)) = opts.chladni {
         let band = field_band(
             "chladni",
             vec![
@@ -701,13 +716,14 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 Some(k @ ("hilbert" | "gosper")) => o.curve = Some(k.to_owned()),
                 Some("julia") => o.julia = Some(o.julia.take().unwrap_or_default()),
                 Some("chladni") => o.chladni = Some(o.chladni.unwrap_or((2, 5, -1))),
+                Some("shape") => o.shape = Some(o.shape.take().unwrap_or((None, 0))),
                 Some("interference") => o.interference = Some(o.interference.unwrap_or(3)),
                 Some("islamic") => {
                     o.islamic = Some(o.islamic.take().unwrap_or_else(|| "octagon".to_owned()));
                 }
                 _ => {
                     return Err(
-                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, apollonian, doyle, dotfield, kumiko, hilbert, gosper, julia, chladni, interference, truchet or penrose"
+                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, apollonian, doyle, dotfield, kumiko, hilbert, gosper, julia, chladni, interference, shape, truchet or penrose"
                             .to_owned(),
                     );
                 }
@@ -812,6 +828,21 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 let v = val.ok_or("--julia needs a preset or x,y, e.g. rabbit or -0.12,0.75")?;
                 check_julia(v)?;
                 o.julia.get_or_insert_with(JuliaParams::default).c = v.trim().to_owned();
+            }
+            "--shape" => {
+                let v =
+                    val.ok_or("--shape needs an expression, e.g. \"polar(6, star(5, 20, 9))\"")?;
+                ll_gen::sdf::parse(v).map_err(|e| format!("--shape: {e}"))?;
+                o.shape.get_or_insert((None, 0)).0 = Some(v.trim().to_owned());
+            }
+            "--grow" => {
+                let g = ll_model::units::Um::parse_mm(val.ok_or("--grow needs mm")?)
+                    .map_err(|_| "--grow needs a length in mm")?
+                    .get();
+                if !(-60_000..=60_000).contains(&g) {
+                    return Err("--grow must be between -60 and 60 mm".to_owned());
+                }
+                o.shape.get_or_insert((None, 0)).1 = g;
             }
             "--chladni" => {
                 o.chladni = Some(parse_chladni(val.map(String::as_str))?);
@@ -1421,6 +1452,34 @@ mod tests {
         let e = parse(&args(&["--pattern", "julia", "--julia", "0.285,0.01"])).unwrap_err();
         assert!(e.contains("dust"), "{e}");
         assert!(parse(&args(&["--julia", "bunny"])).is_err());
+    }
+
+    #[test]
+    fn shape_ornaments_cut_clean_and_bad_expressions_say_why() {
+        let args = |a: &[&str]| -> Vec<String> { a.iter().map(|s| (*s).to_owned()).collect() };
+        for a in [
+            &["--pattern", "shape"][..],
+            &[
+                "--shape",
+                "polar(5, move(35, 0, circle(14)))",
+                "--grow",
+                "-2",
+            ],
+            &["--shape", "twist(20, grid(24, 24, box(12, 12, 3)))"],
+        ] {
+            let mut a = a.to_vec();
+            a.extend(["--diameter", "160"]);
+            let (o, _) = parse(&args(&a)).unwrap();
+            let out = run(&o).unwrap();
+            assert!(
+                out.report.iter().all(|l| l.starts_with("info")),
+                "{a:?}: {:?}",
+                out.report
+            );
+            assert!(out.doc.is_some(), "{a:?}");
+        }
+        let e = parse(&args(&["--shape", "blob(3)"])).unwrap_err();
+        assert!(e.contains("unknown shape"), "{e}");
     }
 
     #[test]

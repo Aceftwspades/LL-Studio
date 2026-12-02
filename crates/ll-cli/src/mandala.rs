@@ -58,6 +58,9 @@ pub(crate) struct Options {
     pub(crate) julia: Option<String>,
     /// `--style chladni`: a Chladni figure per layer, coarse to fine.
     pub(crate) chladni: bool,
+    /// `--style shape` (`--shape EXPR`): an SDF shape's iso-level windows,
+    /// growing toward the front (None inside = the default shape).
+    pub(crate) shape: Option<Option<String>>,
     /// `--style ripple` (`--sources K`): interference crests cut to a level
     /// per layer.
     pub(crate) ripple: Option<u32>,
@@ -123,6 +126,7 @@ impl Default for Options {
             julia: None,
             chladni: false,
             ripple: None,
+            shape: None,
             glued: false,
             fence: false,
             tabs: false,
@@ -221,6 +225,8 @@ pub(crate) fn piece(o: &Options) -> Piece {
         ll_gen::recipe::fractal_piece(o.layers, d, gap, wood, k)
     } else if o.opart {
         ll_gen::recipe::opart_piece(d, gap, wood)
+    } else if let Some(expr) = &o.shape {
+        ll_gen::recipe::shape_piece(o.layers, d, gap, wood, expr.as_deref())
     } else if o.chladni {
         ll_gen::recipe::chladni_piece(o.layers, d, gap, wood)
     } else if let Some(k) = o.ripple {
@@ -649,6 +655,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "Julia tunnel"
             } else if o.chladni {
                 "Chladni stack"
+            } else if o.shape.is_some() {
+                "shape tunnel"
             } else if o.ripple.is_some() {
                 "ripple stack"
             } else if o.voronoi {
@@ -864,7 +872,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic" | "voronoi"
                     | "sunflower" | "guilloche" | "apollonian" | "kumiko" | "moire"
                     | "fractal" | "opart" | "doyle" | "bokeh" | "julia" | "chladni"
-                    | "ripple"),
+                    | "ripple" | "shape"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -887,10 +895,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                         .then(|| o.julia.take().unwrap_or_else(|| "rabbit".to_owned()));
                     o.chladni = st == "chladni";
                     o.ripple = (st == "ripple").then(|| o.ripple.unwrap_or(6));
+                    o.shape = (st == "shape").then(|| o.shape.take().flatten());
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni or ripple"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple or shape"
                             .to_owned(),
                     );
                 }
@@ -930,6 +939,18 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 (o.sunflower, o.guilloche, o.apollonian, o.moire) = (false, false, false, None);
                 o.fractal = None;
                 o.kumiko = Some(k);
+            }
+            "--shape" => {
+                let v =
+                    val.ok_or("--shape needs an expression, e.g. \"polar(6, star(5, 40, 18))\"")?;
+                ll_gen::sdf::parse(v).map_err(|e| format!("--shape: {e}"))?;
+                // A shape is the shape style.
+                (o.vortex, o.aligned, o.rosette, o.islamic, o.voronoi) =
+                    (false, false, false, false, false);
+                (o.sunflower, o.guilloche, o.apollonian, o.doyle) = (false, false, false, false);
+                (o.kumiko, o.moire, o.fractal, o.julia, o.ripple) = (None, None, None, None, None);
+                (o.opart, o.bokeh, o.chladni) = (false, false, false);
+                o.shape = Some(Some(v.trim().to_owned()));
             }
             "--sources" => {
                 let k = val
@@ -1694,6 +1715,33 @@ mod tests {
         let (o, _) = parse(&args(&["--julia", "basilica", "--layers", "4"])).unwrap();
         assert_eq!(o.julia.as_deref(), Some("basilica"));
         assert!(parse(&args(&["--julia", "0.285,0.01"])).is_err());
+    }
+
+    #[test]
+    fn a_shape_tunnel_cuts_clean() {
+        let args = |a: &[&str]| -> Vec<String> { a.iter().map(|s| (*s).to_owned()).collect() };
+        for a in [
+            &["--style", "shape", "--layers", "4", "--diameter", "200"][..],
+            &[
+                "--shape",
+                "subtract(polygon(8, 60), ring(6, circle(25)))",
+                "--layers",
+                "3",
+                "--diameter",
+                "200",
+            ],
+        ] {
+            let (o, _) = parse(&args(a)).unwrap();
+            assert!(o.shape.is_some(), "{a:?}");
+            let out = run(&o).unwrap();
+            assert!(
+                out.report.iter().all(|l| l.starts_with("info")),
+                "{a:?}: {:?}",
+                out.report
+            );
+        }
+        let e = parse(&args(&["--shape", "circle(10"])).unwrap_err();
+        assert!(e.contains("--shape"), "{e}");
     }
 
     #[test]
