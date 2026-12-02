@@ -99,6 +99,8 @@ enum Style {
     Voronoi,
     /// Voronoi lace on a sunflower's spiral.
     Sunflower,
+    /// Rosette layers with crossing curve (guilloché and spiral) bands.
+    Guilloche,
 }
 
 impl Style {
@@ -112,6 +114,7 @@ impl Style {
             Style::Islamic => "Islamic stars",
             Style::Voronoi => "Voronoi",
             Style::Sunflower => "Sunflower",
+            Style::Guilloche => "Guilloché",
         }
     }
 }
@@ -161,6 +164,7 @@ fn new_document_shaped(
         Style::Islamic => ll_gen::recipe::islamic_piece(layers, d, gap, wood),
         Style::Voronoi => ll_gen::recipe::voronoi_piece(layers, d, gap, wood),
         Style::Sunflower => ll_gen::recipe::sunflower_piece(layers, d, gap, wood),
+        Style::Guilloche => ll_gen::recipe::guilloche_piece(layers, d, gap, wood),
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
@@ -1275,6 +1279,7 @@ impl App {
                         Style::Islamic,
                         Style::Voronoi,
                         Style::Sunflower,
+                        Style::Guilloche,
                         Style::Vortex,
                         Style::Aligned,
                         Style::Ornament,
@@ -1783,7 +1788,7 @@ impl App {
             }
             ParamValue::Text(t) if key.0 == "motifs" => {
                 // One drop-down per band (innermost first), plus add/remove.
-                const MOTIFS: [&str; 4] = ["petals", "zigzag", "scallop", "spokes"];
+                const MOTIFS: [&str; 9] = ll_gen::rosette::Motif::NAMES;
                 let mut list: Vec<String> = t.split(',').map(str::to_owned).collect();
                 let mut changed = false;
                 let r = ui

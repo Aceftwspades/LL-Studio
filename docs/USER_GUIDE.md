@@ -29,12 +29,13 @@ Everything here is checked against the cut files the tools write. Values marked 
 - **Styles**:
   - **Lace mandala**: a Flower of Life back, twisted web laces in front.
   - **Rosette**: banded rosettes; the motifs change from layer to layer.
+  - **Guilloché**: the same with crossing curve bands (wave, braid, loops, spiral, lattice).
   - **Vortex**: polygon windows turning layer by layer.
   - **Aligned**: straight spokes shared by every layer, made for gluing.
   - **Ornament**: one rosette layer, 50–150 mm. Set **copies** by Export sheets to cut a set; 16 × 70 mm fit a 12 in sheet.
 - **Shape** (New bar): Round, Rectangle 3:4, or **From an SVG…**: type the path of an .svg, or drop the file on the window. The size is the shape's longer side, and the pattern is clipped to the shape inside a solid frame (18 mm on layered pieces, 6 mm on ornaments).
 - **Material first**: pick the wood before making the piece. On solid wood the walls are made thicker (below).
-- **Design panel**: each layer's pattern settings. Rosette bands are one drop-down per band, with + and − to add or remove one.
+- **Design panel**: each layer's pattern settings. Rosette bands are one drop-down per band, with + and − to add or remove one: petals, zigzag, scallop and spokes, or the guilloché and spiral bands: **wave** (two strands crossing, a chain of eyes), **braid** (three strands), **loops** (a looping strand), **spiral** (arms turning one way) and **lattice** (arms both ways, curved diamonds).
 - **Make**: layer numbers, micro-tabs and the stain plan; for glued pieces also registration pins, glue zones and map, and the outline fence.
 - **Views**: Stack (as seen from the front), Exploded (every layer side by side), Sheets (the sheets exactly as they'll be cut) and **3D**: the assembled piece at its true depth, in your wood and stain, with soft shadows on the wall behind. Drag to turn it, scroll to zoom; **Exploded** spreads the layers apart, **Layer** shows one alone, **Cut away** slices it to show the stack in section, and **Save picture** writes a 2400 × 1800 PNG mock-up to the export folder. **D** switches to 3D and back. Tick **Mock-up** beside **Export sheets** to save the picture with every export.
 - **Checks** (right, under the layers): every error and note in plain words; click one to go to its layer. Errors block export. Each note has an **Accept** box ("cut as is"), and there's an Accept all. The export waits until every note is accepted.
@@ -44,9 +45,9 @@ Everything here is checked against the cut files the tools write. Values marked 
 
 | Piece | Command |
 |---|---|
-| One ornament | `ll-cli ornament --pattern lace\|web\|flower\|rosette\|islamic\|voronoi\|sunflower\|truchet\|penrose` (rosette: `--bands petals,zigzag,scallop`; islamic: `--tiling square\|hex\|octagon\|cairo`) |
+| One ornament | `ll-cli ornament --pattern lace\|web\|flower\|rosette\|islamic\|voronoi\|sunflower\|truchet\|penrose` (rosette: `--bands petals,zigzag,scallop`, or guilloché and spiral bands `wave,braid,loops,spiral,lattice`; islamic: `--tiling square\|hex\|octagon\|cairo`) |
 | A set of ornaments | `ll-cli ornament ... --copies 16 --out set.svg` → `set-01.svg`, … (16 × 70 mm fit a 12 in sheet) |
-| Layered mandala | `ll-cli mandala --style lace\|rosette\|vortex\|aligned\|islamic\|voronoi\|sunflower --layers 7 --diameter 260 --out-dir DIR` |
+| Layered mandala | `ll-cli mandala --style lace\|rosette\|vortex\|aligned\|islamic\|voronoi\|sunflower\|guilloche --layers 7 --diameter 260 --out-dir DIR` |
 
 Round by default (`--diameter`); `--outline rect --width 180 --height 240 [--corner 12]` makes a rectangular shadow box with the pattern in its inscribed circle and solid corners. `--outline-svg heart.svg [--size 220] [--frame 18]` cuts the piece in your own shape. It uses the largest closed shape in the file (path, polygon, rect, circle or ellipse, with transforms), scaled so its longer side is `--size` mm (mandala default 200, ornament 100). The pattern is clipped to the shape inside a solid frame (`--frame`, mandala 18–40 mm so it hides the spacers, ornament 5–40 mm, default 6). Notches narrower than the minimum gap are filled, and points thinner than the minimum width are rounded, so a heart's cleft or a star's tips cut cleanly. The hang hole goes at the top of the shape, a wall in from the edge. `mandala` writes one SVG per sheet (front layer first) and `00_mandala_assembly.html`, the printable assembly sheet.
 

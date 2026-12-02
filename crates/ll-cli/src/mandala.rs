@@ -36,6 +36,8 @@ pub(crate) struct Options {
     pub(crate) voronoi: bool,
     /// `--style sunflower`: Voronoi cells on a sunflower's spiral.
     pub(crate) sunflower: bool,
+    /// `--style guilloche`: rosette layers with crossing curve bands.
+    pub(crate) guilloche: bool,
     /// Glued flat (with registration pins) instead of spaced.
     pub(crate) glued: bool,
     /// Outline fence rings (glued).
@@ -87,6 +89,7 @@ impl Default for Options {
             islamic: false,
             voronoi: false,
             sunflower: false,
+            guilloche: false,
             glued: false,
             fence: false,
             tabs: false,
@@ -169,6 +172,8 @@ pub(crate) fn piece(o: &Options) -> Piece {
     });
     let mut p = if o.sunflower {
         ll_gen::recipe::sunflower_piece(o.layers, d, gap, wood)
+    } else if o.guilloche {
+        ll_gen::recipe::guilloche_piece(o.layers, d, gap, wood)
     } else if o.voronoi {
         ll_gen::recipe::voronoi_piece(o.layers, d, gap, wood)
     } else if o.islamic {
@@ -568,6 +573,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "Islamic star mandala"
             } else if o.sunflower {
                 "sunflower mandala"
+            } else if o.guilloche {
+                "guilloché mandala"
             } else if o.voronoi {
                 "Voronoi mandala"
             } else {
@@ -744,7 +751,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--style" => match val.map(String::as_str) {
                 Some(
                     st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic" | "voronoi"
-                    | "sunflower"),
+                    | "sunflower" | "guilloche"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -752,10 +759,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     o.islamic = st == "islamic";
                     o.voronoi = st == "voronoi";
                     o.sunflower = st == "sunflower";
+                    o.guilloche = st == "guilloche";
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi or sunflower"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower or guilloche"
                             .to_owned(),
                     );
                 }
@@ -1362,6 +1370,37 @@ mod tests {
             assert!(ll_export::svg::lint::lint(&svg).is_empty());
         }
         assert!(out.assembly[0].starts_with("K40 Whisperer"));
+    }
+
+    #[test]
+    fn a_guilloche_mandala_cuts_clean_with_every_curve_band() {
+        let o = Options {
+            layers: 6,
+            diameter: 260_000,
+            guilloche: true,
+            ..Options::default()
+        };
+        let p = piece(&o);
+        let mut seen = std::collections::BTreeSet::new();
+        for l in &p.layers {
+            for b in &l.bands {
+                if let Some(ll_model::project::ParamValue::Text(m)) = b
+                    .params
+                    .get(&ll_model::project::ParamKey("motifs".to_owned()))
+                {
+                    seen.extend(m.split(',').map(str::to_owned));
+                }
+            }
+        }
+        for m in ["wave", "lattice", "loops", "braid", "spiral"] {
+            assert!(seen.contains(m), "{m} missing: {seen:?}");
+        }
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
     }
 
     #[test]

@@ -298,11 +298,41 @@ pub fn aligned_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) ->
 /// from layer to layer, and each layer turns half a wedge (π/n) from its
 /// neighbour so the petals interleave.
 pub fn rosette_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+    banded_mandala(
+        &["petals", "zigzag", "scallop", "spokes"],
+        layers,
+        diameter,
+        wood,
+        first_id,
+    )
+}
+
+/// A **guilloché** mandala (PLAN §4, M3a): the rosette mandala's layers
+/// with crossing curve bands, the motifs rotating through wave, lattice,
+/// loops, braid and spiral from layer to layer.
+pub fn guilloche_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+    banded_mandala(
+        &["wave", "lattice", "loops", "braid", "spiral"],
+        layers,
+        diameter,
+        wood,
+        first_id,
+    )
+}
+
+/// A Flower of Life back, then banded rosettes around growing windows, the
+/// motifs taken in turn from `order`.
+fn banded_mandala(
+    order: &[&str],
+    layers: u32,
+    diameter: i32,
+    wood: Wood,
+    first_id: u32,
+) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
     let mut out = spaced_mandala(2, diameter, wood, first_id);
     out.truncate(1); // the Flower of Life back
     let inner = diameter / 2 - MANDALA_RIM;
-    let order = ["petals", "zigzag", "scallop", "spokes"];
     let folds = 12_u32;
     for i in 1..n {
         let t = if n > 2 {
@@ -478,6 +508,15 @@ pub fn islamic_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece 
 /// A rosette mandala as a whole piece (spacer gap `gap` µm).
 pub fn rosette_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     piece_from(rosette_mandala(layers, diameter, wood, 100), diameter, gap)
+}
+
+/// A guilloché mandala as a whole piece (spacer gap `gap` µm).
+pub fn guilloche_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(
+        guilloche_mandala(layers, diameter, wood, 100),
+        diameter,
+        gap,
+    )
 }
 
 /// A rosette **ornament**: one layer, a hang hole at the top, with more

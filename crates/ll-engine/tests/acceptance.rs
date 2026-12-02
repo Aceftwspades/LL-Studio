@@ -12,13 +12,13 @@
 use ll_engine::key::Lod;
 use ll_engine::pipeline::{Evaluator, ProfilesIn};
 use ll_gen::recipe::{
-    Wood, aligned_piece, islamic_piece, mandala_piece, rosette_piece, sunflower_piece,
-    voronoi_piece, vortex_piece,
+    Wood, aligned_piece, guilloche_piece, islamic_piece, mandala_piece, rosette_piece,
+    sunflower_piece, voronoi_piece, vortex_piece,
 };
 use ll_model::issue::Severity;
 use ll_model::project::{Assembly, Piece};
 
-const STYLES: [&str; 7] = [
+const STYLES: [&str; 8] = [
     "lace",
     "rosette",
     "vortex",
@@ -26,6 +26,7 @@ const STYLES: [&str; 7] = [
     "islamic",
     "voronoi",
     "sunflower",
+    "guilloche",
 ];
 
 fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
@@ -35,6 +36,7 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
         "islamic" => islamic_piece(layers, diameter, gap, wood),
         "voronoi" => voronoi_piece(layers, diameter, gap, wood),
         "sunflower" => sunflower_piece(layers, diameter, gap, wood),
+        "guilloche" => guilloche_piece(layers, diameter, gap, wood),
         "vortex" => vortex_piece(layers, diameter, gap, wood),
         "aligned" => {
             let mut p = aligned_piece(layers, diameter, gap, wood);

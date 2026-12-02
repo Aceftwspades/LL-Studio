@@ -433,7 +433,10 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                         _ => {
                             return Err(bad(
                                 "motifs",
-                                "list 1–6 of spokes, zigzag, petals, scallop, separated by commas",
+                                &format!(
+                                    "list 1–6 of {}, separated by commas",
+                                    crate::rosette::Motif::NAMES.join(", ")
+                                ),
                             ));
                         }
                     }

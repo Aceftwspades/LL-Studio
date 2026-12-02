@@ -468,7 +468,10 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 if v.split(',')
                     .any(|m| ll_gen::rosette::Motif::parse(m).is_none())
                 {
-                    return Err("--bands: use spokes, zigzag, petals, scallop".to_owned());
+                    return Err(format!(
+                        "--bands: use {}",
+                        ll_gen::rosette::Motif::NAMES.join(", ")
+                    ));
                 }
                 o.rosette = Some(v.clone());
             }

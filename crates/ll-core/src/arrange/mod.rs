@@ -51,9 +51,9 @@ pub fn open_faces(
     for f in faces {
         let shape = vec![f.shape()];
         let open = |r: i32| -> Result<Vec<Shape>, OpError> {
-            offset(&offset(&shape, -(half + r), tol)?, r, tol)
+            offset(&eroded(&shape, half + r, tol)?, r, tol)
         };
-        let mut hole = if offset(&shape, -(half + rc), tol)?.is_empty() {
+        let mut hole = if eroded(&shape, half + rc, tol)?.is_empty() {
             Vec::new()
         } else {
             open(rc)?
@@ -107,6 +107,21 @@ pub fn open_faces(
     }
     enforce_walls(&mut out, half, tol)?;
     Ok(out)
+}
+
+/// `shape` shrunk by `by`, less the specks the offset can leave at a
+/// degenerate corner: at some distances it returns, beside the true result,
+/// a piece of a few µm² where nothing should be (outside even a smaller
+/// shrink), which grown back by the corner radius would be a round lobe
+/// outside the face's inset, closer than a wall to its neighbour's hole.
+/// Pieces under (4·tol)² are below the offset's precision, and a true one
+/// that small grown back would be a hole under 6 mm² anyway, so they go.
+fn eroded(shape: &[Shape], by: i32, tol: i32) -> Result<Vec<Shape>, OpError> {
+    let speck = 16 * i64::from(tol) * i64::from(tol);
+    Ok(offset(shape, -by, tol)?
+        .into_iter()
+        .filter(|s| total_area2(std::slice::from_ref(s)) / 2 >= speck)
+        .collect())
 }
 
 /// Bounding box of a shape.
@@ -187,6 +202,77 @@ mod tests {
     use super::snap::{Path, node};
     use super::*;
     use crate::validate::{min_gap, min_width};
+
+    /// A cell of a lattice rosette band (crossed logarithmic spirals, 220
+    /// mm), in units of 10 µm, as the arrangement left it: shrunk by exactly
+    /// 2.52 mm, the offset returned a 9 µm² speck beside the true result.
+    #[rustfmt::skip]
+    const SPECK_FACE: [(i32, i32); 188] = [
+        (2007, 1542), (2006, 1539), (2008, 1539), (2026, 1537), (2043, 1536), (2060, 1534),
+        (2078, 1532), (2095, 1529), (2113, 1527), (2131, 1525), (2148, 1522), (2166, 1520),
+        (2184, 1517), (2202, 1515), (2220, 1512), (2238, 1509), (2256, 1506), (2275, 1503),
+        (2293, 1500), (2311, 1496), (2330, 1493), (2349, 1489), (2367, 1486), (2386, 1482),
+        (2405, 1478), (2424, 1474), (2443, 1470), (2462, 1466), (2481, 1462), (2500, 1457),
+        (2519, 1453), (2538, 1448), (2558, 1444), (2577, 1439), (2597, 1434), (2617, 1429),
+        (2636, 1423), (2656, 1418), (2676, 1413), (2696, 1407), (2716, 1402), (2736, 1396),
+        (2756, 1390), (2776, 1384), (2797, 1378), (2817, 1371), (2837, 1365), (2858, 1358),
+        (2878, 1352), (2899, 1345), (2920, 1338), (2941, 1331), (2961, 1324), (2982, 1317),
+        (3003, 1309), (3024, 1302), (3046, 1294), (3067, 1286), (3087, 1278), (3087, 1280),
+        (3097, 1301), (3106, 1322), (3115, 1343), (3124, 1364), (3133, 1386), (3142, 1407),
+        (3151, 1429), (3160, 1451), (3169, 1473), (3178, 1495), (3187, 1518), (3196, 1540),
+        (3204, 1563), (3213, 1586), (3221, 1609), (3230, 1632), (3238, 1655), (3247, 1678),
+        (3255, 1702), (3263, 1726), (3271, 1750), (3279, 1774), (3287, 1798), (3295, 1822),
+        (3303, 1847), (3311, 1871), (3318, 1896), (3326, 1920), (3326, 1921), (3316, 1938),
+        (3252, 2043), (3185, 2146), (3114, 2247), (3041, 2346), (2964, 2442), (2884, 2536),
+        (2810, 2617), (2814, 2589), (2815, 2582), (2814, 2589), (2810, 2617), (2810, 2618),
+        (2801, 2627), (2716, 2716), (2690, 2714), (2664, 2713), (2639, 2712), (2613, 2711),
+        (2587, 2710), (2562, 2708), (2537, 2707), (2511, 2705), (2486, 2703), (2461, 2702),
+        (2437, 2700), (2412, 2698), (2387, 2695), (2363, 2693), (2339, 2691), (2315, 2688),
+        (2291, 2686), (2267, 2683), (2243, 2680), (2220, 2677), (2196, 2674), (2173, 2671),
+        (2150, 2668), (2126, 2665), (2104, 2661), (2081, 2658), (2058, 2654), (2035, 2651),
+        (2034, 2650), (2036, 2630), (2038, 2607), (2040, 2585), (2042, 2562), (2044, 2540),
+        (2045, 2518), (2047, 2496), (2048, 2474), (2050, 2452), (2051, 2431), (2052, 2409),
+        (2053, 2387), (2054, 2366), (2055, 2345), (2055, 2324), (2056, 2302), (2056, 2281),
+        (2057, 2261), (2057, 2240), (2057, 2219), (2057, 2199), (2057, 2178), (2057, 2158),
+        (2057, 2137), (2057, 2117), (2056, 2097), (2056, 2077), (2055, 2057), (2055, 2038),
+        (2054, 2018), (2053, 1998), (2052, 1979), (2051, 1959), (2050, 1940), (2049, 1921),
+        (2048, 1902), (2046, 1883), (2045, 1864), (2043, 1845), (2042, 1827), (2040, 1808),
+        (2039, 1790), (2037, 1771), (2035, 1753), (2033, 1735), (2031, 1717), (2029, 1699),
+        (2027, 1681), (2024, 1663), (2022, 1646), (2020, 1628), (2017, 1611), (2015, 1593),
+        (2012, 1576), (2009, 1559),
+    ];
+
+    #[test]
+    fn a_speck_the_offset_leaves_doesnt_grow_into_a_lobe() {
+        let outer: Vec<Point> = SPECK_FACE
+            .iter()
+            .map(|&(x, y)| Point::new(10 * x, 10 * y))
+            .collect();
+        let face = Face {
+            outer,
+            holes: Vec::new(),
+        };
+        // wall 2.5 mm, g 2.5 mm: the opening radius is g/2 + 2·tol = 1.27
+        // mm, so the face is shrunk by 2.52 mm and grown back by 1.27.
+        let out = open_faces(
+            core::slice::from_ref(&face),
+            2_500,
+            1_000,
+            2_500,
+            6_000_000,
+            10,
+        )
+        .unwrap();
+        assert_eq!(out.holes.len(), 1);
+        let inset = offset(&[face.shape()], -1_240, 10).unwrap();
+        let outside =
+            crate::ops::boolean(&out.holes, &inset, crate::ops::Bool::Difference).unwrap();
+        assert!(
+            total_area2(&outside) / 2 < 1_000,
+            "{} µm² of the hole outside the face less half a wall",
+            total_area2(&outside) / 2
+        );
+    }
 
     fn grid(n: i32, pitch: i32) -> Vec<Face> {
         let s = n * pitch;
