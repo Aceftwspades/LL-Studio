@@ -381,3 +381,84 @@ pub(crate) fn um(v: Option<&String>, name: &str) -> Result<i32, String> {
 
 /// A silhouette from `--outline-svg`: (vertices, width, height, frame), µm.
 pub(crate) type Silhouette = (Vec<(i32, i32)>, i32, i32, i32);
+
+/// A shaped outline's vertices, width and height, µm.
+pub(crate) type ShapedPoints = (Vec<(i32, i32)>, i32, i32);
+
+/// A shaped outline's parameters (PLAN §4's superformula and superellipse),
+/// gathered from the command line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Shaped {
+    /// `superellipse` (true) or `superformula` (false).
+    pub(crate) superellipse: bool,
+    /// `koch`: the snowflake at this depth (overrides the others).
+    pub(crate) koch: Option<u32>,
+    /// The superellipse's exponent.
+    pub(crate) exponent: f64,
+    /// The superformula's m, n1, n2, n3.
+    pub(crate) sf: (u32, f64, f64, f64),
+}
+
+impl Shaped {
+    /// A superellipse (squircle) or superformula (an eight-lobed flower)
+    /// with the defaults.
+    pub(crate) fn new(superellipse: bool) -> Self {
+        Self {
+            superellipse,
+            koch: None,
+            exponent: 4.0,
+            sf: (8, 3.0, 4.0, 4.0),
+        }
+    }
+
+    /// Takes `--exponent`, `--m`, `--n1`, `--n2` or `--n3`; false for any
+    /// other option.
+    pub(crate) fn option(&mut self, name: &str, val: Option<&String>) -> Result<bool, String> {
+        let num = |v: Option<&String>| -> Result<f64, String> {
+            v.and_then(|s| s.parse::<f64>().ok())
+                .filter(|x| x.is_finite())
+                .ok_or(format!("{name} needs a number"))
+        };
+        match name {
+            "--exponent" => self.exponent = num(val)?,
+            "--m" => {
+                self.sf.0 = val
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("--m needs a whole number (a fractional m crosses itself)")?;
+            }
+            "--n1" => self.sf.1 = num(val)?,
+            "--n2" => self.sf.2 = num(val)?,
+            "--n3" => self.sf.3 = num(val)?,
+            "--depth" => {
+                self.koch = Some(
+                    val.and_then(|s| s.parse().ok())
+                        .filter(|d| (1..=4).contains(d))
+                        .ok_or("--depth needs a number from 1 to 4")?,
+                );
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// The silhouette's vertices, width and height, µm: a superellipse
+    /// filling `w` × `h`, or a superformula whose longer side is `size`.
+    pub(crate) fn points(&self, w: i32, h: i32, size: i32) -> Result<ShapedPoints, String> {
+        let pts = if let Some(d) = self.koch {
+            Ok(ll_gen::fractal::koch(d, size))
+        } else if self.superellipse {
+            ll_gen::outline::superellipse(w, h, self.exponent)
+        } else {
+            let (m, n1, n2, n3) = self.sf;
+            ll_gen::outline::superformula(m, n1, n2, n3, size)
+        }
+        .map_err(|e| e.to_string())?;
+        let (x0, x1) = pts
+            .iter()
+            .fold((i32::MAX, i32::MIN), |b, p| (b.0.min(p.0), b.1.max(p.0)));
+        let (y0, y1) = pts
+            .iter()
+            .fold((i32::MAX, i32::MIN), |b, p| (b.0.min(p.1), b.1.max(p.1)));
+        Ok((pts, x1 - x0, y1 - y0))
+    }
+}

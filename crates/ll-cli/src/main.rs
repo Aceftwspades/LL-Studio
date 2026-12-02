@@ -53,6 +53,8 @@ USAGE:
                     [--outline-svg FILE [--size MM] [--frame MM]]
                                         your own shape (largest closed shape in the file, longer
                                         side --size, default 100 mm; solid frame default 6 mm)
+                    [--outline superellipse [--exponent E] | superformula [--m N --n1 X --n2 X --n3 X] | koch [--depth N]]
+                                        a squircle or Gielis shape, --size across, the same way
                                         web: rings crossed by spokes, every cell opened;
                                         defaults 16 spokes, 1 ring, 30° twist, 2.5 mm walls
                                         flower: Seed (1 ring) / Flower of Life (2+ rings);
@@ -67,9 +69,12 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|kumiko [--kumiko NAME]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
+                   [--outline superellipse [--width MM --height MM] [--exponent E]]
+                   [--outline superformula [--size MM] [--m N --n1 X --n2 X --n3 X]]
+                   [--outline koch [--size MM] [--depth 1-4]]
                    [--outline-svg FILE [--size MM] [--frame MM] [--region NAME=FAMILY@LAYER]...]
                    [--spacers-high N] [--material ID] [--layer-material N=ID] [--thickness MM] [--kerf MM] [--accept-notes] [--no-offcuts] [--out-dir DIR]
                                         layered spaced mandala (default 7 layers, 260 mm): a Flower
@@ -81,6 +86,14 @@ USAGE:
                                         lattice bands;
                                         apollonian: a circle-packing gasket at the back, packings
                                         round growing windows in front;
+                                        opart: two checkerboards swollen by a bulge, the front
+                                        opening the even squares and the back the odd (2 layers);
+                                        fractal: a Sierpinski carpet or triangle, a level deeper on
+                                        each layer back (as deep as the wood allows), a zoom;
+                                        moire: 2–4 gratings, each offset from the one behind (lines
+                                        turned 4°, rings off-centre, spokes 3 more, waves a quarter
+                                        wave on), so they beat
+                                        into fringes that move as you do;
                                         kumiko: a lattice pattern on the front, its frame alone on
                                         the layers behind (asanoha, goma, mitsukude, kikko, kagome,
                                         mitsuba, triangle, square, yotsude, octagon, shippo);
@@ -96,6 +109,12 @@ USAGE:
                                         --through-dots cuts a ring of small holes through every
                                         layer's rim, lined up, so backlight shines through the rim;
                                         --tabs holds each layer behind the front in its sheet;
+                                        superellipse: |x|^E + |y|^E = 1 filling width × height
+                                        (E 2–12, default 4, a squircle); superformula: Gielis's
+                                        shape, whole m (default 8 3 4 4, a wavy flower; try 6 4 6 6
+                                        or 12 15 20 3), longer side --size (default 240 mm); both
+                                        cut as your own shape, the pattern inside --frame (18–40 mm);
+                                        koch: a Koch snowflake (depth 1–4, default 3), spikes rounded
                                         --fill carries the pattern to a rectangle's frame (--frame
                                         18–40 mm, default 18) instead of its inscribed circle;
                                         --outline-svg cuts it in your own shape (largest closed

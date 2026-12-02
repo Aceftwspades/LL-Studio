@@ -43,6 +43,12 @@ pub(crate) struct Options {
     /// `--style kumiko` (`--kumiko NAME`): the pattern on the front, its
     /// frame alone behind.
     pub(crate) kumiko: Option<ll_gen::kumiko::Pattern>,
+    /// `--style moire` (`--moire FORM`): gratings offset layer to layer.
+    pub(crate) moire: Option<ll_gen::moire::Form>,
+    /// `--style fractal` (`--fractal KIND`): a level deeper per layer back.
+    pub(crate) fractal: Option<ll_gen::fractal::Kind>,
+    /// `--style opart`: two complementary bulged checkerboards.
+    pub(crate) opart: bool,
     /// Glued flat (with registration pins) instead of spaced.
     pub(crate) glued: bool,
     /// Outline fence rings (glued).
@@ -97,6 +103,9 @@ impl Default for Options {
             guilloche: false,
             apollonian: false,
             kumiko: None,
+            moire: None,
+            fractal: None,
+            opart: false,
             glued: false,
             fence: false,
             tabs: false,
@@ -185,6 +194,12 @@ pub(crate) fn piece(o: &Options) -> Piece {
         ll_gen::recipe::apollonian_piece(o.layers, d, gap, wood)
     } else if let Some(k) = o.kumiko {
         ll_gen::recipe::kumiko_piece(o.layers, d, gap, wood, k)
+    } else if let Some(f) = o.moire {
+        ll_gen::recipe::moire_piece(o.layers, d, gap, wood, f)
+    } else if let Some(k) = o.fractal {
+        ll_gen::recipe::fractal_piece(o.layers, d, gap, wood, k)
+    } else if o.opart {
+        ll_gen::recipe::opart_piece(d, gap, wood)
     } else if o.voronoi {
         ll_gen::recipe::voronoi_piece(o.layers, d, gap, wood)
     } else if o.islamic {
@@ -590,6 +605,12 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "Apollonian mandala"
             } else if o.kumiko.is_some() {
                 "kumiko piece"
+            } else if o.moire.is_some() {
+                "moiré stack"
+            } else if o.fractal.is_some() {
+                "fractal piece"
+            } else if o.opart {
+                "op-art piece"
             } else if o.voronoi {
                 "Voronoi mandala"
             } else {
@@ -731,6 +752,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     let mut dir = ".".to_owned();
     let (mut svg, mut size, mut frame) = (None::<String>, None::<i32>, 18_000);
     let mut fill = false;
+    let mut shaped: Option<crate::piece::Shaped> = None;
     let mut i = 0;
     while i < args.len() {
         let name = args[i].as_str();
@@ -770,10 +792,38 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 continue;
             }
             "--outline" => match val.map(String::as_str) {
-                Some("round") => o.rect = None,
-                Some("rect") => o.rect = Some(o.rect.unwrap_or((o.diameter, o.diameter, 10_000))),
-                _ => return Err("--outline must be round or rect".to_owned()),
+                Some("round") => (o.rect, shaped) = (None, None),
+                Some("rect") => {
+                    o.rect = Some(o.rect.unwrap_or((o.diameter, o.diameter, 10_000)));
+                    shaped = None;
+                }
+                Some(s @ ("superellipse" | "superformula" | "koch")) => {
+                    let mut sh = crate::piece::Shaped::new(s == "superellipse");
+                    if let Some(old) = shaped {
+                        (sh.exponent, sh.sf, sh.koch) = (old.exponent, old.sf, old.koch);
+                    }
+                    if s == "koch" {
+                        sh.koch = Some(sh.koch.unwrap_or(3));
+                    } else {
+                        sh.koch = None;
+                    }
+                    shaped = Some(sh);
+                    if s == "superellipse" {
+                        o.rect = Some(o.rect.unwrap_or((o.diameter, o.diameter, 10_000)));
+                    }
+                }
+                _ => {
+                    return Err(
+                        "--outline must be round, rect, superellipse, superformula or koch"
+                            .to_owned(),
+                    );
+                }
             },
+            "--exponent" | "--m" | "--n1" | "--n2" | "--n3" | "--depth" => {
+                let sh =
+                    shaped.get_or_insert_with(|| crate::piece::Shaped::new(name == "--exponent"));
+                sh.option(name, val)?;
+            }
             "--width" => {
                 let v = um(val, name)?;
                 let r = o.rect.get_or_insert((v, v, 10_000));
@@ -799,7 +849,8 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--style" => match val.map(String::as_str) {
                 Some(
                     st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic" | "voronoi"
-                    | "sunflower" | "guilloche" | "apollonian" | "kumiko"),
+                    | "sunflower" | "guilloche" | "apollonian" | "kumiko" | "moire"
+                    | "fractal" | "opart"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -811,10 +862,15 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     o.apollonian = st == "apollonian";
                     o.kumiko = (st == "kumiko")
                         .then(|| o.kumiko.unwrap_or(ll_gen::kumiko::Pattern::Asanoha));
+                    o.moire =
+                        (st == "moire").then(|| o.moire.unwrap_or(ll_gen::moire::Form::Lines));
+                    o.fractal = (st == "fractal")
+                        .then(|| o.fractal.unwrap_or(ll_gen::fractal::Kind::Carpet));
+                    o.opart = st == "opart";
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian or kumiko"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, kumiko, moire, fractal or opart"
                             .to_owned(),
                     );
                 }
@@ -851,8 +907,31 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 // A kumiko pattern is the kumiko style.
                 (o.vortex, o.aligned, o.rosette, o.islamic, o.voronoi) =
                     (false, false, false, false, false);
-                (o.sunflower, o.guilloche, o.apollonian) = (false, false, false);
+                (o.sunflower, o.guilloche, o.apollonian, o.moire) = (false, false, false, None);
+                o.fractal = None;
                 o.kumiko = Some(k);
+            }
+            "--fractal" => {
+                let v = val.ok_or("--fractal needs carpet or triangle")?;
+                let k = ll_gen::fractal::Kind::parse(v)
+                    .ok_or("--fractal must be carpet or triangle")?;
+                // A fractal kind is the fractal style.
+                (o.vortex, o.aligned, o.rosette, o.islamic, o.voronoi) =
+                    (false, false, false, false, false);
+                (o.sunflower, o.guilloche, o.apollonian) = (false, false, false);
+                (o.kumiko, o.moire) = (None, None);
+                o.fractal = Some(k);
+            }
+            "--moire" => {
+                let v = val.ok_or("--moire needs lines, rings, spokes or waves")?;
+                let f = ll_gen::moire::Form::parse(v)
+                    .ok_or("--moire must be lines, rings, spokes or waves")?;
+                // A grating form is the moiré style.
+                (o.vortex, o.aligned, o.rosette, o.islamic, o.voronoi) =
+                    (false, false, false, false, false);
+                (o.sunflower, o.guilloche, o.apollonian, o.kumiko) = (false, false, false, None);
+                o.fractal = None;
+                o.moire = Some(f);
             }
             "--region" => {
                 let v = val.ok_or("--region needs NAME=FAMILY@LAYER, e.g. head=islamic@5")?;
@@ -870,6 +949,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     "sunflower",
                     "apollonian",
                     "kumiko",
+                    "moire",
+                    "fractal",
+                    "checker",
                     "truchet",
                     "penrose",
                     "solid",
@@ -940,6 +1022,24 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
         return Err(
             "--region needs --outline-svg (the regions are tagged shapes in it)".to_owned(),
         );
+    }
+    if let Some(sh) = shaped {
+        // A superellipse or superformula outline, as a silhouette: the
+        // pattern clipped to it inside a solid frame.
+        if svg.is_some() || fill {
+            return Err("a shaped --outline can't take --outline-svg or --fill".to_owned());
+        }
+        if !(18_000..=40_000).contains(&frame) {
+            return Err("--frame must be 18–40 mm (it hides the spacers)".to_owned());
+        }
+        let size = size.unwrap_or(240_000);
+        if !(80_000..=400_000).contains(&size) {
+            return Err("--size must be 80–400 mm".to_owned());
+        }
+        let (w, h) = o.rect.map_or((size, size), |(w, h, _)| (w, h));
+        let (pts, w, h) = sh.points(w, h, size)?;
+        o.silhouette = Some((pts, w, h, frame));
+        o.rect = None;
     }
     if fill {
         // The pattern edge to edge in the rectangle, inside a solid frame:
@@ -1483,6 +1583,144 @@ mod tests {
             "{:?}",
             out.report
         );
+    }
+
+    #[test]
+    fn an_opart_piece_cuts_clean() {
+        let o = Options {
+            diameter: 260_000,
+            opart: true,
+            ..Options::default()
+        };
+        assert_eq!(piece(&o).layers.len(), 2);
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+    }
+
+    #[test]
+    fn a_fractal_piece_zooms_a_level_per_layer() {
+        for kind in [
+            ll_gen::fractal::Kind::Carpet,
+            ll_gen::fractal::Kind::Triangle,
+        ] {
+            let o = Options {
+                layers: 3,
+                diameter: 260_000,
+                fractal: Some(kind),
+                ..Options::default()
+            };
+            let p = piece(&o);
+            let depths: Vec<i64> = p
+                .layers
+                .iter()
+                .map(|l| {
+                    match l.bands[0]
+                        .params
+                        .get(&ll_model::project::ParamKey("depth".to_owned()))
+                    {
+                        Some(ll_model::project::ParamValue::Int(d)) => *d,
+                        _ => 0,
+                    }
+                })
+                .collect();
+            assert_eq!(depths, vec![3, 2, 1], "back to front");
+            let out = run(&o).unwrap();
+            assert!(
+                out.report.iter().all(|l| l.starts_with("info")),
+                "{}: {:?}",
+                kind.name(),
+                out.report
+            );
+        }
+    }
+
+    #[test]
+    fn shaped_outlines_cut_clean() {
+        for args in [
+            &[
+                "--outline",
+                "superellipse",
+                "--width",
+                "200",
+                "--height",
+                "260",
+            ][..],
+            &["--outline", "superformula", "--size", "240"][..],
+            // Deep lobes: glued, as a spacer can't hide in a narrow lobe.
+            &[
+                "--outline",
+                "superformula",
+                "--m",
+                "6",
+                "--n1",
+                "4",
+                "--n2",
+                "6",
+                "--n3",
+                "6",
+                "--assembly",
+                "glued",
+            ][..],
+            &[
+                "--outline",
+                "superformula",
+                "--m",
+                "12",
+                "--n1",
+                "15",
+                "--n2",
+                "20",
+                "--n3",
+                "3",
+            ][..],
+            &["--outline", "koch", "--depth", "3", "--size", "260"][..],
+        ] {
+            let mut a: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+            a.extend(["--style", "kumiko", "--layers", "2"].map(str::to_owned));
+            let (o, _) = parse(&a).unwrap();
+            assert!(o.silhouette.is_some(), "{args:?}");
+            let out = run(&o).unwrap();
+            assert!(
+                out.report.iter().all(|l| l.starts_with("info")),
+                "{args:?}: {:?}",
+                out.report
+            );
+        }
+        let bad =
+            |a: &[&str]| parse(&a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()).is_err();
+        assert!(
+            bad(&["--outline", "superformula", "--m", "5.5"]),
+            "a fractional m"
+        );
+        assert!(bad(&["--outline", "superellipse", "--exponent", "1"]));
+    }
+
+    #[test]
+    fn a_moire_stack_cuts_clean_in_every_form() {
+        for (form, layers) in [
+            (ll_gen::moire::Form::Lines, 2),
+            (ll_gen::moire::Form::Rings, 2),
+            (ll_gen::moire::Form::Spokes, 3),
+            (ll_gen::moire::Form::Waves, 2),
+        ] {
+            let o = Options {
+                layers,
+                diameter: 240_000,
+                moire: Some(form),
+                ..Options::default()
+            };
+            let out = run(&o).unwrap();
+            assert!(
+                out.report.iter().all(|l| l.starts_with("info")),
+                "{}: {:?}",
+                form.name(),
+                out.report
+            );
+        }
     }
 
     #[test]

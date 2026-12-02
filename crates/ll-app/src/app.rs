@@ -105,6 +105,12 @@ enum Style {
     Apollonian,
     /// A kumiko lattice: the pattern on the front, its frame behind.
     Kumiko,
+    /// Moiré: gratings offset layer to layer.
+    Moire,
+    /// A Sierpinski carpet, a level deeper per layer back.
+    Fractal,
+    /// Two complementary bulged checkerboards.
+    OpArt,
 }
 
 impl Style {
@@ -121,6 +127,9 @@ impl Style {
             Style::Guilloche => "Guilloché",
             Style::Apollonian => "Apollonian",
             Style::Kumiko => "Kumiko",
+            Style::Moire => "Moiré",
+            Style::Fractal => "Fractal",
+            Style::OpArt => "Op art",
         }
     }
 }
@@ -175,6 +184,13 @@ fn new_document_shaped(
         Style::Kumiko => {
             ll_gen::recipe::kumiko_piece(layers, d, gap, wood, ll_gen::kumiko::Pattern::Asanoha)
         }
+        Style::Moire => {
+            ll_gen::recipe::moire_piece(layers, d, gap, wood, ll_gen::moire::Form::Lines)
+        }
+        Style::Fractal => {
+            ll_gen::recipe::fractal_piece(layers, d, gap, wood, ll_gen::fractal::Kind::Carpet)
+        }
+        Style::OpArt => ll_gen::recipe::opart_piece(d, gap, wood),
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
@@ -1292,6 +1308,9 @@ impl App {
                         Style::Guilloche,
                         Style::Apollonian,
                         Style::Kumiko,
+                        Style::Moire,
+                        Style::Fractal,
+                        Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,
                         Style::Ornament,
@@ -1849,6 +1868,8 @@ impl App {
                     ("truchet", "fill") => &["all", "two-colour"],
                     ("truchet", "bridges") => &["grid", "corners"],
                     ("kumiko", "pattern") => &ll_gen::kumiko::Pattern::NAMES,
+                    ("moire", "form") => &["lines", "rings", "spokes", "waves"],
+                    ("fractal", "kind") => &["carpet", "triangle"],
                     (_, "fill") => &["petals", "all"],
                     _ => &[],
                 };

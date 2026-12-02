@@ -54,7 +54,7 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 14] = [
+pub const FAMILIES: [&str; 17] = [
     "lace",
     "frame",
     "web",
@@ -66,6 +66,9 @@ pub const FAMILIES: [&str; 14] = [
     "sunflower",
     "apollonian",
     "kumiko",
+    "moire",
+    "fractal",
+    "checker",
     "truchet",
     "penrose",
     "dots",
@@ -383,6 +386,113 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 ..spec
             };
             let (c, opened) = crate::kumiko::kumiko(&spec, ctx.min_gap, ctx.tol)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                contours: c,
+                shapes: opened.holes,
+                solid: opened.solid,
+            })
+        }
+        "checker" => {
+            let base = crate::opart::CheckerSpec::vega_260();
+            let rim = p.len(
+                "rim",
+                scaled(base.rim, d, 260_000).max(8_000),
+                (1_000, d / 2),
+            )?;
+            let spec = crate::opart::CheckerSpec {
+                diameter: d,
+                rim,
+                pitch: p.len(
+                    "pitch",
+                    scaled(base.pitch, d, 260_000).max(10_000),
+                    (8_000, d / 4),
+                )?,
+                bulge_milli: p.int("bulge", i64::from(base.bulge_milli), (0, 10_000))?,
+                sigma: p.len("sigma", scaled(base.sigma, d, 260_000), (5_000, d))?,
+                parity: p.count("parity", 0, (0, 1))?,
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                corner: p.len("corner", base.corner, (0, 20_000))?,
+                hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
+            };
+            let (c, opened) = crate::opart::checker(&spec, ctx.min_gap, ctx.tol)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                contours: c,
+                shapes: opened.holes,
+                solid: opened.solid,
+            })
+        }
+        "fractal" => {
+            let base = crate::fractal::FractalSpec::carpet_260();
+            let kind = match band.params.get(&ParamKey("kind".to_owned())) {
+                None => base.kind,
+                Some(ParamValue::Text(t)) => crate::fractal::Kind::parse(t)
+                    .ok_or_else(|| bad("kind", "must be carpet or triangle"))?,
+                Some(_) => return Err(bad("kind", "must be carpet or triangle")),
+            };
+            let rim = p.len(
+                "rim",
+                scaled(base.rim, d, 260_000).max(8_000),
+                (1_000, d / 2),
+            )?;
+            let spec = crate::fractal::FractalSpec {
+                diameter: d,
+                rim,
+                kind,
+                depth: p.count("depth", base.depth, (1, 6))?,
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                min_hole: p.len("min_hole", base.min_hole, (1_000, d / 4))?,
+                corner: p.len("corner", base.corner, (0, 20_000))?,
+                turn_mdeg: p.int("turn", 0, (-360_000, 360_000))?,
+                hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
+            };
+            let (contours, shapes, _) = crate::fractal::fractal(&spec, ctx.min_gap, ctx.tol);
+            Ok(BandHoles {
+                contours,
+                shapes,
+                solid: Vec::new(),
+            })
+        }
+        "moire" => {
+            let base = crate::moire::MoireSpec::lines_240();
+            let form = match band.params.get(&ParamKey("form".to_owned())) {
+                None => base.form,
+                Some(ParamValue::Text(t)) => crate::moire::Form::parse(t)
+                    .ok_or_else(|| bad("form", "must be lines, rings, spokes or waves"))?,
+                Some(_) => return Err(bad("form", "must be lines, rings, spokes or waves")),
+            };
+            let rim = p.len(
+                "rim",
+                scaled(base.rim, d, 240_000).max(8_000),
+                (1_000, d / 2),
+            )?;
+            let wall = p.len("wall", base.bar, (500, 20_000))?;
+            let shift = p.len("shift", 0, (0, d / 4))?;
+            let spec = crate::moire::MoireSpec {
+                diameter: d,
+                rim,
+                form,
+                pitch: p.len(
+                    "pitch",
+                    base.pitch.max(wall + ctx.min_gap),
+                    (wall + ctx.min_gap, 40_000),
+                )?,
+                bar: wall,
+                angle_mdeg: p.int("angle", 0, (-360_000, 360_000))?,
+                shift: if p.count("shift_left", 0, (0, 1))? == 1 {
+                    -shift
+                } else {
+                    shift
+                },
+                wave: p.len("wave", base.wave, (0, 40_000))?,
+                wavelength: p.len("wavelength", base.wavelength, (10_000, 400_000))?,
+                spokes: p.count("spokes", base.spokes, (12, 240))?,
+                span: p.len("span", base.span, (20_000, 120_000))?,
+                corner: p.len("corner", base.corner, (0, 20_000))?,
+                hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
+            };
+            let (c, opened) = crate::moire::moire(&spec, ctx.min_gap, ctx.tol)
                 .map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
                 contours: c,

@@ -560,6 +560,166 @@ pub fn kumiko_mandala(
         .collect()
 }
 
+/// A **moiré** stack (PLAN §3.2's pitch/rotation offset, §4's moiré
+/// stacks, M3a): 2–4 layers, each the same grating across the whole window,
+/// offset from the one behind so each pair beats into broad fringes that
+/// sweep as you move: `lines` turned 4° per layer (5.5 mm bars and slots
+/// beat at 79 mm), `rings` centred a pitch and a half apart (hyperbolic
+/// fringes), `spokes` three more per layer (three lobes). Bars are the
+/// wood's wall, slots 3 mm or half a millimetre over the minimum gap.
+pub fn moire_mandala(
+    layers: u32,
+    wood: Wood,
+    first_id: u32,
+    form: crate::moire::Form,
+) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 4);
+    // Waves need wider slots to swing in: 5 mm, or 2.5 mm over the gap.
+    let slot = if form == crate::moire::Form::Waves {
+        (wood.min_gap + 2_500).max(5_000)
+    } else {
+        (wood.min_gap + 500).max(3_000)
+    };
+    let pitch = wood.wall + slot;
+    (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let k = i64::from(i);
+            // Ring centres a pitch and a half apart, symmetric about the
+            // piece's centre; waves a quarter wavelength (15 mm) on per
+            // layer, not turned.
+            let shift = if form == crate::moire::Form::Waves {
+                k * 15_000
+            } else {
+                (2 * k - i64::from(n - 1)) * i64::from(pitch) * 3 / 4
+            };
+            let angle = if form == crate::moire::Form::Waves {
+                0
+            } else {
+                4_000 * k
+            };
+            (
+                role,
+                vec![band(
+                    first_id + i,
+                    "moire",
+                    vec![
+                        ("form", ParamValue::Text(form.name().to_owned())),
+                        ("pitch", len(pitch)),
+                        ("wall", len(wood.wall)),
+                        ("angle", ParamValue::Int(angle)),
+                        ("shift", len(i32::try_from(shift.abs()).unwrap_or(0))),
+                        ("shift_left", ParamValue::Int(i64::from(shift < 0))),
+                        ("spokes", ParamValue::Int(60 + 3 * k)),
+                        ("rim", len(MANDALA_RIM)),
+                        ("hang_hole", len(4_000)),
+                    ],
+                )],
+            )
+        })
+        .collect()
+}
+
+/// A **fractal** piece (PLAN §4, M3a): the same Sierpinski carpet or
+/// triangle on every layer, one level deeper toward the back, so the front
+/// is the first level's one big hole and you look through it, and each
+/// layer's, into finer and finer levels behind: a zoom.
+pub fn fractal_mandala(
+    layers: u32,
+    wood: Wood,
+    first_id: u32,
+    kind: crate::fractal::Kind,
+) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 6);
+    (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            (
+                role,
+                vec![band(
+                    first_id + i,
+                    "fractal",
+                    vec![
+                        ("kind", ParamValue::Text(kind.name().to_owned())),
+                        // The front one level; one more per layer back
+                        // (the family stops where features get too small).
+                        ("depth", ParamValue::Int(i64::from(n - i))),
+                        ("rim", len(MANDALA_RIM)),
+                        ("wall", len(wood.wall)),
+                        ("hang_hole", len(4_000)),
+                    ],
+                )],
+            )
+        })
+        .collect()
+}
+
+/// An **op-art** piece (PLAN §4's domain-warp operator, M3a, after
+/// Vasarely's *Vega*): two layers, each the same checkerboard swollen by a
+/// bulge, the front opening the even squares and the back the odd. From the
+/// front it reads as one checkerboard bulging toward you, half its squares
+/// recessed by the spacer gap: stain the layers apart for the full effect.
+pub fn opart_mandala(wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+    [(LayerRole::Back, 1), (LayerRole::Front, 0)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (role, parity))| {
+            (
+                role,
+                vec![band(
+                    first_id + u32::try_from(i).unwrap_or(0),
+                    "checker",
+                    vec![
+                        ("parity", ParamValue::Int(parity)),
+                        ("rim", len(MANDALA_RIM)),
+                        ("wall", len(wood.wall)),
+                        ("hang_hole", len(4_000)),
+                    ],
+                )],
+            )
+        })
+        .collect()
+}
+
+/// An op-art piece as a whole piece (spacer gap `gap` µm).
+pub fn opart_piece(diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(opart_mandala(wood, 100), diameter, gap)
+}
+
+/// A fractal piece as a whole piece (spacer gap `gap` µm).
+pub fn fractal_piece(
+    layers: u32,
+    diameter: i32,
+    gap: i32,
+    wood: Wood,
+    kind: crate::fractal::Kind,
+) -> Piece {
+    piece_from(fractal_mandala(layers, wood, 100, kind), diameter, gap)
+}
+
+/// A moiré stack as a whole piece (spacer gap `gap` µm).
+pub fn moire_piece(
+    layers: u32,
+    diameter: i32,
+    gap: i32,
+    wood: Wood,
+    form: crate::moire::Form,
+) -> Piece {
+    piece_from(moire_mandala(layers, wood, 100, form), diameter, gap)
+}
+
 /// A kumiko piece as a whole piece (spacer gap `gap` µm).
 pub fn kumiko_piece(
     layers: u32,

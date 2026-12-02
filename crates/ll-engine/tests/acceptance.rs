@@ -18,7 +18,7 @@ use ll_gen::recipe::{
 use ll_model::issue::Severity;
 use ll_model::project::{Assembly, Piece};
 
-const STYLES: [&str; 10] = [
+const STYLES: [&str; 13] = [
     "lace",
     "rosette",
     "vortex",
@@ -29,6 +29,9 @@ const STYLES: [&str; 10] = [
     "guilloche",
     "apollonian",
     "kumiko",
+    "moire",
+    "fractal",
+    "opart",
 ];
 
 fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
@@ -40,6 +43,17 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
         "sunflower" => sunflower_piece(layers, diameter, gap, wood),
         "guilloche" => guilloche_piece(layers, diameter, gap, wood),
         "apollonian" => apollonian_piece(layers, diameter, gap, wood),
+        "opart" => ll_gen::recipe::opart_piece(diameter, gap, wood),
+        "fractal" => ll_gen::recipe::fractal_piece(
+            layers,
+            diameter,
+            gap,
+            wood,
+            ll_gen::fractal::Kind::Carpet,
+        ),
+        "moire" => {
+            ll_gen::recipe::moire_piece(layers, diameter, gap, wood, ll_gen::moire::Form::Lines)
+        }
         "kumiko" => ll_gen::recipe::kumiko_piece(
             layers,
             diameter,

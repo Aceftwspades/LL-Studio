@@ -4,11 +4,15 @@
 
 pub mod family;
 pub mod flower;
+pub mod fractal;
 pub mod islamic;
 pub mod kumiko;
 pub mod label;
 pub mod lace;
+pub mod moire;
 pub mod nest;
+pub mod opart;
+pub mod outline;
 pub mod packing;
 pub mod penrose;
 pub mod qr;
@@ -23,4 +27,5 @@ pub mod truchet;
 pub mod voronoi;
 pub mod vortex;
 pub mod wallpaper;
+pub mod warp;
 pub mod web;

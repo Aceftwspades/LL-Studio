@@ -414,6 +414,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
     let mut o = Options::default();
     let mut out = None;
     let (mut svg, mut size, mut frame) = (None::<String>, 100_000, 6_000);
+    let mut shaped: Option<crate::piece::Shaped> = None;
     let mut i = 0;
     while i < args.len() {
         let name = args[i].as_str();
@@ -427,6 +428,31 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
             }
             "--size" => size = crate::piece::um(val, name)?,
             "--frame" => frame = crate::piece::um(val, name)?,
+            "--outline" => match val.map(String::as_str) {
+                Some("round") => shaped = None,
+                Some(s @ ("superellipse" | "superformula" | "koch")) => {
+                    let mut sh = crate::piece::Shaped::new(s == "superellipse");
+                    if let Some(old) = shaped {
+                        (sh.exponent, sh.sf, sh.koch) = (old.exponent, old.sf, old.koch);
+                    }
+                    if s == "koch" {
+                        sh.koch = Some(sh.koch.unwrap_or(3));
+                    } else {
+                        sh.koch = None;
+                    }
+                    shaped = Some(sh);
+                }
+                _ => {
+                    return Err(
+                        "--outline must be round, superellipse, superformula or koch".to_owned(),
+                    );
+                }
+            },
+            "--exponent" | "--m" | "--n1" | "--n2" | "--n3" | "--depth" => {
+                let sh =
+                    shaped.get_or_insert_with(|| crate::piece::Shaped::new(name == "--exponent"));
+                sh.option(name, val)?;
+            }
             "--petals" => {
                 o.spec.petals = val
                     .and_then(|v| v.parse().ok())
@@ -618,6 +644,23 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
         }
         i += 2;
     }
+    if let Some(sh) = shaped {
+        if svg.is_some() {
+            return Err("a shaped --outline can't take --outline-svg".to_owned());
+        }
+        if !(40_000..=290_000).contains(&size) {
+            return Err("--size must be 40–290 mm".to_owned());
+        }
+        if !(5_000..=40_000).contains(&frame) {
+            return Err("--frame must be 5–40 mm".to_owned());
+        }
+        let (pts, w, h) = sh.points(size, size, size)?;
+        let (wl, hl) = (i64::from(w), i64::from(h));
+        o.spec.diameter = i32::try_from((wl * wl + hl * hl).isqrt())
+            .unwrap_or(290_000)
+            .min(290_000);
+        o.silhouette = Some((pts, w, h, frame));
+    }
     if let Some(text) = &svg {
         if !(40_000..=290_000).contains(&size) {
             return Err("--size must be 40–290 mm".to_owned());
@@ -705,6 +748,46 @@ mod tests {
         }
         let bad = ["--outline-svg", &path, "--size", "20"].map(str::to_owned);
         assert!(parse(&bad).is_err());
+    }
+
+    #[test]
+    fn shaped_ornaments_cut_clean() {
+        for (args, pattern) in [
+            (
+                &["--outline", "superellipse", "--exponent", "5"][..],
+                "kumiko",
+            ),
+            (&["--outline", "superformula"][..], "voronoi"),
+            (
+                &[
+                    "--outline",
+                    "superformula",
+                    "--m",
+                    "12",
+                    "--n1",
+                    "15",
+                    "--n2",
+                    "20",
+                    "--n3",
+                    "3",
+                ][..],
+                "apollonian",
+            ),
+        ] {
+            let mut a: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+            a.extend(["--size", "120", "--pattern", pattern].map(str::to_owned));
+            let (o, _) = parse(&a).unwrap();
+            let (_, w, h, _) = o.silhouette.clone().unwrap();
+            assert!((w.max(h) - 120_000).abs() <= 2, "{args:?}: {w} × {h}");
+            let out = run(&o).unwrap();
+            assert!(
+                out.report.iter().all(|l| l.starts_with("info")),
+                "{args:?}: {:?}",
+                out.report
+            );
+            let svg = write(&out.doc.unwrap());
+            assert!(lint(&svg).is_empty(), "{:?}", lint(&svg));
+        }
     }
 
     /// The whole pipeline (generate → compose → check → kerf → refit → write)
