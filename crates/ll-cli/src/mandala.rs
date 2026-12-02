@@ -56,6 +56,11 @@ pub(crate) struct Options {
     /// `--style julia` (`--julia C`): a tunnel of escape-time windows down
     /// onto a Julia set; c as a preset's name or "x,y".
     pub(crate) julia: Option<String>,
+    /// `--style chladni`: a Chladni figure per layer, coarse to fine.
+    pub(crate) chladni: bool,
+    /// `--style ripple` (`--sources K`): interference crests cut to a level
+    /// per layer.
+    pub(crate) ripple: Option<u32>,
     /// Glued flat (with registration pins) instead of spaced.
     pub(crate) glued: bool,
     /// Outline fence rings (glued).
@@ -116,6 +121,8 @@ impl Default for Options {
             fractal: None,
             opart: false,
             julia: None,
+            chladni: false,
+            ripple: None,
             glued: false,
             fence: false,
             tabs: false,
@@ -214,6 +221,10 @@ pub(crate) fn piece(o: &Options) -> Piece {
         ll_gen::recipe::fractal_piece(o.layers, d, gap, wood, k)
     } else if o.opart {
         ll_gen::recipe::opart_piece(d, gap, wood)
+    } else if o.chladni {
+        ll_gen::recipe::chladni_piece(o.layers, d, gap, wood)
+    } else if let Some(k) = o.ripple {
+        ll_gen::recipe::ripple_piece(o.layers, d, gap, wood, k)
     } else if let Some(c) = o.julia.as_deref() {
         // `parse` checked c, and every allowed diameter keeps the deepest
         // window clear of the set.
@@ -636,6 +647,10 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "op-art piece"
             } else if o.julia.is_some() {
                 "Julia tunnel"
+            } else if o.chladni {
+                "Chladni stack"
+            } else if o.ripple.is_some() {
+                "ripple stack"
             } else if o.voronoi {
                 "Voronoi mandala"
             } else {
@@ -848,7 +863,8 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 Some(
                     st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic" | "voronoi"
                     | "sunflower" | "guilloche" | "apollonian" | "kumiko" | "moire"
-                    | "fractal" | "opart" | "doyle" | "bokeh" | "julia"),
+                    | "fractal" | "opart" | "doyle" | "bokeh" | "julia" | "chladni"
+                    | "ripple"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -869,10 +885,12 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     o.bokeh = st == "bokeh";
                     o.julia = (st == "julia")
                         .then(|| o.julia.take().unwrap_or_else(|| "rabbit".to_owned()));
+                    o.chladni = st == "chladni";
+                    o.ripple = (st == "ripple").then(|| o.ripple.unwrap_or(6));
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart or julia"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni or ripple"
                             .to_owned(),
                     );
                 }
@@ -913,6 +931,19 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 o.fractal = None;
                 o.kumiko = Some(k);
             }
+            "--sources" => {
+                let k = val
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n| (1..=12).contains(n))
+                    .ok_or("--sources needs a number from 1 to 12")?;
+                // A source count is the ripple style.
+                (o.vortex, o.aligned, o.rosette, o.islamic, o.voronoi) =
+                    (false, false, false, false, false);
+                (o.sunflower, o.guilloche, o.apollonian, o.doyle) = (false, false, false, false);
+                (o.kumiko, o.moire, o.fractal, o.julia) = (None, None, None, None);
+                (o.opart, o.bokeh, o.chladni) = (false, false, false);
+                o.ripple = Some(k);
+            }
             "--julia" => {
                 let v = val.ok_or("--julia needs a preset or x,y, e.g. rabbit or -0.12,0.75")?;
                 crate::ornament::check_julia(v)?;
@@ -920,8 +951,8 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 (o.vortex, o.aligned, o.rosette, o.islamic, o.voronoi) =
                     (false, false, false, false, false);
                 (o.sunflower, o.guilloche, o.apollonian, o.doyle) = (false, false, false, false);
-                (o.kumiko, o.moire, o.fractal) = (None, None, None);
-                (o.opart, o.bokeh) = (false, false);
+                (o.kumiko, o.moire, o.fractal, o.ripple) = (None, None, None, None);
+                (o.opart, o.bokeh, o.chladni) = (false, false, false);
                 o.julia = Some(v.trim().to_owned());
             }
             "--fractal" => {
@@ -1663,6 +1694,25 @@ mod tests {
         let (o, _) = parse(&args(&["--julia", "basilica", "--layers", "4"])).unwrap();
         assert_eq!(o.julia.as_deref(), Some("basilica"));
         assert!(parse(&args(&["--julia", "0.285,0.01"])).is_err());
+    }
+
+    #[test]
+    fn chladni_and_ripple_stacks_cut_clean() {
+        let args = |a: &[&str]| -> Vec<String> { a.iter().map(|s| (*s).to_owned()).collect() };
+        for a in [
+            &["--style", "chladni", "--layers", "4", "--diameter", "200"][..],
+            &["--style", "ripple", "--layers", "3", "--diameter", "200"],
+            &["--sources", "3", "--layers", "3", "--diameter", "200"],
+        ] {
+            let (o, _) = parse(&args(a)).unwrap();
+            assert!(o.chladni || o.ripple.is_some(), "{a:?}");
+            let out = run(&o).unwrap();
+            assert!(
+                out.report.iter().all(|l| l.starts_with("info")),
+                "{a:?}: {:?}",
+                out.report
+            );
+        }
     }
 
     #[test]

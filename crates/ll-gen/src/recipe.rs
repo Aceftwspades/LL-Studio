@@ -861,6 +861,104 @@ pub fn julia_mandala(
     Some(layers)
 }
 
+/// Chladni modes for a stack, front (coarsest) to back (finest).
+pub const CHLADNI_SERIES: [(u32, u32, i32); 9] = [
+    (1, 4, -1),
+    (1, 6, -1),
+    (2, 5, -1),
+    (2, 7, -1),
+    (4, 7, 1),
+    (3, 7, 1),
+    (5, 8, -1),
+    (4, 9, -1),
+    (4, 11, 1),
+];
+
+/// A **Chladni** stack (PLAN §4's field patterns, M3b): a different
+/// Chladni figure on every layer, the nodal lines as wood, the coarsest
+/// mode at the front and finer ones behind, so the front's big cells open
+/// onto finer and finer figures, as sand settles on a plate bowed harder
+/// and harder. Each layer is turned 20° on from the one in front (most of
+/// the modes share a diagonal nodal line, which would otherwise stack into
+/// one bold stripe). Loose nodal rings are bridged.
+pub fn chladni_mandala(layers: u32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let (a, b, sign) = CHLADNI_SERIES[usize::try_from(n - 1 - i).unwrap_or(0)];
+            (
+                role,
+                vec![band(
+                    first_id + i,
+                    "chladni",
+                    vec![
+                        ("n", ParamValue::Int(i64::from(a))),
+                        ("m", ParamValue::Int(i64::from(b))),
+                        ("sign", ParamValue::Int(i64::from(sign))),
+                        ("turn", ParamValue::Int(20_000 * i64::from(n - 1 - i))),
+                        ("rim", len(MANDALA_RIM)),
+                        ("wall", len(wood.wall)),
+                        ("hang_hole", len(4_000)),
+                    ],
+                )],
+            )
+        })
+        .collect()
+}
+
+/// A Chladni stack as a whole piece (spacer gap `gap` µm).
+pub fn chladni_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(chladni_mandala(layers, wood, 100), diameter, gap)
+}
+
+/// A **ripple** stack (PLAN §4's wave interference on the iso-field stack,
+/// M3b): the same interference field from `sources` point sources on every
+/// layer, each cutting the crests down to its own level, from 0.6 at the
+/// back (the crests' peaks) to 0 at the front (half the field), so the
+/// holes nest and the stack steps down into every crest like contour
+/// lines.
+pub fn ripple_mandala(layers: u32, wood: Wood, first_id: u32, sources: u32) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let level = round(600.0 * (1.0 - f64::from(i) / f64::from(n - 1)));
+            (
+                role,
+                vec![band(
+                    first_id + i,
+                    "interference",
+                    vec![
+                        ("sources", ParamValue::Int(i64::from(sources.clamp(1, 12)))),
+                        ("level", ParamValue::Int(i64::from(level))),
+                        ("rim", len(MANDALA_RIM)),
+                        ("wall", len(wood.wall)),
+                        ("hang_hole", len(4_000)),
+                    ],
+                )],
+            )
+        })
+        .collect()
+}
+
+/// A ripple stack as a whole piece (spacer gap `gap` µm).
+pub fn ripple_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, sources: u32) -> Piece {
+    piece_from(ripple_mandala(layers, wood, 100, sources), diameter, gap)
+}
+
 /// A Julia tunnel as a whole piece (spacer gap `gap` µm); none as for
 /// [`julia_mandala`].
 pub fn julia_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, c: &str) -> Option<Piece> {
@@ -1097,6 +1195,46 @@ mod tests {
     use super::*;
     use crate::family::{Ctx, holes};
     use ll_model::project::Outline;
+
+    #[test]
+    fn chladni_layers_go_coarse_to_fine_and_ripples_nest() {
+        let int = |b: &Band, k: &str| match b.params.get(&ParamKey(k.into())) {
+            Some(ParamValue::Int(v)) => *v,
+            _ => -1,
+        };
+        let plan = chladni_mandala(5, Wood::PLY, 10);
+        assert_eq!(plan.len(), 5);
+        // The front carries the series' first (coarsest) mode.
+        let front = &plan[4].1[0];
+        assert_eq!(
+            (int(front, "n"), int(front, "m"), int(front, "turn")),
+            (1, 4, 0)
+        );
+        assert_eq!(int(&plan[0].1[0], "turn"), 80_000);
+        let ripple = ripple_mandala(4, Wood::PLY, 10, 6);
+        let levels: Vec<i64> = ripple.iter().map(|(_, b)| int(&b[0], "level")).collect();
+        assert_eq!(levels, vec![600, 400, 200, 0]);
+        // The holes nest: each layer's inside the one in front.
+        let outline = Outline::Circle {
+            diameter: Um::new_checked(200_000).unwrap(),
+        };
+        let ctx = Ctx {
+            min_gap: 2_500,
+            tol: 10,
+        };
+        let holes: Vec<Vec<ll_core::ops::Shape>> = ripple
+            .iter()
+            .map(|(_, b)| holes(&b[0], &outline, &ctx).unwrap().shapes)
+            .collect();
+        for w in holes.windows(2) {
+            let out = ll_core::ops::boolean(&w[0], &w[1], ll_core::ops::Bool::Difference).unwrap();
+            let a = ll_core::ops::total_area2(&w[0]) / 2;
+            assert!(
+                ll_core::ops::total_area2(&out) / 2 < a / 50,
+                "a deeper layer's holes reach past the ones in front"
+            );
+        }
+    }
 
     #[test]
     fn a_julia_tunnel_steps_down_to_the_set() {

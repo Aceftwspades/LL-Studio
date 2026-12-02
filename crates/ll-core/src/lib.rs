@@ -3,6 +3,7 @@
 //! See `docs/ARCHITECTURE.md` §1 for this crate's responsibilities.
 
 pub mod arrange;
+pub mod bridge;
 pub mod compose;
 pub mod finalize;
 pub mod flatten;

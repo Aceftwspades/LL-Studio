@@ -2,6 +2,7 @@
 //!
 //! See `docs/ARCHITECTURE.md` §1 for this crate's responsibilities.
 
+pub mod chladni;
 pub mod curve;
 pub mod dotfield;
 pub mod doyle;

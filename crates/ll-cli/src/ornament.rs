@@ -50,6 +50,14 @@ pub(crate) struct Options {
     pub(crate) curve: Option<String>,
     /// `--pattern julia`: an escape-time web (None = not Julia).
     pub(crate) julia: Option<JuliaParams>,
+    /// `--pattern chladni`: the plate's modes (n, m, ±) (None = not
+    /// Chladni).
+    pub(crate) chladni: Option<(u32, u32, i32)>,
+    /// `--pattern interference`: the point sources (None = not
+    /// interference).
+    pub(crate) interference: Option<u32>,
+    /// `--level`: the interference crests' level, thousandths.
+    pub(crate) level: Option<i32>,
     /// `--pattern truchet`: (seed, two-colour) (None = not Truchet).
     pub(crate) truchet: Option<(u64, bool)>,
     /// `--bridges corners`: Truchet corner bridges instead of the grid.
@@ -100,6 +108,28 @@ impl Default for JuliaParams {
             rings: 4,
         }
     }
+}
+
+/// A `--chladni` value: N,M or N,M,+ or N,M,- (the modes add or
+/// subtract; - by default).
+pub(crate) fn parse_chladni(v: Option<&str>) -> Result<(u32, u32, i32), String> {
+    let usage = "--chladni needs N,M or N,M,+ (two different mode numbers from 1 to 16), e.g. 2,5";
+    let v = v.ok_or(usage)?;
+    let parts: Vec<&str> = v.split(',').map(str::trim).collect();
+    let num = |s: &str| s.parse::<u32>().ok().filter(|k| (1..=16).contains(k));
+    let (n, m) = match parts.as_slice() {
+        [a, b] | [a, b, _] => (num(a).ok_or(usage)?, num(b).ok_or(usage)?),
+        _ => return Err(usage.to_owned()),
+    };
+    let sign = match parts.get(2).copied() {
+        None | Some("-") => -1,
+        Some("+") => 1,
+        Some(_) => return Err(usage.to_owned()),
+    };
+    if n == m {
+        return Err("--chladni: the two mode numbers must differ".to_owned());
+    }
+    Ok((n, m, sign))
 }
 
 /// Checks a `--julia` value: a preset or x,y whose Julia set is connected.
@@ -157,6 +187,9 @@ impl Default for Options {
             voronoi: None,
             truchet: None,
             julia: None,
+            chladni: None,
+            interference: None,
+            level: None,
             penrose: false,
             sunflower: false,
             apollonian: None,
@@ -252,7 +285,43 @@ pub(crate) fn piece(spec: &LaceSpec) -> Result<Piece, String> {
 /// Runs the ornament through the engine: generate, check, gate, kerf, write.
 pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
     let mut p = piece(&opts.spec)?;
-    if let Some(j) = &opts.julia {
+    let field_band = |family: &str, params: Vec<(&str, ParamValue)>| {
+        Arc::new(Band {
+            id: BandId::new(2),
+            family: family.to_owned(),
+            params: params
+                .into_iter()
+                .map(|(k, v)| (ParamKey(k.to_owned()), v))
+                .collect(),
+            seed: 0,
+        })
+    };
+    if let Some((n, m, sign)) = opts.chladni {
+        let band = field_band(
+            "chladni",
+            vec![
+                ("n", ParamValue::Int(i64::from(n))),
+                ("m", ParamValue::Int(i64::from(m))),
+                ("sign", ParamValue::Int(i64::from(sign))),
+            ],
+        );
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if let Some(k) = opts.interference {
+        let mut params = vec![("sources", ParamValue::Int(i64::from(k)))];
+        if let Some(l) = opts.level {
+            params.push(("level", ParamValue::Int(i64::from(l))));
+        }
+        let band = field_band("interference", params);
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if let Some(j) = &opts.julia {
         let band = Arc::new(Band {
             id: BandId::new(2),
             family: "julia".to_owned(),
@@ -631,12 +700,14 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 Some("dotfield") => o.dotfield = Some(o.dotfield.unwrap_or(1)),
                 Some(k @ ("hilbert" | "gosper")) => o.curve = Some(k.to_owned()),
                 Some("julia") => o.julia = Some(o.julia.take().unwrap_or_default()),
+                Some("chladni") => o.chladni = Some(o.chladni.unwrap_or((2, 5, -1))),
+                Some("interference") => o.interference = Some(o.interference.unwrap_or(3)),
                 Some("islamic") => {
                     o.islamic = Some(o.islamic.take().unwrap_or_else(|| "octagon".to_owned()));
                 }
                 _ => {
                     return Err(
-                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, apollonian, doyle, dotfield, kumiko, hilbert, gosper, julia, truchet or penrose"
+                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, apollonian, doyle, dotfield, kumiko, hilbert, gosper, julia, chladni, interference, truchet or penrose"
                             .to_owned(),
                     );
                 }
@@ -741,6 +812,26 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 let v = val.ok_or("--julia needs a preset or x,y, e.g. rabbit or -0.12,0.75")?;
                 check_julia(v)?;
                 o.julia.get_or_insert_with(JuliaParams::default).c = v.trim().to_owned();
+            }
+            "--chladni" => {
+                o.chladni = Some(parse_chladni(val.map(String::as_str))?);
+            }
+            "--level" => {
+                let v: f64 = val
+                    .and_then(|v| v.parse().ok())
+                    .filter(|v: &f64| (-0.9..=0.9).contains(v))
+                    .ok_or("--level needs a number from -0.9 to 0.9")?;
+                #[expect(clippy::cast_possible_truncation, reason = "checked to ±0.9")]
+                let l = libm::round(v * 1000.0) as i32;
+                o.level = Some(l);
+                o.interference.get_or_insert(3);
+            }
+            "--sources" => {
+                o.interference = Some(
+                    val.and_then(|v| v.parse().ok())
+                        .filter(|n| (1..=12).contains(n))
+                        .ok_or("--sources needs a number from 1 to 12")?,
+                );
             }
             "--spokes" | "--rings" if o.julia.is_some() => {
                 let v = val.ok_or(format!("{name} needs a value"))?;
@@ -1330,6 +1421,37 @@ mod tests {
         let e = parse(&args(&["--pattern", "julia", "--julia", "0.285,0.01"])).unwrap_err();
         assert!(e.contains("dust"), "{e}");
         assert!(parse(&args(&["--julia", "bunny"])).is_err());
+    }
+
+    #[test]
+    fn chladni_and_interference_ornaments_cut_clean() {
+        let args = |a: &[&str]| -> Vec<String> { a.iter().map(|s| (*s).to_owned()).collect() };
+        for a in [
+            &["--pattern", "chladni"][..],
+            // Closed nodal loops that would come loose, tied back.
+            &["--chladni", "3,7,+", "--pattern", "chladni"],
+            &["--pattern", "interference", "--sources", "6"],
+            &["--pattern", "interference", "--level", "-0.3"],
+        ] {
+            let mut a = a.to_vec();
+            a.extend(["--diameter", "160"]);
+            let (o, _) = parse(&args(&a)).unwrap();
+            let out = run(&o).unwrap();
+            assert!(
+                out.report.iter().all(|l| l.starts_with("info")),
+                "{a:?}: {:?}",
+                out.report
+            );
+            assert!(out.doc.is_some(), "{a:?}");
+        }
+        assert_eq!(
+            parse(&args(&["--chladni", "2,5"])).unwrap().0.chladni,
+            Some((2, 5, -1))
+        );
+        for bad in ["3,3", "2", "0,4", "2,5,x"] {
+            assert!(parse(&args(&["--chladni", bad])).is_err(), "{bad}");
+        }
+        assert!(parse(&args(&["--level", "1.5"])).is_err());
     }
 
     #[test]

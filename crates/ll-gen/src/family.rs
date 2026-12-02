@@ -54,7 +54,7 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 21] = [
+pub const FAMILIES: [&str; 23] = [
     "lace",
     "frame",
     "web",
@@ -72,6 +72,8 @@ pub const FAMILIES: [&str; 21] = [
     "fractal",
     "curve",
     "julia",
+    "chladni",
+    "interference",
     "checker",
     "truchet",
     "penrose",
@@ -669,6 +671,77 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 }
             }
             Ok(out)
+        }
+        "chladni" => {
+            let base = crate::chladni::ChladniSpec::plate_200();
+            let rim = p.len(
+                "rim",
+                scaled(base.rim, d, 200_000).max(8_000),
+                (1_000, d / 2),
+            )?;
+            let n = p.count("n", base.n, (1, 16))?;
+            let m = p.count("m", base.m, (1, 16))?;
+            if n == m {
+                return Err(bad(
+                    "m",
+                    "must differ from n (equal modes cancel or just double)",
+                ));
+            }
+            let spec = crate::chladni::ChladniSpec {
+                diameter: d,
+                rim,
+                n,
+                m,
+                sign: if p.int("sign", i64::from(base.sign), (-1, 1))? < 0 {
+                    -1
+                } else {
+                    1
+                },
+                turn_mdeg: p.int("turn", 0, (-360_000, 360_000))?,
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                corner: p.len("corner", base.corner, (0, 20_000))?,
+                hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
+            };
+            let (c, opened) = crate::chladni::chladni(&spec, ctx.min_gap, ctx.tol)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                contours: c,
+                shapes: opened.holes,
+                solid: opened.solid,
+                score: Vec::new(),
+            })
+        }
+        "interference" => {
+            let base = crate::chladni::WaveSpec::ripple_200();
+            let rim = p.len(
+                "rim",
+                scaled(base.rim, d, 200_000).max(8_000),
+                (1_000, d / 2),
+            )?;
+            let spec = crate::chladni::WaveSpec {
+                diameter: d,
+                rim,
+                sources: p.count("sources", base.sources, (1, 12))?,
+                spread: p.len("spread", scaled(base.spread, d, 200_000), (0, d / 2))?,
+                wavelength: p.len(
+                    "wavelength",
+                    scaled(base.wavelength, d, 200_000).max(8_000),
+                    (5_000, d),
+                )?,
+                level_milli: p.int("level", i64::from(base.level_milli), (-900, 900))?,
+                turn_mdeg: p.int("turn", 0, (-360_000, 360_000))?,
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                corner: p.len("corner", base.corner, (0, 20_000))?,
+                hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
+            };
+            let (c, opened) = crate::chladni::interference(&spec, ctx.min_gap, ctx.tol)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                contours: c,
+                shapes: opened.holes,
+                solid: opened.solid,
+                score: Vec::new(),
+            })
         }
         "doyle" => {
             let base = crate::doyle::DoyleSpec::spiral_200();

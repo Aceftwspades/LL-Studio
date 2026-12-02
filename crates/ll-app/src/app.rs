@@ -117,6 +117,10 @@ enum Style {
     OpArt,
     /// A tunnel of escape-time windows down onto a Julia set.
     Julia,
+    /// A Chladni figure per layer, coarse to fine.
+    Chladni,
+    /// Interference crests cut to a level per layer.
+    Ripple,
 }
 
 impl Style {
@@ -139,6 +143,8 @@ impl Style {
             Style::Fractal => "Fractal",
             Style::OpArt => "Op art",
             Style::Julia => "Julia tunnel",
+            Style::Chladni => "Chladni figures",
+            Style::Ripple => "Ripples",
         }
     }
 }
@@ -205,6 +211,8 @@ fn new_document_shaped(
         // The rabbit plans at every size the app offers.
         Style::Julia => ll_gen::recipe::julia_piece(layers, d, gap, wood, "rabbit")
             .unwrap_or_else(|| ll_gen::recipe::mandala_piece(layers, d, gap, wood)),
+        Style::Chladni => ll_gen::recipe::chladni_piece(layers, d, gap, wood),
+        Style::Ripple => ll_gen::recipe::ripple_piece(layers, d, gap, wood, 6),
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
@@ -1327,6 +1335,8 @@ impl App {
                         Style::Moire,
                         Style::Fractal,
                         Style::Julia,
+                        Style::Chladni,
+                        Style::Ripple,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,

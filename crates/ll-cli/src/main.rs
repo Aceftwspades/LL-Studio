@@ -46,7 +46,7 @@ USAGE:
                     [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
-                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|doyle|dotfield|kumiko|hilbert|gosper|julia|truchet|penrose] [--bands M,M,..] [--circles N] [--doyle P,Q] [--kumiko NAME] [--julia C]
+                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|doyle|dotfield|kumiko|hilbert|gosper|julia|chladni|interference|truchet|penrose] [--bands M,M,..] [--circles N] [--doyle P,Q] [--kumiko NAME] [--julia C] [--chladni N,M[,+]] [--sources K] [--level L]
                     [--tiling square|hex|octagon|cairo|triangle|trihex|dodeca|dodeca-tri|rhombitri|elongated|rhombille|deltoidal|kisrhombille|triakis] [--seed N] [--two-colour] [--bridges grid|corners]
                     [--copies N | --names CSV] [--sheet WxH] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
                     [--generations N] [--fill petals|all]
@@ -76,6 +76,13 @@ USAGE:
                                         solid centre; --julia C is a preset (rabbit, basilica,
                                         airplane, kokopelli, double-basilica, siegel, san-marco,
                                         cauliflower, dendrite) or x,y inside the Mandelbrot set
+                                        chladni: a Chladni figure, the nodal lines as wood and the
+                                        cells cut, loose nodal rings tied back with bars;
+                                        --chladni N,M[,+] picks the plate's two modes (default
+                                        2,5, subtracted; + adds them)
+                                        interference: waves from --sources point sources (default
+                                        3) round the centre, the crests cut down to --level
+                                        (-0.9 to 0.9, default 0), loose wood tied back
                                         rosette --bands, innermost first: petals, zigzag, scallop,
                                         spokes, or guilloché and spiral bands: wave, braid,
                                         loops, spiral, lattice, lissajous
@@ -84,7 +91,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -112,6 +119,11 @@ USAGE:
                                         of its escape-time potential, the back cutting the set's
                                         own components (--julia C: a preset, as for the ornament,
                                         or x,y inside the Mandelbrot set; default rabbit);
+                                        chladni: a Chladni figure on every layer, the nodal lines
+                                        as wood, coarse at the front and finer behind;
+                                        ripple: waves from --sources point sources (default 6),
+                                        every layer cutting the crests to its own level, 0 at the
+                                        front to 0.6 at the back, so the holes nest;
                                         moire: 2–4 gratings, each offset from the one behind (lines
                                         turned 4°, rings off-centre, spokes 3 more, waves a quarter
                                         wave on), so they beat
