@@ -46,7 +46,7 @@ USAGE:
                     [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
-                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|truchet|penrose] [--bands M,M,..] [--circles N]
+                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|kumiko|truchet|penrose] [--bands M,M,..] [--circles N] [--kumiko NAME]
                     [--tiling square|hex|octagon|cairo] [--seed N] [--two-colour] [--bridges grid|corners]
                     [--copies N | --names CSV] [--sheet WxH] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
                     [--generations N] [--fill petals|all]
@@ -67,9 +67,9 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|kumiko [--kumiko NAME]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
-                   [--outline round|rect --width MM --height MM [--corner MM]]
+                   [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline-svg FILE [--size MM] [--frame MM] [--region NAME=FAMILY@LAYER]...]
                    [--spacers-high N] [--material ID] [--layer-material N=ID] [--thickness MM] [--kerf MM] [--accept-notes] [--no-offcuts] [--out-dir DIR]
                                         layered spaced mandala (default 7 layers, 260 mm): a Flower
@@ -81,6 +81,9 @@ USAGE:
                                         lattice bands;
                                         apollonian: a circle-packing gasket at the back, packings
                                         round growing windows in front;
+                                        kumiko: a lattice pattern on the front, its frame alone on
+                                        the layers behind (asanoha, goma, mitsukude, kikko, kagome,
+                                        mitsuba, triangle, square, yotsude, octagon, shippo);
                                         islamic: Hankin star lace, the tiling changing per layer;
                                         voronoi: organic cells, finer toward the front);
                                         one file per 12″ sheet, front layer first, plus spacers;
@@ -93,6 +96,8 @@ USAGE:
                                         --through-dots cuts a ring of small holes through every
                                         layer's rim, lined up, so backlight shines through the rim;
                                         --tabs holds each layer behind the front in its sheet;
+                                        --fill carries the pattern to a rectangle's frame (--frame
+                                        18–40 mm, default 18) instead of its inscribed circle;
                                         --outline-svg cuts it in your own shape (largest closed
                                         shape in the file, longer side --size, default 200 mm);
                                         spacers and fence arcs go into saved offcuts of the same

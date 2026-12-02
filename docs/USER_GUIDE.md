@@ -31,6 +31,7 @@ Everything here is checked against the cut files the tools write. Values marked 
   - **Rosette**: banded rosettes; the motifs change from layer to layer.
   - **Guilloché**: the same with crossing curve bands (wave, braid, loops, spiral, lattice).
   - **Apollonian**: circle packings: the classic gasket at the back, rings of circles round windows growing toward the front.
+  - **Kumiko**: a Japanese lattice pattern on the front layer, its frame alone on the layers behind; pick the pattern in the Design panel.
   - **Vortex**: polygon windows turning layer by layer.
   - **Aligned**: straight spokes shared by every layer, made for gluing.
   - **Ornament**: one rosette layer, 50–150 mm. Set **copies** by Export sheets to cut a set; 16 × 70 mm fit a 12 in sheet.
@@ -46,11 +47,11 @@ Everything here is checked against the cut files the tools write. Values marked 
 
 | Piece | Command |
 |---|---|
-| One ornament | `ll-cli ornament --pattern lace\|web\|flower\|rosette\|islamic\|voronoi\|sunflower\|apollonian\|truchet\|penrose` (apollonian: `--circles 3`–`12` round the centre one; rosette: `--bands petals,zigzag,scallop`, or guilloché and spiral bands `wave,braid,loops,spiral,lattice`; islamic: `--tiling square\|hex\|octagon\|cairo`) |
+| One ornament | `ll-cli ornament --pattern lace\|web\|flower\|rosette\|islamic\|voronoi\|sunflower\|apollonian\|truchet\|penrose` (apollonian: `--circles 3`–`12` round the centre one; kumiko: `--kumiko asanoha|goma|mitsukude|kikko|kagome|mitsuba|triangle|square|yotsude|octagon|shippo`; rosette: `--bands petals,zigzag,scallop`, or guilloché and spiral bands `wave,braid,loops,spiral,lattice`; islamic: `--tiling square\|hex\|octagon\|cairo`) |
 | A set of ornaments | `ll-cli ornament ... --copies 16 --out set.svg` → `set-01.svg`, … (16 × 70 mm fit a 12 in sheet) |
-| Layered mandala | `ll-cli mandala --style lace\|rosette\|vortex\|aligned\|islamic\|voronoi\|sunflower\|guilloche\|apollonian --layers 7 --diameter 260 --out-dir DIR` |
+| Layered mandala | `ll-cli mandala --style lace\|rosette\|vortex\|aligned\|islamic\|voronoi\|sunflower\|guilloche\|apollonian\|kumiko --layers 7 --diameter 260 --out-dir DIR` |
 
-Round by default (`--diameter`); `--outline rect --width 180 --height 240 [--corner 12]` makes a rectangular shadow box with the pattern in its inscribed circle and solid corners. `--outline-svg heart.svg [--size 220] [--frame 18]` cuts the piece in your own shape. It uses the largest closed shape in the file (path, polygon, rect, circle or ellipse, with transforms), scaled so its longer side is `--size` mm (mandala default 200, ornament 100). The pattern is clipped to the shape inside a solid frame (`--frame`, mandala 18–40 mm so it hides the spacers, ornament 5–40 mm, default 6). Notches narrower than the minimum gap are filled, and points thinner than the minimum width are rounded, so a heart's cleft or a star's tips cut cleanly. The hang hole goes at the top of the shape, a wall in from the edge. `mandala` writes one SVG per sheet (front layer first) and `00_mandala_assembly.html`, the printable assembly sheet.
+Round by default (`--diameter`); `--outline rect --width 180 --height 240 [--corner 12]` makes a rectangular shadow box with the pattern in its inscribed circle and solid corners. Add `--fill` to carry the pattern edge to edge, up to a solid frame (`--frame`, 18–40 mm, default 18) round the rectangle, as a kumiko panel wants: `ll-cli mandala --style kumiko --kumiko asanoha --layers 2 --outline rect --width 200 --height 280 --fill --assembly glued`. `--outline-svg heart.svg [--size 220] [--frame 18]` cuts the piece in your own shape. It uses the largest closed shape in the file (path, polygon, rect, circle or ellipse, with transforms), scaled so its longer side is `--size` mm (mandala default 200, ornament 100). The pattern is clipped to the shape inside a solid frame (`--frame`, mandala 18–40 mm so it hides the spacers, ornament 5–40 mm, default 6). Notches narrower than the minimum gap are filled, and points thinner than the minimum width are rounded, so a heart's cleft or a star's tips cut cleanly. The hang hole goes at the top of the shape, a wall in from the edge. `mandala` writes one SVG per sheet (front layer first) and `00_mandala_assembly.html`, the printable assembly sheet.
 
 ### More than one wood
 

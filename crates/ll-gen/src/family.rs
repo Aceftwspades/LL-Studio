@@ -54,7 +54,7 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 13] = [
+pub const FAMILIES: [&str; 14] = [
     "lace",
     "frame",
     "web",
@@ -65,6 +65,7 @@ pub const FAMILIES: [&str; 13] = [
     "voronoi",
     "sunflower",
     "apollonian",
+    "kumiko",
     "truchet",
     "penrose",
     "dots",
@@ -331,6 +332,57 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 return Err(bad("centre_hole", "leaves no room for the pattern"));
             }
             let (c, opened) = crate::penrose::penrose(&spec, ctx.min_gap, ctx.tol)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                contours: c,
+                shapes: opened.holes,
+                solid: opened.solid,
+            })
+        }
+        "kumiko" => {
+            let base = crate::kumiko::KumikoSpec::asanoha_200();
+            let pattern = match band.params.get(&ParamKey("pattern".to_owned())) {
+                None => base.pattern,
+                Some(ParamValue::Text(t)) => crate::kumiko::Pattern::parse(t).ok_or_else(|| {
+                    bad(
+                        "pattern",
+                        &format!(
+                            "`{t}` isn't one of: {}",
+                            crate::kumiko::Pattern::ALL
+                                .map(crate::kumiko::Pattern::name)
+                                .join(", ")
+                        ),
+                    )
+                })?,
+                Some(_) => return Err(bad("pattern", "needs a pattern name")),
+            };
+            let rim = p.len(
+                "rim",
+                scaled(base.rim, d, 200_000).max(8_000),
+                (1_000, d / 2),
+            )?;
+            let spec = crate::kumiko::KumikoSpec {
+                diameter: d,
+                rim,
+                pattern,
+                edge: p.len("edge", pattern.default_edge(), (10_000, d))?,
+                frame_only: p.count("frame", 0, (0, 1))? == 1,
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                frame_wall: 0,
+                corner: p.len("corner", base.corner, (0, 20_000))?,
+                turn_mdeg: p.int("turn", 0, (-360_000, 360_000))?,
+                centre_hole: p.len("centre_hole", 0, any)?,
+                hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
+            };
+            if spec.centre_hole / 2 + 6_000 >= d / 2 - rim {
+                return Err(bad("centre_hole", "leaves no room for the pattern"));
+            }
+            // The frame lines 1.8 × the infill's wall unless set.
+            let spec = crate::kumiko::KumikoSpec {
+                frame_wall: p.len("frame_wall", spec.wall * 9 / 5, (spec.wall, 30_000))?,
+                ..spec
+            };
+            let (c, opened) = crate::kumiko::kumiko(&spec, ctx.min_gap, ctx.tol)
                 .map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
                 contours: c,

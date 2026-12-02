@@ -18,7 +18,7 @@ use ll_gen::recipe::{
 use ll_model::issue::Severity;
 use ll_model::project::{Assembly, Piece};
 
-const STYLES: [&str; 9] = [
+const STYLES: [&str; 10] = [
     "lace",
     "rosette",
     "vortex",
@@ -28,6 +28,7 @@ const STYLES: [&str; 9] = [
     "sunflower",
     "guilloche",
     "apollonian",
+    "kumiko",
 ];
 
 fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
@@ -39,6 +40,13 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
         "sunflower" => sunflower_piece(layers, diameter, gap, wood),
         "guilloche" => guilloche_piece(layers, diameter, gap, wood),
         "apollonian" => apollonian_piece(layers, diameter, gap, wood),
+        "kumiko" => ll_gen::recipe::kumiko_piece(
+            layers,
+            diameter,
+            gap,
+            wood,
+            ll_gen::kumiko::Pattern::Asanoha,
+        ),
         "vortex" => vortex_piece(layers, diameter, gap, wood),
         "aligned" => {
             let mut p = aligned_piece(layers, diameter, gap, wood);

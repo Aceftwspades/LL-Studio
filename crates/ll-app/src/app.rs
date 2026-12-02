@@ -103,6 +103,8 @@ enum Style {
     Guilloche,
     /// Apollonian circle packings.
     Apollonian,
+    /// A kumiko lattice: the pattern on the front, its frame behind.
+    Kumiko,
 }
 
 impl Style {
@@ -118,6 +120,7 @@ impl Style {
             Style::Sunflower => "Sunflower",
             Style::Guilloche => "Guilloché",
             Style::Apollonian => "Apollonian",
+            Style::Kumiko => "Kumiko",
         }
     }
 }
@@ -169,6 +172,9 @@ fn new_document_shaped(
         Style::Sunflower => ll_gen::recipe::sunflower_piece(layers, d, gap, wood),
         Style::Guilloche => ll_gen::recipe::guilloche_piece(layers, d, gap, wood),
         Style::Apollonian => ll_gen::recipe::apollonian_piece(layers, d, gap, wood),
+        Style::Kumiko => {
+            ll_gen::recipe::kumiko_piece(layers, d, gap, wood, ll_gen::kumiko::Pattern::Asanoha)
+        }
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
@@ -1285,6 +1291,7 @@ impl App {
                         Style::Sunflower,
                         Style::Guilloche,
                         Style::Apollonian,
+                        Style::Kumiko,
                         Style::Vortex,
                         Style::Aligned,
                         Style::Ornament,
@@ -1666,6 +1673,7 @@ impl App {
                             "voronoi",
                             "sunflower",
                             "apollonian",
+                            "kumiko",
                             "truchet",
                             "penrose",
                             "solid",
@@ -1840,6 +1848,7 @@ impl App {
                     (_, "motif") => &["lens", "drop"],
                     ("truchet", "fill") => &["all", "two-colour"],
                     ("truchet", "bridges") => &["grid", "corners"],
+                    ("kumiko", "pattern") => &ll_gen::kumiko::Pattern::NAMES,
                     (_, "fill") => &["petals", "all"],
                     _ => &[],
                 };

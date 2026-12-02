@@ -40,6 +40,9 @@ pub(crate) struct Options {
     pub(crate) guilloche: bool,
     /// `--style apollonian`: circle packings, a gasket at the back.
     pub(crate) apollonian: bool,
+    /// `--style kumiko` (`--kumiko NAME`): the pattern on the front, its
+    /// frame alone behind.
+    pub(crate) kumiko: Option<ll_gen::kumiko::Pattern>,
     /// Glued flat (with registration pins) instead of spaced.
     pub(crate) glued: bool,
     /// Outline fence rings (glued).
@@ -93,6 +96,7 @@ impl Default for Options {
             sunflower: false,
             guilloche: false,
             apollonian: false,
+            kumiko: None,
             glued: false,
             fence: false,
             tabs: false,
@@ -179,6 +183,8 @@ pub(crate) fn piece(o: &Options) -> Piece {
         ll_gen::recipe::guilloche_piece(o.layers, d, gap, wood)
     } else if o.apollonian {
         ll_gen::recipe::apollonian_piece(o.layers, d, gap, wood)
+    } else if let Some(k) = o.kumiko {
+        ll_gen::recipe::kumiko_piece(o.layers, d, gap, wood, k)
     } else if o.voronoi {
         ll_gen::recipe::voronoi_piece(o.layers, d, gap, wood)
     } else if o.islamic {
@@ -582,6 +588,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "guilloché mandala"
             } else if o.apollonian {
                 "Apollonian mandala"
+            } else if o.kumiko.is_some() {
+                "kumiko piece"
             } else if o.voronoi {
                 "Voronoi mandala"
             } else {
@@ -690,11 +698,39 @@ pub(crate) fn sheet(val: Option<&String>) -> Result<(i32, i32), String> {
     Ok((w, h))
 }
 
+/// A `w` × `h` rectangle with corners of radius `r`, centred, as polygon
+/// vertices (each corner in 16 steps, under 5 µm off the arc up to a 40 mm
+/// radius).
+fn rounded_rect_points(w: i32, h: i32, r: i32) -> Vec<(i32, i32)> {
+    let r = r.clamp(0, w.min(h) / 2);
+    let (hw, hh) = (f64::from(w / 2 - r), f64::from(h / 2 - r));
+    let mut pts = Vec::new();
+    for (k, (cx, cy)) in [(hw, hh), (-hw, hh), (-hw, -hh), (hw, -hh)]
+        .into_iter()
+        .enumerate()
+    {
+        let steps = if r > 0 { 16 } else { 0 };
+        for s in 0..=steps {
+            #[expect(clippy::cast_precision_loss, reason = "a corner's angle")]
+            let t = core::f64::consts::FRAC_PI_2 * (k as f64 + f64::from(s) / 16.0);
+            let (x, y) = (
+                cx + f64::from(r) * libm::cos(t),
+                cy + f64::from(r) * libm::sin(t),
+            );
+            #[expect(clippy::cast_possible_truncation, reason = "µm on a sheet")]
+            pts.push((x.round() as i32, y.round() as i32));
+        }
+    }
+    pts.dedup();
+    pts
+}
+
 /// Parses options over the defaults; returns (options, output folder).
 pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     let mut o = Options::default();
     let mut dir = ".".to_owned();
     let (mut svg, mut size, mut frame) = (None::<String>, None::<i32>, 18_000);
+    let mut fill = false;
     let mut i = 0;
     while i < args.len() {
         let name = args[i].as_str();
@@ -728,6 +764,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             }
             "--size" => size = Some(um(val, name)?),
             "--frame" => frame = um(val, name)?,
+            "--fill" => {
+                fill = true;
+                i += 1;
+                continue;
+            }
             "--outline" => match val.map(String::as_str) {
                 Some("round") => o.rect = None,
                 Some("rect") => o.rect = Some(o.rect.unwrap_or((o.diameter, o.diameter, 10_000))),
@@ -758,7 +799,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--style" => match val.map(String::as_str) {
                 Some(
                     st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic" | "voronoi"
-                    | "sunflower" | "guilloche" | "apollonian"),
+                    | "sunflower" | "guilloche" | "apollonian" | "kumiko"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -768,10 +809,12 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     o.sunflower = st == "sunflower";
                     o.guilloche = st == "guilloche";
                     o.apollonian = st == "apollonian";
+                    o.kumiko = (st == "kumiko")
+                        .then(|| o.kumiko.unwrap_or(ll_gen::kumiko::Pattern::Asanoha));
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche or apollonian"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian or kumiko"
                             .to_owned(),
                     );
                 }
@@ -797,6 +840,20 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--kumiko" => {
+                let v = val.ok_or("--kumiko needs a pattern name")?;
+                let k = ll_gen::kumiko::Pattern::parse(v).ok_or_else(|| {
+                    format!(
+                        "--kumiko must be one of: {}",
+                        ll_gen::kumiko::Pattern::NAMES.join(", ")
+                    )
+                })?;
+                // A kumiko pattern is the kumiko style.
+                (o.vortex, o.aligned, o.rosette, o.islamic, o.voronoi) =
+                    (false, false, false, false, false);
+                (o.sunflower, o.guilloche, o.apollonian) = (false, false, false);
+                o.kumiko = Some(k);
+            }
             "--region" => {
                 let v = val.ok_or("--region needs NAME=FAMILY@LAYER, e.g. head=islamic@5")?;
                 let (name, rest) = v
@@ -812,6 +869,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     "voronoi",
                     "sunflower",
                     "apollonian",
+                    "kumiko",
                     "truchet",
                     "penrose",
                     "solid",
@@ -882,6 +940,21 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
         return Err(
             "--region needs --outline-svg (the regions are tagged shapes in it)".to_owned(),
         );
+    }
+    if fill {
+        // The pattern edge to edge in the rectangle, inside a solid frame:
+        // the rectangle as a silhouette, which clips the pattern to it.
+        let Some((w, h, r)) = o.rect else {
+            return Err("--fill needs --outline rect".to_owned());
+        };
+        if svg.is_some() {
+            return Err("--fill is for --outline rect, not --outline-svg".to_owned());
+        }
+        if !(18_000..=40_000).contains(&frame) {
+            return Err("--frame must be 18–40 mm (it hides the spacers)".to_owned());
+        }
+        o.silhouette = Some((rounded_rect_points(w, h, r), w, h, frame));
+        o.rect = None;
     }
     if let Some(text) = &svg {
         let size = size.unwrap_or(200_000);
@@ -1410,6 +1483,74 @@ mod tests {
             "{:?}",
             out.report
         );
+    }
+
+    #[test]
+    fn a_filled_rectangle_carries_the_pattern_to_its_frame() {
+        let args: Vec<String> = [
+            "--style",
+            "kumiko",
+            "--kumiko",
+            "kikko",
+            "--layers",
+            "2",
+            "--outline",
+            "rect",
+            "--width",
+            "200",
+            "--height",
+            "280",
+            "--corner",
+            "8",
+            "--fill",
+            "--assembly",
+            "glued",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let (o, _) = parse(&args).unwrap();
+        assert!(o.rect.is_none() && o.silhouette.is_some());
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+        // Cells reach the corners: the pattern isn't kept to the 200 mm
+        // circle in the middle.
+        let p = piece(&o);
+        assert!(matches!(
+            p.outline,
+            ll_model::project::Outline::Silhouette { .. }
+        ));
+        assert!(
+            parse(&["--fill".to_owned()]).is_err(),
+            "--fill needs a rectangle"
+        );
+    }
+
+    #[test]
+    fn a_kumiko_piece_cuts_clean_spaced_and_glued() {
+        for (pattern, glued) in [
+            (ll_gen::kumiko::Pattern::Asanoha, true),
+            (ll_gen::kumiko::Pattern::Kikko, false),
+            (ll_gen::kumiko::Pattern::Shippo, true),
+        ] {
+            let o = Options {
+                layers: 2,
+                diameter: 240_000,
+                kumiko: Some(pattern),
+                glued,
+                ..Options::default()
+            };
+            let out = run(&o).unwrap();
+            assert!(
+                out.report.iter().all(|l| l.starts_with("info")),
+                "{}: {:?}",
+                pattern.name(),
+                out.report
+            );
+        }
     }
 
     #[test]

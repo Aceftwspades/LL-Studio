@@ -516,6 +516,61 @@ pub fn apollonian_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32)
     out
 }
 
+/// A **kumiko** piece (PLAN §4, M3a): the front layer the whole pattern,
+/// frame and infill in one connected sheet; every layer behind it the frame
+/// alone (the triangle, hexagon or square grid), lined up with the front's,
+/// so glued the frame stands deeper than the infill as real kumiko's does.
+/// The lattice edge grows with the wall past 2.5 mm, so the smallest cells
+/// still open.
+pub fn kumiko_mandala(
+    layers: u32,
+    wood: Wood,
+    first_id: u32,
+    pattern: crate::kumiko::Pattern,
+) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let edge =
+        i32::try_from(i64::from(pattern.default_edge()) * i64::from(wood.wall.max(2_500)) / 2_500)
+            .unwrap_or(i32::MAX);
+    (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            (
+                role,
+                vec![band(
+                    first_id + i,
+                    "kumiko",
+                    vec![
+                        ("pattern", ParamValue::Text(pattern.name().to_owned())),
+                        ("edge", len(edge)),
+                        ("frame", ParamValue::Int(i64::from(i + 1 < n))),
+                        ("rim", len(MANDALA_RIM)),
+                        ("wall", len(wood.wall)),
+                        ("hang_hole", len(4_000)),
+                    ],
+                )],
+            )
+        })
+        .collect()
+}
+
+/// A kumiko piece as a whole piece (spacer gap `gap` µm).
+pub fn kumiko_piece(
+    layers: u32,
+    diameter: i32,
+    gap: i32,
+    wood: Wood,
+    pattern: crate::kumiko::Pattern,
+) -> Piece {
+    piece_from(kumiko_mandala(layers, wood, 100, pattern), diameter, gap)
+}
+
 /// An Apollonian mandala as a whole piece (spacer gap `gap` µm).
 pub fn apollonian_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     piece_from(

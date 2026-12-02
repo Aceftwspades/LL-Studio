@@ -40,6 +40,8 @@ pub(crate) struct Options {
     /// `--pattern apollonian`: the first ring's circle count (None = not a
     /// packing).
     pub(crate) apollonian: Option<u32>,
+    /// `--pattern kumiko`: the pattern name (None = not kumiko).
+    pub(crate) kumiko: Option<String>,
     /// `--pattern truchet`: (seed, two-colour) (None = not Truchet).
     pub(crate) truchet: Option<(u64, bool)>,
     /// `--bridges corners`: Truchet corner bridges instead of the grid.
@@ -110,6 +112,7 @@ impl Default for Options {
             penrose: false,
             sunflower: false,
             apollonian: None,
+            kumiko: None,
             corner_bridges: false,
             copies: 1,
             names: Vec::new(),
@@ -233,6 +236,23 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
             id: BandId::new(2),
             family: "penrose".to_owned(),
             params: std::collections::BTreeMap::new(),
+            seed: 0,
+        });
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if let Some(pattern) = &opts.kumiko {
+        let band = Arc::new(Band {
+            id: BandId::new(2),
+            family: "kumiko".to_owned(),
+            params: [(
+                ParamKey("pattern".to_owned()),
+                ParamValue::Text(pattern.clone()),
+            )]
+            .into_iter()
+            .collect(),
             seed: 0,
         });
         p.layers = vec![Arc::new(Layer {
@@ -444,12 +464,15 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 Some("penrose") => o.penrose = true,
                 Some("sunflower") => o.sunflower = true,
                 Some("apollonian") => o.apollonian = Some(o.apollonian.unwrap_or(3)),
+                Some("kumiko") => {
+                    o.kumiko = Some(o.kumiko.take().unwrap_or_else(|| "asanoha".to_owned()));
+                }
                 Some("islamic") => {
                     o.islamic = Some(o.islamic.take().unwrap_or_else(|| "octagon".to_owned()));
                 }
                 _ => {
                     return Err(
-                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, apollonian, truchet or penrose"
+                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, apollonian, kumiko, truchet or penrose"
                             .to_owned(),
                     );
                 }
@@ -496,6 +519,18 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                     ));
                 }
                 o.rosette = Some(v.clone());
+            }
+            "--kumiko" => {
+                let v = val.ok_or("--kumiko needs a pattern name")?;
+                if ll_gen::kumiko::Pattern::parse(v).is_none() {
+                    return Err(format!(
+                        "--kumiko must be one of: {}",
+                        ll_gen::kumiko::Pattern::ALL
+                            .map(ll_gen::kumiko::Pattern::name)
+                            .join(", ")
+                    ));
+                }
+                o.kumiko = Some(v.clone());
             }
             "--circles" => {
                 o.apollonian = Some(
@@ -639,6 +674,7 @@ mod tests {
             "voronoi",
             "sunflower",
             "apollonian",
+            "kumiko",
             "truchet",
             "penrose",
         ] {

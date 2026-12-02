@@ -5,6 +5,7 @@
 pub mod family;
 pub mod flower;
 pub mod islamic;
+pub mod kumiko;
 pub mod label;
 pub mod lace;
 pub mod nest;
@@ -21,4 +22,5 @@ pub mod tiles;
 pub mod truchet;
 pub mod voronoi;
 pub mod vortex;
+pub mod wallpaper;
 pub mod web;
