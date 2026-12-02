@@ -44,9 +44,9 @@ Everything here is checked against the cut files the tools write. Values marked 
 
 | Piece | Command |
 |---|---|
-| One ornament | `ll-cli ornament --pattern lace\|web\|flower\|rosette\|islamic\|voronoi\|truchet\|penrose` (rosette: `--bands petals,zigzag,scallop`; islamic: `--tiling square\|hex\|octagon\|cairo`) |
+| One ornament | `ll-cli ornament --pattern lace\|web\|flower\|rosette\|islamic\|voronoi\|sunflower\|truchet\|penrose` (rosette: `--bands petals,zigzag,scallop`; islamic: `--tiling square\|hex\|octagon\|cairo`) |
 | A set of ornaments | `ll-cli ornament ... --copies 16 --out set.svg` → `set-01.svg`, … (16 × 70 mm fit a 12 in sheet) |
-| Layered mandala | `ll-cli mandala --style lace\|rosette\|vortex\|aligned\|islamic\|voronoi --layers 7 --diameter 260 --out-dir DIR` |
+| Layered mandala | `ll-cli mandala --style lace\|rosette\|vortex\|aligned\|islamic\|voronoi\|sunflower --layers 7 --diameter 260 --out-dir DIR` |
 
 Round by default (`--diameter`); `--outline rect --width 180 --height 240 [--corner 12]` makes a rectangular shadow box with the pattern in its inscribed circle and solid corners. `--outline-svg heart.svg [--size 220] [--frame 18]` cuts the piece in your own shape. It uses the largest closed shape in the file (path, polygon, rect, circle or ellipse, with transforms), scaled so its longer side is `--size` mm (mandala default 200, ornament 100). The pattern is clipped to the shape inside a solid frame (`--frame`, mandala 18–40 mm so it hides the spacers, ornament 5–40 mm, default 6). Notches narrower than the minimum gap are filled, and points thinner than the minimum width are rounded, so a heart's cleft or a star's tips cut cleanly. The hang hole goes at the top of the shape, a wall in from the edge. `mandala` writes one SVG per sheet (front layer first) and `00_mandala_assembly.html`, the printable assembly sheet.
 

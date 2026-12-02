@@ -54,9 +54,19 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 11] = [
-    "lace", "frame", "web", "flower", "vortex", "rosette", "islamic", "voronoi", "truchet",
-    "penrose", "dots",
+pub const FAMILIES: [&str; 12] = [
+    "lace",
+    "frame",
+    "web",
+    "flower",
+    "vortex",
+    "rosette",
+    "islamic",
+    "voronoi",
+    "sunflower",
+    "truchet",
+    "penrose",
+    "dots",
 ];
 
 struct Params<'a>(&'a BTreeMap<ParamKey, ParamValue>);
@@ -327,7 +337,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 solid: opened.solid,
             })
         }
-        "voronoi" => {
+        "voronoi" | "sunflower" => {
             let base = crate::voronoi::VoronoiSpec::lace_160();
             let rim = p.len(
                 "rim",
@@ -337,12 +347,23 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
             let spec = crate::voronoi::VoronoiSpec {
                 diameter: d,
                 rim,
-                cell: p.len("cell", base.cell, (5_000, d / 4))?,
+                // A sunflower's spirals show best in smaller cells.
+                cell: p.len(
+                    "cell",
+                    if band.family == "sunflower" {
+                        base.cell * 3 / 4
+                    } else {
+                        base.cell
+                    },
+                    (5_000, d / 4),
+                )?,
                 wall: p.len("wall", base.wall, (500, 20_000))?,
                 corner: p.len("corner", base.corner, (0, 20_000))?,
                 centre_hole: p.len("centre_hole", 0, any)?,
                 hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
                 seed: band.seed,
+                sunflower: band.family == "sunflower",
+                turn: p.int("turn", 0, (-360_000, 360_000))?,
             };
             if spec.centre_hole / 2 + 6_000 >= d / 2 - rim {
                 return Err(bad("centre_hole", "leaves no room for the pattern"));

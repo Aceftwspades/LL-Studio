@@ -3,6 +3,13 @@
 //! - **Seeds:** Poisson-disc sampling (Bridson, on a grid) inside the rim,
 //!   so cells come out even-sized without Lloyd iterations; the band's seed
 //!   drives the generator, so a re-roll is a new, reproducible pattern.
+//! - **Or a sunflower's** (phyllotaxis, PLAN §4, M3a): Vogel's spiral,
+//!   seed n at radius c·√n and angle n·137.508° (the golden angle), c set
+//!   so the seeds are a cell apart. The cells spiral out in the sunflower's
+//!   crossing arcs (its parastichies). The first eight seeds' cells make a
+//!   solid medallion at the centre, its edge following whole cells, and the
+//!   spiral runs on past the rim before it's cut off, so no cell is cut but
+//!   at the rim.
 //! - **Edges:** each Voronoi edge once, from the Delaunay triangulation
 //!   (circumcentre to circumcentre), so shared corners are exact. A ring of
 //!   guard seeds just outside the rim makes every edge inside the piece
@@ -45,6 +52,10 @@ pub struct VoronoiSpec {
     pub hang_hole: i32,
     /// Random seed.
     pub seed: u64,
+    /// Seeds on a sunflower's spiral, not at random.
+    pub sunflower: bool,
+    /// The sunflower's turn, millidegrees (to vary stacked layers).
+    pub turn: i32,
 }
 
 impl VoronoiSpec {
@@ -59,8 +70,41 @@ impl VoronoiSpec {
             centre_hole: 0,
             hang_hole: 4_000,
             seed: 1,
+            sunflower: false,
+            turn: 0,
         }
     }
+}
+
+/// The golden angle, radians: 360° / φ².
+const GOLDEN_ANGLE: f64 = 2.399_963_229_728_653;
+/// The sunflower's medallion: its first seeds' cells.
+const MEDALLION: usize = 8;
+
+/// Vogel's sunflower seeds a cell `d` apart, from radius `r_in` to
+/// `r_out`, turned by `turn` radians.
+fn sunflower(r_in: f64, r_out: f64, d: f64, turn: f64) -> Vec<(f64, f64)> {
+    // One seed per π c² of area; hexagonal packing a cell apart has one per
+    // (√3/2) d²: so c = d·√(√3 / 2π).
+    let c = d * libm::sqrt(libm::sqrt(3.0) / (2.0 * core::f64::consts::PI));
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a few thousand seeds"
+    )]
+    let (first, last) = (
+        libm::ceil((r_in / c) * (r_in / c)) as u32,
+        libm::floor((r_out / c) * (r_out / c)) as u32,
+    );
+    (first.max(1)..=last)
+        .map(|n| {
+            let (r, a) = (
+                c * libm::sqrt(f64::from(n)),
+                f64::from(n) * GOLDEN_ANGLE + turn,
+            );
+            (r * libm::cos(a), r * libm::sin(a))
+        })
+        .collect()
 }
 
 /// Poisson-disc seeds (minimum spacing `d`) in the annulus `r_in..r_out`.
@@ -133,21 +177,38 @@ pub fn voronoi(
     tol: i32,
 ) -> Result<(Vec<Contour>, Opened), OpError> {
     let r_out = spec.diameter / 2 - spec.rim;
+    let cell = f64::from(spec.cell.max(3_000));
     let r_in = if spec.centre_hole > 0 {
         spec.centre_hole / 2 + HUB_RING
     } else {
         0
     };
-    let cell = f64::from(spec.cell.max(3_000));
-    let mut rng = Rng::new(spec.seed);
-    let mut pts = seeds(
-        f64::from(r_in) + cell / 3.0,
-        f64::from(r_out) - cell / 3.0,
-        cell,
-        &mut rng,
-    );
+    // A sunflower without a window: every seed from the first, the
+    // medallion its first seeds' cells.
+    let medallion = spec.sunflower && r_in == 0;
+    let mut pts = if spec.sunflower {
+        // On past the rim, so its cells are whole when it's cut off.
+        sunflower(
+            if medallion {
+                0.0
+            } else {
+                f64::from(r_in) + cell / 3.0
+            },
+            f64::from(r_out) + cell / 2.0,
+            cell,
+            f64::from(spec.turn).to_radians() / 1_000.0,
+        )
+    } else {
+        let mut rng = Rng::new(spec.seed);
+        seeds(
+            f64::from(r_in) + cell / 3.0,
+            f64::from(r_out) - cell / 3.0,
+            cell,
+            &mut rng,
+        )
+    };
     // Guard seeds outside the rim: every edge inside it is finite.
-    let rg = f64::from(r_out) + cell;
+    let rg = f64::from(r_out) + if spec.sunflower { 1.5 * cell } else { cell };
     let ng = round(core::f64::consts::TAU * rg / cell).max(8);
     for k in 0..ng {
         let a = core::f64::consts::TAU * f64::from(k) / f64::from(ng);
@@ -200,6 +261,7 @@ pub fn voronoi(
     let (lo, hi) = (i64::from(r_in), i64::from(r_out));
     // Inside the rim and outside the hub: every vertex, not an average (a
     // sliver hugging the rim circle from outside averages to inside it).
+    let seeds_n = pts.len();
     let cells: Vec<_> = all
         .into_iter()
         .filter(|f| {
@@ -207,6 +269,26 @@ pub fn voronoi(
                 let r2 = i64::from(p.x).pow(2) + i64::from(p.y).pow(2);
                 r2 <= (hi + 10).pow(2) && r2 >= (lo - 10).max(0).pow(2)
             })
+        })
+        .filter(|f| {
+            // The medallion: a cell nearest one of the first seeds stays.
+            if !medallion || f.outer.is_empty() {
+                return true;
+            }
+            #[expect(clippy::cast_precision_loss, reason = "a cell's corners")]
+            let n = f.outer.len() as f64;
+            let (cx, cy) = f.outer.iter().fold((0.0, 0.0), |(x, y), p| {
+                (x + f64::from(p.x) / n, y + f64::from(p.y) / n)
+            });
+            let nearest = pts[..seeds_n]
+                .iter()
+                .enumerate()
+                .min_by(|a, b| {
+                    let d = |q: &(f64, f64)| libm::hypot(q.0 - cx, q.1 - cy);
+                    d(a.1).total_cmp(&d(b.1))
+                })
+                .map_or(usize::MAX, |(i, _)| i);
+            nearest >= MEDALLION
         })
         .collect();
     let opened = open_faces(&cells, spec.wall, spec.corner, min_gap, HOLE_MIN, tol)?;
@@ -277,6 +359,43 @@ mod tests {
         assert_ne!(
             voronoi(&s, 2_500, 10).unwrap(),
             voronoi(&other, 2_500, 10).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_sunflower_cuts_clean_and_spirals() {
+        for (d, cell) in [(160_000, 12_000), (220_000, 10_000), (120_000, 9_000)] {
+            let s = VoronoiSpec {
+                diameter: d,
+                cell,
+                sunflower: true,
+                ..VoronoiSpec::lace_160()
+            };
+            let n = check(&s);
+            // About one cell per (√3/2)·cell² of the lace's annulus.
+            let r_out = f64::from(d / 2 - s.rim);
+            let r_in = f64::from(cell);
+            let want = core::f64::consts::PI * (r_out * r_out - r_in * r_in)
+                / (libm::sqrt(3.0) / 2.0 * f64::from(cell) * f64::from(cell));
+            #[expect(clippy::cast_precision_loss, reason = "a cell count")]
+            let got = n as f64;
+            assert!(
+                got > want * 0.6 && got < want * 1.2,
+                "{d}: {n} cells, about {want:.0}"
+            );
+        }
+        // No seed in it: the same spiral every time; a turn moves it.
+        let s = VoronoiSpec {
+            sunflower: true,
+            ..VoronoiSpec::lace_160()
+        };
+        assert_eq!(
+            voronoi(&s, 2_500, 10).unwrap(),
+            voronoi(&VoronoiSpec { seed: 9, ..s }, 2_500, 10).unwrap()
+        );
+        assert_ne!(
+            voronoi(&s, 2_500, 10).unwrap(),
+            voronoi(&VoronoiSpec { turn: 20_000, ..s }, 2_500, 10).unwrap()
         );
     }
 

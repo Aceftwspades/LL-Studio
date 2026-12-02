@@ -97,6 +97,8 @@ enum Style {
     Islamic,
     /// Organic Voronoi lace layers.
     Voronoi,
+    /// Voronoi lace on a sunflower's spiral.
+    Sunflower,
 }
 
 impl Style {
@@ -109,6 +111,7 @@ impl Style {
             Style::Ornament => "Ornament",
             Style::Islamic => "Islamic stars",
             Style::Voronoi => "Voronoi",
+            Style::Sunflower => "Sunflower",
         }
     }
 }
@@ -157,6 +160,7 @@ fn new_document_shaped(
         Style::Ornament => ll_gen::recipe::ornament_piece(d, wood),
         Style::Islamic => ll_gen::recipe::islamic_piece(layers, d, gap, wood),
         Style::Voronoi => ll_gen::recipe::voronoi_piece(layers, d, gap, wood),
+        Style::Sunflower => ll_gen::recipe::sunflower_piece(layers, d, gap, wood),
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
@@ -1270,6 +1274,7 @@ impl App {
                         Style::Rosette,
                         Style::Islamic,
                         Style::Voronoi,
+                        Style::Sunflower,
                         Style::Vortex,
                         Style::Aligned,
                         Style::Ornament,
@@ -1643,8 +1648,16 @@ impl App {
                     .selected_text(if fam.is_empty() { "none" } else { fam.as_str() })
                     .show_ui(ui, |ui| {
                         for f in [
-                            "", "lace", "web", "rosette", "islamic", "voronoi", "truchet",
-                            "penrose", "solid",
+                            "",
+                            "lace",
+                            "web",
+                            "rosette",
+                            "islamic",
+                            "voronoi",
+                            "sunflower",
+                            "truchet",
+                            "penrose",
+                            "solid",
                         ] {
                             ui.selectable_value(
                                 &mut fam,

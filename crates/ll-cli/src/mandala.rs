@@ -34,6 +34,8 @@ pub(crate) struct Options {
     pub(crate) islamic: bool,
     /// `voronoi`: organic Voronoi lace layers.
     pub(crate) voronoi: bool,
+    /// `--style sunflower`: Voronoi cells on a sunflower's spiral.
+    pub(crate) sunflower: bool,
     /// Glued flat (with registration pins) instead of spaced.
     pub(crate) glued: bool,
     /// Outline fence rings (glued).
@@ -84,6 +86,7 @@ impl Default for Options {
             rosette: false,
             islamic: false,
             voronoi: false,
+            sunflower: false,
             glued: false,
             fence: false,
             tabs: false,
@@ -164,7 +167,9 @@ pub(crate) fn piece(o: &Options) -> Piece {
             });
         Wood::of(p.min_width, p.min_gap, p.grain_milli)
     });
-    let mut p = if o.voronoi {
+    let mut p = if o.sunflower {
+        ll_gen::recipe::sunflower_piece(o.layers, d, gap, wood)
+    } else if o.voronoi {
         ll_gen::recipe::voronoi_piece(o.layers, d, gap, wood)
     } else if o.islamic {
         ll_gen::recipe::islamic_piece(o.layers, d, gap, wood)
@@ -561,6 +566,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "rosette mandala"
             } else if o.islamic {
                 "Islamic star mandala"
+            } else if o.sunflower {
+                "sunflower mandala"
             } else if o.voronoi {
                 "Voronoi mandala"
             } else {
@@ -735,16 +742,20 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 o.finish = Some(v.clone());
             }
             "--style" => match val.map(String::as_str) {
-                Some(st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic" | "voronoi")) => {
+                Some(
+                    st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic" | "voronoi"
+                    | "sunflower"),
+                ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
                     o.rosette = st == "rosette";
                     o.islamic = st == "islamic";
                     o.voronoi = st == "voronoi";
+                    o.sunflower = st == "sunflower";
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic or voronoi"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi or sunflower"
                             .to_owned(),
                     );
                 }
@@ -777,7 +788,15 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     .ok_or("--region needs NAME=FAMILY@LAYER, e.g. head=islamic@5")?;
                 let (family, at) = rest.split_once('@').unwrap_or((rest, "front"));
                 let known = [
-                    "lace", "web", "flower", "rosette", "islamic", "voronoi", "truchet", "penrose",
+                    "lace",
+                    "web",
+                    "flower",
+                    "rosette",
+                    "islamic",
+                    "voronoi",
+                    "sunflower",
+                    "truchet",
+                    "penrose",
                     "solid",
                 ];
                 if !known.contains(&family) {
@@ -1343,6 +1362,22 @@ mod tests {
             assert!(ll_export::svg::lint::lint(&svg).is_empty());
         }
         assert!(out.assembly[0].starts_with("K40 Whisperer"));
+    }
+
+    #[test]
+    fn a_sunflower_mandala_cuts_clean() {
+        let o = Options {
+            layers: 4,
+            diameter: 220_000,
+            sunflower: true,
+            ..Options::default()
+        };
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
     }
 
     #[test]

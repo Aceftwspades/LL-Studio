@@ -35,6 +35,8 @@ pub(crate) struct Options {
     pub(crate) voronoi: Option<u64>,
     /// `--pattern penrose`.
     pub(crate) penrose: bool,
+    /// `--pattern sunflower`: Voronoi cells on a sunflower's spiral.
+    pub(crate) sunflower: bool,
     /// `--pattern truchet`: (seed, two-colour) (None = not Truchet).
     pub(crate) truchet: Option<(u64, bool)>,
     /// `--bridges corners`: Truchet corner bridges instead of the grid.
@@ -103,6 +105,7 @@ impl Default for Options {
             voronoi: None,
             truchet: None,
             penrose: false,
+            sunflower: false,
             corner_bridges: false,
             copies: 1,
             names: Vec::new(),
@@ -225,6 +228,18 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         let band = Arc::new(Band {
             id: BandId::new(2),
             family: "penrose".to_owned(),
+            params: std::collections::BTreeMap::new(),
+            seed: 0,
+        });
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if opts.sunflower {
+        let band = Arc::new(Band {
+            id: BandId::new(2),
+            family: "sunflower".to_owned(),
             params: std::collections::BTreeMap::new(),
             seed: 0,
         });
@@ -406,12 +421,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 Some("voronoi") => o.voronoi = Some(o.voronoi.unwrap_or(1)),
                 Some("truchet") => o.truchet = Some(o.truchet.unwrap_or((1, false))),
                 Some("penrose") => o.penrose = true,
+                Some("sunflower") => o.sunflower = true,
                 Some("islamic") => {
                     o.islamic = Some(o.islamic.take().unwrap_or_else(|| "octagon".to_owned()));
                 }
                 _ => {
                     return Err(
-                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, truchet or penrose"
+                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, truchet or penrose"
                             .to_owned(),
                     );
                 }
@@ -586,7 +602,7 @@ mod tests {
         let star = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><polygon points="50,0 66.46,27.35 97.55,34.55 76.63,58.65 79.39,90.45 50,78 20.61,90.45 23.37,58.65 2.45,34.55 33.54,27.35"/></svg>"#;
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/ll-test-star.svg").to_owned();
         crate::out::write_file(&path, star).unwrap();
-        for pattern in ["lace", "voronoi", "truchet", "penrose"] {
+        for pattern in ["lace", "voronoi", "sunflower", "truchet", "penrose"] {
             let a = [
                 "--outline-svg",
                 &path,

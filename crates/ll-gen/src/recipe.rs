@@ -438,6 +438,38 @@ pub fn voronoi_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece 
     piece_from(voronoi_mandala(layers, diameter, wood, 100), diameter, gap)
 }
 
+/// A sunflower mandala (PLAN §4's phyllotaxis, M3a): the Voronoi
+/// mandala's windows and cells, on a sunflower's spiral, each layer's
+/// spiral turned a golden angle on from the one behind it so they never
+/// line up.
+pub fn sunflower_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+    let mut out = voronoi_mandala(layers, diameter, wood, first_id);
+    for (i, (_, bands)) in out.iter_mut().enumerate().skip(1) {
+        for b in bands.iter_mut() {
+            let mut band = (**b).clone();
+            band.family = "sunflower".to_owned();
+            // 137.508° per layer, in millidegrees, kept within a turn.
+            let k = f64::from(u32::try_from(i).unwrap_or(0));
+            #[expect(clippy::cast_possible_truncation, reason = "within a turn")]
+            let turn = libm::fmod(k * 137_507.764, 360_000.0) as i64;
+            band.params
+                .insert(ParamKey("turn".into()), ParamValue::Int(turn));
+            band.seed = 0;
+            *b = Arc::new(band);
+        }
+    }
+    out
+}
+
+/// A sunflower mandala as a whole piece (spacer gap `gap` µm).
+pub fn sunflower_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(
+        sunflower_mandala(layers, diameter, wood, 100),
+        diameter,
+        gap,
+    )
+}
+
 /// An Islamic star mandala as a whole piece (spacer gap `gap` µm).
 pub fn islamic_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     piece_from(islamic_mandala(layers, diameter, wood, 100), diameter, gap)
