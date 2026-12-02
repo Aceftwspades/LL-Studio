@@ -46,6 +46,8 @@ pub(crate) struct Options {
     pub(crate) doyle: Option<(u32, u32)>,
     /// `--pattern dotfield`: the field's seed (None = not a dot field).
     pub(crate) dotfield: Option<u64>,
+    /// `--pattern hilbert|gosper`: a scored space-filling curve.
+    pub(crate) curve: Option<String>,
     /// `--pattern truchet`: (seed, two-colour) (None = not Truchet).
     pub(crate) truchet: Option<(u64, bool)>,
     /// `--bridges corners`: Truchet corner bridges instead of the grid.
@@ -119,6 +121,7 @@ impl Default for Options {
             kumiko: None,
             doyle: None,
             dotfield: None,
+            curve: None,
             corner_bridges: false,
             copies: 1,
             names: Vec::new(),
@@ -242,6 +245,20 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
             id: BandId::new(2),
             family: "penrose".to_owned(),
             params: std::collections::BTreeMap::new(),
+            seed: 0,
+        });
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if let Some(kind) = &opts.curve {
+        let band = Arc::new(Band {
+            id: BandId::new(2),
+            family: "curve".to_owned(),
+            params: [(ParamKey("kind".to_owned()), ParamValue::Text(kind.clone()))]
+                .into_iter()
+                .collect(),
             seed: 0,
         });
         p.layers = vec![Arc::new(Layer {
@@ -546,12 +563,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 }
                 Some("doyle") => o.doyle = Some(o.doyle.unwrap_or((8, 13))),
                 Some("dotfield") => o.dotfield = Some(o.dotfield.unwrap_or(1)),
+                Some(k @ ("hilbert" | "gosper")) => o.curve = Some(k.to_owned()),
                 Some("islamic") => {
                     o.islamic = Some(o.islamic.take().unwrap_or_else(|| "octagon".to_owned()));
                 }
                 _ => {
                     return Err(
-                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, apollonian, doyle, dotfield, kumiko, truchet or penrose"
+                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, apollonian, doyle, dotfield, kumiko, hilbert, gosper, truchet or penrose"
                             .to_owned(),
                     );
                 }
@@ -840,6 +858,35 @@ mod tests {
         }
         let bad = ["--outline-svg", &path, "--size", "20"].map(str::to_owned);
         assert!(parse(&bad).is_err());
+    }
+
+    #[test]
+    fn a_scored_curve_ornament_scores_and_doesnt_cut_it() {
+        for k in ["hilbert", "gosper"] {
+            let (o, _) = parse(&["--pattern", k, "--diameter", "160"].map(str::to_owned)).unwrap();
+            let out = run(&o).unwrap();
+            assert!(
+                out.report.iter().all(|l| l.starts_with("info")),
+                "{k}: {:?}",
+                out.report
+            );
+            let doc = out.doc.unwrap();
+            let scored: usize = doc
+                .paths
+                .iter()
+                .filter(|p| p.op == ll_export::svg::Op::Score)
+                .map(|p| p.contours.iter().map(|c| c.segs.len()).sum::<usize>())
+                .sum();
+            assert!(scored > 300, "{k}: {scored} scored segments");
+            // Cut: only the outline and the hang hole.
+            let cuts: usize = doc
+                .paths
+                .iter()
+                .filter(|p| matches!(p.op, ll_export::svg::Op::Cut | ll_export::svg::Op::Release))
+                .map(|p| p.contours.len())
+                .sum();
+            assert_eq!(cuts, 2, "{k}");
+        }
     }
 
     #[test]

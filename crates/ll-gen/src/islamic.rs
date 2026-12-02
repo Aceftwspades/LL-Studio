@@ -48,6 +48,9 @@ pub enum Tiling {
     DodecaTri,
     /// 3.4.6.4: hexagons, squares and triangles (rhombitrihexagonal).
     Rhombitri,
+    /// 3.3.3.4.4: rows of squares between rows of triangles (elongated
+    /// triangular).
+    Elongated,
     /// Rhombille (Laves, 3.6.3.6's dual): 60° rhombi, three to a hexagon,
     /// the tumbling blocks.
     Rhombille,
@@ -73,6 +76,7 @@ impl Tiling {
             "dodeca" | "4.6.12" => Self::Dodeca,
             "dodeca-tri" | "3.12.12" => Self::DodecaTri,
             "rhombitri" | "3.4.6.4" => Self::Rhombitri,
+            "elongated" | "3.3.3.4.4" => Self::Elongated,
             "rhombille" => Self::Rhombille,
             "deltoidal" => Self::Deltoidal,
             "kisrhombille" => Self::Kisrhombille,
@@ -82,7 +86,7 @@ impl Tiling {
     }
 
     /// Every tiling's name, as `--tiling` takes it.
-    pub const NAMES: [&'static str; 13] = [
+    pub const NAMES: [&'static str; 14] = [
         "square",
         "hex",
         "octagon",
@@ -92,6 +96,7 @@ impl Tiling {
         "dodeca",
         "dodeca-tri",
         "rhombitri",
+        "elongated",
         "rhombille",
         "deltoidal",
         "kisrhombille",
@@ -103,6 +108,7 @@ impl Tiling {
     pub const fn edge_tenths(self) -> i32 {
         match self {
             Self::Square | Self::Hex | Self::Octagon | Self::Rhombitri | Self::Deltoidal => 10,
+            Self::Elongated => 14,
             Self::Cairo => 15,
             Self::Triangle => 20,
             Self::Trihex => 12,
@@ -122,7 +128,7 @@ impl Tiling {
             Self::Octagon => 67_500,
             Self::Cairo => 60_000,
             Self::Triangle | Self::Trihex | Self::Rhombille => 60_000,
-            Self::Dodeca | Self::DodecaTri | Self::Rhombitri => 60_000,
+            Self::Dodeca | Self::DodecaTri | Self::Rhombitri | Self::Elongated => 60_000,
             Self::Deltoidal | Self::Kisrhombille | Self::Triakis => 55_000,
         }
     }
@@ -252,6 +258,43 @@ fn polygons(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
         | Tiling::Rhombitri => {
             for p in archimedean(t, a, reach) {
                 add(p);
+            }
+        }
+        Tiling::Elongated => {
+            // Rows of squares of side a, a square centred on the origin,
+            // then a row of alternating triangles (height h = a√3/2); each
+            // square row is shifted half a square from the one before, so
+            // its corners land on the triangles' top corners.
+            let h = a * 3.0_f64.sqrt() / 2.0;
+            let rows = round(reach / (a + h)) + 2;
+            let cols = round(reach / a) + 3;
+            let ccw = |mut p: Poly| {
+                let area: f64 = (0..p.len())
+                    .map(|i| {
+                        let (u, v) = (p[i], p[(i + 1) % p.len()]);
+                        u.0 * v.1 - v.0 * u.1
+                    })
+                    .sum();
+                if area < 0.0 {
+                    p.reverse();
+                }
+                p
+            };
+            for k in -rows..=rows {
+                let y = f64::from(k) * (a + h) - a / 2.0;
+                let x0 = if k.rem_euclid(2) == 0 { -a / 2.0 } else { 0.0 };
+                for i in -cols..=cols {
+                    let x = x0 + f64::from(i) * a;
+                    add(ccw(vec![(x, y), (x + a, y), (x + a, y + a), (x, y + a)]));
+                    // The triangles between this square row and the next.
+                    let (b, top) = (y + a, y + a + h);
+                    add(ccw(vec![(x, b), (x + a, b), (x + a / 2.0, top)]));
+                    add(ccw(vec![
+                        (x + a / 2.0, top),
+                        (x + a, b),
+                        (x + 1.5 * a, top),
+                    ]));
+                }
             }
         }
         Tiling::Rhombille | Tiling::Deltoidal | Tiling::Kisrhombille | Tiling::Triakis => {
@@ -661,6 +704,7 @@ mod tests {
             "dodeca",
             "dodeca-tri",
             "rhombitri",
+            "elongated",
             "rhombille",
             "deltoidal",
             "kisrhombille",

@@ -233,6 +233,9 @@ pub struct LayerGeom {
     pub filled: Vec<Point>,
     /// Bands that couldn't be generated, in plain words (Hard).
     pub failures: Vec<String>,
+    /// Lines the bands score on the face rather than cut (a family's
+    /// engraved curve), at design size.
+    pub score: Vec<Contour>,
 }
 
 /// S5 output: H_i, the area hidden by the layers in front (not yet clipped to
@@ -794,6 +797,7 @@ fn compose_silhouette(
         material,
         filled: solid,
         failures,
+        score: Vec::new(),
     })
 }
 
@@ -805,6 +809,7 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
             material: Vec::new(),
             filled: Vec::new(),
             failures: vec!["only round outlines are supported for now".to_owned()],
+            score: Vec::new(),
         });
     };
     let ctx = Ctx {
@@ -862,12 +867,14 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
         );
     }
     let (mut all, mut shapes, mut solid) = (Vec::new(), Vec::new(), Vec::new());
+    let mut score = Vec::new();
     for b in &i.bands {
         match holes(b, &i.outline, &ctx) {
             Ok(h) => {
                 all.extend(h.contours);
                 shapes.extend(h.shapes);
                 solid.extend(h.solid);
+                score.extend(h.score);
             }
             Err(e) => failures.push(format!("the {} pattern: {e}", b.family)),
         }
@@ -888,6 +895,7 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
         material: c.material,
         filled: c.filled,
         failures,
+        score,
     })
 }
 
@@ -1241,6 +1249,7 @@ fn finalize(i: &FinalizeIn, lod: Lod) -> Result<Written, EvalError> {
             .iter()
             .map(|&c| spacer_disc(c))
             .chain(i.labels.iter().cloned())
+            .chain(i.layer.layer().score.iter().cloned())
             .collect(),
     })
 }

@@ -54,7 +54,7 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 19] = [
+pub const FAMILIES: [&str; 20] = [
     "lace",
     "frame",
     "web",
@@ -70,6 +70,7 @@ pub const FAMILIES: [&str; 19] = [
     "kumiko",
     "moire",
     "fractal",
+    "curve",
     "checker",
     "truchet",
     "penrose",
@@ -159,6 +160,8 @@ pub struct BandHoles {
     pub shapes: Vec<Shape>,
     /// Cells left solid (a point on each).
     pub solid: Vec<Point>,
+    /// Lines to score on the face, not cut (an engraved curve).
+    pub score: Vec<Contour>,
 }
 
 /// Rules a band needs from the profiles.
@@ -231,6 +234,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 contours: c,
                 shapes: opened.holes,
                 solid: opened.solid,
+                score: Vec::new(),
             })
         }
         "dots" => {
@@ -311,6 +315,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 contours: c,
                 shapes: opened.holes,
                 solid: opened.solid,
+                score: Vec::new(),
             })
         }
         "penrose" => {
@@ -342,6 +347,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 contours: c,
                 shapes: opened.holes,
                 solid: opened.solid,
+                score: Vec::new(),
             })
         }
         "kumiko" => {
@@ -393,6 +399,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 contours: c,
                 shapes: opened.holes,
                 solid: opened.solid,
+                score: Vec::new(),
             })
         }
         "checker" => {
@@ -423,6 +430,35 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 contours: c,
                 shapes: opened.holes,
                 solid: opened.solid,
+                score: Vec::new(),
+            })
+        }
+        "curve" => {
+            let base = crate::curve::CurveSpec::hilbert_160();
+            let kind = match band.params.get(&ParamKey("kind".to_owned())) {
+                None => base.kind,
+                Some(ParamValue::Text(t)) => crate::curve::Kind::parse(t)
+                    .ok_or_else(|| bad("kind", "must be hilbert or gosper"))?,
+                Some(_) => return Err(bad("kind", "must be hilbert or gosper")),
+            };
+            let rim = p.len(
+                "rim",
+                scaled(base.rim, d, 160_000).max(8_000),
+                (1_000, d / 2),
+            )?;
+            let spec = crate::curve::CurveSpec {
+                diameter: d,
+                rim,
+                kind,
+                order: p.count("order", base.order, (1, 8))?,
+                spacing: p.len("spacing", base.spacing, (1_000, 20_000))?,
+                hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
+            };
+            let (score, cut) = crate::curve::curve(&spec);
+            Ok(BandHoles {
+                contours: cut,
+                score,
+                ..BandHoles::default()
             })
         }
         "fractal" => {
@@ -454,6 +490,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 contours,
                 shapes,
                 solid: Vec::new(),
+                score: Vec::new(),
             })
         }
         "moire" => {
@@ -500,6 +537,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 contours: c,
                 shapes: opened.holes,
                 solid: opened.solid,
+                score: Vec::new(),
             })
         }
         "dotfield" => {
@@ -620,6 +658,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 contours: c,
                 shapes: opened.holes,
                 solid: opened.solid,
+                score: Vec::new(),
             })
         }
         "islamic" => {
@@ -669,6 +708,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 contours: c,
                 shapes: opened.holes,
                 solid: opened.solid,
+                score: Vec::new(),
             })
         }
         "rosette" => {
@@ -722,6 +762,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 contours: c,
                 shapes: opened.holes,
                 solid: opened.solid,
+                score: Vec::new(),
             })
         }
         "flower" => {
@@ -759,6 +800,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 contours: c,
                 shapes: opened.holes,
                 solid: opened.solid,
+                score: Vec::new(),
             })
         }
         "vortex" => {

@@ -46,8 +46,8 @@ USAGE:
                     [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
-                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|doyle|dotfield|kumiko|truchet|penrose] [--bands M,M,..] [--circles N] [--doyle P,Q] [--kumiko NAME]
-                    [--tiling square|hex|octagon|cairo|triangle|trihex|dodeca|dodeca-tri|rhombitri|rhombille|deltoidal|kisrhombille|triakis] [--seed N] [--two-colour] [--bridges grid|corners]
+                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|doyle|dotfield|kumiko|hilbert|gosper|truchet|penrose] [--bands M,M,..] [--circles N] [--doyle P,Q] [--kumiko NAME]
+                    [--tiling square|hex|octagon|cairo|triangle|trihex|dodeca|dodeca-tri|rhombitri|elongated|rhombille|deltoidal|kisrhombille|triakis] [--seed N] [--two-colour] [--bridges grid|corners]
                     [--copies N | --names CSV] [--sheet WxH] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
                     [--generations N] [--fill petals|all]
                     [--outline-svg FILE [--size MM] [--frame MM]]
@@ -68,6 +68,8 @@ USAGE:
                                         way and Q the other (default 8,13)
                                         dotfield: Poisson-disc dots a wall apart, 8 mm at the
                                         centre to 3 mm at the rim (--seed N)
+                                        hilbert, gosper: a space-filling curve scored on the face,
+                                        not cut (as fine as 2 mm passes allow)
                                         rosette --bands, innermost first: petals, zigzag, scallop,
                                         spokes, or guilloché and spiral bands: wave, braid,
                                         loops, spiral, lattice, lissajous
