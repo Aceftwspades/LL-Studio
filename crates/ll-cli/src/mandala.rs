@@ -53,6 +53,9 @@ pub(crate) struct Options {
     pub(crate) fractal: Option<ll_gen::fractal::Kind>,
     /// `--style opart`: two complementary bulged checkerboards.
     pub(crate) opart: bool,
+    /// `--style julia` (`--julia C`): a tunnel of escape-time windows down
+    /// onto a Julia set; c as a preset's name or "x,y".
+    pub(crate) julia: Option<String>,
     /// Glued flat (with registration pins) instead of spaced.
     pub(crate) glued: bool,
     /// Outline fence rings (glued).
@@ -112,6 +115,7 @@ impl Default for Options {
             moire: None,
             fractal: None,
             opart: false,
+            julia: None,
             glued: false,
             fence: false,
             tabs: false,
@@ -210,6 +214,11 @@ pub(crate) fn piece(o: &Options) -> Piece {
         ll_gen::recipe::fractal_piece(o.layers, d, gap, wood, k)
     } else if o.opart {
         ll_gen::recipe::opart_piece(d, gap, wood)
+    } else if let Some(c) = o.julia.as_deref() {
+        // `parse` checked c, and every allowed diameter keeps the deepest
+        // window clear of the set.
+        ll_gen::recipe::julia_piece(o.layers, d, gap, wood, c)
+            .unwrap_or_else(|| mandala_piece(o.layers, d, gap, wood))
     } else if o.voronoi {
         ll_gen::recipe::voronoi_piece(o.layers, d, gap, wood)
     } else if o.islamic {
@@ -625,6 +634,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "fractal piece"
             } else if o.opart {
                 "op-art piece"
+            } else if o.julia.is_some() {
+                "Julia tunnel"
             } else if o.voronoi {
                 "Voronoi mandala"
             } else {
@@ -837,7 +848,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 Some(
                     st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic" | "voronoi"
                     | "sunflower" | "guilloche" | "apollonian" | "kumiko" | "moire"
-                    | "fractal" | "opart" | "doyle" | "bokeh"),
+                    | "fractal" | "opart" | "doyle" | "bokeh" | "julia"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -856,10 +867,12 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     o.opart = st == "opart";
                     o.doyle = st == "doyle";
                     o.bokeh = st == "bokeh";
+                    o.julia = (st == "julia")
+                        .then(|| o.julia.take().unwrap_or_else(|| "rabbit".to_owned()));
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal or opart"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart or julia"
                             .to_owned(),
                     );
                 }
@@ -899,6 +912,17 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 (o.sunflower, o.guilloche, o.apollonian, o.moire) = (false, false, false, None);
                 o.fractal = None;
                 o.kumiko = Some(k);
+            }
+            "--julia" => {
+                let v = val.ok_or("--julia needs a preset or x,y, e.g. rabbit or -0.12,0.75")?;
+                crate::ornament::check_julia(v)?;
+                // A c is the Julia style.
+                (o.vortex, o.aligned, o.rosette, o.islamic, o.voronoi) =
+                    (false, false, false, false, false);
+                (o.sunflower, o.guilloche, o.apollonian, o.doyle) = (false, false, false, false);
+                (o.kumiko, o.moire, o.fractal) = (None, None, None);
+                (o.opart, o.bokeh) = (false, false);
+                o.julia = Some(v.trim().to_owned());
             }
             "--fractal" => {
                 let v = val.ok_or("--fractal needs carpet or triangle")?;
@@ -1606,6 +1630,39 @@ mod tests {
             "{:?}",
             out.report
         );
+    }
+
+    #[test]
+    fn a_julia_tunnel_cuts_clean_down_to_the_set() {
+        use ll_model::project::{ParamKey, ParamValue};
+        let args = |a: &[&str]| -> Vec<String> { a.iter().map(|s| (*s).to_owned()).collect() };
+        let (o, _) = parse(&args(&[
+            "--style",
+            "julia",
+            "--layers",
+            "5",
+            "--diameter",
+            "200",
+        ]))
+        .unwrap();
+        assert_eq!(o.julia.as_deref(), Some("rabbit"));
+        let p = piece(&o);
+        assert_eq!(p.layers.len(), 5);
+        let form = |i: usize| match p.layers[i].bands[0].params.get(&ParamKey("form".into())) {
+            Some(ParamValue::Text(t)) => t.clone(),
+            _ => String::new(),
+        };
+        assert_eq!(form(0), "set");
+        assert!((1..5).all(|i| form(i) == "window"));
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+        let (o, _) = parse(&args(&["--julia", "basilica", "--layers", "4"])).unwrap();
+        assert_eq!(o.julia.as_deref(), Some("basilica"));
+        assert!(parse(&args(&["--julia", "0.285,0.01"])).is_err());
     }
 
     #[test]

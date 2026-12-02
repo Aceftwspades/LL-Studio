@@ -317,14 +317,17 @@ pub(crate) fn make_set(
             })
             .collect();
         report.extend(describe_all(&found, name(i), ""));
-        report.extend(
-            layer
-                .geom
-                .layer()
-                .filled
-                .iter()
-                .map(|&p| describe_filled(at(i, p))),
-        );
+        // More than six cells left solid fold into one line, as findings do.
+        let filled = &layer.geom.layer().filled;
+        if filled.len() <= 6 {
+            report.extend(filled.iter().map(|&p| describe_filled(at(i, p))));
+        } else {
+            report.push(format!(
+                "{}, and {} more like it",
+                describe_filled(at(i, filled[0])),
+                filled.len() - 1
+            ));
+        }
     }
     let acks: BTreeSet<IssueId> = if rules.accept_notes {
         eval.issues

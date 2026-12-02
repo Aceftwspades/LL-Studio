@@ -808,6 +808,69 @@ pub fn bokeh_mandala(layers: u32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
         .collect()
 }
 
+/// A **Julia** tunnel (PLAN §4's escape-time fractals on the iso-field
+/// stack, M3b): every layer in front of the back is a window {G ≤ tᵢ} of
+/// the Julia set's potential, the levels planned so the front window just
+/// fills the piece and the deepest keeps a mean 4 mm clear of the set; the
+/// back cuts the set's own interior components. Looking in, each step down
+/// is one band of the escape-time colouring, down to the set itself (with
+/// two layers, the one window is the set's outline). `c` is
+/// a preset's name or "x,y"; none if c's set isn't connected (or the piece
+/// is too small to keep the deepest window clear of it).
+pub fn julia_mandala(
+    layers: u32,
+    diameter: i32,
+    wood: Wood,
+    first_id: u32,
+    c: &str,
+) -> Option<Vec<LayerPlan>> {
+    let n = layers.clamp(2, 12);
+    let cz = crate::julia::parse_c(c)?;
+    let r_win = f64::from(diameter / 2 - MANDALA_RIM);
+    let plan = crate::julia::plan(cz, usize::try_from(n - 1).ok()?, r_win, 4_000.0)?;
+    let scale = round(plan.unit);
+    let layers = (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let mut params = vec![
+                ("c", ParamValue::Text(c.trim().to_owned())),
+                ("scale", len(scale)),
+                ("rim", len(MANDALA_RIM)),
+                ("wall", len(wood.wall)),
+                ("hang_hole", len(4_000)),
+            ];
+            if i == 0 {
+                params.push(("form", ParamValue::Text("set".to_owned())));
+            } else {
+                // Layer 1 has the deepest window, the front the largest.
+                let t = plan.levels[usize::try_from(n - 1 - i).unwrap_or(0)];
+                #[expect(clippy::cast_possible_truncation, reason = "G ≤ 2, in billionths")]
+                let level = libm::round(t * 1.0e9) as i64;
+                params.push(("form", ParamValue::Text("window".to_owned())));
+                params.push(("level", ParamValue::Int(level.max(1))));
+            }
+            (role, vec![band(first_id + i, "julia", params)])
+        })
+        .collect();
+    Some(layers)
+}
+
+/// A Julia tunnel as a whole piece (spacer gap `gap` µm); none as for
+/// [`julia_mandala`].
+pub fn julia_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, c: &str) -> Option<Piece> {
+    Some(piece_from(
+        julia_mandala(layers, diameter, wood, 100, c)?,
+        diameter,
+        gap,
+    ))
+}
+
 /// A bokeh piece as a whole piece (spacer gap `gap` µm).
 pub fn bokeh_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     piece_from(bokeh_mandala(layers, wood, 100), diameter, gap)
@@ -1034,6 +1097,40 @@ mod tests {
     use super::*;
     use crate::family::{Ctx, holes};
     use ll_model::project::Outline;
+
+    #[test]
+    fn a_julia_tunnel_steps_down_to_the_set() {
+        let text = |b: &Band, k: &str| match b.params.get(&ParamKey(k.into())) {
+            Some(ParamValue::Text(t)) => t.clone(),
+            _ => String::new(),
+        };
+        let level = |b: &Band| match b.params.get(&ParamKey("level".into())) {
+            Some(ParamValue::Int(v)) => *v,
+            _ => -1,
+        };
+        let plan = julia_mandala(6, 200_000, Wood::PLY, 10, "rabbit").unwrap();
+        assert_eq!(plan.len(), 6);
+        assert_eq!(text(&plan[0].1[0], "form"), "set");
+        // Windows grow toward the front.
+        let levels: Vec<i64> = plan[1..].iter().map(|(_, b)| level(&b[0])).collect();
+        assert!(levels.windows(2).all(|w| w[0] < w[1]), "{levels:?}");
+        let outline = Outline::Circle {
+            diameter: Um::new_checked(200_000).unwrap(),
+        };
+        let ctx = Ctx {
+            min_gap: 2_500,
+            tol: 10,
+        };
+        let area =
+            |b: &Band| ll_core::ops::total_area2(&holes(b, &outline, &ctx).unwrap().shapes) / 2;
+        let areas: Vec<i64> = plan.iter().map(|(_, b)| area(&b[0])).collect();
+        assert!(areas[0] > 0, "the rabbit's components open");
+        assert!(areas[1..].windows(2).all(|w| w[0] < w[1]), "{areas:?}");
+        // Two layers: the set's outline over its components.
+        let two = julia_mandala(2, 200_000, Wood::PLY, 10, "rabbit").unwrap();
+        assert_eq!(level(&two[1].1[0]), levels[0]);
+        assert!(julia_mandala(5, 200_000, Wood::PLY, 10, "0.285,0.01").is_none());
+    }
 
     #[test]
     fn aligned_layers_share_straight_spokes() {

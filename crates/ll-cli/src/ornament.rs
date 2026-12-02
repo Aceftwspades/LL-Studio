@@ -48,6 +48,8 @@ pub(crate) struct Options {
     pub(crate) dotfield: Option<u64>,
     /// `--pattern hilbert|gosper`: a scored space-filling curve.
     pub(crate) curve: Option<String>,
+    /// `--pattern julia`: an escape-time web (None = not Julia).
+    pub(crate) julia: Option<JuliaParams>,
     /// `--pattern truchet`: (seed, two-colour) (None = not Truchet).
     pub(crate) truchet: Option<(u64, bool)>,
     /// `--bridges corners`: Truchet corner bridges instead of the grid.
@@ -76,6 +78,45 @@ impl Default for FlowerParams {
             generations: 1,
             fill: "petals".to_owned(),
         }
+    }
+}
+
+/// The Julia web's options the CLI exposes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct JuliaParams {
+    /// A preset's name or "x,y".
+    pub(crate) c: String,
+    /// External rays.
+    pub(crate) spokes: u32,
+    /// Equipotential rings.
+    pub(crate) rings: u32,
+}
+
+impl Default for JuliaParams {
+    fn default() -> Self {
+        Self {
+            c: "rabbit".to_owned(),
+            spokes: 24,
+            rings: 4,
+        }
+    }
+}
+
+/// Checks a `--julia` value: a preset or x,y whose Julia set is connected.
+pub(crate) fn check_julia(v: &str) -> Result<(), String> {
+    let c = ll_gen::julia::parse_c(v).ok_or_else(|| {
+        format!(
+            "--julia needs x,y (each within ±2) or a preset: {}",
+            ll_gen::julia::PRESETS.map(|p| p.0).join(", ")
+        )
+    })?;
+    if ll_gen::julia::connected(c) {
+        Ok(())
+    } else {
+        Err(format!(
+            "c = {v} is outside the Mandelbrot set: its Julia set is dust, which would cut \
+             into pieces; pick c inside it, or a preset"
+        ))
     }
 }
 
@@ -115,6 +156,7 @@ impl Default for Options {
             islamic: None,
             voronoi: None,
             truchet: None,
+            julia: None,
             penrose: false,
             sunflower: false,
             apollonian: None,
@@ -210,7 +252,31 @@ pub(crate) fn piece(spec: &LaceSpec) -> Result<Piece, String> {
 /// Runs the ornament through the engine: generate, check, gate, kerf, write.
 pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
     let mut p = piece(&opts.spec)?;
-    if let Some((seed, two)) = opts.truchet {
+    if let Some(j) = &opts.julia {
+        let band = Arc::new(Band {
+            id: BandId::new(2),
+            family: "julia".to_owned(),
+            params: [
+                (ParamKey("c".to_owned()), ParamValue::Text(j.c.clone())),
+                (
+                    ParamKey("spokes".to_owned()),
+                    ParamValue::Int(i64::from(j.spokes)),
+                ),
+                (
+                    ParamKey("rings".to_owned()),
+                    ParamValue::Int(i64::from(j.rings)),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            seed: 0,
+        });
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if let Some((seed, two)) = opts.truchet {
         let band = Arc::new(Band {
             id: BandId::new(2),
             family: "truchet".to_owned(),
@@ -564,12 +630,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 Some("doyle") => o.doyle = Some(o.doyle.unwrap_or((8, 13))),
                 Some("dotfield") => o.dotfield = Some(o.dotfield.unwrap_or(1)),
                 Some(k @ ("hilbert" | "gosper")) => o.curve = Some(k.to_owned()),
+                Some("julia") => o.julia = Some(o.julia.take().unwrap_or_default()),
                 Some("islamic") => {
                     o.islamic = Some(o.islamic.take().unwrap_or_else(|| "octagon".to_owned()));
                 }
                 _ => {
                     return Err(
-                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, apollonian, doyle, dotfield, kumiko, hilbert, gosper, truchet or penrose"
+                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, apollonian, doyle, dotfield, kumiko, hilbert, gosper, julia, truchet or penrose"
                             .to_owned(),
                     );
                 }
@@ -669,6 +736,28 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                     return Err("--fill must be petals or all".to_owned());
                 }
                 f.fill.clone_from(v);
+            }
+            "--julia" => {
+                let v = val.ok_or("--julia needs a preset or x,y, e.g. rabbit or -0.12,0.75")?;
+                check_julia(v)?;
+                o.julia.get_or_insert_with(JuliaParams::default).c = v.trim().to_owned();
+            }
+            "--spokes" | "--rings" if o.julia.is_some() => {
+                let v = val.ok_or(format!("{name} needs a value"))?;
+                let j = o.julia.get_or_insert_with(JuliaParams::default);
+                if name == "--spokes" {
+                    j.spokes = v
+                        .parse()
+                        .ok()
+                        .filter(|n| *n <= 96)
+                        .ok_or("--spokes needs a number from 0 to 96")?;
+                } else {
+                    j.rings = v
+                        .parse()
+                        .ok()
+                        .filter(|n| (1..=12).contains(n))
+                        .ok_or("--rings needs a number from 1 to 12")?;
+                }
             }
             "--spokes" | "--rings" | "--twist" | "--wall" => {
                 let w = o.web.get_or_insert_with(WebParams::default);
@@ -1202,6 +1291,45 @@ mod tests {
             "{:?}",
             out.report
         );
+    }
+
+    #[test]
+    fn a_julia_web_cuts_clean_and_dust_is_refused() {
+        let args = |a: &[&str]| -> Vec<String> { a.iter().map(|s| (*s).to_owned()).collect() };
+        for c in ["rabbit", "basilica", "-0.4,0.3"] {
+            let (o, _) = parse(&args(&[
+                "--diameter",
+                "160",
+                "--pattern",
+                "julia",
+                "--julia",
+                c,
+                "--spokes",
+                "20",
+                "--rings",
+                "3",
+            ]))
+            .unwrap();
+            let j = o.julia.clone().unwrap();
+            assert_eq!((j.spokes, j.rings), (20, 3));
+            let out = run(&o).unwrap();
+            assert!(
+                out.report.iter().all(|l| l.starts_with("info")),
+                "{c}: {:?}",
+                out.report
+            );
+            let doc = out.doc.unwrap();
+            assert!(
+                doc.paths.iter().map(|p| p.contours.len()).sum::<usize>() > 30,
+                "{c}: too few cuts"
+            );
+            // Many solid cells fold into one line.
+            assert!(out.report.len() <= 2, "{:?}", out.report);
+        }
+        // c = 0.285 + 0.01i, often pictured, is outside the Mandelbrot set.
+        let e = parse(&args(&["--pattern", "julia", "--julia", "0.285,0.01"])).unwrap_err();
+        assert!(e.contains("dust"), "{e}");
+        assert!(parse(&args(&["--julia", "bunny"])).is_err());
     }
 
     #[test]

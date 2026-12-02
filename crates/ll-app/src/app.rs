@@ -115,6 +115,8 @@ enum Style {
     Fractal,
     /// Two complementary bulged checkerboards.
     OpArt,
+    /// A tunnel of escape-time windows down onto a Julia set.
+    Julia,
 }
 
 impl Style {
@@ -136,6 +138,7 @@ impl Style {
             Style::Moire => "Moiré",
             Style::Fractal => "Fractal",
             Style::OpArt => "Op art",
+            Style::Julia => "Julia tunnel",
         }
     }
 }
@@ -199,6 +202,9 @@ fn new_document_shaped(
             ll_gen::recipe::fractal_piece(layers, d, gap, wood, ll_gen::fractal::Kind::Carpet)
         }
         Style::OpArt => ll_gen::recipe::opart_piece(d, gap, wood),
+        // The rabbit plans at every size the app offers.
+        Style::Julia => ll_gen::recipe::julia_piece(layers, d, gap, wood, "rabbit")
+            .unwrap_or_else(|| ll_gen::recipe::mandala_piece(layers, d, gap, wood)),
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
@@ -1320,6 +1326,7 @@ impl App {
                         Style::Kumiko,
                         Style::Moire,
                         Style::Fractal,
+                        Style::Julia,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,
@@ -1883,6 +1890,8 @@ impl App {
                     ("islamic", "tiling") => &ll_gen::islamic::Tiling::NAMES,
                     ("moire", "form") => &["lines", "rings", "spokes", "waves"],
                     ("fractal", "kind") => &["carpet", "triangle"],
+                    ("julia", "c") => &ll_gen::julia::NAMES,
+                    ("julia", "form") => &["web", "window", "set"],
                     (_, "fill") => &["petals", "all"],
                     _ => &[],
                 };

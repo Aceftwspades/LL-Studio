@@ -46,7 +46,7 @@ USAGE:
                     [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
-                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|doyle|dotfield|kumiko|hilbert|gosper|truchet|penrose] [--bands M,M,..] [--circles N] [--doyle P,Q] [--kumiko NAME]
+                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|doyle|dotfield|kumiko|hilbert|gosper|julia|truchet|penrose] [--bands M,M,..] [--circles N] [--doyle P,Q] [--kumiko NAME] [--julia C]
                     [--tiling square|hex|octagon|cairo|triangle|trihex|dodeca|dodeca-tri|rhombitri|elongated|rhombille|deltoidal|kisrhombille|triakis] [--seed N] [--two-colour] [--bridges grid|corners]
                     [--copies N | --names CSV] [--sheet WxH] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
                     [--generations N] [--fill petals|all]
@@ -70,6 +70,12 @@ USAGE:
                                         centre to 3 mm at the rim (--seed N)
                                         hilbert, gosper: a space-filling curve scored on the face,
                                         not cut (as fine as 2 mm passes allow)
+                                        julia: a Julia set's escape-time web: --rings equipotentials
+                                        (default 4) crossed by --spokes external rays (default 24),
+                                        every cell opened, the set's own components cut from the
+                                        solid centre; --julia C is a preset (rabbit, basilica,
+                                        airplane, kokopelli, double-basilica, siegel, san-marco,
+                                        cauliflower, dendrite) or x,y inside the Mandelbrot set
                                         rosette --bands, innermost first: petals, zigzag, scallop,
                                         spokes, or guilloché and spiral bands: wave, braid,
                                         loops, spiral, lattice, lissajous
@@ -78,7 +84,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -102,6 +108,10 @@ USAGE:
                                         opening the even squares and the back the odd (2 layers);
                                         fractal: a Sierpinski carpet or triangle, a level deeper on
                                         each layer back (as deep as the wood allows), a zoom;
+                                        julia: a tunnel down onto a Julia set, each window a level
+                                        of its escape-time potential, the back cutting the set's
+                                        own components (--julia C: a preset, as for the ornament,
+                                        or x,y inside the Mandelbrot set; default rabbit);
                                         moire: 2–4 gratings, each offset from the one behind (lines
                                         turned 4°, rings off-centre, spokes 3 more, waves a quarter
                                         wave on), so they beat

@@ -1,0 +1,339 @@
+//! Scalar fields and their contours (PLAN §4's fields, M3b): marching
+//! squares on a grid, the region {f ≤ t} as shapes ready to cut.
+//!
+//! - **Marching squares:** f sampled on a square grid, every edge where it
+//!   crosses t interpolated linearly; an ambiguous (saddle) cell is decided
+//!   by its centre's value. The grid's border is taken as outside, so every
+//!   contour closes. Contours run with the region on their left, so outer
+//!   boundaries and the holes in them wind opposite ways and a non-zero
+//!   union of the loops is exactly the region.
+//! - **Simplified:** each loop is thinned (Ramer–Douglas–Peucker, 10 µm)
+//!   before it's handed on.
+//!
+//! The fields themselves live with their families: escape time (Julia
+//! sets) in [`crate::julia`].
+//!
+//! Lengths are µm; the piece is centred on (0, 0), y down.
+
+use crate::lace::round;
+use ll_core::geom::Point;
+use ll_core::ops::{Bool, OpError, Shape, boolean};
+use std::collections::BTreeMap;
+
+/// Samples of a field on a grid of `nx + 1` × `ny + 1` nodes `step` µm
+/// apart, from (x0, y0).
+pub struct Grid {
+    x0: f64,
+    y0: f64,
+    nx: usize,
+    ny: usize,
+    step: f64,
+    v: Vec<f64>,
+}
+
+/// A refining function: the field itself, evaluated anywhere.
+pub type Refine<'a> = &'a dyn Fn(f64, f64) -> f64;
+
+impl Grid {
+    /// `f` sampled over the box (x0, y0)–(x1, y1) µm at `step` µm (the box
+    /// grows to a whole number of steps).
+    pub fn sample(
+        (x0, y0): (f64, f64),
+        (x1, y1): (f64, f64),
+        step: f64,
+        f: impl Fn(f64, f64) -> f64,
+    ) -> Self {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a grid's cell count, at least one"
+        )]
+        let cells = |a: f64, b: f64| (libm::ceil((b - a) / step) as usize).max(1);
+        let (nx, ny) = (cells(x0, x1), cells(y0, y1));
+        let mut v = Vec::with_capacity((nx + 1) * (ny + 1));
+        for j in 0..=ny {
+            for i in 0..=nx {
+                #[expect(clippy::cast_precision_loss, reason = "grid indices")]
+                let (x, y) = (x0 + i as f64 * step, y0 + j as f64 * step);
+                v.push(f(x, y));
+            }
+        }
+        Self {
+            x0,
+            y0,
+            nx,
+            ny,
+            step,
+            v,
+        }
+    }
+
+    fn at(&self, i: usize, j: usize) -> f64 {
+        self.v[j * (self.nx + 1) + i]
+    }
+
+    fn pos(&self, i: f64, j: f64) -> (f64, f64) {
+        (self.x0 + i * self.step, self.y0 + j * self.step)
+    }
+
+    /// The box round the nodes where the field is at most `t` (none if
+    /// there are none).
+    pub fn bounds_below(&self, t: f64) -> Option<((f64, f64), (f64, f64))> {
+        let mut b: Option<((f64, f64), (f64, f64))> = None;
+        for j in 0..=self.ny {
+            for i in 0..=self.nx {
+                if self.at(i, j) <= t {
+                    #[expect(clippy::cast_precision_loss, reason = "grid indices")]
+                    let p = self.pos(i as f64, j as f64);
+                    b = Some(match b {
+                        None => (p, p),
+                        Some((lo, hi)) => (
+                            (lo.0.min(p.0), lo.1.min(p.1)),
+                            (hi.0.max(p.0), hi.1.max(p.1)),
+                        ),
+                    });
+                }
+            }
+        }
+        b
+    }
+
+    /// The region {f ≤ t} as closed loops, µm, the region on each loop's
+    /// left; nodes on the grid's border count as outside. With `refine`,
+    /// each crossing is found by bisection on the field itself rather than
+    /// by interpolation, so every vertex lies on the level to within a
+    /// thousandth of a step.
+    pub fn loops(&self, t: f64, refine: Option<Refine<'_>>) -> Vec<Vec<(f64, f64)>> {
+        type Key = (usize, usize, bool);
+        let (nx, ny) = (self.nx, self.ny);
+        let interior = |i: usize, j: usize| i > 0 && j > 0 && i < nx && j < ny;
+        let inside = |i: usize, j: usize| interior(i, j) && self.at(i, j) <= t;
+        // Where the level crosses the edge from node a to node b.
+        let cross = |a: (usize, usize), b: (usize, usize)| -> (f64, f64) {
+            #[expect(clippy::cast_precision_loss, reason = "grid indices")]
+            let (pa, pb) = (
+                self.pos(a.0 as f64, a.1 as f64),
+                self.pos(b.0 as f64, b.1 as f64),
+            );
+            let at = |s: f64| (pa.0 + s * (pb.0 - pa.0), pa.1 + s * (pb.1 - pa.1));
+            if !interior(a.0, a.1) || !interior(b.0, b.1) {
+                return at(0.5);
+            }
+            let (fa, fb) = (self.at(a.0, a.1), self.at(b.0, b.1));
+            match refine {
+                Some(f) => {
+                    // Bisection between the inside node and the outside one.
+                    let (mut lo, mut hi) = if fa <= t { (0.0, 1.0) } else { (1.0, 0.0) };
+                    for _ in 0..10 {
+                        let mid = 0.5 * (lo + hi);
+                        let p = at(mid);
+                        if f(p.0, p.1) <= t {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    at(0.5 * (lo + hi))
+                }
+                None => {
+                    let s = if (fb - fa).abs() < 1e-300 {
+                        0.5
+                    } else {
+                        ((t - fa) / (fb - fa)).clamp(0.0, 1.0)
+                    };
+                    at(s)
+                }
+            }
+        };
+        // Directed segments from one edge crossing to the next, the inside
+        // on the left.
+        let mut next: BTreeMap<Key, Key> = BTreeMap::new();
+        let mut point: BTreeMap<Key, (f64, f64)> = BTreeMap::new();
+        for j in 0..ny {
+            for i in 0..nx {
+                // Corners: a (i, j), b (i+1, j), c (i+1, j+1), d (i, j+1);
+                // edges: bottom (a–b) = (i, j, h), right (b–c) = (i+1, j, v),
+                // top (d–c) = (i, j+1, h), left (a–d) = (i, j, v).
+                let (a, b, c, d) = (
+                    inside(i, j),
+                    inside(i + 1, j),
+                    inside(i + 1, j + 1),
+                    inside(i, j + 1),
+                );
+                let code =
+                    u8::from(a) | (u8::from(b) << 1) | (u8::from(c) << 2) | (u8::from(d) << 3);
+                if code == 0 || code == 15 {
+                    continue;
+                }
+                let bottom = (i, j, true);
+                let right = (i + 1, j, false);
+                let top = (i, j + 1, true);
+                let left = (i, j, false);
+                let mut seg = |from: Key, to: Key| {
+                    next.insert(from, to);
+                };
+                // Walking with the inside on the left: in a frame with i to
+                // the right and j up, the loop around an inside corner runs
+                // counter-clockwise.
+                match code {
+                    1 => seg(left, bottom),
+                    2 => seg(bottom, right),
+                    3 => seg(left, right),
+                    4 => seg(right, top),
+                    5 | 10 => {
+                        // A saddle: the centre's value decides whether the
+                        // two inside corners join.
+                        let centre = (self.at(i, j)
+                            + self.at(i + 1, j)
+                            + self.at(i + 1, j + 1)
+                            + self.at(i, j + 1))
+                            / 4.0;
+                        let joined = centre <= t;
+                        match (code, joined) {
+                            (5, true) => {
+                                seg(left, top);
+                                seg(right, bottom);
+                            }
+                            (5, false) => {
+                                seg(left, bottom);
+                                seg(right, top);
+                            }
+                            (_, true) => {
+                                seg(bottom, left);
+                                seg(top, right);
+                            }
+                            (_, false) => {
+                                seg(bottom, right);
+                                seg(top, left);
+                            }
+                        }
+                    }
+                    6 => seg(bottom, top),
+                    7 => seg(left, top),
+                    8 => seg(top, left),
+                    9 => seg(top, bottom),
+                    11 => seg(top, right),
+                    12 => seg(right, left),
+                    13 => seg(right, bottom),
+                    14 => seg(bottom, left),
+                    _ => {}
+                }
+                for k in [bottom, right, top, left] {
+                    let (p, q) = if k.2 {
+                        ((k.0, k.1), (k.0 + 1, k.1))
+                    } else {
+                        ((k.0, k.1), (k.0, k.1 + 1))
+                    };
+                    // Only edges the level crosses carry a point.
+                    if inside(p.0, p.1) != inside(q.0, q.1) {
+                        point.entry(k).or_insert_with(|| cross(p, q));
+                    }
+                }
+            }
+        }
+        let mut loops = Vec::new();
+        while let Some((&start, _)) = next.iter().next() {
+            let mut ring = Vec::new();
+            let mut k = start;
+            while let Some(to) = next.remove(&k) {
+                ring.push(point[&k]);
+                k = to;
+                if k == start {
+                    break;
+                }
+            }
+            if ring.len() >= 3 {
+                loops.push(ring);
+            }
+        }
+        loops
+    }
+}
+
+/// Ramer–Douglas–Peucker on a closed ring, tolerance `tol`.
+fn simplify(ring: &[(f64, f64)], tol: f64) -> Vec<(f64, f64)> {
+    fn rdp(p: &[(f64, f64)], tol: f64, out: &mut Vec<(f64, f64)>) {
+        let (a, b) = (p[0], p[p.len() - 1]);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = libm::hypot(dx, dy).max(1e-12);
+        let (mut far, mut at) = (0.0, 0);
+        for (k, q) in p.iter().enumerate().take(p.len() - 1).skip(1) {
+            let d = ((q.0 - a.0) * dy - (q.1 - a.1) * dx).abs() / len;
+            if d > far {
+                (far, at) = (d, k);
+            }
+        }
+        if far > tol {
+            rdp(&p[..=at], tol, out);
+            rdp(&p[at..], tol, out);
+        } else {
+            out.push(a);
+        }
+    }
+    if ring.len() < 4 {
+        return ring.to_vec();
+    }
+    // Split the ring at its first point and the point farthest from it.
+    let far = (1..ring.len())
+        .max_by(|&i, &j| {
+            let d = |k: usize| libm::hypot(ring[k].0 - ring[0].0, ring[k].1 - ring[0].1);
+            d(i).total_cmp(&d(j))
+        })
+        .unwrap_or(1);
+    let mut out = Vec::new();
+    let first: Vec<(f64, f64)> = ring[..=far].to_vec();
+    let mut second: Vec<(f64, f64)> = ring[far..].to_vec();
+    second.push(ring[0]);
+    rdp(&first, tol, &mut out);
+    rdp(&second, tol, &mut out);
+    out
+}
+
+/// The region bounded by `loops` (from [`Grid::loops`]) as shapes (outer
+/// rings with their holes), each loop simplified to `tol` µm first.
+pub fn region(loops: &[Vec<(f64, f64)>], tol: f64) -> Result<Vec<Shape>, OpError> {
+    let rings: Vec<Shape> = loops
+        .iter()
+        .map(|l| {
+            let mut pts: Vec<Point> = simplify(l, tol)
+                .iter()
+                .map(|p| Point::new(round(p.0), round(p.1)))
+                .collect();
+            pts.dedup();
+            vec![pts]
+        })
+        .filter(|s| s[0].len() >= 3)
+        .collect();
+    boolean(&rings, &[], Bool::Union)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ll_core::ops::total_area2;
+
+    #[test]
+    fn a_disc_field_contours_to_a_disc() {
+        // f = |p| − 40 mm: the region {f ≤ 0} is a 40 mm disc.
+        let f = |x: f64, y: f64| libm::hypot(x, y) - 40_000.0;
+        let g = Grid::sample((-60_000.0, -60_000.0), (60_000.0, 60_000.0), 500.0, f);
+        let r = region(&g.loops(0.0, None), 10.0).unwrap();
+        assert_eq!(r.len(), 1);
+        let a = total_area2(&r) as f64 / 2.0;
+        let want = core::f64::consts::PI * 40_000.0 * 40_000.0;
+        assert!((a / want - 1.0).abs() < 0.002, "{a} vs {want}");
+    }
+
+    #[test]
+    fn an_annulus_keeps_its_hole() {
+        // f = | |p| − 30 mm | − 10 mm: an annulus 20–40 mm.
+        let f = |x: f64, y: f64| (libm::hypot(x, y) - 30_000.0).abs() - 10_000.0;
+        let g = Grid::sample((-60_000.0, -60_000.0), (60_000.0, 60_000.0), 500.0, f);
+        let r = region(&g.loops(0.0, Some(&f)), 10.0).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].len(), 2, "outer ring and hole");
+        let a = total_area2(&r) as f64 / 2.0;
+        let want = core::f64::consts::PI * (40_000.0f64 * 40_000.0 - 20_000.0 * 20_000.0);
+        assert!((a / want - 1.0).abs() < 0.005, "{a} vs {want}");
+    }
+}

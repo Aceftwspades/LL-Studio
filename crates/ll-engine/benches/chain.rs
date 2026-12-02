@@ -113,6 +113,27 @@ fn chain(c: &mut Criterion) {
     g.finish();
 }
 
+/// The export budget (PLAN §6.3: ≤ 3 s a layer, ≤ 20 s a 7-layer stack)
+/// re-measured on escape-time layers (M3b): a 260 mm Julia tunnel, seven
+/// layers, evaluated cold with full checks.
+fn escape_time(c: &mut Criterion) {
+    let p = profiles();
+    let wood = ll_gen::recipe::Wood::PLY;
+    let Some(piece) = ll_gen::recipe::julia_piece(7, 260_000, 6_000, wood, "rabbit") else {
+        return;
+    };
+    let mut g = c.benchmark_group("escape_time_260mm");
+    g.sample_size(10);
+    g.bench_function("julia_tunnel_cold_full", |b| {
+        b.iter(|| {
+            Evaluator::new(1 << 30)
+                .evaluate(black_box(&piece), &p, Lod::Full)
+                .map(|e| e.issues.len())
+        });
+    });
+    g.finish();
+}
+
 use ll_engine::coordinator::{Coordinator, Msg, Update};
 
 fn twist_edit(seq: u64, twist: i64) -> Msg {
@@ -207,5 +228,5 @@ fn coordinator_messages(c: &mut Criterion) {
     g.finish();
 }
 
-criterion_group!(benches, chain, coordinator_messages);
+criterion_group!(benches, chain, coordinator_messages, escape_time);
 criterion_main!(benches);

@@ -54,7 +54,7 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 20] = [
+pub const FAMILIES: [&str; 21] = [
     "lace",
     "frame",
     "web",
@@ -71,6 +71,7 @@ pub const FAMILIES: [&str; 20] = [
     "moire",
     "fractal",
     "curve",
+    "julia",
     "checker",
     "truchet",
     "penrose",
@@ -562,6 +563,112 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 return Err(bad("centre_hole", "leaves no room for the pattern"));
             }
             Ok(contours(crate::dotfield::dotfield(&spec, ctx.min_gap)))
+        }
+        "julia" => {
+            let c_text = match band.params.get(&ParamKey("c".to_owned())) {
+                None => "rabbit".to_owned(),
+                Some(ParamValue::Text(t)) => t.clone(),
+                Some(_) => return Err(bad("c", "needs a name or x,y")),
+            };
+            let c = crate::julia::parse_c(&c_text).ok_or_else(|| {
+                bad(
+                    "c",
+                    &format!(
+                        "`{c_text}` isn't x,y (each within ±2) nor one of: {}",
+                        crate::julia::PRESETS.map(|p| p.0).join(", ")
+                    ),
+                )
+            })?;
+            if !crate::julia::connected(c) {
+                return Err(bad(
+                    "c",
+                    "its Julia set is dust (c is outside the Mandelbrot set), so its \
+                     windows would fall apart: pick c inside it, or a preset",
+                ));
+            }
+            let form = match band.params.get(&ParamKey("form".to_owned())) {
+                None => "web".to_owned(),
+                Some(ParamValue::Text(t)) if ["web", "window", "set"].contains(&t.as_str()) => {
+                    t.clone()
+                }
+                Some(_) => return Err(bad("form", "must be web, window or set")),
+            };
+            let rim = p.len("rim", scaled(12_000, d, 200_000).max(8_000), (1_000, d / 2))?;
+            let wall = p.len("wall", 2_500, (500, 20_000))?;
+            let corner = p.len("corner", 0, (0, 20_000))?;
+            let depth = p.len("depth", 4_000, (1_000, 50_000))?;
+            let turn = p.int("turn", 0, (-360_000, 360_000))?;
+            let scale = p.len("scale", 0, (0, 10_000_000))?;
+            let hang_hole = p.len("hang_hole", 4_000.min(rim - 5_000).max(0), any)?;
+            let r_win = f64::from(d / 2 - rim);
+            let rings = p.count("rings", 4, (1, 12))?;
+            let level = p.int("level", 0, (0, 2_000_000_000))?;
+            // The scale and a default level, when not given: the plan for
+            // a stack (the web's rings are its levels after the front).
+            let windows = if form == "web" { rings as usize + 1 } else { 7 };
+            let planned = if scale == 0 || (form != "set" && level == 0) {
+                Some(
+                    crate::julia::plan(c, windows, r_win, f64::from(depth)).ok_or_else(|| {
+                        FamilyError::Geometry(
+                            "the piece is too small to keep that depth clear of the set".to_owned(),
+                        )
+                    })?,
+                )
+            } else {
+                None
+            };
+            let unit = if scale > 0 {
+                f64::from(scale)
+            } else {
+                planned.as_ref().map_or(1.0, |p| p.unit)
+            };
+            let view = crate::julia::View::new(c, unit, turn);
+            let geometry = |e: ll_core::ops::OpError| FamilyError::Geometry(e.to_string());
+            let mut out = BandHoles {
+                contours: crate::julia::hang(d, rim, hang_hole),
+                ..BandHoles::default()
+            };
+            match form.as_str() {
+                "window" => {
+                    let t = if level > 0 {
+                        f64::from(level) / 1.0e9
+                    } else {
+                        planned.as_ref().map_or(0.05, |p| p.levels[3])
+                    };
+                    out.shapes = crate::julia::window(&view, t, r_win, wall, ctx.min_gap, ctx.tol)
+                        .map_err(geometry)?;
+                }
+                "set" => {
+                    let opened =
+                        crate::julia::set_holes(&view, r_win, wall, corner, ctx.min_gap, ctx.tol)
+                            .map_err(geometry)?;
+                    out.shapes = opened.holes;
+                    out.solid = opened.solid;
+                }
+                _ => {
+                    let levels = match &planned {
+                        Some(p) => p.levels[1..].to_vec(),
+                        // A given scale: plan the levels for it all the same
+                        // (the plan's own scale is set aside).
+                        None => crate::julia::plan(c, windows, r_win, f64::from(depth))
+                            .map(|p| p.levels[1..].to_vec())
+                            .unwrap_or_default(),
+                    };
+                    let spec = crate::julia::Web {
+                        levels,
+                        spokes: p.count("spokes", 24, (0, 96))?,
+                        spoke_turn: f64::from(p.int("spoke_turn", 0, (-360_000, 360_000))?)
+                            / 360_000.0,
+                        set: p.count("set", 1, (0, 1))? == 1,
+                    };
+                    let opened =
+                        crate::julia::web(&view, &spec, r_win, wall, corner, ctx.min_gap, ctx.tol)
+                            .map_err(geometry)?;
+                    out.shapes = opened.holes;
+                    out.solid = opened.solid;
+                }
+            }
+            Ok(out)
         }
         "doyle" => {
             let base = crate::doyle::DoyleSpec::spiral_200();
