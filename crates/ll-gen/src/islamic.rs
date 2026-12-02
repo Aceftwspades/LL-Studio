@@ -38,6 +38,26 @@ pub enum Tiling {
     /// Cairo: pentagons (angles 120°, 120°, 90°, 120°, 90°), in pairs
     /// that form hexagons crossing at right angles.
     Cairo,
+    /// 3.3.3.3.3.3: triangles.
+    Triangle,
+    /// 3.6.3.6: hexagons and triangles meeting at vertices (trihexagonal).
+    Trihex,
+    /// 4.6.12: dodecagons, hexagons and squares (truncated trihexagonal).
+    Dodeca,
+    /// 3.12.12: dodecagons and triangles (truncated hexagonal).
+    DodecaTri,
+    /// 3.4.6.4: hexagons, squares and triangles (rhombitrihexagonal).
+    Rhombitri,
+    /// Rhombille (Laves, 3.6.3.6's dual): 60° rhombi, three to a hexagon,
+    /// the tumbling blocks.
+    Rhombille,
+    /// Deltoidal trihexagonal (Laves, 3.4.6.4's dual): kites.
+    Deltoidal,
+    /// Kisrhombille (Laves, 4.6.12's dual): 30-60-90 triangles.
+    Kisrhombille,
+    /// Triakis triangular (Laves, 3.12.12's dual): obtuse isosceles
+    /// triangles.
+    Triakis,
 }
 
 impl Tiling {
@@ -48,8 +68,50 @@ impl Tiling {
             "hex" => Self::Hex,
             "octagon" => Self::Octagon,
             "cairo" => Self::Cairo,
+            "triangle" | "3.3.3.3.3.3" => Self::Triangle,
+            "trihex" | "3.6.3.6" => Self::Trihex,
+            "dodeca" | "4.6.12" => Self::Dodeca,
+            "dodeca-tri" | "3.12.12" => Self::DodecaTri,
+            "rhombitri" | "3.4.6.4" => Self::Rhombitri,
+            "rhombille" => Self::Rhombille,
+            "deltoidal" => Self::Deltoidal,
+            "kisrhombille" => Self::Kisrhombille,
+            "triakis" => Self::Triakis,
             _ => return None,
         })
+    }
+
+    /// Every tiling's name, as `--tiling` takes it.
+    pub const NAMES: [&'static str; 13] = [
+        "square",
+        "hex",
+        "octagon",
+        "cairo",
+        "triangle",
+        "trihex",
+        "dodeca",
+        "dodeca-tri",
+        "rhombitri",
+        "rhombille",
+        "deltoidal",
+        "kisrhombille",
+        "triakis",
+    ];
+
+    /// The default polygon edge relative to the octagon tiling's, in
+    /// tenths, so the stars come out a similar size.
+    pub const fn edge_tenths(self) -> i32 {
+        match self {
+            Self::Square | Self::Hex | Self::Octagon | Self::Rhombitri | Self::Deltoidal => 10,
+            Self::Cairo => 15,
+            Self::Triangle => 20,
+            Self::Trihex => 12,
+            Self::Dodeca | Self::DodecaTri | Self::Triakis => 8,
+            // Its stars cluster a dodecagon's span apart: a smaller edge
+            // keeps clusters right out to the rim.
+            Self::Kisrhombille => 6,
+            Self::Rhombille => 14,
+        }
     }
 
     /// The classic contact angle, millidegrees.
@@ -59,6 +121,9 @@ impl Tiling {
             Self::Hex => 60_000,
             Self::Octagon => 67_500,
             Self::Cairo => 60_000,
+            Self::Triangle | Self::Trihex | Self::Rhombille => 60_000,
+            Self::Dodeca | Self::DodecaTri | Self::Rhombitri => 60_000,
+            Self::Deltoidal | Self::Kisrhombille | Self::Triakis => 55_000,
         }
     }
 }
@@ -180,6 +245,199 @@ fn polygons(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
                 add(p);
             }
         }
+        Tiling::Triangle
+        | Tiling::Trihex
+        | Tiling::Dodeca
+        | Tiling::DodecaTri
+        | Tiling::Rhombitri => {
+            for p in archimedean(t, a, reach) {
+                add(p);
+            }
+        }
+        Tiling::Rhombille | Tiling::Deltoidal | Tiling::Kisrhombille | Tiling::Triakis => {
+            let primal = match t {
+                Tiling::Rhombille => Tiling::Trihex,
+                Tiling::Deltoidal => Tiling::Rhombitri,
+                Tiling::Kisrhombille => Tiling::Dodeca,
+                _ => Tiling::DodecaTri,
+            };
+            for p in dual(&archimedean(primal, a, reach + 4.0 * a)) {
+                add(p);
+            }
+        }
+    }
+    out
+}
+
+/// Points of the triangular lattice of spacing `l` within `reach` (plus a
+/// cell) of the origin.
+fn tri_lattice(l: f64, reach: f64) -> Vec<(f64, f64)> {
+    let s3 = libm::sqrt(3.0);
+    let k = round(reach / l) + 3;
+    let mut out = Vec::new();
+    // A row j is shifted j/2 cells, so i runs twice as far to cover the
+    // disc's corners.
+    for j in -k..=k {
+        for i in -2 * k..=2 * k {
+            let c = (
+                f64::from(i) * l + f64::from(j) * l / 2.0,
+                f64::from(j) * l * s3 / 2.0,
+            );
+            if libm::hypot(c.0, c.1) <= reach + 2.0 * l {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// The triangular-lattice Archimedean tilings with edge `a`, out past
+/// `reach`. Polygons are regular, placed by their centres:
+///
+/// - 3⁶: up and down triangles on a lattice of spacing a.
+/// - 3.6.3.6: hexagons (a vertex toward each neighbour) 2a apart, and the
+///   triangle on each hexagon edge (shared by three hexagons, so deduped).
+/// - 4.6.12: dodecagons a(3 + √3) apart (an edge toward each neighbour), a
+///   square between each pair, a hexagon at each lattice triangle's centre.
+/// - 3.12.12: dodecagons a(2 + √3) apart, edge to edge, a triangle in each
+///   gap.
+/// - 3.4.6.4: hexagons a(1 + √3) apart (an edge toward each neighbour), a
+///   square between each pair, a triangle at each lattice triangle's
+///   centre.
+fn archimedean(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
+    use core::f64::consts::PI;
+    let s3 = libm::sqrt(3.0);
+    let deg = |d: f64| d * PI / 180.0;
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut push = |p: Poly, out: &mut Vec<Poly>| {
+        #[expect(clippy::cast_precision_loss, reason = "a polygon's vertex count")]
+        let n = p.len() as f64;
+        let c = (
+            p.iter().map(|v| v.0).sum::<f64>() / n,
+            p.iter().map(|v| v.1).sum::<f64>() / n,
+        );
+        if seen.insert((round(c.0 / 10.0), round(c.1 / 10.0), p.len())) {
+            out.push(p);
+        }
+    };
+    // A lattice triangle's centres: up (c, c+e₁, c+e₂) and down (c, c+e₂,
+    // c+e₂−e₁).
+    let centres =
+        |c: (f64, f64), l: f64| ((c.0 + l / 2.0, c.1 + l / (2.0 * s3)), (c.0, c.1 + l / s3));
+    match t {
+        Tiling::Triangle => {
+            for c in tri_lattice(a, reach) {
+                let (up, down) = centres(c, a);
+                push(regular(up, 3, a / s3, deg(90.0)), &mut out);
+                push(regular(down, 3, a / s3, deg(30.0)), &mut out);
+            }
+        }
+        Tiling::Trihex => {
+            for c in tri_lattice(2.0 * a, reach) {
+                let h = regular(c, 6, a, 0.0);
+                for k in 0..6 {
+                    let (p, q) = (h[k], h[(k + 1) % 6]);
+                    let apex = (p.0 + q.0 - c.0, p.1 + q.1 - c.1);
+                    push(vec![p, apex, q], &mut out);
+                }
+                push(h, &mut out);
+            }
+        }
+        Tiling::Dodeca | Tiling::Rhombitri => {
+            let (l, n, r, rot) = if t == Tiling::Dodeca {
+                (
+                    a * (3.0 + s3),
+                    12,
+                    a / (2.0 * libm::sin(PI / 12.0)),
+                    deg(15.0),
+                )
+            } else {
+                (a * (1.0 + s3), 6, a, deg(30.0))
+            };
+            for c in tri_lattice(l, reach) {
+                push(regular(c, n, r, rot), &mut out);
+                for d in [0.0, 60.0, 120.0] {
+                    let m = (
+                        c.0 + l / 2.0 * libm::cos(deg(d)),
+                        c.1 + l / 2.0 * libm::sin(deg(d)),
+                    );
+                    push(regular(m, 4, a / libm::sqrt(2.0), deg(d + 45.0)), &mut out);
+                }
+                let (up, down) = centres(c, l);
+                if t == Tiling::Dodeca {
+                    push(regular(up, 6, a, 0.0), &mut out);
+                    push(regular(down, 6, a, 0.0), &mut out);
+                } else {
+                    push(regular(up, 3, a / s3, deg(90.0)), &mut out);
+                    push(regular(down, 3, a / s3, deg(30.0)), &mut out);
+                }
+            }
+        }
+        _ => {
+            // 3.12.12.
+            let l = a * (2.0 + s3);
+            for c in tri_lattice(l, reach) {
+                push(
+                    regular(c, 12, a / (2.0 * libm::sin(PI / 12.0)), deg(15.0)),
+                    &mut out,
+                );
+                let (up, down) = centres(c, l);
+                push(regular(up, 3, a / s3, deg(30.0)), &mut out);
+                push(regular(down, 3, a / s3, deg(90.0)), &mut out);
+            }
+        }
+    }
+    // Counter-clockwise, as hankin() expects.
+    for p in &mut out {
+        let area: f64 = (0..p.len())
+            .map(|i| {
+                let (u, v) = (p[i], p[(i + 1) % p.len()]);
+                u.0 * v.1 - v.0 * u.1
+            })
+            .sum();
+        if area < 0.0 {
+            p.reverse();
+        }
+    }
+    out
+}
+
+/// The polygons round a vertex: each one's centre and interior angle.
+type Ring = Vec<((f64, f64), f64)>;
+
+/// The dual of a tiling of regular polygons: a face for each vertex the
+/// polygons go all the way round, its corners the polygons' centres in
+/// turn (the Laves tilings from the Archimedean).
+fn dual(polys: &[Poly]) -> Vec<Poly> {
+    let mut at: std::collections::BTreeMap<(i32, i32), Ring> = std::collections::BTreeMap::new();
+    for p in polys {
+        #[expect(clippy::cast_precision_loss, reason = "a polygon's vertex count")]
+        let n = p.len() as f64;
+        let c = (
+            p.iter().map(|v| v.0).sum::<f64>() / n,
+            p.iter().map(|v| v.1).sum::<f64>() / n,
+        );
+        // The interior angle at each vertex, to tell a full ring.
+        let inner = core::f64::consts::PI * (n - 2.0) / n;
+        for v in p {
+            at.entry((round(v.0 / 10.0), round(v.1 / 10.0)))
+                .or_default()
+                .push((c, inner));
+        }
+    }
+    let mut out = Vec::new();
+    for ((vx, vy), ring) in at {
+        let full: f64 = ring.iter().map(|r| r.1).sum();
+        if (full - core::f64::consts::TAU).abs() > 1e-6 {
+            continue;
+        }
+        let v = (f64::from(vx) * 10.0, f64::from(vy) * 10.0);
+        let mut cs: Vec<(f64, f64)> = ring.into_iter().map(|r| r.0).collect();
+        cs.sort_by(|p, q| {
+            libm::atan2(p.1 - v.1, p.0 - v.0).total_cmp(&libm::atan2(q.1 - v.1, q.0 - v.0))
+        });
+        out.push(cs);
     }
     out
 }
@@ -339,12 +597,17 @@ pub fn islamic(
     let lo = i64::from(r_in);
     // Inside the rim and outside the hub: every vertex, not an average (a
     // sliver hugging the rim circle from outside averages to inside it).
+    // The margin covers the noding: snapping to the 10 µm grid moves a
+    // crossing up to 7 µm and the rim's flattening another 5, so a cell the
+    // rim cuts can have a corner 12 µm past it; 50 µm is still far thinner
+    // than any sliver that could open.
+    const MARGIN: i64 = 50;
     let cells: Vec<_> = all
         .into_iter()
         .filter(|f| {
             f.outer.iter().all(|p| {
                 let r2 = i64::from(p.x).pow(2) + i64::from(p.y).pow(2);
-                r2 <= (hi + 10).pow(2) && r2 >= (lo - 10).max(0).pow(2)
+                r2 <= (hi + MARGIN).pow(2) && r2 >= (lo - MARGIN).max(0).pow(2)
             })
         })
         .collect();
@@ -388,6 +651,58 @@ mod tests {
             spec.tiling
         );
         opened.holes.len()
+    }
+
+    #[test]
+    fn the_new_tilings_cut_clean_and_reach_the_rim_all_round() {
+        for name in [
+            "triangle",
+            "trihex",
+            "dodeca",
+            "dodeca-tri",
+            "rhombitri",
+            "rhombille",
+            "deltoidal",
+            "kisrhombille",
+            "triakis",
+        ] {
+            let tiling = Tiling::parse(name).unwrap();
+            let spec = IslamicSpec {
+                diameter: 200_000,
+                rim: 15_000,
+                tiling,
+                edge: 17_500 * tiling.edge_tenths() / 10,
+                angle_mdeg: tiling.classic_mdeg(),
+                ..IslamicSpec::star_160()
+            };
+            assert!(check(&spec) > 15, "{name}: too few cells");
+            // Cells right out to the rim in every direction: in each of 12
+            // sectors, a hole beyond 70% of the rim's radius (a cell the rim
+            // cuts once went missing, leaving solid patches).
+            let (_, opened) = islamic(&spec, 2_500, 10).unwrap();
+            let mut sectors = [false; 12];
+            for h in &opened.holes {
+                let r = &h[0];
+                #[expect(clippy::cast_precision_loss, reason = "a test's centre")]
+                let n = r.len() as f64;
+                let x = r.iter().map(|q| f64::from(q.x)).sum::<f64>() / n;
+                let y = r.iter().map(|q| f64::from(q.y)).sum::<f64>() / n;
+                if libm::hypot(x, y) > 0.7 * 85_000.0 {
+                    let a = libm::atan2(y, x).rem_euclid(core::f64::consts::TAU);
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "a sector index"
+                    )]
+                    let k = ((a / core::f64::consts::TAU * 12.0) as usize).min(11);
+                    sectors[k] = true;
+                }
+            }
+            assert!(
+                sectors.iter().all(|&s| s),
+                "{name}: a sector without cells at the rim: {sectors:?}"
+            );
+        }
     }
 
     #[test]

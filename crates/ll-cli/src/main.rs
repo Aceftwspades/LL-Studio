@@ -46,8 +46,8 @@ USAGE:
                     [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
-                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|kumiko|truchet|penrose] [--bands M,M,..] [--circles N] [--kumiko NAME]
-                    [--tiling square|hex|octagon|cairo] [--seed N] [--two-colour] [--bridges grid|corners]
+                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|doyle|dotfield|kumiko|truchet|penrose] [--bands M,M,..] [--circles N] [--doyle P,Q] [--kumiko NAME]
+                    [--tiling square|hex|octagon|cairo|triangle|trihex|dodeca|dodeca-tri|rhombitri|rhombille|deltoidal|kisrhombille|triakis] [--seed N] [--two-colour] [--bridges grid|corners]
                     [--copies N | --names CSV] [--sheet WxH] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
                     [--generations N] [--fill petals|all]
                     [--outline-svg FILE [--size MM] [--frame MM]]
@@ -55,21 +55,28 @@ USAGE:
                                         side --size, default 100 mm; solid frame default 6 mm)
                     [--outline superellipse [--exponent E] | superformula [--m N --n1 X --n2 X --n3 X] | koch [--depth N]]
                                         a squircle or Gielis shape, --size across, the same way
+                    [--outline rect --width MM --height MM [--corner MM]]
+                                        a rectangle filled to its frame: with --pattern islamic or
+                                        kumiko, a jali or kumiko screen
                                         web: rings crossed by spokes, every cell opened;
                                         defaults 16 spokes, 1 ring, 30° twist, 2.5 mm walls
                                         flower: Seed (1 ring) / Flower of Life (2+ rings);
                                         petals open, curved triangles solid unless --fill all
                                         apollonian: a circle packing, --circles round a centre
                                         one (default 3, the classic gasket), filled to 3.5 mm holes
+                                        doyle: a Doyle spiral, each circle touching six, P arms one
+                                        way and Q the other (default 8,13)
+                                        dotfield: Poisson-disc dots a wall apart, 8 mm at the
+                                        centre to 3 mm at the rim (--seed N)
                                         rosette --bands, innermost first: petals, zigzag, scallop,
                                         spokes, or guilloché and spiral bands: wave, braid,
-                                        loops, spiral, lattice
+                                        loops, spiral, lattice, lissajous
     ll-cli stack [--diameter MM] [--spacers-high N] [--material ID] [--thickness MM] [--kerf MM]
                  [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -86,6 +93,9 @@ USAGE:
                                         lattice bands;
                                         apollonian: a circle-packing gasket at the back, packings
                                         round growing windows in front;
+                                        doyle: Doyle spirals, a different one per layer, round
+                                        growing windows;
+                                        bokeh: dot fields, fine at the back, large at the front;
                                         opart: two checkerboards swollen by a bulge, the front
                                         opening the even squares and the back the odd (2 layers);
                                         fractal: a Sierpinski carpet or triangle, a level deeper on

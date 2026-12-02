@@ -2,6 +2,8 @@
 //!
 //! See `docs/ARCHITECTURE.md` §1 for this crate's responsibilities.
 
+pub mod dotfield;
+pub mod doyle;
 pub mod family;
 pub mod flower;
 pub mod fractal;

@@ -42,6 +42,10 @@ pub(crate) struct Options {
     pub(crate) apollonian: Option<u32>,
     /// `--pattern kumiko`: the pattern name (None = not kumiko).
     pub(crate) kumiko: Option<String>,
+    /// `--pattern doyle`: the spiral's arm counts (None = not Doyle).
+    pub(crate) doyle: Option<(u32, u32)>,
+    /// `--pattern dotfield`: the field's seed (None = not a dot field).
+    pub(crate) dotfield: Option<u64>,
     /// `--pattern truchet`: (seed, two-colour) (None = not Truchet).
     pub(crate) truchet: Option<(u64, bool)>,
     /// `--bridges corners`: Truchet corner bridges instead of the grid.
@@ -113,6 +117,8 @@ impl Default for Options {
             sunflower: false,
             apollonian: None,
             kumiko: None,
+            doyle: None,
+            dotfield: None,
             corner_bridges: false,
             copies: 1,
             names: Vec::new(),
@@ -236,6 +242,35 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
             id: BandId::new(2),
             family: "penrose".to_owned(),
             params: std::collections::BTreeMap::new(),
+            seed: 0,
+        });
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if let Some(seed) = opts.dotfield {
+        let band = Arc::new(Band {
+            id: BandId::new(2),
+            family: "dotfield".to_owned(),
+            params: std::collections::BTreeMap::new(),
+            seed,
+        });
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if let Some((pa, qa)) = opts.doyle {
+        let band = Arc::new(Band {
+            id: BandId::new(2),
+            family: "doyle".to_owned(),
+            params: [
+                (ParamKey("p".to_owned()), ParamValue::Int(i64::from(pa))),
+                (ParamKey("q".to_owned()), ParamValue::Int(i64::from(qa))),
+            ]
+            .into_iter()
+            .collect(),
             seed: 0,
         });
         p.layers = vec![Arc::new(Layer {
@@ -415,6 +450,8 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
     let mut out = None;
     let (mut svg, mut size, mut frame) = (None::<String>, 100_000, 6_000);
     let mut shaped: Option<crate::piece::Shaped> = None;
+    // `--outline rect`: (width, height, corner), filled to its frame.
+    let mut rect: Option<(i32, i32, i32)> = None;
     let mut i = 0;
     while i < args.len() {
         let name = args[i].as_str();
@@ -429,7 +466,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
             "--size" => size = crate::piece::um(val, name)?,
             "--frame" => frame = crate::piece::um(val, name)?,
             "--outline" => match val.map(String::as_str) {
-                Some("round") => shaped = None,
+                Some("round") => (shaped, rect) = (None, None),
+                Some("rect") => {
+                    shaped = None;
+                    rect = Some(rect.unwrap_or((size, size, 6_000)));
+                }
                 Some(s @ ("superellipse" | "superformula" | "koch")) => {
                     let mut sh = crate::piece::Shaped::new(s == "superellipse");
                     if let Some(old) = shaped {
@@ -444,10 +485,20 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 }
                 _ => {
                     return Err(
-                        "--outline must be round, superellipse, superformula or koch".to_owned(),
+                        "--outline must be round, rect, superellipse, superformula or koch"
+                            .to_owned(),
                     );
                 }
             },
+            "--width" | "--height" | "--corner" => {
+                let v = crate::piece::um(val, name)?;
+                let r = rect.get_or_insert((size, size, 6_000));
+                match name {
+                    "--width" => r.0 = v,
+                    "--height" => r.1 = v,
+                    _ => r.2 = v,
+                }
+            }
             "--exponent" | "--m" | "--n1" | "--n2" | "--n3" | "--depth" => {
                 let sh =
                     shaped.get_or_insert_with(|| crate::piece::Shaped::new(name == "--exponent"));
@@ -493,12 +544,14 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 Some("kumiko") => {
                     o.kumiko = Some(o.kumiko.take().unwrap_or_else(|| "asanoha".to_owned()));
                 }
+                Some("doyle") => o.doyle = Some(o.doyle.unwrap_or((8, 13))),
+                Some("dotfield") => o.dotfield = Some(o.dotfield.unwrap_or(1)),
                 Some("islamic") => {
                     o.islamic = Some(o.islamic.take().unwrap_or_else(|| "octagon".to_owned()));
                 }
                 _ => {
                     return Err(
-                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, apollonian, kumiko, truchet or penrose"
+                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, apollonian, doyle, dotfield, kumiko, truchet or penrose"
                             .to_owned(),
                     );
                 }
@@ -509,6 +562,8 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                     .ok_or("--seed needs a whole number")?;
                 if let Some(t) = &mut o.truchet {
                     t.0 = seed;
+                } else if o.dotfield.is_some() {
+                    o.dotfield = Some(seed);
                 } else {
                     o.voronoi = Some(seed);
                 }
@@ -528,9 +583,12 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 continue;
             }
             "--tiling" => {
-                let v = val.ok_or("--tiling needs square, hex, octagon or cairo")?;
+                let v = val.ok_or("--tiling needs a tiling name, e.g. octagon")?;
                 if ll_gen::islamic::Tiling::parse(v).is_none() {
-                    return Err("--tiling must be square, hex, octagon or cairo".to_owned());
+                    return Err(format!(
+                        "--tiling must be one of: {}",
+                        ll_gen::islamic::Tiling::NAMES.join(", ")
+                    ));
                 }
                 o.islamic = Some(v.clone());
             }
@@ -545,6 +603,20 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                     ));
                 }
                 o.rosette = Some(v.clone());
+            }
+            "--doyle" => {
+                let v = val.ok_or("--doyle needs P,Q, e.g. 8,13")?;
+                let (a, b) = v.split_once(',').ok_or("--doyle needs P,Q, e.g. 8,13")?;
+                let pq = (a.trim().parse::<u32>(), b.trim().parse::<u32>());
+                let (Ok(pa), Ok(qa)) = pq else {
+                    return Err("--doyle needs two whole numbers, e.g. 8,13".to_owned());
+                };
+                if ll_gen::doyle::Spiral::solve(pa, qa).is_none() {
+                    return Err(format!(
+                        "there's no ({pa}, {qa}) Doyle spiral; try 8,13 or 5,8"
+                    ));
+                }
+                o.doyle = Some((pa, qa));
             }
             "--kumiko" => {
                 let v = val.ok_or("--kumiko needs a pattern name")?;
@@ -644,6 +716,24 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
         }
         i += 2;
     }
+    if let Some((w, h, r)) = rect {
+        // A rectangle filled to its frame (a jali or kumiko screen), as a
+        // silhouette.
+        if svg.is_some() || shaped.is_some() {
+            return Err("--outline rect can't take --outline-svg or another shape".to_owned());
+        }
+        if !(40_000..=290_000).contains(&w) || !(40_000..=290_000).contains(&h) {
+            return Err("--width and --height must be 40–290 mm".to_owned());
+        }
+        if !(5_000..=40_000).contains(&frame) {
+            return Err("--frame must be 5–40 mm".to_owned());
+        }
+        let (wl, hl) = (i64::from(w), i64::from(h));
+        o.spec.diameter = i32::try_from((wl * wl + hl * hl).isqrt())
+            .unwrap_or(290_000)
+            .min(290_000);
+        o.silhouette = Some((crate::piece::rounded_rect_points(w, h, r), w, h, frame));
+    }
     if let Some(sh) = shaped {
         if svg.is_some() {
             return Err("a shaped --outline can't take --outline-svg".to_owned());
@@ -717,6 +807,8 @@ mod tests {
             "voronoi",
             "sunflower",
             "apollonian",
+            "doyle",
+            "dotfield",
             "kumiko",
             "truchet",
             "penrose",
@@ -748,6 +840,38 @@ mod tests {
         }
         let bad = ["--outline-svg", &path, "--size", "20"].map(str::to_owned);
         assert!(parse(&bad).is_err());
+    }
+
+    #[test]
+    fn rectangular_screens_cut_clean() {
+        // A jali screen (an Islamic star lattice) and a kumiko panel.
+        for extra in [
+            &["--pattern", "islamic", "--tiling", "octagon"][..],
+            &["--pattern", "kumiko", "--kumiko", "goma"][..],
+        ] {
+            let mut a: Vec<String> = [
+                "--outline",
+                "rect",
+                "--width",
+                "180",
+                "--height",
+                "260",
+                "--frame",
+                "10",
+            ]
+            .map(str::to_owned)
+            .to_vec();
+            a.extend(extra.iter().map(|s| (*s).to_owned()));
+            let (o, _) = parse(&a).unwrap();
+            let (_, w, h, frame) = o.silhouette.clone().unwrap();
+            assert_eq!((w, h, frame), (180_000, 260_000, 10_000));
+            let out = run(&o).unwrap();
+            assert!(
+                out.report.iter().all(|l| l.starts_with("info")),
+                "{extra:?}: {:?}",
+                out.report
+            );
+        }
     }
 
     #[test]

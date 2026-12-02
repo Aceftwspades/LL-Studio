@@ -731,6 +731,93 @@ pub fn kumiko_piece(
     piece_from(kumiko_mandala(layers, wood, 100, pattern), diameter, gap)
 }
 
+/// A **Doyle** mandala (PLAN §4 circle packings, M3a): a Doyle spiral on
+/// every layer, a different pair of arm counts each, round windows that
+/// grow toward the front (the back whole, to the smallest hole), each
+/// turned 9° on from the layer behind.
+pub fn doyle_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let inner = diameter / 2 - MANDALA_RIM;
+    let arms = [(8, 13), (6, 9), (5, 8), (8, 8), (7, 11)];
+    (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let (p, q) = arms[usize::try_from(i).unwrap_or(0) % arms.len()];
+            let mut params = vec![
+                ("p", ParamValue::Int(p)),
+                ("q", ParamValue::Int(q)),
+                ("turn", ParamValue::Int(i64::from(i) * 9_000)),
+                ("rim", len(MANDALA_RIM)),
+                ("wall", len(wood.wall)),
+                ("hang_hole", len(4_000)),
+            ];
+            if i > 0 {
+                let t = if n > 2 {
+                    f64::from(i - 1) / f64::from(n - 2)
+                } else {
+                    1.0
+                };
+                let window = round(f64::from(inner) * (0.2 + 0.5 * t));
+                params.push(("centre_hole", len(2 * window)));
+                params.push(("hub", len(HUB_RING)));
+            }
+            (role, vec![band(first_id + i, "doyle", params)])
+        })
+        .collect()
+}
+
+/// A **bokeh** piece (PLAN §4's dot fields, M3a): a Poisson-disc dot field
+/// on every layer, fine at the back and large at the front, a different
+/// field each, so the front's dots open onto the finer ones behind.
+pub fn bokeh_mandala(layers: u32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 6);
+    (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let t = f64::from(i) / f64::from(n - 1);
+            // Centre dots 4 → 14 mm back to front, the rim's 3 → 6 mm.
+            let dot = round(4_000.0 + 10_000.0 * t);
+            let edge = round(3_000.0 + 3_000.0 * t);
+            let mut b = (*band(
+                first_id + i,
+                "dotfield",
+                vec![
+                    ("dot", len(dot)),
+                    ("dot_edge", len(edge)),
+                    ("rim", len(MANDALA_RIM)),
+                    ("wall", len(wood.wall)),
+                    ("hang_hole", len(4_000)),
+                ],
+            ))
+            .clone();
+            b.seed = u64::from(i) + 1;
+            (role, vec![Arc::new(b)])
+        })
+        .collect()
+}
+
+/// A bokeh piece as a whole piece (spacer gap `gap` µm).
+pub fn bokeh_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(bokeh_mandala(layers, wood, 100), diameter, gap)
+}
+
+/// A Doyle mandala as a whole piece (spacer gap `gap` µm).
+pub fn doyle_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(doyle_mandala(layers, diameter, wood, 100), diameter, gap)
+}
+
 /// An Apollonian mandala as a whole piece (spacer gap `gap` µm).
 pub fn apollonian_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     piece_from(

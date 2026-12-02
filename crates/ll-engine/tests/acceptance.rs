@@ -18,7 +18,7 @@ use ll_gen::recipe::{
 use ll_model::issue::Severity;
 use ll_model::project::{Assembly, Piece};
 
-const STYLES: [&str; 13] = [
+const STYLES: [&str; 15] = [
     "lace",
     "rosette",
     "vortex",
@@ -32,6 +32,8 @@ const STYLES: [&str; 13] = [
     "moire",
     "fractal",
     "opart",
+    "doyle",
+    "bokeh",
 ];
 
 fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
@@ -44,6 +46,8 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
         "guilloche" => guilloche_piece(layers, diameter, gap, wood),
         "apollonian" => apollonian_piece(layers, diameter, gap, wood),
         "opart" => ll_gen::recipe::opart_piece(diameter, gap, wood),
+        "doyle" => ll_gen::recipe::doyle_piece(layers, diameter, gap, wood),
+        "bokeh" => ll_gen::recipe::bokeh_piece(layers, diameter, gap, wood),
         "fractal" => ll_gen::recipe::fractal_piece(
             layers,
             diameter,

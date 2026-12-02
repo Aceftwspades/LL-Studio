@@ -61,12 +61,23 @@ pub enum Motif {
     Spiral,
     /// Spiral arms both ways: curved diamonds.
     Lattice,
+    /// A chain of Lissajous figure-eights, one per fold (guilloché).
+    Lissajous,
 }
 
 impl Motif {
     /// Every motif's name, in the order the app lists them.
-    pub const NAMES: [&'static str; 9] = [
-        "petals", "zigzag", "scallop", "spokes", "wave", "braid", "loops", "spiral", "lattice",
+    pub const NAMES: [&'static str; 10] = [
+        "petals",
+        "zigzag",
+        "scallop",
+        "spokes",
+        "wave",
+        "braid",
+        "loops",
+        "spiral",
+        "lattice",
+        "lissajous",
     ];
 
     /// Parses one motif name.
@@ -81,6 +92,7 @@ impl Motif {
             "loops" => Self::Loops,
             "spiral" => Self::Spiral,
             "lattice" => Self::Lattice,
+            "lissajous" => Self::Lissajous,
             _ => return None,
         })
     }
@@ -405,7 +417,12 @@ fn spiral_twist(m: Motif, fold: f64, (ra, rb): (f64, f64)) -> f64 {
 fn curve_family(m: Motif) -> bool {
     matches!(
         m,
-        Motif::Wave | Motif::Braid | Motif::Loops | Motif::Spiral | Motif::Lattice
+        Motif::Wave
+            | Motif::Braid
+            | Motif::Loops
+            | Motif::Spiral
+            | Motif::Lattice
+            | Motif::Lissajous
     )
 }
 
@@ -574,6 +591,39 @@ fn band_paths(m: Motif, (ra, rb): (f64, f64), n: u32, phase: f64, source: &mut u
                 .collect();
             for (piece, closed) in clip_annulus(&pts, true, ia, ob) {
                 push(to_points(&piece), closed, &mut out);
+            }
+        }
+        Motif::Lissajous => {
+            // A 1:2 Lissajous figure-eight in each fold, lying along the
+            // band: u = (W/2)·sin s along the middle circle, v = (H/2)·sin 2s
+            // across it. W is 1.3 folds, so each eight's lobes cross its
+            // neighbours'; H overshoots the band like a wave's and is cut
+            // off at the circles. In a band under 22 mm tall the crossings
+            // would leave cells too small to open, so there each eight takes
+            // two folds and overlaps less.
+            let (mid, h) = (f64::midpoint(ra, rb), rb - ra);
+            let (eights, overlap) = if h < 22_000.0 && n.is_multiple_of(2) {
+                (n / 2, 1.15)
+            } else {
+                (n, 1.3)
+            };
+            let fold = core::f64::consts::TAU / f64::from(eights);
+            let w = overlap * fold * mid;
+            let hh = h / CLIP_AT;
+            let steps = per_wave(core::f64::consts::TAU * rb / f64::from(eights)) * 2;
+            for j in 0..eights {
+                let c = phase + fold * (f64::from(j) + 0.5);
+                let pts: Vec<(f64, f64)> = (0..steps)
+                    .map(|i| {
+                        let s = core::f64::consts::TAU * f64::from(i) / f64::from(steps);
+                        let (u, v) = (w / 2.0 * libm::sin(s), hh / 2.0 * libm::sin(2.0 * s));
+                        let (r, ang) = (mid + v, c + u / mid);
+                        (r * libm::cos(ang), r * libm::sin(ang))
+                    })
+                    .collect();
+                for (piece, closed) in clip_annulus(&pts, true, ia, ob) {
+                    push(to_points(&piece), closed, &mut out);
+                }
             }
         }
         Motif::Spiral | Motif::Lattice => {
@@ -759,13 +809,14 @@ mod tests {
 
     #[test]
     fn curve_bands_cut_one_clean_connected_sheet() {
-        use Motif::{Braid, Lattice, Loops, Spiral, Wave};
+        use Motif::{Braid, Lattice, Lissajous, Loops, Spiral, Wave};
         for d in [120_000, 160_000, 220_000] {
             for motifs in [
                 vec![Wave, Braid, Loops],
                 vec![Spiral, Lattice, Wave],
                 vec![Lattice, Loops, Braid],
                 vec![Loops, Spiral],
+                vec![Lissajous, Wave, Lissajous],
             ] {
                 let spec = spec_at(d, motifs.clone());
                 let (m, opened) = material(&spec);
@@ -863,7 +914,7 @@ mod tests {
 
     #[test]
     fn strands_cross_each_other_and_the_circles_at_twenty_degrees_or_more() {
-        use Motif::{Braid, Lattice, Loops, Spiral, Wave};
+        use Motif::{Braid, Lattice, Lissajous, Loops, Spiral, Wave};
         for d in [100_000, 160_000, 220_000, 300_000] {
             for folds in [6, 8, 12, 16] {
                 for count in 1..=3 {
@@ -872,7 +923,7 @@ mod tests {
                         ..spec_at(d, vec![Wave; count])
                     };
                     for (&band, &n) in spec.bands().iter().zip(&spec.band_folds()) {
-                        for m in [Wave, Braid, Loops, Spiral, Lattice] {
+                        for m in [Wave, Braid, Loops, Spiral, Lattice, Lissajous] {
                             let paths = band_paths(m, band, n, 0.3, &mut 0);
                             let w = worst_crossing(&paths);
                             assert!(

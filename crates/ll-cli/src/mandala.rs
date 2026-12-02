@@ -40,6 +40,10 @@ pub(crate) struct Options {
     pub(crate) guilloche: bool,
     /// `--style apollonian`: circle packings, a gasket at the back.
     pub(crate) apollonian: bool,
+    /// `--style doyle`: Doyle spirals round growing windows.
+    pub(crate) doyle: bool,
+    /// `--style bokeh`: dot fields, fine at the back, large at the front.
+    pub(crate) bokeh: bool,
     /// `--style kumiko` (`--kumiko NAME`): the pattern on the front, its
     /// frame alone behind.
     pub(crate) kumiko: Option<ll_gen::kumiko::Pattern>,
@@ -102,6 +106,8 @@ impl Default for Options {
             sunflower: false,
             guilloche: false,
             apollonian: false,
+            doyle: false,
+            bokeh: false,
             kumiko: None,
             moire: None,
             fractal: None,
@@ -192,6 +198,10 @@ pub(crate) fn piece(o: &Options) -> Piece {
         ll_gen::recipe::guilloche_piece(o.layers, d, gap, wood)
     } else if o.apollonian {
         ll_gen::recipe::apollonian_piece(o.layers, d, gap, wood)
+    } else if o.doyle {
+        ll_gen::recipe::doyle_piece(o.layers, d, gap, wood)
+    } else if o.bokeh {
+        ll_gen::recipe::bokeh_piece(o.layers, d, gap, wood)
     } else if let Some(k) = o.kumiko {
         ll_gen::recipe::kumiko_piece(o.layers, d, gap, wood, k)
     } else if let Some(f) = o.moire {
@@ -603,6 +613,10 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "guilloché mandala"
             } else if o.apollonian {
                 "Apollonian mandala"
+            } else if o.doyle {
+                "Doyle mandala"
+            } else if o.bokeh {
+                "bokeh piece"
             } else if o.kumiko.is_some() {
                 "kumiko piece"
             } else if o.moire.is_some() {
@@ -719,33 +733,6 @@ pub(crate) fn sheet(val: Option<&String>) -> Result<(i32, i32), String> {
     Ok((w, h))
 }
 
-/// A `w` × `h` rectangle with corners of radius `r`, centred, as polygon
-/// vertices (each corner in 16 steps, under 5 µm off the arc up to a 40 mm
-/// radius).
-fn rounded_rect_points(w: i32, h: i32, r: i32) -> Vec<(i32, i32)> {
-    let r = r.clamp(0, w.min(h) / 2);
-    let (hw, hh) = (f64::from(w / 2 - r), f64::from(h / 2 - r));
-    let mut pts = Vec::new();
-    for (k, (cx, cy)) in [(hw, hh), (-hw, hh), (-hw, -hh), (hw, -hh)]
-        .into_iter()
-        .enumerate()
-    {
-        let steps = if r > 0 { 16 } else { 0 };
-        for s in 0..=steps {
-            #[expect(clippy::cast_precision_loss, reason = "a corner's angle")]
-            let t = core::f64::consts::FRAC_PI_2 * (k as f64 + f64::from(s) / 16.0);
-            let (x, y) = (
-                cx + f64::from(r) * libm::cos(t),
-                cy + f64::from(r) * libm::sin(t),
-            );
-            #[expect(clippy::cast_possible_truncation, reason = "µm on a sheet")]
-            pts.push((x.round() as i32, y.round() as i32));
-        }
-    }
-    pts.dedup();
-    pts
-}
-
 /// Parses options over the defaults; returns (options, output folder).
 pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     let mut o = Options::default();
@@ -850,7 +837,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 Some(
                     st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic" | "voronoi"
                     | "sunflower" | "guilloche" | "apollonian" | "kumiko" | "moire"
-                    | "fractal" | "opart"),
+                    | "fractal" | "opart" | "doyle" | "bokeh"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -867,10 +854,12 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     o.fractal = (st == "fractal")
                         .then(|| o.fractal.unwrap_or(ll_gen::fractal::Kind::Carpet));
                     o.opart = st == "opart";
+                    o.doyle = st == "doyle";
+                    o.bokeh = st == "bokeh";
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, kumiko, moire, fractal or opart"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal or opart"
                             .to_owned(),
                     );
                 }
@@ -948,6 +937,8 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     "voronoi",
                     "sunflower",
                     "apollonian",
+                    "doyle",
+                    "dotfield",
                     "kumiko",
                     "moire",
                     "fractal",
@@ -1053,7 +1044,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
         if !(18_000..=40_000).contains(&frame) {
             return Err("--frame must be 18–40 mm (it hides the spacers)".to_owned());
         }
-        o.silhouette = Some((rounded_rect_points(w, h, r), w, h, frame));
+        o.silhouette = Some((crate::piece::rounded_rect_points(w, h, r), w, h, frame));
         o.rect = None;
     }
     if let Some(text) = &svg {
@@ -1577,6 +1568,38 @@ mod tests {
         for m in ["wave", "lattice", "loops", "braid", "spiral"] {
             assert!(seen.contains(m), "{m} missing: {seen:?}");
         }
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+    }
+
+    #[test]
+    fn a_bokeh_piece_cuts_clean() {
+        let o = Options {
+            layers: 3,
+            diameter: 240_000,
+            bokeh: true,
+            ..Options::default()
+        };
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().all(|l| l.starts_with("info")),
+            "{:?}",
+            out.report
+        );
+    }
+
+    #[test]
+    fn a_doyle_mandala_cuts_clean() {
+        let o = Options {
+            layers: 5,
+            diameter: 260_000,
+            doyle: true,
+            ..Options::default()
+        };
         let out = run(&o).unwrap();
         assert!(
             out.report.iter().all(|l| l.starts_with("info")),

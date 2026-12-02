@@ -103,6 +103,10 @@ enum Style {
     Guilloche,
     /// Apollonian circle packings.
     Apollonian,
+    /// Doyle spirals.
+    Doyle,
+    /// Dot fields, fine at the back, large at the front.
+    Bokeh,
     /// A kumiko lattice: the pattern on the front, its frame behind.
     Kumiko,
     /// Moiré: gratings offset layer to layer.
@@ -126,6 +130,8 @@ impl Style {
             Style::Sunflower => "Sunflower",
             Style::Guilloche => "Guilloché",
             Style::Apollonian => "Apollonian",
+            Style::Doyle => "Doyle spirals",
+            Style::Bokeh => "Bokeh",
             Style::Kumiko => "Kumiko",
             Style::Moire => "Moiré",
             Style::Fractal => "Fractal",
@@ -181,6 +187,8 @@ fn new_document_shaped(
         Style::Sunflower => ll_gen::recipe::sunflower_piece(layers, d, gap, wood),
         Style::Guilloche => ll_gen::recipe::guilloche_piece(layers, d, gap, wood),
         Style::Apollonian => ll_gen::recipe::apollonian_piece(layers, d, gap, wood),
+        Style::Doyle => ll_gen::recipe::doyle_piece(layers, d, gap, wood),
+        Style::Bokeh => ll_gen::recipe::bokeh_piece(layers, d, gap, wood),
         Style::Kumiko => {
             ll_gen::recipe::kumiko_piece(layers, d, gap, wood, ll_gen::kumiko::Pattern::Asanoha)
         }
@@ -1307,6 +1315,8 @@ impl App {
                         Style::Sunflower,
                         Style::Guilloche,
                         Style::Apollonian,
+                        Style::Doyle,
+                        Style::Bokeh,
                         Style::Kumiko,
                         Style::Moire,
                         Style::Fractal,
@@ -1692,6 +1702,8 @@ impl App {
                             "voronoi",
                             "sunflower",
                             "apollonian",
+                            "doyle",
+                            "dotfield",
                             "kumiko",
                             "truchet",
                             "penrose",
@@ -1821,7 +1833,7 @@ impl App {
             }
             ParamValue::Text(t) if key.0 == "motifs" => {
                 // One drop-down per band (innermost first), plus add/remove.
-                const MOTIFS: [&str; 9] = ll_gen::rosette::Motif::NAMES;
+                const MOTIFS: [&str; 10] = ll_gen::rosette::Motif::NAMES;
                 let mut list: Vec<String> = t.split(',').map(str::to_owned).collect();
                 let mut changed = false;
                 let r = ui
@@ -1868,6 +1880,7 @@ impl App {
                     ("truchet", "fill") => &["all", "two-colour"],
                     ("truchet", "bridges") => &["grid", "corners"],
                     ("kumiko", "pattern") => &ll_gen::kumiko::Pattern::NAMES,
+                    ("islamic", "tiling") => &ll_gen::islamic::Tiling::NAMES,
                     ("moire", "form") => &["lines", "rings", "spokes", "waves"],
                     ("fractal", "kind") => &["carpet", "triangle"],
                     (_, "fill") => &["petals", "all"],

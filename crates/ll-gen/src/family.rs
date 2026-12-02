@@ -54,7 +54,7 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 17] = [
+pub const FAMILIES: [&str; 19] = [
     "lace",
     "frame",
     "web",
@@ -65,6 +65,8 @@ pub const FAMILIES: [&str; 17] = [
     "voronoi",
     "sunflower",
     "apollonian",
+    "doyle",
+    "dotfield",
     "kumiko",
     "moire",
     "fractal",
@@ -500,6 +502,59 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 solid: opened.solid,
             })
         }
+        "dotfield" => {
+            let base = crate::dotfield::DotSpec::field_200();
+            let rim = p.len(
+                "rim",
+                scaled(base.rim, d, 200_000).max(8_000),
+                (1_000, d / 2),
+            )?;
+            let spec = crate::dotfield::DotSpec {
+                diameter: d,
+                rim,
+                dot: p.len("dot", base.dot, (2_800, 40_000))?,
+                dot_edge: p.len("dot_edge", base.dot_edge, (2_800, 40_000))?,
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                centre_hole: p.len("centre_hole", 0, any)?,
+                hub: p.len("hub", base.hub, (0, d / 2))?,
+                hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
+                seed: band.seed,
+            };
+            if spec.centre_hole / 2 + spec.hub + 6_000 >= d / 2 - rim {
+                return Err(bad("centre_hole", "leaves no room for the pattern"));
+            }
+            Ok(contours(crate::dotfield::dotfield(&spec, ctx.min_gap)))
+        }
+        "doyle" => {
+            let base = crate::doyle::DoyleSpec::spiral_200();
+            let rim = p.len(
+                "rim",
+                scaled(base.rim, d, 200_000).max(8_000),
+                (1_000, d / 2),
+            )?;
+            let spec = crate::doyle::DoyleSpec {
+                diameter: d,
+                rim,
+                p: p.count("p", base.p, (2, 40))?,
+                q: p.count("q", base.q, (2, 40))?,
+                scale_milli: p.count("scale", base.scale_milli, (200, 5_000))?,
+                turn_mdeg: p.int("turn", 0, (-360_000, 360_000))?,
+                centre_hole: p.len("centre_hole", 0, any)?,
+                hub: p.len("hub", base.hub, (0, d / 2))?,
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                min_hole: p
+                    .len("min_hole", base.min_hole, (1_000, d / 4))?
+                    .max(ctx.min_gap)
+                    .max(2_800),
+                hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
+            };
+            if spec.centre_hole / 2 + spec.hub + 6_000 >= d / 2 - rim {
+                return Err(bad("centre_hole", "leaves no room for the pattern"));
+            }
+            crate::doyle::doyle(&spec).map(contours).ok_or_else(|| {
+                FamilyError::Geometry(format!("no ({}, {}) Doyle spiral", spec.p, spec.q))
+            })
+        }
         "apollonian" => {
             let base = crate::packing::PackingSpec::gasket_160();
             let rim = p.len(
@@ -571,9 +626,16 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
             let base = crate::islamic::IslamicSpec::star_160();
             let tiling = match band.params.get(&ParamKey("tiling".to_owned())) {
                 None => base.tiling,
-                Some(ParamValue::Text(t)) => crate::islamic::Tiling::parse(t)
-                    .ok_or_else(|| bad("tiling", "must be square, hex, octagon or cairo"))?,
-                Some(_) => return Err(bad("tiling", "must be square, hex, octagon or cairo")),
+                Some(ParamValue::Text(t)) => crate::islamic::Tiling::parse(t).ok_or_else(|| {
+                    bad(
+                        "tiling",
+                        &format!(
+                            "must be one of: {}",
+                            crate::islamic::Tiling::NAMES.join(", ")
+                        ),
+                    )
+                })?,
+                Some(_) => return Err(bad("tiling", "needs a tiling name")),
             };
             let rim = p.len(
                 "rim",
@@ -584,15 +646,12 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 diameter: d,
                 rim,
                 tiling,
-                // Cairo pentagons are smaller than octagons of the same
-                // edge: half again as long, for holes of a similar size.
+                // Each tiling's edge scaled for stars of a similar size
+                // (Cairo pentagons half again the octagons' edge, 3⁶
+                // triangles twice, dodecagon tilings 0.8).
                 edge: p.len(
                     "edge",
-                    if tiling == crate::islamic::Tiling::Cairo {
-                        scaled(base.edge, d, 160_000) * 3 / 2
-                    } else {
-                        scaled(base.edge, d, 160_000)
-                    },
+                    scaled(base.edge, d, 160_000) * tiling.edge_tenths() / 10,
                     (4_000, d / 2),
                 )?,
                 angle_mdeg: p.int("angle", i64::from(tiling.classic_mdeg()), (10_000, 85_000))?,
