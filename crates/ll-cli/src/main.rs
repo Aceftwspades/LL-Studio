@@ -46,7 +46,7 @@ USAGE:
                     [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
-                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|truchet|penrose] [--bands M,M,..]
+                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|truchet|penrose] [--bands M,M,..] [--circles N]
                     [--tiling square|hex|octagon|cairo] [--seed N] [--two-colour] [--bridges grid|corners]
                     [--copies N | --names CSV] [--sheet WxH] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
                     [--generations N] [--fill petals|all]
@@ -57,6 +57,8 @@ USAGE:
                                         defaults 16 spokes, 1 ring, 30° twist, 2.5 mm walls
                                         flower: Seed (1 ring) / Flower of Life (2+ rings);
                                         petals open, curved triangles solid unless --fill all
+                                        apollonian: a circle packing, --circles round a centre
+                                        one (default 3, the classic gasket), filled to 3.5 mm holes
                                         rosette --bands, innermost first: petals, zigzag, scallop,
                                         spokes, or guilloché and spiral bands: wave, braid,
                                         loops, spiral, lattice
@@ -65,7 +67,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM]]
                    [--outline-svg FILE [--size MM] [--frame MM] [--region NAME=FAMILY@LAYER]...]
@@ -77,6 +79,8 @@ USAGE:
                                         rosette: banded rosettes, motifs changing layer to layer;
                                         guilloche: the same with wave, braid, loops, spiral and
                                         lattice bands;
+                                        apollonian: a circle-packing gasket at the back, packings
+                                        round growing windows in front;
                                         islamic: Hankin star lace, the tiling changing per layer;
                                         voronoi: organic cells, finer toward the front);
                                         one file per 12″ sheet, front layer first, plus spacers;

@@ -463,6 +463,68 @@ pub fn voronoi_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) ->
     out
 }
 
+/// An **Apollonian** mandala (PLAN §4 circle packings, M3a): a disc
+/// gasket at the back, filled down to the smallest hole; then packings
+/// round windows that grow toward the front, each a Steiner chain filled a
+/// generation less deeply than the layer behind, and each turned a little
+/// from it so no two chains line up.
+pub fn apollonian_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let inner = diameter / 2 - MANDALA_RIM;
+    let hang = ("hang_hole", len(4_000));
+    let mut out = vec![(
+        LayerRole::Back,
+        vec![band(
+            first_id,
+            "apollonian",
+            vec![
+                ("rim", len(MANDALA_RIM)),
+                ("wall", len(wood.wall)),
+                hang.clone(),
+            ],
+        )],
+    )];
+    for i in 1..n {
+        let t = if n > 2 {
+            f64::from(i - 1) / f64::from(n - 2)
+        } else {
+            1.0
+        };
+        let window = round(f64::from(inner) * (0.2 + 0.5 * t));
+        let role = if i + 1 == n {
+            LayerRole::Front
+        } else {
+            LayerRole::Body
+        };
+        out.push((
+            role,
+            vec![band(
+                first_id + i,
+                "apollonian",
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("centre_hole", len(2 * window)),
+                    ("hub", len(HUB_RING)),
+                    ("depth", ParamValue::Int(i64::from(2 + n - 1 - i))),
+                    ("turn", ParamValue::Int(i64::from(i) * 11_000)),
+                    ("wall", len(wood.wall)),
+                    hang.clone(),
+                ],
+            )],
+        ));
+    }
+    out
+}
+
+/// An Apollonian mandala as a whole piece (spacer gap `gap` µm).
+pub fn apollonian_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(
+        apollonian_mandala(layers, diameter, wood, 100),
+        diameter,
+        gap,
+    )
+}
+
 /// A Voronoi mandala as a whole piece (spacer gap `gap` µm).
 pub fn voronoi_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     piece_from(voronoi_mandala(layers, diameter, wood, 100), diameter, gap)

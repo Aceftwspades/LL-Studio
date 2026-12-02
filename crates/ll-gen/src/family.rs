@@ -54,7 +54,7 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 12] = [
+pub const FAMILIES: [&str; 13] = [
     "lace",
     "frame",
     "web",
@@ -64,6 +64,7 @@ pub const FAMILIES: [&str; 12] = [
     "islamic",
     "voronoi",
     "sunflower",
+    "apollonian",
     "truchet",
     "penrose",
     "dots",
@@ -336,6 +337,34 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 shapes: opened.holes,
                 solid: opened.solid,
             })
+        }
+        "apollonian" => {
+            let base = crate::packing::PackingSpec::gasket_160();
+            let rim = p.len(
+                "rim",
+                scaled(base.rim, d, 160_000).max(8_000),
+                (1_000, d / 2),
+            )?;
+            let spec = crate::packing::PackingSpec {
+                diameter: d,
+                rim,
+                centre_hole: p.len("centre_hole", 0, any)?,
+                hub: p.len("hub", base.hub, (0, d / 2))?,
+                circles: p.count("circles", base.circles, (3, 12))?,
+                depth: p.count("depth", base.depth, (0, 12))?,
+                // Never under the minimum gap, nor under 6 mm² (2.8 mm).
+                min_hole: p
+                    .len("min_hole", base.min_hole, (1_000, d / 4))?
+                    .max(ctx.min_gap)
+                    .max(2_800),
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                turn_mdeg: p.int("turn", 0, (-360_000, 360_000))?,
+                hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
+            };
+            if spec.centre_hole / 2 + spec.hub + 6_000 >= d / 2 - rim {
+                return Err(bad("centre_hole", "leaves no room for the pattern"));
+            }
+            Ok(contours(crate::packing::packing(&spec)))
         }
         "voronoi" | "sunflower" => {
             let base = crate::voronoi::VoronoiSpec::lace_160();

@@ -8,6 +8,7 @@ pub mod islamic;
 pub mod label;
 pub mod lace;
 pub mod nest;
+pub mod packing;
 pub mod penrose;
 pub mod qr;
 pub mod recipe;

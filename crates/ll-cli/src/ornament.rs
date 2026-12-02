@@ -37,6 +37,9 @@ pub(crate) struct Options {
     pub(crate) penrose: bool,
     /// `--pattern sunflower`: Voronoi cells on a sunflower's spiral.
     pub(crate) sunflower: bool,
+    /// `--pattern apollonian`: the first ring's circle count (None = not a
+    /// packing).
+    pub(crate) apollonian: Option<u32>,
     /// `--pattern truchet`: (seed, two-colour) (None = not Truchet).
     pub(crate) truchet: Option<(u64, bool)>,
     /// `--bridges corners`: Truchet corner bridges instead of the grid.
@@ -106,6 +109,7 @@ impl Default for Options {
             truchet: None,
             penrose: false,
             sunflower: false,
+            apollonian: None,
             corner_bridges: false,
             copies: 1,
             names: Vec::new(),
@@ -229,6 +233,23 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
             id: BandId::new(2),
             family: "penrose".to_owned(),
             params: std::collections::BTreeMap::new(),
+            seed: 0,
+        });
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if let Some(circles) = opts.apollonian {
+        let band = Arc::new(Band {
+            id: BandId::new(2),
+            family: "apollonian".to_owned(),
+            params: [(
+                ParamKey("circles".to_owned()),
+                ParamValue::Int(i64::from(circles)),
+            )]
+            .into_iter()
+            .collect(),
             seed: 0,
         });
         p.layers = vec![Arc::new(Layer {
@@ -422,12 +443,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 Some("truchet") => o.truchet = Some(o.truchet.unwrap_or((1, false))),
                 Some("penrose") => o.penrose = true,
                 Some("sunflower") => o.sunflower = true,
+                Some("apollonian") => o.apollonian = Some(o.apollonian.unwrap_or(3)),
                 Some("islamic") => {
                     o.islamic = Some(o.islamic.take().unwrap_or_else(|| "octagon".to_owned()));
                 }
                 _ => {
                     return Err(
-                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, truchet or penrose"
+                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, apollonian, truchet or penrose"
                             .to_owned(),
                     );
                 }
@@ -474,6 +496,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                     ));
                 }
                 o.rosette = Some(v.clone());
+            }
+            "--circles" => {
+                o.apollonian = Some(
+                    val.and_then(|v| v.parse().ok())
+                        .filter(|n| (3..=12).contains(n))
+                        .ok_or("--circles needs a number from 3 to 12")?,
+                );
             }
             "--generations" => {
                 let f = o.flower.get_or_insert_with(FlowerParams::default);
@@ -605,7 +634,14 @@ mod tests {
         let star = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><polygon points="50,0 66.46,27.35 97.55,34.55 76.63,58.65 79.39,90.45 50,78 20.61,90.45 23.37,58.65 2.45,34.55 33.54,27.35"/></svg>"#;
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/ll-test-star.svg").to_owned();
         crate::out::write_file(&path, star).unwrap();
-        for pattern in ["lace", "voronoi", "sunflower", "truchet", "penrose"] {
+        for pattern in [
+            "lace",
+            "voronoi",
+            "sunflower",
+            "apollonian",
+            "truchet",
+            "penrose",
+        ] {
             let a = [
                 "--outline-svg",
                 &path,

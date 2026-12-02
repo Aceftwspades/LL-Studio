@@ -101,6 +101,8 @@ enum Style {
     Sunflower,
     /// Rosette layers with crossing curve (guilloché and spiral) bands.
     Guilloche,
+    /// Apollonian circle packings.
+    Apollonian,
 }
 
 impl Style {
@@ -115,6 +117,7 @@ impl Style {
             Style::Voronoi => "Voronoi",
             Style::Sunflower => "Sunflower",
             Style::Guilloche => "Guilloché",
+            Style::Apollonian => "Apollonian",
         }
     }
 }
@@ -165,6 +168,7 @@ fn new_document_shaped(
         Style::Voronoi => ll_gen::recipe::voronoi_piece(layers, d, gap, wood),
         Style::Sunflower => ll_gen::recipe::sunflower_piece(layers, d, gap, wood),
         Style::Guilloche => ll_gen::recipe::guilloche_piece(layers, d, gap, wood),
+        Style::Apollonian => ll_gen::recipe::apollonian_piece(layers, d, gap, wood),
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
@@ -1280,6 +1284,7 @@ impl App {
                         Style::Voronoi,
                         Style::Sunflower,
                         Style::Guilloche,
+                        Style::Apollonian,
                         Style::Vortex,
                         Style::Aligned,
                         Style::Ornament,
@@ -1660,6 +1665,7 @@ impl App {
                             "islamic",
                             "voronoi",
                             "sunflower",
+                            "apollonian",
                             "truchet",
                             "penrose",
                             "solid",

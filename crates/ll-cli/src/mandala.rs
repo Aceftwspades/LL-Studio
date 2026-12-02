@@ -38,6 +38,8 @@ pub(crate) struct Options {
     pub(crate) sunflower: bool,
     /// `--style guilloche`: rosette layers with crossing curve bands.
     pub(crate) guilloche: bool,
+    /// `--style apollonian`: circle packings, a gasket at the back.
+    pub(crate) apollonian: bool,
     /// Glued flat (with registration pins) instead of spaced.
     pub(crate) glued: bool,
     /// Outline fence rings (glued).
@@ -90,6 +92,7 @@ impl Default for Options {
             voronoi: false,
             sunflower: false,
             guilloche: false,
+            apollonian: false,
             glued: false,
             fence: false,
             tabs: false,
@@ -174,6 +177,8 @@ pub(crate) fn piece(o: &Options) -> Piece {
         ll_gen::recipe::sunflower_piece(o.layers, d, gap, wood)
     } else if o.guilloche {
         ll_gen::recipe::guilloche_piece(o.layers, d, gap, wood)
+    } else if o.apollonian {
+        ll_gen::recipe::apollonian_piece(o.layers, d, gap, wood)
     } else if o.voronoi {
         ll_gen::recipe::voronoi_piece(o.layers, d, gap, wood)
     } else if o.islamic {
@@ -575,6 +580,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "sunflower mandala"
             } else if o.guilloche {
                 "guilloché mandala"
+            } else if o.apollonian {
+                "Apollonian mandala"
             } else if o.voronoi {
                 "Voronoi mandala"
             } else {
@@ -751,7 +758,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--style" => match val.map(String::as_str) {
                 Some(
                     st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic" | "voronoi"
-                    | "sunflower" | "guilloche"),
+                    | "sunflower" | "guilloche" | "apollonian"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -760,10 +767,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     o.voronoi = st == "voronoi";
                     o.sunflower = st == "sunflower";
                     o.guilloche = st == "guilloche";
+                    o.apollonian = st == "apollonian";
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower or guilloche"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche or apollonian"
                             .to_owned(),
                     );
                 }
@@ -803,6 +811,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     "islamic",
                     "voronoi",
                     "sunflower",
+                    "apollonian",
                     "truchet",
                     "penrose",
                     "solid",
@@ -1401,6 +1410,24 @@ mod tests {
             "{:?}",
             out.report
         );
+    }
+
+    #[test]
+    fn an_apollonian_mandala_cuts_clean() {
+        for layers in [3, 7] {
+            let o = Options {
+                layers,
+                diameter: 260_000,
+                apollonian: true,
+                ..Options::default()
+            };
+            let out = run(&o).unwrap();
+            assert!(
+                out.report.iter().all(|l| l.starts_with("info")),
+                "{layers} layers: {:?}",
+                out.report
+            );
+        }
     }
 
     #[test]
