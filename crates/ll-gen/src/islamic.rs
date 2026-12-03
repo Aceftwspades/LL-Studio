@@ -61,6 +61,11 @@ pub enum Tiling {
     /// Triakis triangular (Laves, 3.12.12's dual): obtuse isosceles
     /// triangles.
     Triakis,
+    /// 3.3.4.3.4: squares turned ±15° in a checkerboard, triangles between
+    /// (snub square).
+    SnubSquare,
+    /// 3.3.3.3.6: hexagons, each ringed by triangles (snub hexagonal).
+    SnubHex,
 }
 
 impl Tiling {
@@ -81,12 +86,14 @@ impl Tiling {
             "deltoidal" => Self::Deltoidal,
             "kisrhombille" => Self::Kisrhombille,
             "triakis" => Self::Triakis,
+            "snub-square" | "3.3.4.3.4" => Self::SnubSquare,
+            "snub-hex" | "3.3.3.3.6" => Self::SnubHex,
             _ => return None,
         })
     }
 
     /// Every tiling's name, as `--tiling` takes it.
-    pub const NAMES: [&'static str; 14] = [
+    pub const NAMES: [&'static str; 16] = [
         "square",
         "hex",
         "octagon",
@@ -101,13 +108,21 @@ impl Tiling {
         "deltoidal",
         "kisrhombille",
         "triakis",
+        "snub-square",
+        "snub-hex",
     ];
 
     /// The default polygon edge relative to the octagon tiling's, in
     /// tenths, so the stars come out a similar size.
     pub const fn edge_tenths(self) -> i32 {
         match self {
-            Self::Square | Self::Hex | Self::Octagon | Self::Rhombitri | Self::Deltoidal => 10,
+            Self::Square
+            | Self::Hex
+            | Self::Octagon
+            | Self::Rhombitri
+            | Self::Deltoidal
+            | Self::SnubSquare => 10,
+            Self::SnubHex => 12,
             Self::Elongated => 14,
             Self::Cairo => 15,
             Self::Triangle => 20,
@@ -129,6 +144,7 @@ impl Tiling {
             Self::Cairo => 60_000,
             Self::Triangle | Self::Trihex | Self::Rhombille => 60_000,
             Self::Dodeca | Self::DodecaTri | Self::Rhombitri | Self::Elongated => 60_000,
+            Self::SnubSquare | Self::SnubHex => 60_000,
             Self::Deltoidal | Self::Kisrhombille | Self::Triakis => 55_000,
         }
     }
@@ -255,7 +271,9 @@ fn polygons(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
         | Tiling::Trihex
         | Tiling::Dodeca
         | Tiling::DodecaTri
-        | Tiling::Rhombitri => {
+        | Tiling::Rhombitri
+        | Tiling::SnubSquare
+        | Tiling::SnubHex => {
             for p in archimedean(t, a, reach) {
                 add(p);
             }
@@ -347,6 +365,17 @@ fn tri_lattice(l: f64, reach: f64) -> Vec<(f64, f64)> {
 /// - 3.4.6.4: hexagons a(1 + √3) apart (an edge toward each neighbour), a
 ///   square between each pair, a triangle at each lattice triangle's
 ///   centre.
+/// - 3.3.4.3.4: squares on a square lattice of spacing s = 2a·cos 15°
+///   turned +15°, and at the cells' centres turned −15°, so neighbours
+///   meet corner to corner (a corner of each at its centre's distance
+///   a/√2, at 45° ± 15°: cos 15° = s/2a); a triangle on every square edge,
+///   each sitting on two squares (deduped).
+/// - 3.3.3.3.6: hexagons on a triangular lattice of spacing a√7 (one
+///   hexagon and eight triangles a cell: 3√3/2 + 8·√3/4 = √3/2·7), their
+///   edges facing 30° − arctan(√3/5) ≈ 10.89° off the lattice: a triangle
+///   on every hexagon edge, and at each lattice triangle's centre a free
+///   one whose corners are the three hexagons' nearest corners (cut there,
+///   the tilt makes it exactly equilateral).
 fn archimedean(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
     use core::f64::consts::PI;
     let s3 = libm::sqrt(3.0);
@@ -414,6 +443,74 @@ fn archimedean(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
                 } else {
                     push(regular(up, 3, a / s3, deg(90.0)), &mut out);
                     push(regular(down, 3, a / s3, deg(30.0)), &mut out);
+                }
+            }
+        }
+        Tiling::SnubSquare => {
+            let s = 2.0 * a * libm::cos(deg(15.0));
+            let k = round(reach / s) + 3;
+            for i in -k..=k {
+                for j in -k..=k {
+                    let (x, y) = (f64::from(i) * s, f64::from(j) * s);
+                    for (c, turn) in [((x, y), 15.0), ((x + s / 2.0, y + s / 2.0), -15.0)] {
+                        if libm::hypot(c.0, c.1) > reach + 2.0 * s {
+                            continue;
+                        }
+                        let sq = regular(c, 4, a / libm::sqrt(2.0), deg(45.0 + turn));
+                        for e in 0..4 {
+                            let (p, q) = (sq[e], sq[(e + 1) % 4]);
+                            let m = ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0);
+                            let (dx, dy) = (m.0 - c.0, m.1 - c.1);
+                            let l = libm::hypot(dx, dy);
+                            let h = a * s3 / 2.0;
+                            push(vec![p, (m.0 + dx / l * h, m.1 + dy / l * h), q], &mut out);
+                        }
+                        push(sq, &mut out);
+                    }
+                }
+            }
+        }
+        Tiling::SnubHex => {
+            let l = a * libm::sqrt(7.0);
+            // A vertex 30° past the edge facing 30° − arctan(√3/5).
+            let rot = deg(60.0) - libm::atan(s3 / 5.0);
+            let hex = |c: (f64, f64)| regular(c, 6, a, rot);
+            for c in tri_lattice(l, reach) {
+                let h = hex(c);
+                for e in 0..6 {
+                    let (p, q) = (h[e], h[(e + 1) % 6]);
+                    let m = ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0);
+                    let (dx, dy) = (m.0 - c.0, m.1 - c.1);
+                    let d = libm::hypot(dx, dy);
+                    let t = a * s3 / 2.0;
+                    push(vec![p, (m.0 + dx / d * t, m.1 + dy / d * t), q], &mut out);
+                }
+                push(h, &mut out);
+                // The free triangles: the three surrounding hexagons'
+                // nearest corners.
+                let (e1, e2) = ((l, 0.0), (l / 2.0, l * s3 / 2.0));
+                let add2 = |p: (f64, f64), q: (f64, f64)| (p.0 + q.0, p.1 + q.1);
+                let (up, down) = centres(c, l);
+                for (cent, around) in [
+                    (up, [c, add2(c, e1), add2(c, e2)]),
+                    (
+                        down,
+                        [c, add2(c, e2), (c.0 + e2.0 - e1.0, c.1 + e2.1 - e1.1)],
+                    ),
+                ] {
+                    let tri: Poly = around
+                        .iter()
+                        .map(|&hc| {
+                            hex(hc)
+                                .into_iter()
+                                .min_by(|u, v| {
+                                    libm::hypot(u.0 - cent.0, u.1 - cent.1)
+                                        .total_cmp(&libm::hypot(v.0 - cent.0, v.1 - cent.1))
+                                })
+                                .unwrap_or(hc)
+                        })
+                        .collect();
+                    push(tri, &mut out);
                 }
             }
         }
@@ -709,6 +806,8 @@ mod tests {
             "deltoidal",
             "kisrhombille",
             "triakis",
+            "snub-square",
+            "snub-hex",
         ] {
             let tiling = Tiling::parse(name).unwrap();
             let spec = IslamicSpec {
@@ -746,6 +845,73 @@ mod tests {
                 sectors.iter().all(|&s| s),
                 "{name}: a sector without cells at the rim: {sectors:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_snub_tilings_cover_the_plane_once_with_regular_polygons() {
+        let inside = |p: (f64, f64), poly: &Poly| {
+            let mut c = false;
+            for i in 0..poly.len() {
+                let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+                if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0)
+                {
+                    c = !c;
+                }
+            }
+            c
+        };
+        for (t, sides) in [(Tiling::SnubSquare, [3, 4]), (Tiling::SnubHex, [3, 6])] {
+            let a = 10_000.0;
+            let polys = polygons(t, a, 60_000.0);
+            for p in &polys {
+                assert!(sides.contains(&p.len()), "{t:?}: a {}-gon", p.len());
+                for i in 0..p.len() {
+                    let (u, v) = (p[i], p[(i + 1) % p.len()]);
+                    let e = libm::hypot(v.0 - u.0, v.1 - u.1);
+                    assert!((e - a).abs() < 1e-6, "{t:?}: an edge of {e}");
+                }
+            }
+            // Every probe point within 40 mm lies in exactly one polygon.
+            for k in 0..997 {
+                let r = 40_000.0 * libm::sqrt(f64::from(k) / 997.0);
+                let ang = f64::from(k) * 2.399_963;
+                let p = (r * libm::cos(ang) + 0.37, r * libm::sin(ang) + 0.71);
+                let n = polys.iter().filter(|q| inside(p, q)).count();
+                assert_eq!(n, 1, "{t:?}: {p:?} lies in {n} polygons");
+            }
+            // The vertex figures: three triangles and two squares, or four
+            // triangles and a hexagon, round every vertex (vertices grouped
+            // within 1 µm: the same corner, reached from two polygons).
+            let mut verts: Vec<((f64, f64), Vec<usize>)> = Vec::new();
+            for p in &polys {
+                for &v in p {
+                    if libm::hypot(v.0, v.1) >= 50_000.0 {
+                        continue;
+                    }
+                    match verts
+                        .iter_mut()
+                        .find(|(u, _)| libm::hypot(u.0 - v.0, u.1 - v.1) < 1.0)
+                    {
+                        Some((_, f)) => f.push(p.len()),
+                        None => verts.push((v, vec![p.len()])),
+                    }
+                }
+            }
+            let want: Vec<usize> = if t == Tiling::SnubSquare {
+                vec![3, 3, 3, 4, 4]
+            } else {
+                vec![3, 3, 3, 3, 6]
+            };
+            // Checked well inside, where every polygon round a vertex was
+            // collected.
+            for (v, mut figure) in verts
+                .into_iter()
+                .filter(|(v, _)| libm::hypot(v.0, v.1) < 25_000.0)
+            {
+                figure.sort_unstable();
+                assert_eq!(figure, want, "{t:?}: the vertex at {v:?}");
+            }
         }
     }
 
