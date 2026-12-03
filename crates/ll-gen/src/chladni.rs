@@ -395,4 +395,44 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_waist_moved_off_a_saddle_is_rounded_without_a_knob() {
+        // The ripple mandala's 250 mm layer at level 150, six sources: the
+        // level moves off the saddles at 0.145 to 0.1125, leaving crests
+        // joined at waists with points of wood either side. Rounding them
+        // once grew a sliver the hole's offset left uncovered (a corner
+        // that barely turns) into a knob of wood 1.2 mm round, 1.4 mm from
+        // the far side.
+        let spec = WaveSpec {
+            diameter: 250_000,
+            rim: 18_000,
+            sources: 6,
+            spread: 37_500,
+            wavelength: 30_000,
+            level_milli: 150,
+            ..WaveSpec::ripple_200()
+        };
+        let h = interference(&spec, 2_500, 10).unwrap();
+        check(spec.diameter, &h, "the 250 mm ripple at 150");
+    }
+
+    #[test]
+    fn a_hole_with_a_corner_beside_a_tiny_side_is_rounded_without_a_knob() {
+        // The ripple mandala's 230 mm layer at level 150, six sources.
+        // Rounding the holes once left a speck of wood uncovered beside a
+        // 5 µm side, between two spokes of the offset that its rounding had
+        // crossed, and grew it into a knob 1.2 mm round.
+        let spec = WaveSpec {
+            diameter: 230_000,
+            rim: 18_000,
+            sources: 6,
+            spread: 34_500,
+            wavelength: 27_600,
+            level_milli: 150,
+            ..WaveSpec::ripple_200()
+        };
+        let h = interference(&spec, 2_500, 10).unwrap();
+        check(spec.diameter, &h, "the 230 mm ripple at 150");
+    }
 }
