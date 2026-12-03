@@ -145,10 +145,8 @@ impl App {
                         num(ui, "Border", &mut s.border, (4.0, 40.0), "The frame round the tiles");
                         ui.checkbox(&mut s.whole, "Whole tiles only")
                             .on_hover_text("Keep whole tiles, the border following them, instead of filling the frame to the border");
-                        if s.tiling == Tiling::KitesDarts {
-                            ui.checkbox(&mut s.arcs, "Matching arcs")
-                                .on_hover_text("Score Conway's arcs on the tiles: they join into curves running across the panel");
-                        }
+                        ui.checkbox(&mut s.arcs, "Matching arcs")
+                            .on_hover_text("Score the matching arcs on the tiles (Conway's on kites and darts, Penrose's on rhombs): they join into curves running across the panel");
                         ui.checkbox(&mut s.puzzle, "Puzzle")
                             .on_hover_text("The tiles cut apart to lay by hand: spares, nested as their own lattices, a tray and a solution card to print. Not a toy: 14+");
                         if s.puzzle {

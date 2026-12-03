@@ -18,9 +18,9 @@
 //!   the gluing guide.
 //! - **Two woods:** the panel cut twice, in two woods; swap every dart (or
 //!   thin rhomb) between them and each panel has both woods.
-//! - **Matching arcs** (kites and darts): Conway's arcs scored on every
-//!   tile, joining into continuous curves across the panel (PLAN §4's
-//!   matching-rule engravings).
+//! - **Matching arcs:** Conway's arcs on kites and darts, Penrose's on
+//!   rhombs, scored on every tile, joining into continuous curves across
+//!   the panel (PLAN §4's matching-rule engravings).
 //!
 //! Lengths are µm; the cut files' y points down.
 
@@ -73,7 +73,7 @@ pub struct TileSet {
     pub fill: Fill,
     /// Cut twice, in two woods, one kind of tile swapped between them.
     pub two_woods: bool,
-    /// Score the matching arcs on the tiles (kites and darts).
+    /// Score the matching arcs on the tiles.
     pub arcs: bool,
     /// The sheet.
     pub sheet: (i32, i32),
@@ -788,14 +788,22 @@ mod tests {
             }
         }
         assert!(n > 1_000, "{n}");
-        // Rhombs have none.
+        // Rhombs have Penrose's, scored first too, inside the border.
         let r = make(&TileSet {
             arcs: true,
             tiling: Tiling::Rhombs,
             ..set()
         })
         .unwrap();
-        assert!(r.sheets[0].1.paths.iter().all(|p| p.op != Op::Score));
+        let d = &r.sheets[0].1;
+        assert!(lint(&write(d)).is_empty(), "{:?}", lint(&write(d)));
+        assert_eq!(d.paths[0].op, Op::Score);
+        assert!(d.paths[0].contours.iter().all(|c| {
+            std::iter::once(c.start)
+                .chain(c.segs.iter().map(|s| s.to()))
+                .all(|p| libm::hypot(f64::from(p.x) - cx, f64::from(p.y) - cy) <= 132_001.0)
+        }));
+        assert!(d.paths[0].contours.len() > 50);
     }
 
     #[test]

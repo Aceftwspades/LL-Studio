@@ -100,14 +100,21 @@ impl Tile {
         out
     }
 
-    /// Conway's matching arcs on a kite or a dart (long edge `long`), as
-    /// polylines in 2° steps; none on a rhomb. Laid on a tiling they join
-    /// into continuous curves, crossing every edge at the same point from
-    /// both tiles:
-    /// - a kite's round its head (radius `long`/φ, across the long edges)
-    ///   and round its tail (`long`/φ², across the short edges);
-    /// - a dart's round its tip (`long`/φ²) and round its reflex corner
-    ///   (`long`/φ³).
+    /// The matching arcs (long edge `long`), as polylines in 2° steps.
+    /// Laid on a tiling they join into continuous curves, crossing every
+    /// edge at the same point from both tiles (and, centred on an edge's
+    /// end, square to it from both, so the curves run smooth):
+    /// - Conway's on kites and darts: a kite's round its head (radius
+    ///   `long`/φ, across the long edges) and round its tail (`long`/φ²,
+    ///   across the short edges); a dart's round its tip (`long`/φ²) and
+    ///   round its reflex corner (`long`/φ³).
+    /// - Penrose's on rhombs (edge `long`), round the corners where the two
+    ///   Robinson halves' bases end, `b` (corner 1) and `c` (corner 3): a
+    ///   thin rhomb's two 144° corners both `long`/φ², a thick rhomb's 72°
+    ///   corners `long`/φ at `b` and `long`/φ² at `c`. Worked out on the
+    ///   tiling itself: the arcs round `b` (one colour on both rhombs)
+    ///   must meet across each edge with radii summing to the edge, those
+    ///   round `c` with equal radii; this is that family's golden pair.
     #[must_use]
     pub fn arcs(&self, long: f64) -> Vec<Vec<[f64; 2]>> {
         let a = self.angles();
@@ -123,7 +130,8 @@ impl Tile {
                 Some(r) => ((r + 2) % 4, r, long / (PHI * PHI), long / (PHI * PHI * PHI)),
                 None => return Vec::new(),
             },
-            _ => return Vec::new(),
+            TileKind::Thin => (1, 3, long / (PHI * PHI), long / (PHI * PHI)),
+            TileKind::Thick => (1, 3, long / PHI, long / (PHI * PHI)),
         };
         let c = &self.corners;
         let arc = |k: usize, radius: f64| {
@@ -316,13 +324,18 @@ pub fn penrose_tiles(tiling: Tiling, r: f64, edge: f64) -> (Vec<Tile>, f64) {
             ),
         };
         let mut t = Tile { kind, corners };
-        // Anticlockwise (y up).
+        // Anticlockwise (y up). A rhomb turns by swapping its apexes, so `b`
+        // stays corner 1 and `c` corner 3 (its arcs need them).
         let c = &t.corners;
         let signed: f64 = (0..4)
             .map(|i| c[i][0] * c[(i + 1) % 4][1] - c[(i + 1) % 4][0] * c[i][1])
             .sum();
         if signed < 0.0 {
-            t.corners.reverse();
+            if tiling == Tiling::Rhombs {
+                t.corners.swap(0, 2);
+            } else {
+                t.corners.reverse();
+            }
         }
         tiles.push(t);
     }
@@ -409,54 +422,59 @@ mod tests {
 
     #[test]
     fn the_matching_arcs_cross_every_shared_edge_at_one_point() {
-        let (tiles, long) = penrose_tiles(Tiling::KitesDarts, 150_000.0, 30_000.0);
-        // Each tile's arc ends, on its edges (to 2 µm).
-        #[expect(clippy::cast_possible_truncation, reason = "a test, within a metre")]
-        let key = |p: P| {
-            (
-                libm::round(p[0] / 2.0) as i64,
-                libm::round(p[1] / 2.0) as i64,
-            )
-        };
-        let edge_key = |a: P, b: P| {
-            let (x, y) = (key(a), key(b));
-            if x <= y { (x, y) } else { (y, x) }
-        };
-        type Ends = BTreeMap<((i64, i64), (i64, i64)), Vec<Vec<(i64, i64)>>>;
-        let mut ends: Ends = BTreeMap::new();
-        for t in &tiles {
-            let arcs = t.arcs(long);
-            assert_eq!(arcs.len(), 2);
-            for e in 0..4 {
-                let (a, b) = (t.corners[e], t.corners[(e + 1) % 4]);
-                let mut on: Vec<(i64, i64)> = Vec::new();
-                for arc in &arcs {
-                    for &p in [arc[0], arc[arc.len() - 1]].iter() {
-                        // On the segment a–b?
-                        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-                        let len = libm::hypot(dx, dy);
-                        let cross = ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / len;
-                        let along = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len;
-                        if cross < 1.0 && along > 1.0 && along < len - 1.0 {
-                            on.push(key(p));
+        for tiling in [Tiling::KitesDarts, Tiling::Rhombs] {
+            let (tiles, long) = penrose_tiles(tiling, 150_000.0, 30_000.0);
+            // Each tile's arc ends, on its edges (to 2 µm).
+            #[expect(clippy::cast_possible_truncation, reason = "a test, within a metre")]
+            let key = |p: P| {
+                (
+                    libm::round(p[0] / 2.0) as i64,
+                    libm::round(p[1] / 2.0) as i64,
+                )
+            };
+            let edge_key = |a: P, b: P| {
+                let (x, y) = (key(a), key(b));
+                if x <= y { (x, y) } else { (y, x) }
+            };
+            type Ends = BTreeMap<((i64, i64), (i64, i64)), Vec<Vec<(i64, i64)>>>;
+            let mut ends: Ends = BTreeMap::new();
+            for t in &tiles {
+                let arcs = t.arcs(long);
+                assert_eq!(arcs.len(), 2);
+                for e in 0..4 {
+                    let (a, b) = (t.corners[e], t.corners[(e + 1) % 4]);
+                    let mut on: Vec<(i64, i64)> = Vec::new();
+                    for arc in &arcs {
+                        for &p in [arc[0], arc[arc.len() - 1]].iter() {
+                            // On the segment a–b?
+                            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                            let len = libm::hypot(dx, dy);
+                            let cross = ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / len;
+                            let along = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len;
+                            if cross < 1.0 && along > 1.0 && along < len - 1.0 {
+                                on.push(key(p));
+                            }
                         }
                     }
+                    on.sort_unstable();
+                    ends.entry(edge_key(a, b)).or_default().push(on);
                 }
-                on.sort_unstable();
-                ends.entry(edge_key(a, b)).or_default().push(on);
             }
-        }
-        // Every arc crosses each edge once…
-        let mut shared = 0;
-        for (e, sides) in &ends {
-            assert!(sides.iter().all(|s| s.len() == 1), "{e:?}: {sides:?}");
-            // …and where two tiles share it, at the same point.
-            if let [x, y] = &sides[..] {
-                assert_eq!(x, y, "the arcs break at {e:?}");
-                shared += 1;
+            // Every arc crosses each edge once…
+            let mut shared = 0;
+            for (e, sides) in &ends {
+                assert!(
+                    sides.iter().all(|s| s.len() == 1),
+                    "{tiling:?}: {e:?}: {sides:?}"
+                );
+                // …and where two tiles share it, at the same point.
+                if let [x, y] = &sides[..] {
+                    assert_eq!(x, y, "{tiling:?}: the arcs break at {e:?}");
+                    shared += 1;
+                }
             }
+            assert!(shared > 100, "{tiling:?}: {shared}");
         }
-        assert!(shared > 100, "{shared}");
     }
 
     #[test]

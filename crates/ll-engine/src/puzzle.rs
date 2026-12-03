@@ -64,7 +64,7 @@ pub struct Puzzle {
     pub clearance: i32,
     /// Make the tray (ring and base).
     pub tray: bool,
-    /// Score the matching arcs (kites and darts).
+    /// Score the matching arcs.
     pub arcs: bool,
     /// The sheet.
     pub sheet: (i32, i32),
