@@ -2867,6 +2867,17 @@ mod tests {
         h.get_by_label("Rhombs").click();
         h.run_steps(3);
         assert!(h.query_by_label_contains("thick rhombs").is_some());
+        // Spectres start at 12 mm sides, curved; straight ones build too.
+        h.get_by_label("Spectres").click();
+        h.run_steps(3);
+        assert!(
+            h.query_by_label_contains("turned spectres").is_some()
+                && h.query_by_label_contains("side 12 mm").is_some(),
+            "the summary counts the spectres"
+        );
+        h.get_by_label("Curved sides").click();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("turned spectres").is_some());
     }
 
     #[test]

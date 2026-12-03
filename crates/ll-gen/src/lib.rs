@@ -28,6 +28,7 @@ pub mod recipe;
 pub mod rosette;
 pub mod sdf;
 pub mod soundwave;
+pub mod spectre;
 pub mod stack;
 pub mod starmap;
 pub mod text;

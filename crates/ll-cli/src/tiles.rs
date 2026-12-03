@@ -1,6 +1,7 @@
 //! `ll-cli tiles` (PLAN §5.0's tile sets, M3a): a wall-art panel of Penrose
-//! tiles or hats with shared edges, and its back board; or (`--puzzle`) the
-//! puzzle variant: separate tiles with spares, a tray and a solution card.
+//! tiles, hats or spectres with shared edges, and its back board; or
+//! (`--puzzle`) the puzzle variant: separate tiles with spares, a tray and a
+//! solution card.
 
 use crate::piece::{Rules, um};
 use ll_engine::tiles::{Fill, Frame, TileSet, make};
@@ -62,6 +63,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
         })
     };
     let mut edge_given = false;
+    let mut straight = false;
     let mut i = 0;
     while i < args.len() {
         let (name, val) = (args[i].as_str(), args.get(i + 1));
@@ -71,12 +73,19 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
                     Some("kites") => Tiling::KitesDarts,
                     Some("rhombs") => Tiling::Rhombs,
                     Some("hats" | "hat") => Tiling::Hats,
+                    Some("spectres" | "spectre") => Tiling::Spectres { curved: true },
                     _ => {
                         return Err(
-                            "--tiling is kites (kites and darts), rhombs or hats".to_owned()
+                            "--tiling is kites (kites and darts), rhombs, hats or spectres"
+                                .to_owned(),
                         );
                     }
                 };
+            }
+            "--straight" => {
+                straight = true;
+                i += 1;
+                continue;
             }
             "--shape" => {
                 o.set.frame = match val.map(String::as_str) {
@@ -151,17 +160,36 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
         }
         i += 2;
     }
-    if o.set.tiling == Tiling::Hats {
-        if o.set.arcs {
-            return Err(
-                "hats need no matching arcs: their shape alone keeps the tiling from repeating"
-                    .to_owned(),
-            );
+    match o.set.tiling {
+        Tiling::Hats => {
+            if o.set.arcs {
+                return Err(
+                    "hats need no matching arcs: their shape alone keeps the tiling from repeating"
+                        .to_owned(),
+                );
+            }
+            // A hat spans about 3½ long edges: smaller by default.
+            if !edge_given {
+                o.set.edge = 20_000;
+            }
         }
-        // A hat spans about 3½ long edges: smaller by default.
-        if !edge_given {
-            o.set.edge = 20_000;
+        Tiling::Spectres { .. } => {
+            if o.set.arcs {
+                return Err(
+                    "spectres need no matching arcs: their shape alone keeps the tiling from repeating"
+                        .to_owned(),
+                );
+            }
+            o.set.tiling = Tiling::Spectres { curved: !straight };
+            // A spectre spans about 4 sides: 12 mm sides by default.
+            if !edge_given {
+                o.set.edge = 12_000;
+            }
         }
+        _ => {}
+    }
+    if straight && !matches!(o.set.tiling, Tiling::Spectres { .. }) {
+        return Err("--straight is for spectres (their sides left straight)".to_owned());
     }
     Ok(o)
 }
@@ -229,6 +257,26 @@ mod tests {
     }
 
     #[test]
+    fn every_default_puzzle_fits_one_sheet() {
+        // The tiles of each tiling's default puzzle (a 280 mm disc, 2 mm
+        // apart, two spares of each kind) on one 12″ sheet.
+        for t in [
+            &["--tiling", "kites"][..],
+            &["--tiling", "rhombs"],
+            &["--tiling", "hats"],
+            &["--tiling", "spectres"],
+            &["--tiling", "spectres", "--straight"],
+        ] {
+            let mut a: Vec<String> = t.iter().map(|s| (*s).to_owned()).collect();
+            a.push("--puzzle".to_owned());
+            let m = run(&parse(&a).unwrap()).unwrap();
+            let n = m.sheets.iter().filter(|(n, _)| n.contains("tiles")).count();
+            assert_eq!(n, 1, "{t:?}: {}", m.lines[0]);
+            assert!(m.lines[0].contains("on 1 sheet(s)"), "{}", m.lines[0]);
+        }
+    }
+
+    #[test]
     fn a_default_panel_builds() {
         let o = parse(&[]).unwrap();
         let m = run(&o).unwrap();
@@ -248,5 +296,30 @@ mod tests {
         assert_eq!(o.set.edge, 25_000);
         assert!(run(&o).unwrap().files[0].1.contains("Hat"));
         assert!(parse(&args(&["--arcs", "--tiling", "hats"])).is_err());
+    }
+
+    #[test]
+    fn a_spectre_panel_and_puzzle_build_curved_or_straight() {
+        let args = |a: &[&str]| -> Vec<String> { a.iter().map(|s| (*s).to_owned()).collect() };
+        let o = parse(&args(&["--tiling", "spectres"])).unwrap();
+        assert_eq!(o.set.tiling, Tiling::Spectres { curved: true });
+        assert_eq!(o.set.edge, 12_000, "12 mm sides by default");
+        let m = run(&o).unwrap();
+        assert!(m.lines[0].contains("turned spectres"), "{}", m.lines[0]);
+        let o = parse(&args(&[
+            "--straight",
+            "--tiling",
+            "spectre",
+            "--edge",
+            "10",
+            "--puzzle",
+        ]))
+        .unwrap();
+        assert_eq!(o.set.tiling, Tiling::Spectres { curved: false });
+        assert_eq!(o.set.edge, 10_000);
+        assert!(run(&o).unwrap().files[0].1.contains("Spectre"));
+        assert!(parse(&args(&["--tiling", "spectres", "--arcs"])).is_err());
+        assert!(parse(&args(&["--straight"])).is_err(), "only spectres");
+        assert!(run(&parse(&args(&["--tiling", "spectres", "--edge", "8"])).unwrap()).is_err());
     }
 }

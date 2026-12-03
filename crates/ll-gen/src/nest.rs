@@ -26,6 +26,7 @@
 use ll_core::flatten::area2;
 use ll_core::geom::Point;
 use ll_core::ops::{Bool, OpError, Shape, boolean, offset};
+use std::collections::BTreeMap;
 
 /// Where one part went: sheet index and the box's top-left corner, µm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +115,8 @@ const BINS: usize = 64;
 const BINS_F: f64 = 64.0;
 /// A nudge off a boundary, µm.
 const EPS: f64 = 2.0;
+/// Outlines with more corners than this are simplified before the search.
+const FINE: usize = 48;
 
 /// A shape's double lattice: the shape where it is and its half-turn
 /// `p ↦ m − p`, both repeated on the lattice of `t1` and `t2` (µm).
@@ -148,15 +151,21 @@ fn area2f(p: &[Pf]) -> f64 {
         .sum()
 }
 
-/// `poly` (anticlockwise, simple) cut into triangles by ear clipping, its
-/// straight corners dropped first.
-fn triangles(poly: &[Pf]) -> Vec<[Pf; 3]> {
-    let n = poly.len();
+/// The flatness threshold for `poly`'s corners: twice the area of a
+/// triangle that counts as straight.
+fn flatness(poly: &[Pf]) -> f64 {
     let scale = poly
         .iter()
         .map(|p| p[0].abs().max(p[1].abs()))
         .fold(1.0, f64::max);
-    let flat = 1e-9 * scale * scale;
+    1e-9 * scale * scale
+}
+
+/// `poly` (anticlockwise, simple) cut into triangles by ear clipping, its
+/// straight corners dropped first: each as its corners' indices.
+fn triangles(poly: &[Pf]) -> Vec<[usize; 3]> {
+    let n = poly.len();
+    let flat = flatness(poly);
     let mut idx: Vec<usize> = (0..n)
         .filter(|&i| cross3(poly[(i + n - 1) % n], poly[i], poly[(i + 1) % n]).abs() > flat)
         .collect();
@@ -188,17 +197,128 @@ fn triangles(poly: &[Pf]) -> Vec<[Pf; 3]> {
             break; // not simple: what's left is dropped
         };
         let m = idx.len();
-        out.push([
-            poly[idx[(k + m - 1) % m]],
-            poly[idx[k]],
-            poly[idx[(k + 1) % m]],
-        ]);
+        out.push([idx[(k + m - 1) % m], idx[k], idx[(k + 1) % m]]);
         idx.remove(k);
     }
     if idx.len() == 3 {
-        out.push([poly[idx[0]], poly[idx[1]], poly[idx[2]]]);
+        out.push([idx[0], idx[1], idx[2]]);
     }
     out
+}
+
+/// `poly` (anticlockwise, simple) cut into convex pieces: its ear-clipped
+/// triangles merged across their diagonals while the merged piece stays
+/// convex (Hertel and Mehlhorn's: at most four times the fewest pieces).
+fn pieces(poly: &[Pf]) -> Vec<Vec<Pf>> {
+    let flat = flatness(poly);
+    let tris = triangles(poly);
+    let mut cycles: Vec<Option<Vec<usize>>> = tris.iter().map(|t| Some(t.to_vec())).collect();
+    // Which piece runs along each edge, which way.
+    let mut owner: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for (k, t) in tris.iter().enumerate() {
+        for i in 0..3 {
+            owner.insert((t[i], t[(i + 1) % 3]), k);
+        }
+    }
+    let mut merged = true;
+    while merged {
+        merged = false;
+        for p in 0..cycles.len() {
+            let Some(pc) = cycles[p].clone() else {
+                continue;
+            };
+            for i in 0..pc.len() {
+                let (a, b) = (pc[i], pc[(i + 1) % pc.len()]);
+                let Some(&q) = owner.get(&(b, a)) else {
+                    continue; // the outline
+                };
+                let Some(qc) = cycles[q].clone() else {
+                    continue;
+                };
+                // This piece from b round to a, then the other from a round
+                // to b, the shared ends once.
+                let mut m: Vec<usize> = (0..pc.len()).map(|k| pc[(i + 1 + k) % pc.len()]).collect();
+                let Some(qa) = qc.iter().position(|&x| x == a) else {
+                    continue;
+                };
+                m.extend((1..qc.len() - 1).map(|k| qc[(qa + k) % qc.len()]));
+                let n = m.len();
+                let convex = |j: usize| {
+                    cross3(poly[m[(j + n - 1) % n]], poly[m[j]], poly[m[(j + 1) % n]]) >= -flat
+                };
+                if convex(0) && convex(pc.len() - 1) {
+                    owner.remove(&(a, b));
+                    owner.remove(&(b, a));
+                    for k in 0..n {
+                        owner.insert((m[k], m[(k + 1) % n]), p);
+                    }
+                    cycles[q] = None;
+                    cycles[p] = Some(m);
+                    merged = true;
+                    break;
+                }
+            }
+        }
+    }
+    let out: Vec<Vec<Pf>> = cycles
+        .into_iter()
+        .flatten()
+        .map(|c| c.iter().map(|&i| poly[i]).collect())
+        .collect();
+    // An outline that crosses itself leaves triangles out: then its hull,
+    // which holds it all.
+    let covered: f64 = out.iter().map(|c| area2f(c)).sum();
+    if (covered - area2f(poly)).abs() > 1e-6 * area2f(poly).abs() {
+        return vec![hull(poly.to_vec())];
+    }
+    out
+}
+
+/// The distance from `p` to the segment `a`–`b`.
+fn seg_dist(p: Pf, a: Pf, b: Pf) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 > 0.0 {
+        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    libm::hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+}
+
+/// The closed outline `poly` simplified (Douglas and Peucker's): some of its
+/// corners, every point of the outline within `tol` of the result's.
+fn simplify(poly: &[Pf], tol: f64) -> Vec<Pf> {
+    let n = poly.len();
+    if n <= 4 {
+        return poly.to_vec();
+    }
+    // Split at corner 0 and the corner farthest from it.
+    let d2 = |a: Pf, b: Pf| (a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]);
+    let far = (1..n)
+        .max_by(|&a, &b| d2(poly[0], poly[a]).total_cmp(&d2(poly[0], poly[b])))
+        .unwrap_or(n / 2);
+    let mut keep = vec![false; n];
+    keep[0] = true;
+    keep[far] = true;
+    // Index ranges, the second wrapping round to corner 0 (as n).
+    let mut stack = vec![(0, far), (far, n)];
+    while let Some((i, j)) = stack.pop() {
+        let (a, b) = (poly[i % n], poly[j % n]);
+        let mut worst = (0.0, 0);
+        for k in i + 1..j {
+            let d = seg_dist(poly[k % n], a, b);
+            if d > worst.0 {
+                worst = (d, k);
+            }
+        }
+        if worst.0 > tol {
+            keep[worst.1 % n] = true;
+            stack.push((i, worst.1));
+            stack.push((worst.1, j));
+        }
+    }
+    (0..n).filter(|&k| keep[k]).map(|k| poly[k]).collect()
 }
 
 /// The convex hull of `pts`, anticlockwise (monotone chain).
@@ -231,11 +351,11 @@ fn hull(mut pts: Vec<Pf>) -> Vec<Pf> {
 /// The forbidden region for a copy's reference point: the union of the
 /// triangles' Minkowski sums `a + sign·b`, grown by `clear` (and
 /// [`SLACK`]), as rings.
-fn region(tris: &[[Pf; 3]], sign: f64, clear: f64) -> Result<Vec<Vec<Pf>>, OpError> {
-    let mut pieces: Vec<Shape> = Vec::with_capacity(tris.len() * tris.len());
-    for a in tris {
-        for b in tris {
-            let mut pts = Vec::with_capacity(9);
+fn region(convex: &[Vec<Pf>], sign: f64, clear: f64) -> Result<Vec<Vec<Pf>>, OpError> {
+    let mut pieces: Vec<Shape> = Vec::with_capacity(convex.len() * convex.len());
+    for a in convex {
+        for b in convex {
+            let mut pts = Vec::with_capacity(a.len() * b.len());
             for p in a {
                 for q in b {
                     pts.push([p[0] + sign * q[0], p[1] + sign * q[1]]);
@@ -525,9 +645,33 @@ pub fn double_lattice(poly: &[[f64; 2]], clear: f64) -> Result<DoubleLattice, Op
     if area2f(&q) < 0.0 {
         q.reverse();
     }
-    let tris = triangles(&q);
-    let f1 = region(&tris, -1.0, clear)?;
-    let f2 = region(&tris, 1.0, clear)?;
+    // A fine outline (a curve's many short chords) is simplified first, at
+    // the finest tolerance, halving from a twentieth of its reach, that
+    // leaves at most `FINE` corners. Every point of it is then within that
+    // tolerance of the simpler outline, so the simpler outline's copies are
+    // kept twice that further apart.
+    let (q, clear) = if q.len() > FINE {
+        let size = q
+            .iter()
+            .map(|p| libm::hypot(p[0], p[1]))
+            .fold(0.0, f64::max);
+        let mut tol = size / 20.0;
+        let mut simple = simplify(&q, tol);
+        while tol > 1.0 {
+            let finer = simplify(&q, tol / 2.0);
+            if finer.len() > FINE {
+                break;
+            }
+            tol /= 2.0;
+            simple = finer;
+        }
+        (simple, clear + 2.0 * tol)
+    } else {
+        (q, clear)
+    };
+    let convex = pieces(&q);
+    let f1 = region(&convex, -1.0, clear)?;
+    let f2 = region(&convex, 1.0, clear)?;
     let reach = |rings: &[Vec<Pf>]| {
         rings
             .iter()
@@ -730,6 +874,58 @@ mod tests {
         // 2 mm apart (short edge 10 mm): still better than three quarters.
         let d = check(&hat, 2_000.0);
         assert!(d > 0.75, "{d}");
+    }
+
+    #[test]
+    fn convex_pieces_are_convex_and_make_up_the_outline() {
+        let hat: Vec<[f64; 2]> = crate::hat::outline()
+            .iter()
+            .map(|p| [p[0] * 10_000.0, p[1] * 10_000.0])
+            .collect();
+        let s = crate::spectre::outline();
+        let bent: Vec<[f64; 2]> = (0..14)
+            .flat_map(|i| {
+                let (a, b) = (s[i], s[(i + 1) % 14]);
+                crate::spectre::bend(
+                    [a[0] * 12_000.0, a[1] * 12_000.0],
+                    [b[0] * 12_000.0, b[1] * 12_000.0],
+                    200.0,
+                )
+            })
+            .collect();
+        for poly in [hat, bent] {
+            let p = pieces(&poly);
+            // Fewer pieces than the triangles they're merged from.
+            assert!(p.len() < triangles(&poly).len(), "{} pieces", p.len());
+            let total: f64 = p.iter().map(|c| area2f(c)).sum();
+            assert!((total - area2f(&poly)).abs() < 1e-6 * area2f(&poly));
+            for c in &p {
+                for i in 0..c.len() {
+                    let (a, b, d) = (c[i], c[(i + 1) % c.len()], c[(i + 2) % c.len()]);
+                    assert!(cross3(a, b, d) >= -flatness(&poly), "a reflex corner");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_curved_outline_is_nested_simplified_and_still_clear() {
+        // A spectre (12 mm sides) with its sides bent: some 140 corners,
+        // simplified for the search; its true copies still 2 mm apart.
+        let s = crate::spectre::outline();
+        let bent: Vec<[f64; 2]> = (0..14)
+            .flat_map(|i| {
+                let (a, b) = (s[i], s[(i + 1) % 14]);
+                crate::spectre::bend(
+                    [a[0] * 12_000.0, a[1] * 12_000.0],
+                    [b[0] * 12_000.0, b[1] * 12_000.0],
+                    60.0,
+                )
+            })
+            .collect();
+        assert!(bent.len() > 2 * FINE, "{}", bent.len());
+        let d = check(&bent, 2_000.0);
+        assert!(d > 0.7, "{d}");
     }
 
     #[test]

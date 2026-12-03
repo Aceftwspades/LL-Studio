@@ -1,6 +1,6 @@
 //! `ll-cli tiles` (PLAN §5.0's tile sets, M3a): a wall-art panel of Penrose
-//! tiles or hats, cut on one sheet with shared edges, and the back board
-//! it's glued to.
+//! tiles, hats or spectres, cut on one sheet with shared edges, and the back
+//! board it's glued to.
 //!
 //! - **Tiles:** the tiling fills the frame to its border, cut off by the
 //!   border's inner edge (itself cut once, shared by the border and the
@@ -14,14 +14,19 @@
 //!   kerf comes off both sides alike, so the tiles go back with hairline
 //!   gaps. The frame's outer edge, grown by half a kerf, is the release
 //!   cut, last.
+//! - **Spectres' bent sides** are cut as true arcs: the shared runs are
+//!   fitted with arcs again (every point of a bent side lies on its arc,
+//!   every chord within 10 µm of it), so the laser follows two arcs a side,
+//!   not a chain of short lines.
 //! - **Back board:** the same outline, with the tile edges scored on it:
 //!   the gluing guide.
 //! - **Two woods:** the panel cut twice, in two woods; swap every dart (or
-//!   thin rhomb, or mirrored hat) between them and each panel has both
-//!   woods.
+//!   thin rhomb, mirrored hat or turned spectre) between them and each panel
+//!   has both woods.
 //! - **Matching arcs:** Conway's arcs on kites and darts, Penrose's on
 //!   rhombs, scored on every tile, joining into continuous curves across
-//!   the panel (PLAN §4's matching-rule engravings). Hats need none.
+//!   the panel (PLAN §4's matching-rule engravings). Hats and spectres
+//!   need none.
 //!
 //! Lengths are µm; the cut files' y points down.
 
@@ -34,8 +39,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Sheet margin, µm.
 const MARGIN: i32 = 5_000;
-/// The smallest tile edge offered, µm.
+/// The smallest long edge offered, µm.
 pub const EDGE_MIN: i32 = 15_000;
+/// The smallest spectre side offered, µm: about a 15 mm hat's short edge.
+pub const SPECTRE_EDGE_MIN: i32 = 9_000;
 /// The thinnest border, µm.
 pub const BORDER_MIN: i32 = 4_000;
 
@@ -60,14 +67,14 @@ pub enum Fill {
 /// What to make.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TileSet {
-    /// Kites and darts, rhombs, or hats.
+    /// Kites and darts, rhombs, hats or spectres.
     pub tiling: Tiling,
     /// The outline.
     pub frame: Frame,
     /// The panel across (the disc's diameter, the square's side).
     pub size: i32,
     /// The tiles' long edge: about, for Penrose tiles (the tiling steps by
-    /// φ); exactly, for hats (their √3 sides).
+    /// φ); exactly, for hats (their √3 sides) and spectres (every side).
     pub edge: i32,
     /// The border's least width.
     pub border: i32,
@@ -93,6 +100,43 @@ pub struct Made {
     pub pieces: Vec<(TileKind, Vec<[f64; 2]>)>,
     /// The summary and the steps.
     pub lines: Vec<String>,
+}
+
+/// The smallest edge offered for `tiling`, µm: a spectre's side, or any
+/// other tile's long edge.
+#[must_use]
+pub fn edge_min(tiling: Tiling) -> i32 {
+    match tiling {
+        Tiling::Spectres { .. } => SPECTRE_EDGE_MIN,
+        _ => EDGE_MIN,
+    }
+}
+
+/// Refuses tiles smaller than [`edge_min`].
+///
+/// # Errors
+/// What's too small, in words.
+pub(crate) fn check_edge(tiling: Tiling, edge: i32) -> Result<(), String> {
+    if edge >= edge_min(tiling) {
+        return Ok(());
+    }
+    Err(match tiling {
+        Tiling::Spectres { .. } => format!(
+            "spectres under {} mm along a side are too fiddly to place",
+            mm(SPECTRE_EDGE_MIN)
+        ),
+        _ => format!(
+            "tiles under {} mm along their long edge are too fiddly to place",
+            mm(EDGE_MIN)
+        ),
+    })
+}
+
+/// A run of short chords, fitted back with the arcs its points lie on.
+fn arcs_again(c: &Contour) -> Contour {
+    let mut pts = vec![c.start];
+    pts.extend(c.segs.iter().map(|s| s.to()));
+    ll_core::finalize::refit(&pts, false, 10).unwrap_or_else(|| c.clone())
 }
 
 /// `poly` clipped to the region (Sutherland–Hodgman; the region is convex).
@@ -275,14 +319,9 @@ fn runs(edges: &BTreeSet<(Point, Point)>) -> Vec<Contour> {
 ///
 /// # Errors
 /// Sizes that can't be cut: a panel bigger than the sheet, tiles smaller
-/// than [`EDGE_MIN`], a border thinner than [`BORDER_MIN`].
+/// than [`edge_min`], a border thinner than [`BORDER_MIN`].
 pub fn make(t: &TileSet) -> Result<Made, String> {
-    if t.edge < EDGE_MIN {
-        return Err(format!(
-            "tiles under {} mm along their long edge are too fiddly to place",
-            mm(EDGE_MIN)
-        ));
-    }
+    check_edge(t.tiling, t.edge)?;
     if t.border < BORDER_MIN {
         return Err(format!(
             "the border must be at least {} mm wide",
@@ -429,6 +468,9 @@ pub fn make(t: &TileSet) -> Result<Made, String> {
         );
     }
     let mut cut_runs = runs(&edges);
+    if matches!(t.tiling, Tiling::Spectres { curved: true }) {
+        cut_runs = cut_runs.iter().map(arcs_again).collect();
+    }
     if t.fill == Fill::Clip {
         // The border's inner edge, shared by the border and the tiles.
         #[expect(clippy::cast_possible_truncation, reason = "within the sheet")]
@@ -544,6 +586,15 @@ pub fn make(t: &TileSet) -> Result<Made, String> {
             count(TileKind::HatMirror),
             ("hats", "mirrored hats"),
         ),
+        Tiling::Spectres { .. } => (
+            count(TileKind::Spectre),
+            count(TileKind::SpectreTurned),
+            ("spectres", "turned spectres"),
+        ),
+    };
+    let edge_word = match t.tiling {
+        Tiling::Spectres { .. } => "side",
+        _ => "long edge",
     };
     let length: f64 = edges
         .iter()
@@ -563,7 +614,7 @@ pub fn make(t: &TileSet) -> Result<Made, String> {
     };
     let mut lines = vec![
         format!(
-            "{} tiles ({}, {}{}), long edge {} mm, never repeating; the border {} mm wide{}.",
+            "{} tiles ({}, {}{}), {edge_word} {} mm, never repeating; the border {} mm wide{}.",
             pieces.len() - merged,
             some(big, names.0),
             some(small, names.1),
@@ -892,6 +943,100 @@ mod tests {
                 .any(|l| l.contains("swap every mirrored hat")),
             "{:?}",
             m.lines
+        );
+    }
+
+    #[test]
+    fn a_spectre_panel_cuts_its_bent_sides_as_true_arcs() {
+        let spectres = TileSet {
+            tiling: Tiling::Spectres { curved: true },
+            edge: 12_000,
+            ..set()
+        };
+        let m = make(&spectres).unwrap();
+        let d = &m.sheets[0].1;
+        assert!(lint(&write(d)).is_empty(), "{:?}", lint(&write(d)));
+        // Two arcs a side, every one cut once (no two runs share an arc),
+        // each whole one the bend's own radius, within the fitting's
+        // rounding. (Where the border cuts an arc, its cut end lies on a
+        // chord: the short arc left is fitted within the chords' 10 µm, but
+        // its radius can be anything near; the border's own two half
+        // circles are bigger.)
+        let shared = d.paths.iter().find(|p| p.op == Op::Shared).unwrap();
+        let radius = 12_000.0 / 4.0 / libm::sin(ll_gen::spectre::BEND.to_radians());
+        let well_inside =
+            |p: Point| libm::hypot(f64::from(p.x - 145_000), f64::from(p.y - 145_000)) < 130_000.0;
+        let mut arcs: BTreeMap<(Point, Point), u32> = BTreeMap::new();
+        for c in &shared.contours {
+            let mut p = c.start;
+            for s in &c.segs {
+                let q = s.to();
+                if let Seg::Arc { radius: r, .. } = s
+                    && *r < 100_000
+                {
+                    if well_inside(p) && well_inside(q) {
+                        assert!((f64::from(*r) - radius).abs() < 5.0, "{r} vs {radius}");
+                    }
+                    *arcs.entry((p.min(q), p.max(q))).or_default() += 1;
+                }
+                p = q;
+            }
+        }
+        assert!(arcs.len() > 300, "{}", arcs.len());
+        assert!(arcs.values().all(|&n| n == 1), "an arc cut twice");
+        let (cx, cy) = (145_000.0, 145_000.0);
+        for k in 0..500 {
+            let (rad, th) = (
+                131_000.0 * libm::sqrt(f64::from(k) / 500.0),
+                f64::from(k) * 2.399_963,
+            );
+            let p = [
+                cx + rad * libm::cos(th) + 0.37,
+                cy + rad * libm::sin(th) + 0.71,
+            ];
+            let n = m
+                .pieces
+                .iter()
+                .filter(|(_, poly)| contains(poly, p))
+                .count();
+            assert_eq!(n, 1, "{p:?} in {n} pieces");
+        }
+        assert!(
+            m.lines[0].contains(" spectres")
+                && m.lines[0].contains("turned spectres")
+                && m.lines[0].contains("side 12 mm"),
+            "{}",
+            m.lines[0]
+        );
+        // Straight sides: lines only (bar the border); smaller spectres are
+        // allowed than other tiles, down to 9 mm.
+        let m = make(&TileSet {
+            tiling: Tiling::Spectres { curved: false },
+            edge: 9_000,
+            ..set()
+        })
+        .unwrap();
+        let shared = m.sheets[0]
+            .1
+            .paths
+            .iter()
+            .find(|p| p.op == Op::Shared)
+            .unwrap();
+        let bent = shared
+            .contours
+            .iter()
+            .flat_map(|c| &c.segs)
+            .filter(|s| matches!(s, Seg::Arc { .. }))
+            .count();
+        assert_eq!(bent, 2, "the border's two half circles");
+        assert!(cuts(&m.sheets[0].1).values().all(|&n| n == 1));
+        assert!(
+            make(&TileSet {
+                tiling: Tiling::Spectres { curved: true },
+                edge: 8_000,
+                ..set()
+            })
+            .is_err()
         );
     }
 

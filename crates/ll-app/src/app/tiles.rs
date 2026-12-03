@@ -1,6 +1,6 @@
 //! The tile-panel window (PLAN §5.0's tile sets, M3a; UI_DESIGN §3.3): a
-//! wall-art panel of Penrose tiles or hats, its pieces previewed, and
-//! Export; or the puzzle variant (separate tiles with spares, a tray, a
+//! wall-art panel of Penrose tiles, hats or spectres, its pieces previewed,
+//! and Export; or the puzzle variant (separate tiles with spares, a tray, a
 //! solution card). What they make is kept until a setting changes.
 
 use super::App;
@@ -9,7 +9,7 @@ use eframe::egui;
 use egui::{Color32, Pos2, Stroke};
 use ll_engine::pipeline::ProfilesIn;
 use ll_engine::puzzle::Puzzle;
-use ll_engine::tiles::{Fill, Frame, Made, TileSet, make};
+use ll_engine::tiles::{Fill, Frame, Made, TileSet, edge_min, make};
 use ll_gen::tiles::{TileKind, Tiling};
 
 /// What the window last made, and from what.
@@ -24,6 +24,9 @@ pub(super) struct Cached {
 pub(super) struct TilesState {
     pub(super) open: bool,
     tiling: Tiling,
+    /// Spectres' sides bent into S curves (kept while another tiling is
+    /// chosen).
+    curved: bool,
     frame: Frame,
     size: f64,
     edge: f64,
@@ -43,6 +46,7 @@ impl Default for TilesState {
         Self {
             open: false,
             tiling: Tiling::KitesDarts,
+            curved: true,
             frame: Frame::Circle,
             size: 280.0,
             edge: 40.0,
@@ -148,10 +152,22 @@ impl App {
                             ui.selectable_value(&mut s.tiling, Tiling::Rhombs, "Rhombs");
                             ui.selectable_value(&mut s.tiling, Tiling::Hats, "Hats")
                                 .on_hover_text("The hat: one shape (and its mirror image) that tiles only without repeating");
+                            ui.selectable_value(&mut s.tiling, Tiling::Spectres { curved: s.curved }, "Spectres")
+                                .on_hover_text("The spectre: one shape that tiles only without repeating, and never with its mirror image");
                         });
-                        // A hat spans about 3½ long edges: start them smaller.
+                        let spectres = matches!(s.tiling, Tiling::Spectres { .. });
+                        if spectres {
+                            ui.checkbox(&mut s.curved, "Curved sides")
+                                .on_hover_text("Each side bent into the same S curve, so a spectre flipped over fits nowhere. Off: the straight-sided polygon, which tiles the same way if none is flipped");
+                            s.tiling = Tiling::Spectres { curved: s.curved };
+                        }
+                        // A hat spans about 3½ long edges, a spectre about
+                        // 4 sides: start them smaller.
                         if s.tiling == Tiling::Hats && was != Tiling::Hats && s.edge > 25.0 {
                             s.edge = 20.0;
+                        }
+                        if spectres && !matches!(was, Tiling::Spectres { .. }) && s.edge > 15.0 {
+                            s.edge = 12.0;
                         }
                         ui.horizontal(|ui| {
                             ui.selectable_value(&mut s.frame, Frame::Circle, "Circle");
@@ -166,17 +182,18 @@ impl App {
                             });
                         };
                         num(ui, "Across", &mut s.size, (80.0, 295.0), "The panel's size: the disc's diameter or the square's side");
-                        num(ui, "Tile edge", &mut s.edge, (15.0, 120.0), "The tiles' long edge: about, for Penrose tiles (the tiling steps by the golden ratio); exactly, for hats (their √3 sides)");
+                        let least = f64::from(edge_min(s.tiling)) / 1_000.0;
+                        num(ui, "Tile edge", &mut s.edge, (least, 120.0), "The tiles' long edge: about, for Penrose tiles (the tiling steps by the golden ratio); exactly, for hats (their √3 sides) and spectres (every side)");
                         num(ui, "Border", &mut s.border, (4.0, 40.0), "The frame round the tiles");
                         ui.checkbox(&mut s.whole, "Whole tiles only")
                             .on_hover_text("Keep whole tiles, the border following them, instead of filling the frame to the border");
-                        let hats = s.tiling == Tiling::Hats;
-                        if hats {
+                        let monotile = matches!(s.tiling, Tiling::Hats | Tiling::Spectres { .. });
+                        if monotile {
                             s.arcs = false;
                         }
-                        ui.add_enabled(!hats, egui::Checkbox::new(&mut s.arcs, "Matching arcs"))
+                        ui.add_enabled(!monotile, egui::Checkbox::new(&mut s.arcs, "Matching arcs"))
                             .on_hover_text("Score the matching arcs on the tiles (Conway's on kites and darts, Penrose's on rhombs): they join into curves running across the panel")
-                            .on_disabled_hover_text("Hats need no matching arcs: their shape alone keeps the tiling from repeating");
+                            .on_disabled_hover_text("Hats and spectres need no matching arcs: their shape alone keeps the tiling from repeating");
                         ui.checkbox(&mut s.puzzle, "Puzzle")
                             .on_hover_text("The tiles cut apart to lay by hand: spares, nested as their own lattices, a tray and a solution card to print. Not a toy: 14+");
                         if s.puzzle {
@@ -306,8 +323,10 @@ fn preview(ui: &mut egui::Ui, m: &Made) {
     let ink = ui.visuals().text_color();
     for (kind, poly) in &m.pieces {
         let fill = match kind {
-            TileKind::Kite | TileKind::Thick | TileKind::Hat => Color32::from_rgb(0xc8, 0xa0, 0x6e),
-            TileKind::Dart | TileKind::Thin | TileKind::HatMirror => {
+            TileKind::Kite | TileKind::Thick | TileKind::Hat | TileKind::Spectre => {
+                Color32::from_rgb(0xc8, 0xa0, 0x6e)
+            }
+            TileKind::Dart | TileKind::Thin | TileKind::HatMirror | TileKind::SpectreTurned => {
                 Color32::from_rgb(0x6e, 0x4a, 0x2c)
             }
         };
@@ -320,9 +339,8 @@ fn preview(ui: &mut egui::Ui, m: &Made) {
     }
 }
 
-/// `pts` filled (darts and hats are concave, and egui fills only convex
-/// shapes):
-/// triangulated, as a mesh.
+/// `pts` filled (darts, hats and spectres are concave, and egui fills only
+/// convex shapes): triangulated, as a mesh.
 fn fill_polygon(painter: &egui::Painter, pts: &[Pos2], colour: Color32) {
     #[expect(clippy::cast_possible_truncation, reason = "screen points × 100")]
     let mut ring: Vec<ll_core::geom::Point> = pts

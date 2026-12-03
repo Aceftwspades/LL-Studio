@@ -1,6 +1,6 @@
 //! `tiles`: tile sets that never repeat (PLAN §4's tile sources, §5.0's
-//! tile sets, M3a): Penrose's P2 kites and darts and P3 rhombs, and the
-//! hat ([`crate::hat`]), as whole tiles.
+//! tile sets, M3a): Penrose's P2 kites and darts and P3 rhombs, the hat
+//! ([`crate::hat`]) and the spectre ([`crate::spectre`]), as whole tiles.
 //!
 //! - **Halves:** both tilings are made of Robinson triangles, golden
 //!   triangles that pair with their mirror image into tiles. Two acute
@@ -32,6 +32,12 @@
 //! - **Hats:** one shape and its mirror image, fourteen corners, meeting
 //!   edge to edge. Any size: the long edge is the one asked for, exactly.
 //!   No matching arcs: the shape alone forces the pattern.
+//! - **Spectres:** one shape, never mirrored, its fourteen equal sides bent
+//!   into the same S, or left straight (the polygon Tile(1, 1), which tiles
+//!   the same way if no tile is flipped). Any size: the side is the one
+//!   asked for, exactly. A bent side is points on its two arcs, every chord
+//!   within [`BEND_TOL`] of them, shared bit for bit by the tiles either
+//!   side. No matching arcs.
 //!
 //! Lengths are µm, y down.
 
@@ -39,6 +45,9 @@ use std::collections::BTreeMap;
 
 /// The golden ratio.
 const PHI: f64 = 1.618_033_988_749_895;
+/// How far a curved spectre's chords stray from its arcs at most, µm (the
+/// cut files' arc fitting finds the arcs again within this).
+pub const BEND_TOL: f64 = 10.0;
 
 /// Which tiling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +58,13 @@ pub enum Tiling {
     Rhombs,
     /// Hats and mirrored hats: one aperiodic monotile.
     Hats,
+    /// Spectres (and the mystics' turned ones): one aperiodic monotile,
+    /// never mirrored.
+    Spectres {
+        /// Its sides bent into S curves (the spectre proper), or straight
+        /// (Tile(1, 1)).
+        curved: bool,
+    },
 }
 
 /// A tile's kind.
@@ -67,11 +83,17 @@ pub enum TileKind {
     Hat,
     /// A hat's mirror image (about one in eight).
     HatMirror,
+    /// A spectre: fourteen equal sides, bent or straight.
+    Spectre,
+    /// A mystic's turned spectre, at an odd multiple of 30° to the rest
+    /// (about one in nine).
+    SpectreTurned,
 }
 
-/// One tile: its kind and its corners (four, or a hat's fourteen),
-/// anticlockwise (y up; that's clockwise in the cut files' y-down frame),
-/// µm.
+/// One tile: its kind and its corners (four, or a hat's or straight
+/// spectre's fourteen; a curved spectre's are the points along its bent
+/// sides), anticlockwise (y up; that's clockwise in the cut files' y-down
+/// frame), µm.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tile {
     /// What it is.
@@ -128,7 +150,7 @@ impl Tile {
     ///   tiling itself: the arcs round `b` (one colour on both rhombs)
     ///   must meet across each edge with radii summing to the edge, those
     ///   round `c` with equal radii; this is that family's golden pair.
-    /// - None on hats.
+    /// - None on hats or spectres.
     #[must_use]
     pub fn arcs(&self, long: f64) -> Vec<Vec<[f64; 2]>> {
         let a = self.angles();
@@ -146,7 +168,9 @@ impl Tile {
             },
             TileKind::Thin => (1, 3, long / (PHI * PHI), long / (PHI * PHI)),
             TileKind::Thick => (1, 3, long / PHI, long / (PHI * PHI)),
-            TileKind::Hat | TileKind::HatMirror => return Vec::new(),
+            TileKind::Hat | TileKind::HatMirror | TileKind::Spectre | TileKind::SpectreTurned => {
+                return Vec::new();
+            }
         };
         let c = &self.corners;
         let arc = |k: usize, radius: f64| {
@@ -260,8 +284,9 @@ fn deflate_p3(halves: Vec<Half>) -> Vec<Half> {
 }
 
 /// The tiles of `tiling` covering at least the disc of radius `r` (µm)
-/// round the origin, with their long edge about `edge` (µm; Penrose
-/// tilings step by φ, hats take any size), and that long edge exactly.
+/// round the origin, with their long edge (a spectre's side) about `edge`
+/// (µm; Penrose tilings step by φ, hats and spectres take any size), and
+/// that long edge exactly.
 #[must_use]
 pub fn cover(tiling: Tiling, r: f64, edge: f64) -> (Vec<Tile>, f64) {
     match tiling {
@@ -279,6 +304,32 @@ pub fn cover(tiling: Tiling, r: f64, edge: f64) -> (Vec<Tile>, f64) {
                         TileKind::Hat
                     },
                     corners: poly.iter().map(|p| [p[0] * short, p[1] * short]).collect(),
+                })
+                .collect();
+            (tiles, edge)
+        }
+        Tiling::Spectres { curved } => {
+            let tiles = crate::spectre::spectres(r / edge)
+                .into_iter()
+                .map(|(poly, turned)| {
+                    let c: Vec<P> = poly.iter().map(|p| [p[0] * edge, p[1] * edge]).collect();
+                    let corners = if curved {
+                        (0..c.len())
+                            .flat_map(|i| {
+                                crate::spectre::bend(c[i], c[(i + 1) % c.len()], BEND_TOL)
+                            })
+                            .collect()
+                    } else {
+                        c
+                    };
+                    Tile {
+                        kind: if turned {
+                            TileKind::SpectreTurned
+                        } else {
+                            TileKind::Spectre
+                        },
+                        corners,
+                    }
                 })
                 .collect();
             (tiles, edge)
@@ -562,6 +613,66 @@ mod tests {
             assert_eq!(n, 1, "{p:?} in {n} tiles");
         }
         assert!(tiles.iter().all(|t| t.arcs(long).is_empty()));
+    }
+
+    #[test]
+    fn spectres_are_true_to_size_meet_edge_to_edge_and_fill_the_disc() {
+        #[expect(clippy::cast_possible_truncation, reason = "a test, within a metre")]
+        let key = |p: P| (libm::round(p[0]) as i64, libm::round(p[1]) as i64);
+        type Uses = BTreeMap<((i64, i64), (i64, i64)), usize>;
+        for curved in [false, true] {
+            let (tiles, side) = cover(Tiling::Spectres { curved }, 120_000.0, 12_000.0);
+            assert!((side - 12_000.0).abs() < 1e-9, "a spectre takes any size");
+            let (mut plain, mut turned) = (0, 0);
+            let mut edges: Uses = BTreeMap::new();
+            for t in &tiles {
+                match t.kind {
+                    TileKind::Spectre => plain += 1,
+                    TileKind::SpectreTurned => turned += 1,
+                    k => panic!("{k:?}"),
+                }
+                // Area 3 + 3√3 sides², the bends' bulges and dents alike.
+                let a = t.area() / (side * side);
+                assert!((a - (3.0 + 3.0 * libm::sqrt(3.0))).abs() < 1e-6, "{a}");
+                let n = t.corners.len();
+                if curved {
+                    // Two arcs a side, three steps each at least.
+                    assert!(n >= 14 * 6 && n % 28 == 0, "{n}");
+                } else {
+                    assert_eq!(n, 14);
+                }
+                for i in 0..n {
+                    let (x, y) = (key(t.corners[i]), key(t.corners[(i + 1) % n]));
+                    *edges
+                        .entry(if x <= y { (x, y) } else { (y, x) })
+                        .or_default() += 1;
+                }
+                let c = &t.corners;
+                let signed: f64 = (0..n)
+                    .map(|i| c[i][0] * c[(i + 1) % n][1] - c[(i + 1) % n][0] * c[i][1])
+                    .sum();
+                assert!(signed > 0.0);
+            }
+            assert!(
+                turned * 6 < plain && turned * 12 > plain,
+                "{plain} spectres, {turned} turned"
+            );
+            // Edge to edge, bent or not: every piece of a side shared whole,
+            // or on the patch's rim.
+            assert!(edges.values().all(|&n| n <= 2));
+            let shared = edges.values().filter(|&&n| n == 2).count();
+            assert!(shared > edges.len() / 2, "{shared} of {}", edges.len());
+            for k in 0..400 {
+                let (rad, th) = (
+                    115_000.0 * libm::sqrt(f64::from(k) / 400.0),
+                    f64::from(k) * 2.399_963,
+                );
+                let p = [rad * libm::cos(th) + 0.37, rad * libm::sin(th) + 0.71];
+                let n = tiles.iter().filter(|t| t.contains(p)).count();
+                assert_eq!(n, 1, "{p:?} in {n} tiles");
+            }
+            assert!(tiles.iter().all(|t| t.arcs(side).is_empty()));
+        }
     }
 
     #[test]

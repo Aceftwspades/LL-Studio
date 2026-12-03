@@ -1,7 +1,7 @@
 //! `ll-cli tiles --puzzle` (PLAN §5.0's tile sets, puzzle variant, M3a):
-//! the same tiling (Penrose tiles or hats) as separate tiles to lay by
-//! hand, with spares, nested as their own lattices; an optional tray; a
-//! solution card; the "not a toy" label.
+//! the same tiling (Penrose tiles, hats or spectres) as separate tiles to
+//! lay by hand, with spares, nested as their own lattices; an optional tray;
+//! a solution card; the "not a toy" label.
 //!
 //! - **The solution:** the whole tiles inside the frame's border (as the
 //!   wall-art panel's whole fill). Every tile is cut on its own outline,
@@ -24,6 +24,13 @@
 //!   at 8/9 of the sheet touching, and about 4/5 at a 2 mm gap.
 //!   The mirrored hats are cut as mirror images, so every tile lies with
 //!   its face up.
+//! - **Spectres** are one shape, so both kinds (the turned ones only lie
+//!   differently in the tiling) share one double lattice. A curved
+//!   spectre's outline is a few hundred chords of its arcs; the search
+//!   simplifies it and keeps the copies that much further apart, about 3/4
+//!   of the sheet at a 2 mm gap (12 mm sides). It's cut as its 28 true
+//!   arcs, each grown by half a kerf round its own centre, meeting where
+//!   the grown arcs cross.
 //! - **Face up:** the tiling's y runs up and the sheet's down, so each
 //!   kind's tile is flipped onto the sheet, as the tray's opening and the
 //!   card are: every tile is cut as they show it, face up.
@@ -39,7 +46,7 @@
 //!
 //! Lengths are µm; the cut files' y points down.
 
-use crate::tiles::{BORDER_MIN, EDGE_MIN, Frame};
+use crate::tiles::{BORDER_MIN, Frame, check_edge};
 use ll_core::geom::{Contour, Point, Seg};
 use ll_core::ops::{Bool, Shape, boolean, offset};
 use ll_export::shapes::{circle, rect};
@@ -55,7 +62,7 @@ pub const LABEL: &str = "NOT A TOY · 14+";
 /// What to make.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Puzzle {
-    /// Kites and darts, rhombs, or hats.
+    /// Kites and darts, rhombs, hats or spectres.
     pub tiling: Tiling,
     /// The outline.
     pub frame: Frame,
@@ -63,7 +70,7 @@ pub struct Puzzle {
     /// side).
     pub size: i32,
     /// The tiles' long edge: about, for Penrose tiles (the tiling steps by
-    /// φ); exactly, for hats.
+    /// φ); exactly, for hats and spectres (a spectre's side).
     pub edge: i32,
     /// The tray's border: the solution keeps this far inside the frame.
     pub border: i32,
@@ -117,6 +124,8 @@ fn plural(k: TileKind) -> &'static str {
         TileKind::Thin => "thin rhombs",
         TileKind::Hat => "hats",
         TileKind::HatMirror => "mirrored hats",
+        TileKind::Spectre => "spectres",
+        TileKind::SpectreTurned => "turned spectres",
     }
 }
 
@@ -186,6 +195,7 @@ pub struct Placed {
 
 /// A tile, its arcs and its half-turn, with the steps they repeat by, rows
 /// level (see the module notes).
+#[derive(Clone)]
 struct Cell {
     copies: [(Vec<P>, Vec<Vec<P>>); 2],
     t1: P,
@@ -318,12 +328,19 @@ fn lattice(
     best
 }
 
-fn polygon(c: &[P], grow: f64) -> Contour {
+/// Tile outline `c` grown by `grow` (mitred), as a closed contour; a curved
+/// spectre's (`arcs` > 0) by [`bent_outline`], its arcs grown exactly.
+fn polygon(c: &[P], grow: f64, arcs: usize) -> Contour {
     let mut q: Vec<P> = c.to_vec();
-    // On the sheet (y down) a tile runs clockwise; grown outward either way.
-    let flip = area2(&q) < 0.0;
-    if flip {
-        q.reverse();
+    // Grown outward either way round; walked back from the same first
+    // point, so a curved spectre's arcs still start on it.
+    if area2(&q) < 0.0 {
+        q[1..].reverse();
+    }
+    if arcs > 0
+        && let Some(exact) = bent_outline(&q, grow, arcs)
+    {
+        return exact;
     }
     let g = grown(&q, grow);
     #[expect(clippy::cast_possible_truncation, reason = "within the sheet")]
@@ -338,6 +355,91 @@ fn polygon(c: &[P], grow: f64) -> Contour {
             .collect(),
         closed: true,
     }
+}
+
+/// The circle through `a`, `b` and `c`: its centre and radius.
+fn circle3(a: P, b: P, c: P) -> Option<(P, f64)> {
+    let d = 2.0 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+    if d.abs() < 1e-9 {
+        return None;
+    }
+    let (a2, b2, c2) = (
+        a[0] * a[0] + a[1] * a[1],
+        b[0] * b[0] + b[1] * b[1],
+        c[0] * c[0] + c[1] * c[1],
+    );
+    let o = [
+        (a2 * (b[1] - c[1]) + b2 * (c[1] - a[1]) + c2 * (a[1] - b[1])) / d,
+        (a2 * (c[0] - b[0]) + b2 * (a[0] - c[0]) + c2 * (b[0] - a[0])) / d,
+    ];
+    Some((o, libm::hypot(a[0] - o[0], a[1] - o[1])))
+}
+
+/// A curved spectre's outline `q` (anticlockwise, its `arcs` arcs' chords
+/// from its first point, each arc the same number of points) grown by
+/// `grow` exactly: each arc moved out round its own centre (bigger where it
+/// bulges, smaller where it dents), the grown arcs meeting where their
+/// circles cross (at a corner, as the mitred chords would; at an S-bend's
+/// inflection, or the straight corner, where they touch). Every arc is cut
+/// as one, its radius true to the µm; fitting the grown chords back instead
+/// leaves a short line or a skewed arc at each corner, whose mitre lies
+/// tens of µm off both arcs.
+fn bent_outline(q: &[P], grow: f64, arcs: usize) -> Option<Contour> {
+    let n = q.len();
+    if arcs < 3 || !n.is_multiple_of(arcs) || n / arcs < 2 {
+        return None;
+    }
+    let per = n / arcs;
+    // Each arc: its centre, its grown radius, and whether its centre is on
+    // the left of the way along (the outline turns left round it).
+    let mut circles = Vec::with_capacity(arcs);
+    for k in 0..arcs {
+        let (a, m, b) = (q[k * per], q[k * per + per / 2], q[((k + 1) * per) % n]);
+        let (o, r) = circle3(a, m, b)?;
+        let left = (b[0] - a[0]) * (o[1] - a[1]) - (b[1] - a[1]) * (o[0] - a[0]) > 0.0;
+        circles.push((o, if left { r + grow } else { r - grow }, left));
+    }
+    // Where arc k − 1 and arc k meet: their grown circles' crossing nearest
+    // the mitred chords' corner, or where they touch.
+    let g = grown(q, grow);
+    let meet = |k: usize| -> P {
+        let ((o1, r1, _), (o2, r2, _)) = (circles[(k + arcs - 1) % arcs], circles[k]);
+        let guess = g[k * per];
+        let (dx, dy) = (o2[0] - o1[0], o2[1] - o1[1]);
+        let d = libm::hypot(dx, dy);
+        let a = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
+        let h2 = r1 * r1 - a * a;
+        let base = [o1[0] + a * dx / d, o1[1] + a * dy / d];
+        if h2 <= 0.0 {
+            return base;
+        }
+        let h = libm::sqrt(h2);
+        let (px, py) = (-dy / d * h, dx / d * h);
+        let (p1, p2) = ([base[0] + px, base[1] + py], [base[0] - px, base[1] - py]);
+        let near = |p: P| libm::hypot(p[0] - guess[0], p[1] - guess[1]);
+        if near(p1) <= near(p2) { p1 } else { p2 }
+    };
+    #[expect(clippy::cast_possible_truncation, reason = "within the sheet")]
+    let pt = |p: P| Point::new(libm::round(p[0]) as i32, libm::round(p[1]) as i32);
+    let ends: Vec<Point> = (0..arcs).map(|k| pt(meet(k))).collect();
+    let segs = (0..arcs)
+        .map(|k| {
+            let (_, r, left) = circles[k];
+            #[expect(clippy::cast_possible_truncation, reason = "a few mm")]
+            let radius = libm::round(r) as i32;
+            Seg::Arc {
+                to: ends[(k + 1) % arcs],
+                radius,
+                large: false,
+                clockwise: left,
+            }
+        })
+        .collect();
+    Some(Contour {
+        start: ends[0],
+        segs,
+        closed: true,
+    })
 }
 
 fn polyline(pts: &[P]) -> Option<Contour> {
@@ -432,6 +534,7 @@ fn card(
             Tiling::KitesDarts => "Penrose kites and darts",
             Tiling::Rhombs => "Penrose rhombs",
             Tiling::Hats => "Hat (aperiodic monotile)",
+            Tiling::Spectres { .. } => "Spectre (aperiodic monotile)",
         }
     ));
     let parts: Vec<String> = counts
@@ -449,8 +552,10 @@ fn card(
     ));
     for t in tiles {
         let fill = match t.kind {
-            TileKind::Kite | TileKind::Thick | TileKind::Hat => "#f3e2c4",
-            TileKind::Dart | TileKind::Thin | TileKind::HatMirror => "#b98a52",
+            TileKind::Kite | TileKind::Thick | TileKind::Hat | TileKind::Spectre => "#f3e2c4",
+            TileKind::Dart | TileKind::Thin | TileKind::HatMirror | TileKind::SpectreTurned => {
+                "#b98a52"
+            }
         };
         let pts: Vec<String> = t
             .corners
@@ -482,12 +587,7 @@ fn card(
 /// Tiles too small, a border too thin, a frame bigger than the sheet, or no
 /// whole tile inside the border.
 pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
-    if p.edge < EDGE_MIN {
-        return Err(format!(
-            "tiles under {} mm along their long edge are too fiddly to place",
-            mm(EDGE_MIN)
-        ));
-    }
+    check_edge(p.tiling, p.edge)?;
     if p.border < BORDER_MIN {
         return Err(format!(
             "the tray's border must be at least {} mm wide",
@@ -523,7 +623,16 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
         Tiling::KitesDarts => vec![TileKind::Kite, TileKind::Dart],
         Tiling::Rhombs => vec![TileKind::Thick, TileKind::Thin],
         Tiling::Hats => vec![TileKind::Hat, TileKind::HatMirror],
+        Tiling::Spectres { .. } => vec![TileKind::Spectre, TileKind::SpectreTurned],
     };
+    // A curved spectre's cut outline: its arcs fitted back one by one.
+    let bent = if matches!(p.tiling, Tiling::Spectres { curved: true }) {
+        ll_gen::spectre::ARCS
+    } else {
+        0
+    };
+    // Spectres of both kinds are one shape: one lattice for both.
+    let mut shared: Option<Cell> = None;
     // Nest each kind's copies on its lattice, the sheets filled in turn,
     // inside the margins less how far half a kerf grows the sharpest tip
     // (mitred: a 36° tip 1/sin 18° ≈ 3.24 times as far, a hat's 90° √2).
@@ -550,14 +659,27 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
         let arcs = if p.arcs { proto.arcs(long) } else { Vec::new() };
         // The tiling's y runs up and the sheet's down: flipped onto the
         // sheet as the tray and the card are, so each tile is cut face up
-        // as they show it (unflipped, it'd be its own mirror image).
+        // as they show it (unflipped, it'd be its own mirror image). Walked
+        // the other way round from its first corner, it still runs
+        // anticlockwise and starts on a corner, so a curved spectre's cut
+        // outline starts where two arcs meet, not inside one.
         let flip = |q: &P| [q[0], -q[1]];
+        let c = &proto.corners;
         let proto = Tile {
             kind,
-            corners: proto.corners.iter().map(flip).collect(),
+            corners: std::iter::once(&c[0])
+                .chain(c[1..].iter().rev())
+                .map(flip)
+                .collect(),
         };
         let arcs: Vec<Vec<P>> = arcs.iter().map(|a| a.iter().map(flip).collect()).collect();
-        let cell = cell(&proto, &arcs, f64::from(p.gap), f64::from(p.kerf))?;
+        let cell = match &shared {
+            Some(c) => c.clone(),
+            None => cell(&proto, &arcs, f64::from(p.gap), f64::from(p.kerf))?,
+        };
+        if matches!(p.tiling, Tiling::Spectres { .. }) {
+            shared = Some(cell.clone());
+        }
         let mut left = want;
         let mut fresh = 0;
         while left > 0 {
@@ -621,7 +743,7 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
             op: Op::Release,
             contours: here
                 .iter()
-                .map(|t| polygon(&t.corners, f64::from(p.kerf) / 2.0))
+                .map(|t| polygon(&t.corners, f64::from(p.kerf) / 2.0, bent))
                 .collect(),
         });
         sheets.push((
@@ -716,9 +838,13 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
     }
     #[expect(clippy::cast_possible_truncation, reason = "a length in µm")]
     let long_um = libm::round(long) as i32;
+    let edge_word = match p.tiling {
+        Tiling::Spectres { .. } => "side",
+        _ => "long edge",
+    };
     let mut lines = vec![
         format!(
-            "{} tiles to place ({}), long edge {} mm, never repeating; {} spare of each kind; nested as their own lattices on {} sheet(s), {} mm apart.",
+            "{} tiles to place ({}), {edge_word} {} mm, never repeating; {} spare of each kind; nested as their own lattices on {} sheet(s), {} mm apart.",
             solution.len(),
             counts
                 .iter()
@@ -730,10 +856,11 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
             n_tile_sheets,
             mm(p.gap)
         ),
-        if p.tiling == Tiling::Hats {
-            "1. Cut the tile sheets; every tile is released on its own outline. The mirrored hats are cut as mirror images, so every tile lies with its face up.".to_owned()
-        } else {
-            "1. Cut the tile sheets; every tile is released on its own outline.".to_owned()
+        match p.tiling {
+            Tiling::Hats => "1. Cut the tile sheets; every tile is released on its own outline. The mirrored hats are cut as mirror images, so every tile lies with its face up.".to_owned(),
+            Tiling::Spectres { curved: true } => "1. Cut the tile sheets; every tile is released on its own outline. Every spectre is the same shape, laid face up: flipped over, one fits nowhere.".to_owned(),
+            Tiling::Spectres { curved: false } => "1. Cut the tile sheets; every tile is released on its own outline. Every spectre is the same shape: lay them all face up, as on the card.".to_owned(),
+            _ => "1. Cut the tile sheets; every tile is released on its own outline.".to_owned(),
         },
     ];
     if p.tray {
@@ -978,7 +1105,8 @@ mod tests {
         assert!(made.lines.iter().any(|l| l.contains("mirror images")));
     }
 
-    /// Round outline `v` (µm, y down), one way round: each side, long or
+    /// Round outline `v` (µm, y down), one way round, its straight corners
+    /// passed by (a cut outline may keep them or not): each side, long or
     /// not (over `split`), and the angle at its first corner, whole
     /// degrees. Two outlines are the same shape the same way up (turned,
     /// not flipped) when one's walk is the other's begun elsewhere.
@@ -987,15 +1115,23 @@ mod tests {
         if area2(&v) < 0.0 {
             v.reverse();
         }
+        let angle = |v: &[P], i: usize| {
+            let n = v.len();
+            let (a, b, c) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
+            let t = libm::atan2(a[1] - b[1], a[0] - b[0]) - libm::atan2(c[1] - b[1], c[0] - b[0]);
+            #[expect(clippy::cast_possible_truncation, reason = "whole degrees")]
+            let deg = libm::round(t.to_degrees().rem_euclid(360.0)) as i64;
+            deg
+        };
+        let v: Vec<P> = (0..v.len())
+            .filter(|&i| angle(&v, i) != 180)
+            .map(|i| v[i])
+            .collect();
         let n = v.len();
         (0..n)
             .map(|i| {
-                let (a, b, c) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
-                let t =
-                    libm::atan2(a[1] - b[1], a[0] - b[0]) - libm::atan2(c[1] - b[1], c[0] - b[0]);
-                #[expect(clippy::cast_possible_truncation, reason = "whole degrees")]
-                let deg = libm::round(t.to_degrees().rem_euclid(360.0)) as i64;
-                (libm::hypot(c[0] - b[0], c[1] - b[1]) > split, deg)
+                let (b, c) = (v[i], v[(i + 1) % n]);
+                (libm::hypot(c[0] - b[0], c[1] - b[1]) > split, angle(&v, i))
             })
             .collect()
     }
@@ -1046,6 +1182,128 @@ mod tests {
             }
         }
         assert_eq!(cut, [made.counts[0].2, made.counts[1].2]);
+    }
+
+    #[test]
+    fn spectres_nest_as_one_shape_their_bent_sides_cut_as_arcs() {
+        let p = Puzzle {
+            tiling: Tiling::Spectres { curved: true },
+            edge: 12_000,
+            arcs: false,
+            ..set()
+        };
+        let made = puzzle(&p).unwrap();
+        let kinds: Vec<TileKind> = made.counts.iter().map(|c| c.0).collect();
+        assert_eq!(kinds, [TileKind::Spectre, TileKind::SpectreTurned]);
+        for (k, n, cut) in &made.counts {
+            assert!(*n > 0, "{k:?}");
+            assert_eq!(*cut, n + 2, "{k:?}");
+        }
+        let total: usize = made.counts.iter().map(|c| c.2).sum();
+        // Each tile's outline grown by half a kerf, exactly: its 28 arcs and
+        // nothing else, the bulges' that much bigger, the dents' that much
+        // smaller (to the µm the radius is written in), half of each.
+        let radius = 12_000.0 / 4.0 / libm::sin(ll_gen::spectre::BEND.to_radians());
+        let half = f64::from(p.kerf) / 2.0;
+        let mut tiles: Vec<(usize, Vec<P>, [f64; 4])> = Vec::new();
+        for (i, (name, d)) in made.sheets.iter().enumerate() {
+            assert!(lint(&write(d)).is_empty(), "{name}: {:?}", lint(&write(d)));
+            if !name.contains("tiles") {
+                continue;
+            }
+            let rel = d.paths.iter().find(|x| x.op == Op::Release).unwrap();
+            for c in &rel.contours {
+                let arcs: Vec<i32> = c
+                    .segs
+                    .iter()
+                    .filter_map(|s| match s {
+                        Seg::Arc { radius, .. } => Some(*radius),
+                        Seg::Line { .. } => None,
+                    })
+                    .collect();
+                assert_eq!(arcs.len(), c.segs.len(), "lines in a curved spectre");
+                assert_eq!(arcs.len(), 28);
+                let bigger = arcs
+                    .iter()
+                    .filter(|&&r| (f64::from(r) - (radius + half)).abs() < 1.0)
+                    .count();
+                let smaller = arcs
+                    .iter()
+                    .filter(|&&r| (f64::from(r) - (radius - half)).abs() < 1.0)
+                    .count();
+                assert_eq!((bigger, smaller), (14, 14), "{arcs:?}");
+                // The true outline, its arcs flattened outside it.
+                let v: Vec<P> = ll_core::flatten::flatten(c, 5)
+                    .iter()
+                    .map(|q| [f64::from(q.x), f64::from(q.y)])
+                    .collect();
+                let b = v
+                    .iter()
+                    .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, q| {
+                        [
+                            b[0].min(q[0]),
+                            b[1].min(q[1]),
+                            b[2].max(q[0]),
+                            b[3].max(q[1]),
+                        ]
+                    });
+                assert!(
+                    b[0] >= 4_900.0
+                        && b[1] >= 4_900.0
+                        && b[2] <= f64::from(p.sheet.0 - 4_900)
+                        && b[3] <= f64::from(p.sheet.1 - 4_900),
+                    "{name}: a spectre off the sheet"
+                );
+                tiles.push((i, v, b));
+            }
+        }
+        assert_eq!(tiles.len(), total);
+        // The gap (less the kerf grown on each) between neighbours.
+        let gap = f64::from(p.gap - p.kerf);
+        for (a, (sa, ta, ba)) in tiles.iter().enumerate() {
+            for (sb, tb, bb) in &tiles[a + 1..] {
+                let near = ba[0] <= bb[2] + gap
+                    && bb[0] <= ba[2] + gap
+                    && ba[1] <= bb[3] + gap
+                    && bb[1] <= ba[3] + gap;
+                if sa == sb && near {
+                    let d = poly_dist(ta, tb);
+                    assert!(d >= gap - 12.0, "spectres {d:.0} µm apart");
+                }
+            }
+        }
+        assert!(made.card.contains("Spectre"));
+        assert!(made.lines[0].contains("side 12 mm"), "{}", made.lines[0]);
+        assert!(made.lines.iter().any(|l| l.contains("fits nowhere")));
+        // Straight sides: lines only, fourteen corners (the straight one
+        // dropped or kept); face up, every one the card's spectre turned
+        // (the turned ones too), none flipped. (The 24 mm side either side
+        // of the straight corner is the one long side.)
+        let straight = puzzle(&Puzzle {
+            tiling: Tiling::Spectres { curved: false },
+            ..p
+        })
+        .unwrap();
+        let (all, _) = cover(Tiling::Spectres { curved: false }, 60_000.0, 12_000.0);
+        let card: Vec<P> = all[0].corners.iter().map(|q| [q[0], -q[1]]).collect();
+        let up = walk(&card, 18_000.0);
+        assert!(!same_way_up(&up, &walk(&all[0].corners, 18_000.0)));
+        let mut n = 0;
+        for (name, d) in &straight.sheets {
+            if name.contains("tiles") {
+                let rel = d.paths.iter().find(|x| x.op == Op::Release).unwrap();
+                for c in &rel.contours {
+                    assert!(c.segs.iter().all(|s| matches!(s, Seg::Line { .. })));
+                    assert!((13..=14).contains(&corners(c).len()));
+                    assert!(
+                        same_way_up(&walk(&corners(c), 18_000.0), &up),
+                        "{name}: a spectre cut flipped"
+                    );
+                    n += 1;
+                }
+            }
+        }
+        assert_eq!(n, straight.counts.iter().map(|c| c.2).sum::<usize>());
     }
 
     #[test]
