@@ -1,6 +1,6 @@
 //! `ll-cli tiles` (PLAN §5.0's tile sets, M3a): a wall-art panel of Penrose
-//! tiles with shared edges, and its back board; or (`--puzzle`) the puzzle
-//! variant: separate tiles with spares, a tray and a solution card.
+//! tiles or hats with shared edges, and its back board; or (`--puzzle`) the
+//! puzzle variant: separate tiles with spares, a tray and a solution card.
 
 use crate::piece::{Rules, um};
 use ll_engine::tiles::{Fill, Frame, TileSet, make};
@@ -61,6 +61,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
             tray: true,
         })
     };
+    let mut edge_given = false;
     let mut i = 0;
     while i < args.len() {
         let (name, val) = (args[i].as_str(), args.get(i + 1));
@@ -69,7 +70,12 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
                 o.set.tiling = match val.map(String::as_str) {
                     Some("kites") => Tiling::KitesDarts,
                     Some("rhombs") => Tiling::Rhombs,
-                    _ => return Err("--tiling is kites (kites and darts) or rhombs".to_owned()),
+                    Some("hats" | "hat") => Tiling::Hats,
+                    _ => {
+                        return Err(
+                            "--tiling is kites (kites and darts), rhombs or hats".to_owned()
+                        );
+                    }
                 };
             }
             "--shape" => {
@@ -80,7 +86,10 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
                 };
             }
             "--size" => o.set.size = um(val, name)?,
-            "--edge" => o.set.edge = um(val, name)?,
+            "--edge" => {
+                o.set.edge = um(val, name)?;
+                edge_given = true;
+            }
             "--border" => o.set.border = um(val, name)?,
             "--whole" => {
                 o.set.fill = Fill::Whole;
@@ -141,6 +150,18 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
+    }
+    if o.set.tiling == Tiling::Hats {
+        if o.set.arcs {
+            return Err(
+                "hats need no matching arcs: their shape alone keeps the tiling from repeating"
+                    .to_owned(),
+            );
+        }
+        // A hat spans about 3½ long edges: smaller by default.
+        if !edge_given {
+            o.set.edge = 20_000;
+        }
     }
     Ok(o)
 }
@@ -213,6 +234,19 @@ mod tests {
         let m = run(&o).unwrap();
         assert_eq!(m.sheets.len(), 2);
         assert!(m.lines[0].contains("kites"), "{}", m.lines[0]);
-        assert!(parse(&["--tiling".to_owned(), "hats".to_owned()]).is_err());
+        assert!(parse(&["--tiling".to_owned(), "squares".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn a_hat_panel_builds_without_arcs() {
+        let args = |a: &[&str]| -> Vec<String> { a.iter().map(|s| (*s).to_owned()).collect() };
+        let o = parse(&args(&["--tiling", "hats"])).unwrap();
+        assert_eq!(o.set.edge, 20_000, "smaller hats by default");
+        let m = run(&o).unwrap();
+        assert!(m.lines[0].contains("mirrored hats"), "{}", m.lines[0]);
+        let o = parse(&args(&["--tiling", "hats", "--edge", "25", "--puzzle"])).unwrap();
+        assert_eq!(o.set.edge, 25_000);
+        assert!(run(&o).unwrap().files[0].1.contains("Hat"));
+        assert!(parse(&args(&["--arcs", "--tiling", "hats"])).is_err());
     }
 }

@@ -1,6 +1,6 @@
-//! `tiles`: Penrose tile sets (PLAN §4's tile sources, §5.0's tile sets,
-//! M3a): the P2 kites and darts and the P3 rhombs as whole tiles, a tiling
-//! that never repeats.
+//! `tiles`: tile sets that never repeat (PLAN §4's tile sources, §5.0's
+//! tile sets, M3a): Penrose's P2 kites and darts and P3 rhombs, and the
+//! hat ([`crate::hat`]), as whole tiles.
 //!
 //! - **Halves:** both tilings are made of Robinson triangles, golden
 //!   triangles that pair with their mirror image into tiles. Two acute
@@ -29,6 +29,9 @@
 //! - **Tiles:** each half finds its mirror (same kind, same mirror side);
 //!   a pair is a tile. Halves at the edge of the sun have none and are left
 //!   out.
+//! - **Hats:** one shape and its mirror image, fourteen corners, meeting
+//!   edge to edge. Any size: the long edge is the one asked for, exactly.
+//!   No matching arcs: the shape alone forces the pattern.
 //!
 //! Lengths are µm, y down.
 
@@ -44,6 +47,8 @@ pub enum Tiling {
     KitesDarts,
     /// P3: thick and thin rhombs.
     Rhombs,
+    /// Hats and mirrored hats: one aperiodic monotile.
+    Hats,
 }
 
 /// A tile's kind.
@@ -57,16 +62,22 @@ pub enum TileKind {
     Thick,
     /// A thin rhomb: 36° and 144°.
     Thin,
+    /// A hat: eight kites, fourteen corners (one straight), sides 1 and √3
+    /// short edges.
+    Hat,
+    /// A hat's mirror image (about one in eight).
+    HatMirror,
 }
 
-/// One tile: its kind and its four corners, anticlockwise (y up; that's
-/// clockwise in the cut files' y-down frame), µm.
+/// One tile: its kind and its corners (four, or a hat's fourteen),
+/// anticlockwise (y up; that's clockwise in the cut files' y-down frame),
+/// µm.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tile {
     /// What it is.
     pub kind: TileKind,
     /// Its corners.
-    pub corners: [[f64; 2]; 4],
+    pub corners: Vec<[f64; 2]>,
 }
 
 impl Tile {
@@ -74,9 +85,10 @@ impl Tile {
     #[must_use]
     pub fn area(&self) -> f64 {
         let c = &self.corners;
+        let n = c.len();
         let mut a = 0.0;
-        for i in 0..4 {
-            let (p, q) = (c[i], c[(i + 1) % 4]);
+        for i in 0..n {
+            let (p, q) = (c[i], c[(i + 1) % n]);
             a += p[0] * q[1] - q[0] * p[1];
         }
         (a / 2.0).abs()
@@ -84,11 +96,12 @@ impl Tile {
 
     /// The corner angles inside it, degrees, in corner order.
     #[must_use]
-    pub fn angles(&self) -> [f64; 4] {
+    pub fn angles(&self) -> Vec<f64> {
         let c = &self.corners;
-        let mut out = [0.0; 4];
+        let n = c.len();
+        let mut out = vec![0.0; n];
         for (i, o) in out.iter_mut().enumerate() {
-            let (prev, p, next) = (c[(i + 3) % 4], c[i], c[(i + 1) % 4]);
+            let (prev, p, next) = (c[(i + n - 1) % n], c[i], c[(i + 1) % n]);
             let a = libm::atan2(prev[1] - p[1], prev[0] - p[0])
                 - libm::atan2(next[1] - p[1], next[0] - p[0]);
             let mut deg = a.to_degrees();
@@ -115,6 +128,7 @@ impl Tile {
     ///   tiling itself: the arcs round `b` (one colour on both rhombs)
     ///   must meet across each edge with radii summing to the edge, those
     ///   round `c` with equal radii; this is that family's golden pair.
+    /// - None on hats.
     #[must_use]
     pub fn arcs(&self, long: f64) -> Vec<Vec<[f64; 2]>> {
         let a = self.angles();
@@ -132,6 +146,7 @@ impl Tile {
             },
             TileKind::Thin => (1, 3, long / (PHI * PHI), long / (PHI * PHI)),
             TileKind::Thick => (1, 3, long / PHI, long / (PHI * PHI)),
+            TileKind::Hat | TileKind::HatMirror => return Vec::new(),
         };
         let c = &self.corners;
         let arc = |k: usize, radius: f64| {
@@ -163,11 +178,12 @@ impl Tile {
     /// Whether `p` is inside it (its edges count as inside).
     #[must_use]
     pub fn contains(&self, p: [f64; 2]) -> bool {
-        // Even-odd: a dart is concave.
+        // Even-odd: a dart (or a hat) is concave.
         let c = &self.corners;
+        let n = c.len();
         let mut inside = false;
-        for i in 0..4 {
-            let (a, b) = (c[i], c[(i + 1) % 4]);
+        for i in 0..n {
+            let (a, b) = (c[i], c[(i + 1) % n]);
             if (a[1] > p[1]) != (b[1] > p[1]) {
                 let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);
                 if p[0] < x {
@@ -244,57 +260,80 @@ fn deflate_p3(halves: Vec<Half>) -> Vec<Half> {
 }
 
 /// The tiles of `tiling` covering at least the disc of radius `r` (µm)
-/// round the origin, with their long edge about `edge` (µm; the
-/// deflation steps by φ), and that long edge exactly.
+/// round the origin, with their long edge about `edge` (µm; Penrose
+/// tilings step by φ, hats take any size), and that long edge exactly.
 #[must_use]
-pub fn penrose_tiles(tiling: Tiling, r: f64, edge: f64) -> (Vec<Tile>, f64) {
+pub fn cover(tiling: Tiling, r: f64, edge: f64) -> (Vec<Tile>, f64) {
+    match tiling {
+        Tiling::KitesDarts => penrose_tiles(true, r, edge),
+        Tiling::Rhombs => penrose_tiles(false, r, edge),
+        Tiling::Hats => {
+            // A hat's long edges are √3 short ones.
+            let short = edge / libm::sqrt(3.0);
+            let tiles = crate::hat::hats(r / short)
+                .into_iter()
+                .map(|(poly, mirrored)| Tile {
+                    kind: if mirrored {
+                        TileKind::HatMirror
+                    } else {
+                        TileKind::Hat
+                    },
+                    corners: poly.iter().map(|p| [p[0] * short, p[1] * short]).collect(),
+                })
+                .collect();
+            (tiles, edge)
+        }
+    }
+}
+
+/// The Penrose tiles, kites and darts (or rhombs), covering at least the
+/// disc of radius `r` (µm) round the origin, with their long edge about
+/// `edge` (µm; the deflation steps by φ), and that long edge exactly.
+fn penrose_tiles(kites: bool, r: f64, edge: f64) -> (Vec<Tile>, f64) {
     let ang = |k: f64| k * core::f64::consts::PI / 180.0;
     let dir = |deg: f64| [libm::cos(ang(deg)), libm::sin(ang(deg))];
     // The start: big enough that its ragged rim (halves without mirrors)
     // stays outside the disc.
     let big = r / libm::cos(ang(18.0)) + 3.0 * edge;
     let mut halves: Vec<Half> = Vec::new();
-    match tiling {
-        Tiling::KitesDarts => {
-            // A sun: five kites, heads at the centre, one pointing up.
-            for k in 0..5 {
-                let th = 90.0 + 72.0 * f64::from(k);
-                let tail = dir(th).map(|c| c * big);
-                for side in [th - 36.0, th + 36.0] {
-                    halves.push((true, [0.0, 0.0], dir(side).map(|c| c * big), tail));
-                }
+    if kites {
+        // A sun: five kites, heads at the centre, one pointing up.
+        for k in 0..5 {
+            let th = 90.0 + 72.0 * f64::from(k);
+            let tail = dir(th).map(|c| c * big);
+            for side in [th - 36.0, th + 36.0] {
+                halves.push((true, [0.0, 0.0], dir(side).map(|c| c * big), tail));
             }
         }
-        Tiling::Rhombs => {
-            // The lace's wheel of ten thin halves, mirrored in turn.
-            for i in 0..10 {
-                let (b, c) = (18.0 * f64::from(2 * i - 1), 18.0 * f64::from(2 * i + 1));
-                let (mut pb, mut pc) = (dir(b).map(|v| v * big), dir(c).map(|v| v * big));
-                if i % 2 == 0 {
-                    core::mem::swap(&mut pb, &mut pc);
-                }
-                halves.push((true, [0.0, 0.0], pb, pc));
+    } else {
+        // The lace's wheel of ten thin halves, mirrored in turn.
+        for i in 0..10 {
+            let (b, c) = (18.0 * f64::from(2 * i - 1), 18.0 * f64::from(2 * i + 1));
+            let (mut pb, mut pc) = (dir(b).map(|v| v * big), dir(c).map(|v| v * big));
+            if i % 2 == 0 {
+                core::mem::swap(&mut pb, &mut pc);
             }
+            halves.push((true, [0.0, 0.0], pb, pc));
         }
     }
     // The long edge now: the sun's kites' sides; the wheel's legs.
     let mut len = big;
     while len / PHI >= edge * 0.8 {
         len /= PHI;
-        halves = match tiling {
-            Tiling::KitesDarts => deflate_p2(halves),
-            Tiling::Rhombs => deflate_p3(halves),
+        halves = if kites {
+            deflate_p2(halves)
+        } else {
+            deflate_p3(halves)
         };
     }
     // Mirrors: kites and darts across apex–b, rhombs across a–b.
     let mut pairs: BTreeMap<MirrorKey, Vec<Half>> = BTreeMap::new();
     for h in halves {
-        let (k1, k2) = match tiling {
-            Tiling::KitesDarts => (key(h.1), key(h.3)),
-            Tiling::Rhombs => {
-                let (x, y) = (key(h.2), key(h.3));
-                if x <= y { (x, y) } else { (y, x) }
-            }
+        let (k1, k2) = if kites {
+            (key(h.1), key(h.3))
+        } else {
+            let (x, y) = (key(h.2), key(h.3));
+            if x <= y { (x, y) } else { (y, x) }
         };
         pairs.entry((h.0, k1, k2)).or_default().push(h);
     }
@@ -303,25 +342,13 @@ pub fn penrose_tiles(tiling: Tiling, r: f64, edge: f64) -> (Vec<Tile>, f64) {
         let [h1, h2] = hs.as_slice() else {
             continue; // at the rim
         };
-        let (kind, corners) = match tiling {
+        let (kind, corners) = match (kites, acute) {
             // Apex, one half's a, b, the other's a.
-            Tiling::KitesDarts => (
-                if acute {
-                    TileKind::Kite
-                } else {
-                    TileKind::Dart
-                },
-                [h1.1, h1.2, h1.3, h2.2],
-            ),
+            (true, true) => (TileKind::Kite, vec![h1.1, h1.2, h1.3, h2.2]),
+            (true, false) => (TileKind::Dart, vec![h1.1, h1.2, h1.3, h2.2]),
             // One apex, b, the other apex, c… round the shared base.
-            Tiling::Rhombs => (
-                if acute {
-                    TileKind::Thin
-                } else {
-                    TileKind::Thick
-                },
-                [h1.1, h1.2, h2.1, h1.3],
-            ),
+            (false, true) => (TileKind::Thin, vec![h1.1, h1.2, h2.1, h1.3]),
+            (false, false) => (TileKind::Thick, vec![h1.1, h1.2, h2.1, h1.3]),
         };
         let mut t = Tile { kind, corners };
         // Anticlockwise (y up). A rhomb turns by swapping its apexes, so `b`
@@ -331,7 +358,7 @@ pub fn penrose_tiles(tiling: Tiling, r: f64, edge: f64) -> (Vec<Tile>, f64) {
             .map(|i| c[i][0] * c[(i + 1) % 4][1] - c[(i + 1) % 4][0] * c[i][1])
             .sum();
         if signed < 0.0 {
-            if tiling == Tiling::Rhombs {
+            if !kites {
                 t.corners.swap(0, 2);
             } else {
                 t.corners.reverse();
@@ -354,6 +381,7 @@ mod tests {
     /// over 180°).
     fn angles(t: &Tile) -> [f64; 4] {
         let c = &t.corners;
+        assert_eq!(c.len(), 4);
         let mut out = [0.0; 4];
         for i in 0..4 {
             let (prev, p, next) = (c[(i + 3) % 4], c[i], c[(i + 1) % 4]);
@@ -374,7 +402,7 @@ mod tests {
 
     #[test]
     fn kites_and_darts_are_true_to_shape_and_fill_the_disc() {
-        let (tiles, long) = penrose_tiles(Tiling::KitesDarts, 150_000.0, 30_000.0);
+        let (tiles, long) = cover(Tiling::KitesDarts, 150_000.0, 30_000.0);
         assert!((long - 30_000.0).abs() < 0.25 * 30_000.0, "{long}");
         let short = long / PHI;
         let (mut kites, mut darts) = (0, 0);
@@ -423,7 +451,7 @@ mod tests {
     #[test]
     fn the_matching_arcs_cross_every_shared_edge_at_one_point() {
         for tiling in [Tiling::KitesDarts, Tiling::Rhombs] {
-            let (tiles, long) = penrose_tiles(tiling, 150_000.0, 30_000.0);
+            let (tiles, long) = cover(tiling, 150_000.0, 30_000.0);
             // Each tile's arc ends, on its edges (to 2 µm).
             #[expect(clippy::cast_possible_truncation, reason = "a test, within a metre")]
             let key = |p: P| {
@@ -478,8 +506,67 @@ mod tests {
     }
 
     #[test]
+    fn hats_are_true_to_size_meet_edge_to_edge_and_fill_the_disc() {
+        let (tiles, long) = cover(Tiling::Hats, 140_000.0, 20_000.0);
+        assert!((long - 20_000.0).abs() < 1e-9, "a hat takes any size");
+        let short = long / libm::sqrt(3.0);
+        let (mut hats, mut mirrored) = (0, 0);
+        #[expect(clippy::cast_possible_truncation, reason = "a test, within a metre")]
+        let key = |p: P| (libm::round(p[0]) as i64, libm::round(p[1]) as i64);
+        type Uses = BTreeMap<((i64, i64), (i64, i64)), usize>;
+        let mut edges: Uses = BTreeMap::new();
+        for t in &tiles {
+            assert_eq!(t.corners.len(), 14);
+            match t.kind {
+                TileKind::Hat => hats += 1,
+                TileKind::HatMirror => mirrored += 1,
+                k => panic!("{k:?}"),
+            }
+            // Eight kites of area √3 short edges², sides 1 and √3.
+            let kites = t.area() / (libm::sqrt(3.0) * short * short);
+            assert!((kites - 8.0).abs() < 1e-6, "{kites}");
+            for i in 0..14 {
+                let (a, b) = (t.corners[i], t.corners[(i + 1) % 14]);
+                let l = dist(a, b) / short;
+                assert!(
+                    (l - 1.0).abs() < 1e-6 || (l - libm::sqrt(3.0)).abs() < 1e-6,
+                    "{l}"
+                );
+                let (x, y) = (key(a), key(b));
+                *edges
+                    .entry(if x <= y { (x, y) } else { (y, x) })
+                    .or_default() += 1;
+            }
+            // Anticlockwise, mirrored or not.
+            let c = &t.corners;
+            let signed: f64 = (0..14)
+                .map(|i| c[i][0] * c[(i + 1) % 14][1] - c[(i + 1) % 14][0] * c[i][1])
+                .sum();
+            assert!(signed > 0.0);
+        }
+        assert!(
+            mirrored * 5 < hats && mirrored * 12 > hats,
+            "{hats} hats, {mirrored} mirrored"
+        );
+        // Edge to edge: every side shared whole, or on the patch's rim.
+        assert!(edges.values().all(|&n| n <= 2));
+        let shared = edges.values().filter(|&&n| n == 2).count();
+        assert!(shared > edges.len() / 2, "{shared} of {}", edges.len());
+        for k in 0..400 {
+            let (rad, th) = (
+                135_000.0 * libm::sqrt(f64::from(k) / 400.0),
+                f64::from(k) * 2.399_963,
+            );
+            let p = [rad * libm::cos(th) + 0.37, rad * libm::sin(th) + 0.71];
+            let n = tiles.iter().filter(|t| t.contains(p)).count();
+            assert_eq!(n, 1, "{p:?} in {n} tiles");
+        }
+        assert!(tiles.iter().all(|t| t.arcs(long).is_empty()));
+    }
+
+    #[test]
     fn rhombs_are_true_to_shape_and_fill_the_disc() {
-        let (tiles, long) = penrose_tiles(Tiling::Rhombs, 120_000.0, 25_000.0);
+        let (tiles, long) = cover(Tiling::Rhombs, 120_000.0, 25_000.0);
         let (mut thick, mut thin) = (0, 0);
         for t in &tiles {
             // Four equal edges.

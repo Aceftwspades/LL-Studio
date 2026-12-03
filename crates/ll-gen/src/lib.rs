@@ -11,6 +11,7 @@ pub mod field;
 pub mod flow;
 pub mod flower;
 pub mod fractal;
+pub mod hat;
 pub mod islamic;
 pub mod julia;
 pub mod kumiko;

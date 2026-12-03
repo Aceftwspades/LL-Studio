@@ -1,7 +1,7 @@
 //! `ll-cli tiles --puzzle` (PLAN §5.0's tile sets, puzzle variant, M3a):
-//! the same Penrose tiling as separate tiles to lay by hand, with spares,
-//! nested as their own lattices; an optional tray; a solution card; the
-//! "not a toy" label.
+//! the same tiling (Penrose tiles or hats) as separate tiles to lay by
+//! hand, with spares, nested as their own lattices; an optional tray; a
+//! solution card; the "not a toy" label.
 //!
 //! - **The solution:** the whole tiles inside the frame's border (as the
 //!   wall-art panel's whole fill). Every tile is cut on its own outline,
@@ -16,9 +16,16 @@
 //!   translation 2(q − p)). That tiling is the copies' no-fit arrangement,
 //!   with no waste at all. The lattice is laid out for the tile grown by
 //!   half the gap (each edge moved out, the angles kept), so placed at true
-//!   size the copies keep the gap between them. Each kind's lattice fills
-//!   the sheet row by row from the top, the next kind's starting below it;
-//!   what doesn't fit starts another sheet.
+//!   size the copies keep the gap between them.
+//! - **Hats** don't tile alone (only with their mirror images), so each
+//!   kind nests on the densest double lattice
+//!   [`ll_gen::nest::double_lattice`] finds for its cut outline, the
+//!   outlines the gap less a kerf apart. Hats and their half-turns nest
+//!   at 8/9 of the sheet touching, and about 4/5 at a 2 mm gap.
+//!   The mirrored hats are cut as mirror images, so every tile lies with
+//!   its face up.
+//! - Each kind's lattice fills the sheet row by row from the top, the next
+//!   kind's starting below it; what doesn't fit starts another sheet.
 //! - **Tray:** a ring the frame's size whose inner edge is the solution's
 //!   outline grown by the fit clearance (so the tiles drop in), glued on a
 //!   base board with that outline scored; "NOT A TOY · 14+" engraved on
@@ -35,7 +42,7 @@ use ll_core::ops::{Bool, Shape, boolean, offset};
 use ll_export::shapes::{circle, rect};
 use ll_export::svg::Op;
 use ll_export::svg::write::{Document, PathItem, mm};
-use ll_gen::tiles::{Tile, TileKind, Tiling, penrose_tiles};
+use ll_gen::tiles::{Tile, TileKind, Tiling, cover};
 
 /// Sheet margin, µm.
 const MARGIN: i32 = 5_000;
@@ -43,16 +50,17 @@ const MARGIN: i32 = 5_000;
 pub const LABEL: &str = "NOT A TOY · 14+";
 
 /// What to make.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Puzzle {
-    /// Kites and darts, or rhombs.
+    /// Kites and darts, rhombs, or hats.
     pub tiling: Tiling,
     /// The outline.
     pub frame: Frame,
     /// The solution's frame across (the disc's diameter, the square's
     /// side).
     pub size: i32,
-    /// The tiles' long edge, about (the tiling steps by φ).
+    /// The tiles' long edge: about, for Penrose tiles (the tiling steps by
+    /// φ); exactly, for hats.
     pub edge: i32,
     /// The tray's border: the solution keeps this far inside the frame.
     pub border: i32,
@@ -64,7 +72,7 @@ pub struct Puzzle {
     pub clearance: i32,
     /// Make the tray (ring and base).
     pub tray: bool,
-    /// Score the matching arcs.
+    /// Score the matching arcs (Penrose tiles only).
     pub arcs: bool,
     /// The sheet.
     pub sheet: (i32, i32),
@@ -87,6 +95,16 @@ pub struct Made {
 
 type P = [f64; 2];
 
+/// `n` tiles of a kind: "1 mirrored hat", "20 hats".
+fn count_of(k: TileKind, n: usize) -> String {
+    let name = plural(k);
+    if n == 1 {
+        format!("1 {}", &name[..name.len() - 1])
+    } else {
+        format!("{n} {name}")
+    }
+}
+
 /// A kind's name, plural.
 fn plural(k: TileKind) -> &'static str {
     match k {
@@ -94,6 +112,8 @@ fn plural(k: TileKind) -> &'static str {
         TileKind::Dart => "darts",
         TileKind::Thick => "thick rhombs",
         TileKind::Thin => "thin rhombs",
+        TileKind::Hat => "hats",
+        TileKind::HatMirror => "mirrored hats",
     }
 }
 
@@ -110,12 +130,14 @@ fn rot(p: P, t: f64) -> P {
     [c * p[0] - s * p[1], s * p[0] + c * p[1]]
 }
 
-/// The quadrilateral `q` with each edge moved out by `d` (its angles kept:
-/// the mitred offset). `q` runs anticlockwise.
-fn grown(q: &[P; 4], d: f64) -> [P; 4] {
+/// The polygon `q` with each edge moved out by `d` (its angles kept: the
+/// mitred offset; a straight corner stays on its line). `q` runs
+/// anticlockwise.
+fn grown(q: &[P], d: f64) -> Vec<P> {
+    let n = q.len();
     // Each edge's line, moved out along its outward normal.
     let line = |i: usize| -> (P, P) {
-        let (a, b) = (q[i], q[(i + 1) % 4]);
+        let (a, b) = (q[i], q[(i + 1) % n]);
         let e = sub(b, a);
         let l = libm::hypot(e[0], e[1]).max(1e-9);
         let n = [e[1] / l, -e[0] / l]; // outward for anticlockwise
@@ -130,12 +152,10 @@ fn grown(q: &[P; 4], d: f64) -> [P; 4] {
         let t = (w[0] * v[1] - w[1] * v[0]) / den;
         add(p, [u[0] * t, u[1] * t])
     };
-    let mut out = [[0.0; 2]; 4];
-    for (i, o) in out.iter_mut().enumerate() {
+    (0..n)
         // Corner i is where edge i−1 meets edge i.
-        *o = meet(line((i + 3) % 4), line(i));
-    }
-    out
+        .map(|i| meet(line((i + n - 1) % n), line(i)))
+        .collect()
 }
 
 fn area2(q: &[P]) -> f64 {
@@ -156,50 +176,72 @@ pub struct Placed {
     /// What it is.
     pub kind: TileKind,
     /// Its corners, µm on the sheet.
-    pub corners: [P; 4],
+    pub corners: Vec<P>,
     /// Its matching arcs, µm on the sheet.
     pub arcs: Vec<Vec<P>>,
 }
 
-/// `count` copies of `proto` (with its arcs) nested on its lattice (see
-/// the module notes) in the region `x0..x1` × `y0..y1`, the gap `gap`
-/// between them; as many as fit, top rows first.
-fn lattice(
-    proto: &Tile,
-    arcs: &[Vec<P>],
-    count: usize,
-    gap: f64,
-    (x0, y0, x1, y1): (f64, f64, f64, f64),
-) -> Vec<([P; 4], Vec<Vec<P>>)> {
-    let mut q = proto.corners;
+/// A tile, its arcs and its half-turn, with the steps they repeat by, rows
+/// level (see the module notes).
+struct Cell {
+    copies: [(Vec<P>, Vec<Vec<P>>); 2],
+    t1: P,
+    t2: P,
+}
+
+/// `proto`'s lattice cell (with its arcs): the quadrilaterals' tiling of
+/// half-turns grown by half the gap; any other shape's double lattice, its
+/// cut outlines (grown by half the kerf) the gap less a kerf apart.
+fn cell(proto: &Tile, arcs: &[Vec<P>], gap: f64, kerf: f64) -> Result<Cell, String> {
+    let mut q = proto.corners.clone();
     if area2(&q) < 0.0 {
         q.reverse();
     }
-    let g = grown(&q, gap / 2.0);
-    // Rows along the first diagonal.
-    let t1 = sub(g[2], g[0]);
+    // The half-turn p ↦ m − p, and the steps.
+    let (m, t1, t2) = if q.len() == 4 {
+        // About the grown tile's first edge's midpoint; rows along its
+        // first diagonal.
+        let g = grown(&q, gap / 2.0);
+        (add(g[0], g[1]), sub(g[2], g[0]), sub(g[3], g[1]))
+    } else {
+        let l = ll_gen::nest::double_lattice(&grown(&q, kerf / 2.0), gap - kerf)
+            .map_err(|e| e.to_string())?;
+        (l.m, l.t1, l.t2)
+    };
+    // Rows level: turned so t₁ runs along x, from the first corner.
     let turn = -libm::atan2(t1[1], t1[0]);
     let origin = q[0];
     let place = |p: P| rot(sub(p, origin), turn);
-    let (q, g) = (q.map(place), g.map(place));
+    let q: Vec<P> = q.iter().map(|&p| place(p)).collect();
     let arcs: Vec<Vec<P>> = arcs
         .iter()
         .map(|a| a.iter().map(|&p| place(p)).collect())
         .collect();
-    let (t1, t2) = (sub(g[2], g[0]), sub(g[3], g[1]));
-    // The half-turn about the grown tile's first edge's midpoint.
-    let m = add(g[0], g[1]);
+    // There, the half-turn is p ↦ R(m − 2o) − p.
+    let m = rot([m[0] - 2.0 * origin[0], m[1] - 2.0 * origin[1]], turn);
     let half = |p: P| sub(m, p);
-    let cell: [([P; 4], Vec<Vec<P>>); 2] = [
-        (q, arcs.clone()),
-        (
-            q.map(half),
-            arcs.iter()
-                .map(|a| a.iter().map(|&p| half(p)).collect())
-                .collect(),
-        ),
-    ];
-    let bounds = |c: &[P; 4]| {
+    let turned = (
+        q.iter().map(|&p| half(p)).collect(),
+        arcs.iter()
+            .map(|a| a.iter().map(|&p| half(p)).collect())
+            .collect(),
+    );
+    Ok(Cell {
+        copies: [(q, arcs), turned],
+        t1: rot(t1, turn),
+        t2: rot(t2, turn),
+    })
+}
+
+/// `count` copies of `cell`'s tile nested on its lattice in the region
+/// `x0..x1` × `y0..y1`; as many as fit, top rows first.
+fn lattice(
+    cell: &Cell,
+    count: usize,
+    (x0, y0, x1, y1): (f64, f64, f64, f64),
+) -> Vec<(Vec<P>, Vec<Vec<P>>)> {
+    let (t1, t2) = (cell.t1, cell.t2);
+    let bounds = |c: &[P]| {
         c.iter()
             .fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| {
                 (b.0.min(p[0]), b.1.min(p[1]), b.2.max(p[0]), b.3.max(p[1]))
@@ -213,16 +255,16 @@ fn lattice(
     let n1 = (span / reach(t1)) as i32 + 3;
     #[expect(clippy::cast_possible_truncation, reason = "a few hundred cells")]
     let n2 = (span / reach(t2).min(libm::fabs(t2[1]).max(1.0))) as i32 + 3;
-    let mut all: Vec<([P; 4], Vec<Vec<P>>)> = Vec::new();
+    let mut all: Vec<(Vec<P>, Vec<Vec<P>>)> = Vec::new();
     for j in -n2..=n2 {
         for i in -n1..=n1 {
             let at = add(
                 [f64::from(i) * t1[0], f64::from(i) * t1[1]],
                 [f64::from(j) * t2[0], f64::from(j) * t2[1]],
             );
-            for (c, a) in &cell {
+            for (c, a) in &cell.copies {
                 all.push((
-                    c.map(|p| add(p, at)),
+                    c.iter().map(|&p| add(p, at)).collect(),
                     a.iter()
                         .map(|arc| arc.iter().map(|&p| add(p, at)).collect())
                         .collect(),
@@ -239,14 +281,14 @@ fn lattice(
     };
     // Try each of the lattice's own offsets along a row for the best fit:
     // shift so the top row starts at the corner, then keep what's inside.
-    let mut best: Vec<([P; 4], Vec<Vec<P>>)> = Vec::new();
+    let mut best: Vec<(Vec<P>, Vec<Vec<P>>)> = Vec::new();
     for k in 0..8 {
         let dx = x0 - top.0 + f64::from(k) * reach(t1) / 8.0;
         let dy = y0 - top.1;
-        let mut kept: Vec<([P; 4], Vec<Vec<P>>)> = all
+        let mut kept: Vec<(Vec<P>, Vec<Vec<P>>)> = all
             .iter()
             .filter_map(|(c, a)| {
-                let c = c.map(|p| [p[0] + dx, p[1] + dy]);
+                let c: Vec<P> = c.iter().map(|p| [p[0] + dx, p[1] + dy]).collect();
                 let b = bounds(&c);
                 (b.0 >= x0 && b.1 >= y0 && b.2 <= x1 && b.3 <= y1).then(|| {
                     (
@@ -263,7 +305,7 @@ fn lattice(
             ba.1.total_cmp(&bb.1).then(ba.0.total_cmp(&bb.0))
         });
         kept.truncate(count);
-        let low = |v: &[([P; 4], Vec<Vec<P>>)]| {
+        let low = |v: &[(Vec<P>, Vec<Vec<P>>)]| {
             v.iter().map(|(c, _)| bounds(c).3).fold(f64::MIN, f64::max)
         };
         if kept.len() > best.len() || (kept.len() == best.len() && low(&kept) < low(&best)) {
@@ -274,7 +316,7 @@ fn lattice(
 }
 
 fn polygon(c: &[P], grow: f64) -> Contour {
-    let mut q: [P; 4] = [c[0], c[1], c[2], c[3]];
+    let mut q: Vec<P> = c.to_vec();
     // On the sheet (y down) a tile runs clockwise; grown outward either way.
     let flip = area2(&q) < 0.0;
     if flip {
@@ -356,7 +398,7 @@ fn card(
     counts: &[(TileKind, usize, usize)],
 ) -> (String, &'static str, f64) {
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for c in tiles.iter().flat_map(|t| t.corners) {
+    for c in tiles.iter().flat_map(|t| t.corners.iter().copied()) {
         (x0, y0, x1, y1) = (x0.min(c[0]), y0.min(c[1]), x1.max(c[0]), y1.max(c[1]));
     }
     // mm, with 10 mm sides and 25 mm over (the title) and 15 under.
@@ -386,11 +428,12 @@ fn card(
         match p.tiling {
             Tiling::KitesDarts => "Penrose kites and darts",
             Tiling::Rhombs => "Penrose rhombs",
+            Tiling::Hats => "Hat (aperiodic monotile)",
         }
     ));
     let parts: Vec<String> = counts
         .iter()
-        .map(|(k, n, cut)| format!("{n} {} ({cut} cut, {} spare)", plural(*k), cut - n))
+        .map(|(k, n, cut)| format!("{} ({cut} cut, {} spare)", count_of(*k, *n), cut - n))
         .collect();
     let size_note = if scale >= 1.0 {
         format!("actual size on {page}: lay each tile on its place")
@@ -403,8 +446,8 @@ fn card(
     ));
     for t in tiles {
         let fill = match t.kind {
-            TileKind::Kite | TileKind::Thick => "#f3e2c4",
-            TileKind::Dart | TileKind::Thin => "#b98a52",
+            TileKind::Kite | TileKind::Thick | TileKind::Hat => "#f3e2c4",
+            TileKind::Dart | TileKind::Thin | TileKind::HatMirror => "#b98a52",
         };
         let pts: Vec<String> = t
             .corners
@@ -462,7 +505,7 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
         Frame::Circle => half,
         Frame::Square => half * core::f64::consts::SQRT_2,
     };
-    let (all, long) = penrose_tiles(p.tiling, reach, f64::from(p.edge));
+    let (all, long) = cover(p.tiling, reach, f64::from(p.edge));
     let solution: Vec<Tile> = all
         .into_iter()
         .filter(|t| inside(t, p.frame, half, f64::from(p.border)))
@@ -476,11 +519,13 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
     let kinds: Vec<TileKind> = match p.tiling {
         Tiling::KitesDarts => vec![TileKind::Kite, TileKind::Dart],
         Tiling::Rhombs => vec![TileKind::Thick, TileKind::Thin],
+        Tiling::Hats => vec![TileKind::Hat, TileKind::HatMirror],
     };
     // Nest each kind's copies on its lattice, the sheets filled in turn,
     // inside the margins less how far half a kerf grows the sharpest tip
-    // (36°, mitred: 1/sin 18° ≈ 3.24 times as far).
-    let tip = f64::from(p.kerf) / 2.0 / libm::sin(18.0_f64.to_radians());
+    // (mitred: a 36° tip 1/sin 18° ≈ 3.24 times as far, a hat's 90° √2).
+    let sharpest = solution.iter().flat_map(Tile::angles).fold(180.0, f64::min);
+    let tip = f64::from(p.kerf) / 2.0 / libm::sin((sharpest / 2.0).to_radians());
     let region = |y0: f64| {
         (
             f64::from(MARGIN) + tip,
@@ -500,10 +545,11 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
         let n = solution.iter().filter(|t| t.kind == kind).count();
         let want = n + usize::try_from(p.spares).unwrap_or(0);
         let arcs = if p.arcs { proto.arcs(long) } else { Vec::new() };
+        let cell = cell(proto, &arcs, f64::from(p.gap), f64::from(p.kerf))?;
         let mut left = want;
         let mut fresh = 0;
         while left > 0 {
-            let got = lattice(proto, &arcs, left, f64::from(p.gap), region(y));
+            let got = lattice(&cell, left, region(y));
             if got.is_empty() {
                 // Nothing fits below what's there: a new sheet (and if even
                 // a fresh sheet holds none, the tile's too big for it).
@@ -664,7 +710,7 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
             solution.len(),
             counts
                 .iter()
-                .map(|(k, n, _)| format!("{n} {}", plural(*k)))
+                .map(|(k, n, _)| count_of(*k, *n))
                 .collect::<Vec<_>>()
                 .join(", "),
             mm(long_um),
@@ -672,7 +718,11 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
             n_tile_sheets,
             mm(p.gap)
         ),
-        "1. Cut the tile sheets; every tile is released on its own outline.".to_owned(),
+        if p.tiling == Tiling::Hats {
+            "1. Cut the tile sheets; every tile is released on its own outline. The mirrored hats are cut as mirror images, so every tile lies with its face up.".to_owned()
+        } else {
+            "1. Cut the tile sheets; every tile is released on its own outline.".to_owned()
+        },
     ];
     if p.tray {
         lines.push(format!(
@@ -761,10 +811,11 @@ mod tests {
     fn the_quadrilateral_lattice_tiles_without_overlap() {
         // Any quadrilateral and its half-turns: a lattice cell's two tiles
         // and their neighbours share edges exactly.
-        let (all, _) = penrose_tiles(Tiling::KitesDarts, 60_000.0, 40_000.0);
+        let (all, _) = cover(Tiling::KitesDarts, 60_000.0, 40_000.0);
         for kind in [TileKind::Kite, TileKind::Dart] {
             let proto = all.iter().find(|t| t.kind == kind).unwrap();
-            let got = lattice(proto, &[], 12, 0.0, (0.0, 0.0, 300_000.0, 300_000.0));
+            let c = cell(proto, &[], 0.0, 0.0).unwrap();
+            let got = lattice(&c, 12, (0.0, 0.0, 300_000.0, 300_000.0));
             assert_eq!(got.len(), 12, "{kind:?}");
             let shapes: Vec<Shape> = got
                 .iter()
@@ -837,6 +888,85 @@ mod tests {
     }
 
     #[test]
+    fn hats_nest_on_their_double_lattice_both_ways_round() {
+        let p = Puzzle {
+            tiling: Tiling::Hats,
+            edge: 15_000,
+            arcs: false,
+            ..set()
+        };
+        let made = puzzle(&p).unwrap();
+        let kinds: Vec<TileKind> = made.counts.iter().map(|c| c.0).collect();
+        assert_eq!(kinds, [TileKind::Hat, TileKind::HatMirror]);
+        for (k, n, cut) in &made.counts {
+            assert!(*n > 0, "{k:?}");
+            assert_eq!(*cut, n + 2, "{k:?}");
+        }
+        let total: usize = made.counts.iter().map(|c| c.2).sum();
+        let mut tiles: Vec<(usize, Vec<P>)> = Vec::new();
+        for (i, (name, d)) in made.sheets.iter().enumerate() {
+            assert!(lint(&write(d)).is_empty(), "{name}: {:?}", lint(&write(d)));
+            if !name.contains("tiles") {
+                continue;
+            }
+            let rel = d.paths.iter().find(|x| x.op == Op::Release).unwrap();
+            for c in &rel.contours {
+                let v = corners(c);
+                assert_eq!(v.len(), 14);
+                assert!(
+                    v.iter().all(|q| q[0] >= 4_900.0
+                        && q[1] >= 4_900.0
+                        && q[0] <= f64::from(p.sheet.0 - 4_900)
+                        && q[1] <= f64::from(p.sheet.1 - 4_900)),
+                    "{name}: a hat off the sheet"
+                );
+                tiles.push((i, v));
+            }
+        }
+        assert_eq!(tiles.len(), total);
+        for (a, (sa, ta)) in tiles.iter().enumerate() {
+            for (sb, tb) in &tiles[a + 1..] {
+                if sa == sb {
+                    let d = poly_dist(ta, tb);
+                    assert!(d >= f64::from(p.gap - p.kerf) - 2.0, "hats {d:.0} µm apart");
+                }
+            }
+        }
+        // Cut true to shape (the mitred growth keeps the angles): a hat's
+        // four right angles and two of 270° (90° seen from outside).
+        let angles = |v: &[P]| -> Vec<i64> {
+            let n = v.len();
+            (0..n)
+                .map(|i| {
+                    let (a, b, c) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
+                    let t = libm::atan2(a[1] - b[1], a[0] - b[0])
+                        - libm::atan2(c[1] - b[1], c[0] - b[0]);
+                    #[expect(clippy::cast_possible_truncation, reason = "whole degrees")]
+                    let d = libm::round(t.to_degrees().rem_euclid(360.0)) as i64;
+                    d
+                })
+                .collect()
+        };
+        let first_sheet = &made.sheets[0].1;
+        let rel = first_sheet
+            .paths
+            .iter()
+            .find(|x| x.op == Op::Release)
+            .unwrap();
+        let a0 = angles(&corners(&rel.contours[0]));
+        assert!(
+            a0.iter().filter(|&&a| a == 270 || a == 90).count() >= 6,
+            "{a0:?}"
+        );
+        assert_eq!(
+            made.card.matches("<polygon").count(),
+            made.counts.iter().map(|c| c.1).sum::<usize>()
+        );
+        assert!(made.card.contains("Hat"));
+        assert!(made.lines.iter().any(|l| l.contains("mirror images")));
+    }
+
+    #[test]
     fn the_tray_holds_the_solution_and_the_card_shows_every_tile() {
         let p = set();
         let made = puzzle(&p).unwrap();
@@ -881,7 +1011,7 @@ mod tests {
                 )
             })
             .fold(0.0, f64::max);
-        let (_, long) = penrose_tiles(Tiling::KitesDarts, 120_000.0, 40_000.0);
+        let (_, long) = cover(Tiling::KitesDarts, 120_000.0, 40_000.0);
         assert!(
             (longest - long / 1_000.0).abs() < 0.01,
             "{longest} vs {}",

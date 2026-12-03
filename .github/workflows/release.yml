@@ -32,6 +32,9 @@ jobs:
           Copy-Item target/dist/ll-cli.exe dist/
           cargo about generate about.hbs > dist/THIRD-PARTY-LICENSES.html
           Copy-Item LICENSE-MIT, LICENSE-APACHE, CHANGELOG.md dist/
+          # Bundled third-party material: the Inter font and hatviz's hat construction.
+          Copy-Item crates/ll-gen/assets/fonts/OFL.txt dist/Inter-OFL.txt
+          Copy-Item crates/ll-gen/assets/licenses/hatviz-BSD-3-Clause.txt dist/
           Compress-Archive -Path dist/* -DestinationPath "ll-studio-$v-windows-x64.zip"
           (Get-FileHash "ll-studio-$v-windows-x64.zip" -Algorithm SHA256).Hash | Out-File "ll-studio-$v-windows-x64.zip.sha256"
       - name: Keep symbols privately

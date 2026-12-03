@@ -1,6 +1,6 @@
 //! `ll-cli tiles` (PLAN §5.0's tile sets, M3a): a wall-art panel of Penrose
-//! tiles, cut on one sheet with shared edges, and the back board it's
-//! glued to.
+//! tiles or hats, cut on one sheet with shared edges, and the back board
+//! it's glued to.
 //!
 //! - **Tiles:** the tiling fills the frame to its border, cut off by the
 //!   border's inner edge (itself cut once, shared by the border and the
@@ -17,10 +17,11 @@
 //! - **Back board:** the same outline, with the tile edges scored on it:
 //!   the gluing guide.
 //! - **Two woods:** the panel cut twice, in two woods; swap every dart (or
-//!   thin rhomb) between them and each panel has both woods.
+//!   thin rhomb, or mirrored hat) between them and each panel has both
+//!   woods.
 //! - **Matching arcs:** Conway's arcs on kites and darts, Penrose's on
 //!   rhombs, scored on every tile, joining into continuous curves across
-//!   the panel (PLAN §4's matching-rule engravings).
+//!   the panel (PLAN §4's matching-rule engravings). Hats need none.
 //!
 //! Lengths are µm; the cut files' y points down.
 
@@ -28,7 +29,7 @@ use ll_core::geom::{Contour, Point, Seg};
 use ll_export::shapes::{circle, rect};
 use ll_export::svg::Op;
 use ll_export::svg::write::{Document, PathItem, mm};
-use ll_gen::tiles::{Tile, TileKind, Tiling, penrose_tiles};
+use ll_gen::tiles::{Tile, TileKind, Tiling, cover};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Sheet margin, µm.
@@ -57,15 +58,16 @@ pub enum Fill {
 }
 
 /// What to make.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TileSet {
-    /// Kites and darts, or rhombs.
+    /// Kites and darts, rhombs, or hats.
     pub tiling: Tiling,
     /// The outline.
     pub frame: Frame,
     /// The panel across (the disc's diameter, the square's side).
     pub size: i32,
-    /// The tiles' long edge, about (the tiling steps by φ).
+    /// The tiles' long edge: about, for Penrose tiles (the tiling steps by
+    /// φ); exactly, for hats (their √3 sides).
     pub edge: i32,
     /// The border's least width.
     pub border: i32,
@@ -73,7 +75,7 @@ pub struct TileSet {
     pub fill: Fill,
     /// Cut twice, in two woods, one kind of tile swapped between them.
     pub two_woods: bool,
-    /// Score the matching arcs on the tiles.
+    /// Score the matching arcs on the tiles (Penrose tiles only).
     pub arcs: bool,
     /// The sheet.
     pub sheet: (i32, i32),
@@ -301,7 +303,7 @@ pub fn make(t: &TileSet) -> Result<Made, String> {
         Frame::Circle => half,
         Frame::Square => half * core::f64::consts::SQRT_2,
     };
-    let (all, long) = penrose_tiles(t.tiling, reach, f64::from(t.edge));
+    let (all, long) = cover(t.tiling, reach, f64::from(t.edge));
     // On the sheet: centred in the panel's box, y down.
     let c = (MARGIN + t.size / 2, MARGIN + t.size / 2);
     #[expect(clippy::cast_possible_truncation, reason = "within the sheet")]
@@ -322,11 +324,12 @@ pub fn make(t: &TileSet) -> Result<Made, String> {
                 .filter(|tile| inside(tile, t.frame, half, f64::from(t.border)))
                 .collect();
             for tile in &kept {
-                for i in 0..4 {
-                    let (a, b) = (at(tile.corners[i]), at(tile.corners[(i + 1) % 4]));
+                let n = tile.corners.len();
+                for i in 0..n {
+                    let (a, b) = (at(tile.corners[i]), at(tile.corners[(i + 1) % n]));
                     edges.insert((a.min(b), a.max(b)));
                 }
-                pieces.push((tile.kind, tile.corners.to_vec()));
+                pieces.push((tile.kind, tile.corners.clone()));
             }
             kept
         }
@@ -345,8 +348,9 @@ pub fn make(t: &TileSet) -> Result<Made, String> {
             #[expect(clippy::cast_possible_truncation, reason = "within a metre")]
             let k = |p: [f64; 2]| (libm::round(p[0]) as i64, libm::round(p[1]) as i64);
             for (i, (tile, _)) in parts.iter().enumerate() {
-                for e in 0..4 {
-                    let (a, b) = (k(tile.corners[e]), k(tile.corners[(e + 1) % 4]));
+                let n = tile.corners.len();
+                for e in 0..n {
+                    let (a, b) = (k(tile.corners[e]), k(tile.corners[(e + 1) % n]));
                     users.entry((a.min(b), a.max(b))).or_default().push(i);
                 }
             }
@@ -366,9 +370,10 @@ pub fn make(t: &TileSet) -> Result<Made, String> {
                     continue;
                 }
                 let tile = &parts[i].0;
+                let n = tile.corners.len();
                 let mut best: Option<(f64, usize)> = None;
-                for e in 0..4 {
-                    let (p, q) = (tile.corners[e], tile.corners[(e + 1) % 4]);
+                for e in 0..n {
+                    let (p, q) = (tile.corners[e], tile.corners[(e + 1) % n]);
                     let (a, b) = (k(p), k(q));
                     let Some(len) = clip_segment(p, q, t.frame, inner)
                         .map(|(u, v)| libm::hypot(v[0] - u[0], v[1] - u[1]))
@@ -534,6 +539,11 @@ pub fn make(t: &TileSet) -> Result<Made, String> {
             count(TileKind::Thin),
             ("thick rhombs", "thin rhombs"),
         ),
+        Tiling::Hats => (
+            count(TileKind::Hat),
+            count(TileKind::HatMirror),
+            ("hats", "mirrored hats"),
+        ),
     };
     let length: f64 = edges
         .iter()
@@ -543,12 +553,20 @@ pub fn make(t: &TileSet) -> Result<Made, String> {
     let long_um = libm::round(long) as i32;
     #[expect(clippy::cast_possible_truncation, reason = "a length in µm")]
     let shared_um = libm::round(length) as i32;
+    // "1 mirrored hat", "20 hats".
+    let some = |n: usize, name: &str| {
+        if n == 1 {
+            format!("1 {}", &name[..name.len() - 1])
+        } else {
+            format!("{n} {name}")
+        }
+    };
     let mut lines = vec![
         format!(
-            "{} tiles ({big} {}, {small} {}{}), long edge {} mm, never repeating; the border {} mm wide{}.",
+            "{} tiles ({}, {}{}), long edge {} mm, never repeating; the border {} mm wide{}.",
             pieces.len() - merged,
-            names.0,
-            names.1,
+            some(big, names.0),
+            some(small, names.1),
             if merged > 0 {
                 format!("; {merged} small cut-off piece(s) joined to a neighbour")
             } else {
@@ -804,6 +822,77 @@ mod tests {
                 .all(|p| libm::hypot(f64::from(p.x) - cx, f64::from(p.y) - cy) <= 132_001.0)
         }));
         assert!(d.paths[0].contours.len() > 50);
+    }
+
+    #[test]
+    fn a_hat_panel_cuts_each_edge_once_and_needs_no_arcs() {
+        let hats = TileSet {
+            tiling: Tiling::Hats,
+            edge: 20_000,
+            arcs: true,
+            ..set()
+        };
+        let m = make(&hats).unwrap();
+        let d = &m.sheets[0].1;
+        assert!(lint(&write(d)).is_empty(), "{:?}", lint(&write(d)));
+        // No arcs to score, asked or not.
+        assert!(d.paths.iter().all(|p| p.op != Op::Score));
+        let cut = cuts(d);
+        assert!(cut.values().all(|&n| n == 1), "an edge cut twice");
+        let (cx, cy) = (145_000.0, 145_000.0);
+        for k in 0..500 {
+            let (rad, th) = (
+                131_000.0 * libm::sqrt(f64::from(k) / 500.0),
+                f64::from(k) * 2.399_963,
+            );
+            let p = [
+                cx + rad * libm::cos(th) + 0.37,
+                cy + rad * libm::sin(th) + 0.71,
+            ];
+            let n = m
+                .pieces
+                .iter()
+                .filter(|(_, poly)| contains(poly, p))
+                .count();
+            assert_eq!(n, 1, "{p:?} in {n} pieces");
+        }
+        assert!(
+            m.lines[0].contains(" hats") && m.lines[0].contains("mirrored hats"),
+            "{}",
+            m.lines[0]
+        );
+        // Whole hats: every side of every one cut, once; two woods swap
+        // the mirrored ones.
+        let m = make(&TileSet {
+            fill: Fill::Whole,
+            two_woods: true,
+            edge: 15_000,
+            ..hats
+        })
+        .unwrap();
+        let cut = cuts(&m.sheets[0].1);
+        assert!(cut.values().all(|&n| n == 1), "an edge cut twice");
+        #[expect(clippy::cast_possible_truncation, reason = "a test")]
+        let pt = |p: [f64; 2]| Point::new(libm::round(p[0]) as i32, libm::round(p[1]) as i32);
+        for (kind, poly) in &m.pieces {
+            assert!(matches!(kind, TileKind::Hat | TileKind::HatMirror));
+            assert_eq!(poly.len(), 14, "whole");
+            for i in 0..14 {
+                let (a, b) = (pt(poly[i]), pt(poly[(i + 1) % 14]));
+                assert!(
+                    cut.contains_key(&(a.min(b), a.max(b))),
+                    "a hat's side not cut"
+                );
+            }
+        }
+        assert!(m.pieces.len() > 20, "{}", m.pieces.len());
+        assert!(
+            m.lines
+                .iter()
+                .any(|l| l.contains("swap every mirrored hat")),
+            "{:?}",
+            m.lines
+        );
     }
 
     #[test]

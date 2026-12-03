@@ -1,15 +1,24 @@
 //! The tile-panel window (PLAN §5.0's tile sets, M3a; UI_DESIGN §3.3): a
-//! wall-art panel of Penrose tiles, its pieces previewed, and Export; or
-//! the puzzle variant (separate tiles with spares, a tray, a solution
-//! card).
+//! wall-art panel of Penrose tiles or hats, its pieces previewed, and
+//! Export; or the puzzle variant (separate tiles with spares, a tray, a
+//! solution card). What they make is kept until a setting changes.
 
 use super::App;
 use crate::io;
 use eframe::egui;
 use egui::{Color32, Pos2, Stroke};
 use ll_engine::pipeline::ProfilesIn;
+use ll_engine::puzzle::Puzzle;
 use ll_engine::tiles::{Fill, Frame, Made, TileSet, make};
 use ll_gen::tiles::{TileKind, Tiling};
+
+/// What the window last made, and from what.
+pub(super) struct Cached {
+    spec: TileSet,
+    puzzle: Option<Puzzle>,
+    made: Result<Made, String>,
+    puzzled: Option<Result<ll_engine::puzzle::Made, String>>,
+}
 
 /// The window's settings, mm.
 pub(super) struct TilesState {
@@ -26,6 +35,7 @@ pub(super) struct TilesState {
     spares: u32,
     tray: bool,
     message: String,
+    cache: Option<Cached>,
 }
 
 impl Default for TilesState {
@@ -44,6 +54,7 @@ impl Default for TilesState {
             spares: 2,
             tray: true,
             message: String::new(),
+            cache: None,
         }
     }
 }
@@ -86,9 +97,9 @@ impl App {
 
     /// The puzzle the window describes (its solution is the panel's whole
     /// tiles).
-    fn puzzle_spec(&self) -> ll_engine::puzzle::Puzzle {
+    fn puzzle_spec(&self) -> Puzzle {
         let t = self.tiles_spec();
-        ll_engine::puzzle::Puzzle {
+        Puzzle {
             tiling: t.tiling,
             frame: t.frame,
             size: t.size,
@@ -108,12 +119,19 @@ impl App {
         if !self.tiles.open {
             return;
         }
-        let made: Result<Made, String> = make(&self.tiles_spec());
-        let puzzle = if self.tiles.puzzle {
-            Some(ll_engine::puzzle::puzzle(&self.puzzle_spec()))
-        } else {
-            None
+        // Made again only when a setting (or the wood's kerf) changes.
+        let spec = self.tiles_spec();
+        let pspec = self.tiles.puzzle.then(|| self.puzzle_spec());
+        let cache = match self.tiles.cache.take() {
+            Some(c) if c.spec == spec && c.puzzle == pspec => c,
+            _ => Cached {
+                made: make(&spec),
+                puzzled: pspec.as_ref().map(ll_engine::puzzle::puzzle),
+                spec,
+                puzzle: pspec,
+            },
         };
+        let (made, puzzle) = (&cache.made, &cache.puzzled);
         let mut open = true;
         let mut export = false;
         egui::Window::new("Tile panel")
@@ -124,10 +142,17 @@ impl App {
                     ui.vertical(|ui| {
                         ui.set_width(260.0);
                         let s = &mut self.tiles;
+                        let was = s.tiling;
                         ui.horizontal(|ui| {
                             ui.selectable_value(&mut s.tiling, Tiling::KitesDarts, "Kites & darts");
                             ui.selectable_value(&mut s.tiling, Tiling::Rhombs, "Rhombs");
+                            ui.selectable_value(&mut s.tiling, Tiling::Hats, "Hats")
+                                .on_hover_text("The hat: one shape (and its mirror image) that tiles only without repeating");
                         });
+                        // A hat spans about 3½ long edges: start them smaller.
+                        if s.tiling == Tiling::Hats && was != Tiling::Hats && s.edge > 25.0 {
+                            s.edge = 20.0;
+                        }
                         ui.horizontal(|ui| {
                             ui.selectable_value(&mut s.frame, Frame::Circle, "Circle");
                             ui.selectable_value(&mut s.frame, Frame::Square, "Square");
@@ -141,12 +166,17 @@ impl App {
                             });
                         };
                         num(ui, "Across", &mut s.size, (80.0, 295.0), "The panel's size: the disc's diameter or the square's side");
-                        num(ui, "Tile edge", &mut s.edge, (15.0, 120.0), "The tiles' long edge, about: the tiling steps by the golden ratio");
+                        num(ui, "Tile edge", &mut s.edge, (15.0, 120.0), "The tiles' long edge: about, for Penrose tiles (the tiling steps by the golden ratio); exactly, for hats (their √3 sides)");
                         num(ui, "Border", &mut s.border, (4.0, 40.0), "The frame round the tiles");
                         ui.checkbox(&mut s.whole, "Whole tiles only")
                             .on_hover_text("Keep whole tiles, the border following them, instead of filling the frame to the border");
-                        ui.checkbox(&mut s.arcs, "Matching arcs")
-                            .on_hover_text("Score the matching arcs on the tiles (Conway's on kites and darts, Penrose's on rhombs): they join into curves running across the panel");
+                        let hats = s.tiling == Tiling::Hats;
+                        if hats {
+                            s.arcs = false;
+                        }
+                        ui.add_enabled(!hats, egui::Checkbox::new(&mut s.arcs, "Matching arcs"))
+                            .on_hover_text("Score the matching arcs on the tiles (Conway's on kites and darts, Penrose's on rhombs): they join into curves running across the panel")
+                            .on_disabled_hover_text("Hats need no matching arcs: their shape alone keeps the tiling from repeating");
                         ui.checkbox(&mut s.puzzle, "Puzzle")
                             .on_hover_text("The tiles cut apart to lay by hand: spares, nested as their own lattices, a tray and a solution card to print. Not a toy: 14+");
                         if s.puzzle {
@@ -163,7 +193,7 @@ impl App {
                                 .on_hover_text("Cut the panel twice in two woods and swap one kind of tile between them");
                         }
                         ui.add_space(6.0);
-                        let ready = match &puzzle {
+                        let ready = match puzzle {
                             Some(p) => p.is_ok(),
                             None => made.is_ok(),
                         };
@@ -183,7 +213,7 @@ impl App {
                         }
                     });
                     ui.separator();
-                    ui.vertical(|ui| match (&made, &puzzle) {
+                    ui.vertical(|ui| match (made, puzzle) {
                         (Ok(m), Some(Ok(p))) => {
                             // The solution, then the puzzle's lines.
                             preview(ui, m);
@@ -207,7 +237,7 @@ impl App {
                 });
             });
         if export {
-            match &puzzle {
+            match puzzle {
                 Some(Ok(p)) => {
                     self.tiles.message = self.write_tile_sheets(&p.sheets);
                     if let Err(e) =
@@ -219,13 +249,14 @@ impl App {
                     }
                 }
                 None => {
-                    if let Ok(m) = &made {
+                    if let Ok(m) = made {
                         self.tiles.message = self.write_tile_sheets(&m.sheets);
                     }
                 }
                 Some(Err(_)) => {}
             }
         }
+        self.tiles.cache = Some(cache);
         self.tiles.open = open;
     }
 
@@ -275,8 +306,10 @@ fn preview(ui: &mut egui::Ui, m: &Made) {
     let ink = ui.visuals().text_color();
     for (kind, poly) in &m.pieces {
         let fill = match kind {
-            TileKind::Kite | TileKind::Thick => Color32::from_rgb(0xc8, 0xa0, 0x6e),
-            TileKind::Dart | TileKind::Thin => Color32::from_rgb(0x6e, 0x4a, 0x2c),
+            TileKind::Kite | TileKind::Thick | TileKind::Hat => Color32::from_rgb(0xc8, 0xa0, 0x6e),
+            TileKind::Dart | TileKind::Thin | TileKind::HatMirror => {
+                Color32::from_rgb(0x6e, 0x4a, 0x2c)
+            }
         };
         let pts: Vec<Pos2> = poly.iter().map(at).collect();
         fill_polygon(&painter, &pts, fill);
@@ -287,7 +320,8 @@ fn preview(ui: &mut egui::Ui, m: &Made) {
     }
 }
 
-/// `pts` filled (darts are concave, and egui fills only convex shapes):
+/// `pts` filled (darts and hats are concave, and egui fills only convex
+/// shapes):
 /// triangulated, as a mesh.
 fn fill_polygon(painter: &egui::Painter, pts: &[Pos2], colour: Color32) {
     #[expect(clippy::cast_possible_truncation, reason = "screen points × 100")]

@@ -226,23 +226,25 @@ USAGE:
                                         wall, ceiling and table (--day: by daylight;
                                         --clear-bulb: a filament bulb's sharper shadows, where a
                                         frosted bulb's glow blurs them)
-    ll-cli tiles [--tiling kites|rhombs] [--shape circle|square] [--size MM] [--edge MM]
+    ll-cli tiles [--tiling kites|rhombs|hats] [--shape circle|square] [--size MM] [--edge MM]
                  [--border MM] [--whole] [--arcs] [--two-woods] [--material ID] [--thickness MM]
                  [--sheet WxH] [--out-dir DIR]
                  [--puzzle [--spares N] [--gap MM] [--clearance MM] [--no-tray]]
-                                        a wall-art panel of Penrose tiles (kites and darts, or
-                                        rhombs; never repeating), 280 mm across by default: the
-                                        tiling fills the frame to its border (--whole: whole
-                                        tiles only), every edge cut once for the tiles either
-                                        side, and a back board with their places scored;
-                                        --two-woods cuts it twice to swap the darts; --arcs
-                                        scores the matching arcs, curves running across the tiles;
-                                        --puzzle: the tiles cut apart to lay by hand, --spares
-                                        more of each kind (default 2), nested as their own
-                                        lattices --gap apart (2 mm), a tray (a ring whose opening
-                                        is the solution grown by --clearance, 0.5 mm, on a base;
-                                        --no-tray for none) engraved NOT A TOY · 14+, and a
-                                        solution card to print
+                                        a wall-art panel of tiles that never repeat (Penrose's
+                                        kites and darts or rhombs, or hats: one shape and its
+                                        mirror image), 280 mm across by default, tiles with a
+                                        --edge long edge (40 mm; hats 20 mm): the tiling fills
+                                        the frame to its border (--whole: whole tiles only),
+                                        every edge cut once for the tiles either side, and a
+                                        back board with their places scored; --two-woods cuts it
+                                        twice to swap the darts (thin rhombs, mirrored hats);
+                                        --arcs scores the matching arcs, curves running across
+                                        the Penrose tiles; --puzzle: the tiles cut apart to lay
+                                        by hand, --spares more of each kind (default 2), nested
+                                        as their own lattices --gap apart (2 mm), a tray (a ring
+                                        whose opening is the solution grown by --clearance, 0.5
+                                        mm, on a base; --no-tray for none) engraved NOT A TOY ·
+                                        14+, and a solution card to print
     ll-cli offcuts [clear | drop ID]    the saved offcuts (leftover sheet areas), or forget them
     ll-cli time-calibrate --estimated MIN --actual MIN [--machine ID]
                                         after timing a sheet: corrects every cutting-time estimate
