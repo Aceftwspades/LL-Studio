@@ -47,7 +47,7 @@ USAGE:
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
                     [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|doyle|dotfield|kumiko|hilbert|gosper|julia|chladni|interference|shape|flow|truchet|penrose] [--bands M,M,..] [--circles N] [--doyle P,Q] [--kumiko NAME] [--julia C] [--chladni N,M[,+]] [--sources K] [--level L] [--shape EXPR [--grow MM]] [--pitch MM] [--stretch X]
-                    [--tiling square|hex|octagon|cairo|triangle|trihex|dodeca|dodeca-tri|rhombitri|elongated|rhombille|deltoidal|kisrhombille|triakis|snub-square|snub-hex] [--seed N] [--two-colour] [--bridges grid|corners]
+                    [--tiling square|hex|octagon|cairo|triangle|trihex|dodeca|dodeca-tri|rhombitri|elongated|rhombille|deltoidal|kisrhombille|triakis|snub-square|snub-hex|tetrakis|prismatic|floret|hex-triangles|rhombitri-split|dodeca-rhombitri|elongated-squares|elongated-triangles] [--seed N] [--two-colour] [--bridges grid|corners]
                     [--copies N | --names CSV] [--sheet WxH] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
                     [--generations N] [--fill petals|all]
                     [--outline-svg FILE [--size MM] [--frame MM]]

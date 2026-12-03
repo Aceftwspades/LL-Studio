@@ -9,8 +9,9 @@
 //! face filter as the web and rosette families, so every wall is `wall` wide.
 //!
 //! Tilings: `square` (4.4.4.4, classic θ 67.5°: eight-point stars; 45° gives a plain diagonal lattice), `hex` (6.6.6, θ 60°) and
-//! `octagon` (4.8.8, θ 67.5°: the eight-point stars). A polygon is centred on
-//! the piece, so the pattern is too.
+//! `octagon` (4.8.8, θ 67.5°: the eight-point stars), then the other
+//! Archimedean tilings, every Laves tiling and five 2-uniform tilings (see
+//! [`Tiling`]). A polygon is centred on the piece, so the pattern is too.
 
 use crate::lace::{circle, round};
 use crate::web::HOLE_MIN;
@@ -66,6 +67,30 @@ pub enum Tiling {
     SnubSquare,
     /// 3.3.3.3.6: hexagons, each ringed by triangles (snub hexagonal).
     SnubHex,
+    /// Tetrakis square (Laves, 4.8.8's dual): right isosceles triangles,
+    /// eight round each octagon's centre.
+    Tetrakis,
+    /// Prismatic pentagonal (Laves, 3.3.3.4.4's dual): house-shaped
+    /// pentagons in rows.
+    Prismatic,
+    /// Floret pentagonal (Laves, 3.3.3.3.6's dual): pentagons, six to a
+    /// flower round each hexagon's centre.
+    Floret,
+    /// [3⁶; 3⁴.6] (2-uniform): hexagons three edges apart in a field of
+    /// triangles.
+    HexTriangles,
+    /// [3⁶; 3².4.3.4] (2-uniform): 3.4.6.4 with every hexagon split into
+    /// six triangles.
+    RhombitriSplit,
+    /// [3.4.6.4; 4.6.12] (2-uniform): 3.4.6.4 with the hexagon, squares
+    /// and triangles round every fourth hexagon merged into a dodecagon.
+    DodecaRhombitri,
+    /// [3³.4²; 4⁴] (2-uniform): two rows of squares to each row of
+    /// triangles.
+    ElongatedSquares,
+    /// [3⁶; 3³.4²] (2-uniform): two rows of triangles to each row of
+    /// squares.
+    ElongatedTriangles,
 }
 
 impl Tiling {
@@ -88,12 +113,20 @@ impl Tiling {
             "triakis" => Self::Triakis,
             "snub-square" | "3.3.4.3.4" => Self::SnubSquare,
             "snub-hex" | "3.3.3.3.6" => Self::SnubHex,
+            "tetrakis" => Self::Tetrakis,
+            "prismatic" => Self::Prismatic,
+            "floret" => Self::Floret,
+            "hex-triangles" | "3^6;3^4.6" => Self::HexTriangles,
+            "rhombitri-split" | "3^6;3^2.4.3.4" => Self::RhombitriSplit,
+            "dodeca-rhombitri" | "3.4.6.4;4.6.12" => Self::DodecaRhombitri,
+            "elongated-squares" | "3^3.4^2;4^4" => Self::ElongatedSquares,
+            "elongated-triangles" | "3^6;3^3.4^2" => Self::ElongatedTriangles,
             _ => return None,
         })
     }
 
     /// Every tiling's name, as `--tiling` takes it.
-    pub const NAMES: [&'static str; 16] = [
+    pub const NAMES: [&'static str; 24] = [
         "square",
         "hex",
         "octagon",
@@ -110,6 +143,14 @@ impl Tiling {
         "triakis",
         "snub-square",
         "snub-hex",
+        "tetrakis",
+        "prismatic",
+        "floret",
+        "hex-triangles",
+        "rhombitri-split",
+        "dodeca-rhombitri",
+        "elongated-squares",
+        "elongated-triangles",
     ];
 
     /// The default polygon edge relative to the octagon tiling's, in
@@ -132,6 +173,14 @@ impl Tiling {
             // keeps clusters right out to the rim.
             Self::Kisrhombille => 6,
             Self::Rhombille => 14,
+            Self::Tetrakis => 7,
+            Self::Prismatic => 10,
+            Self::Floret => 14,
+            Self::HexTriangles => 10,
+            Self::RhombitriSplit => 14,
+            Self::DodecaRhombitri => 6,
+            Self::ElongatedSquares => 12,
+            Self::ElongatedTriangles => 16,
         }
     }
 
@@ -145,7 +194,10 @@ impl Tiling {
             Self::Triangle | Self::Trihex | Self::Rhombille => 60_000,
             Self::Dodeca | Self::DodecaTri | Self::Rhombitri | Self::Elongated => 60_000,
             Self::SnubSquare | Self::SnubHex => 60_000,
+            Self::HexTriangles | Self::RhombitriSplit | Self::DodecaRhombitri => 60_000,
+            Self::ElongatedSquares | Self::ElongatedTriangles => 60_000,
             Self::Deltoidal | Self::Kisrhombille | Self::Triakis => 55_000,
+            Self::Tetrakis | Self::Prismatic | Self::Floret => 55_000,
         }
     }
 }
@@ -326,13 +378,185 @@ fn polygons(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
                 add(p);
             }
         }
+        Tiling::Tetrakis | Tiling::Prismatic => {
+            let primal = if t == Tiling::Tetrakis {
+                Tiling::Octagon
+            } else {
+                Tiling::Elongated
+            };
+            for p in dual(&polygons(primal, a, reach + 4.0 * a)) {
+                add(p);
+            }
+        }
+        Tiling::Floret => {
+            for p in dual(&archimedean(Tiling::SnubHex, a, reach + 4.0 * a)) {
+                add(p);
+            }
+        }
+        Tiling::HexTriangles | Tiling::RhombitriSplit | Tiling::DodecaRhombitri => {
+            for p in two_uniform(t, a, reach) {
+                add(p);
+            }
+        }
+        Tiling::ElongatedSquares | Tiling::ElongatedTriangles => {
+            let pattern: &[bool] = if t == Tiling::ElongatedSquares {
+                &[true, true, false]
+            } else {
+                &[true, false, false]
+            };
+            for p in rows(pattern, a, reach) {
+                add(p);
+            }
+        }
     }
     out
+}
+
+/// Rows of squares and of triangles with edge `a`, bottom to top as
+/// `pattern` lists them (`true` a row of squares, starting with the one
+/// centred on the origin), repeated out past `reach`. Each row of
+/// triangles (up and down in turn) sets the row above it half an edge on,
+/// so its corners land on the triangles' top corners; a row of squares
+/// sets the next one straight on.
+fn rows(pattern: &[bool], a: f64, reach: f64) -> Vec<Poly> {
+    let h = a * 3.0_f64.sqrt() / 2.0;
+    let period: f64 = pattern.iter().map(|&s| if s { a } else { h }).sum();
+    let tris = i32::try_from(pattern.iter().filter(|s| !**s).count()).unwrap_or(0);
+    let reps = round(reach / period) + 2;
+    let cols = round(reach / a) + 3;
+    let mut out = Vec::new();
+    for k in -reps..=reps {
+        let mut y = f64::from(k) * period - a / 2.0;
+        // Half an edge on for each row of triangles below.
+        let mut x0 = if (k * tris).rem_euclid(2) == 0 {
+            -a / 2.0
+        } else {
+            0.0
+        };
+        for &square in pattern {
+            for i in -cols..=cols {
+                let x = x0 + f64::from(i) * a;
+                if square {
+                    out.push(vec![(x, y), (x + a, y), (x + a, y + a), (x, y + a)]);
+                } else {
+                    let top = y + h;
+                    out.push(vec![(x, y), (x + a, y), (x + a / 2.0, top)]);
+                    out.push(vec![(x + a / 2.0, top), (x + a, y), (x + 1.5 * a, top)]);
+                }
+            }
+            if square {
+                y += a;
+            } else {
+                y += h;
+                x0 += a / 2.0;
+            }
+        }
+    }
+    out
+}
+
+/// The 2-uniform tilings made from a triangular-lattice one by merging or
+/// splitting polygons:
+///
+/// - [3⁶; 3⁴.6]: 3⁶, the six triangles round every lattice point whose
+///   coordinates are both multiples of three merged into a hexagon, so the
+///   hexagons sit three edges apart and never share a corner.
+/// - [3⁶; 3².4.3.4]: 3.4.6.4 with every hexagon split into six triangles
+///   meeting at its centre.
+/// - [3.4.6.4; 4.6.12]: 3.4.6.4 with every fourth hexagon (both lattice
+///   coordinates even) merged with its six squares and six triangles into
+///   a dodecagon; the triangles that touch no dodecagon keep 3.4.6.4
+///   corners.
+fn two_uniform(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
+    use core::f64::consts::PI;
+    let s3 = libm::sqrt(3.0);
+    let centroid = |p: &Poly| {
+        #[expect(clippy::cast_precision_loss, reason = "a polygon's vertex count")]
+        let n = p.len() as f64;
+        (
+            p.iter().map(|v| v.0).sum::<f64>() / n,
+            p.iter().map(|v| v.1).sum::<f64>() / n,
+        )
+    };
+    let near = |p: &Poly, c: (f64, f64), d: f64| {
+        let m = centroid(p);
+        libm::hypot(m.0 - c.0, m.1 - c.1) < d
+    };
+    match t {
+        Tiling::HexTriangles => {
+            let hexes: Vec<(f64, f64)> = tri_lattice_ij(a, reach + 4.0 * a)
+                .into_iter()
+                .filter(|&((i, j), _)| i.rem_euclid(3) == 0 && j.rem_euclid(3) == 0)
+                .map(|(_, c)| c)
+                .collect();
+            let mut out: Vec<Poly> = archimedean(Tiling::Triangle, a, reach)
+                .into_iter()
+                .filter(|p| !hexes.iter().any(|&c| near(p, c, 0.8 * a)))
+                .collect();
+            out.extend(hexes.into_iter().map(|c| regular(c, 6, a, 0.0)));
+            out
+        }
+        Tiling::RhombitriSplit => {
+            let mut out = Vec::new();
+            for p in archimedean(Tiling::Rhombitri, a, reach) {
+                if p.len() == 6 {
+                    let c = centroid(&p);
+                    for k in 0..6 {
+                        out.push(vec![c, p[k], p[(k + 1) % 6]]);
+                    }
+                } else {
+                    out.push(p);
+                }
+            }
+            out
+        }
+        _ => {
+            // [3.4.6.4; 4.6.12]: the hexagons sit on a lattice of spacing
+            // l = a(1 + √3), row j at height j·l√3/2 shifted j·l/2.
+            let l = a * (1.0 + s3);
+            let ps = archimedean(Tiling::Rhombitri, a, reach + 2.0 * l);
+            let mut merged = Vec::new();
+            for p in &ps {
+                if p.len() != 6 {
+                    continue;
+                }
+                let c = centroid(p);
+                let j = round(c.1 / (l * s3 / 2.0));
+                let i = round((c.0 - f64::from(j) * l / 2.0) / l);
+                if i.rem_euclid(2) == 0 && j.rem_euclid(2) == 0 {
+                    merged.push(c);
+                }
+            }
+            // The squares sit l/2 from the hexagon's centre and the
+            // triangles l/√3; the next hexagons l.
+            let mut out: Vec<Poly> = ps
+                .into_iter()
+                .filter(|p| !merged.iter().any(|&c| near(p, c, 0.7 * l)))
+                .collect();
+            // The dodecagon's edges face the squares (0°, 60°, ...) and the
+            // triangles between them.
+            out.extend(
+                merged
+                    .into_iter()
+                    .map(|c| regular(c, 12, a / (2.0 * libm::sin(PI / 12.0)), PI / 12.0)),
+            );
+            out
+        }
+    }
 }
 
 /// Points of the triangular lattice of spacing `l` within `reach` (plus a
 /// cell) of the origin.
 fn tri_lattice(l: f64, reach: f64) -> Vec<(f64, f64)> {
+    tri_lattice_ij(l, reach)
+        .into_iter()
+        .map(|(_, c)| c)
+        .collect()
+}
+
+/// [`tri_lattice`]'s points with their lattice coordinates (i, j): the
+/// point i·e₁ + j·e₂, e₁ = (l, 0), e₂ = (l/2, l√3/2).
+fn tri_lattice_ij(l: f64, reach: f64) -> Vec<((i32, i32), (f64, f64))> {
     let s3 = libm::sqrt(3.0);
     let k = round(reach / l) + 3;
     let mut out = Vec::new();
@@ -345,7 +569,7 @@ fn tri_lattice(l: f64, reach: f64) -> Vec<(f64, f64)> {
                 f64::from(j) * l * s3 / 2.0,
             );
             if libm::hypot(c.0, c.1) <= reach + 2.0 * l {
-                out.push(c);
+                out.push(((i, j), c));
             }
         }
     }
@@ -808,6 +1032,14 @@ mod tests {
             "triakis",
             "snub-square",
             "snub-hex",
+            "tetrakis",
+            "prismatic",
+            "floret",
+            "hex-triangles",
+            "rhombitri-split",
+            "dodeca-rhombitri",
+            "elongated-squares",
+            "elongated-triangles",
         ] {
             let tiling = Tiling::parse(name).unwrap();
             let spec = IslamicSpec {
@@ -912,6 +1144,120 @@ mod tests {
                 figure.sort_unstable();
                 assert_eq!(figure, want, "{t:?}: the vertex at {v:?}");
             }
+        }
+    }
+
+    /// Whether `p` lies inside the polygon `poly` (even-odd).
+    fn inside(p: (f64, f64), poly: &Poly) -> bool {
+        let mut c = false;
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0) {
+                c = !c;
+            }
+        }
+        c
+    }
+
+    /// The tiling's polygons within `r` of the centre cover every probe
+    /// point once, counter-clockwise, and its vertex figures (the sorted
+    /// side counts round each vertex within 25 mm) are exactly `figures`.
+    fn covers_once_with(t: Tiling, a: f64, figures: Option<&[&[usize]]>) {
+        let polys = polygons(t, a, 60_000.0);
+        for p in &polys {
+            let area2: f64 = (0..p.len())
+                .map(|k| p[k].0 * p[(k + 1) % p.len()].1 - p[(k + 1) % p.len()].0 * p[k].1)
+                .sum();
+            assert!(area2 > 0.0, "{t:?}: a clockwise polygon");
+        }
+        for k in 0..997 {
+            let r = 40_000.0 * libm::sqrt(f64::from(k) / 997.0);
+            let ang = f64::from(k) * 2.399_963;
+            let p = (r * libm::cos(ang) + 0.37, r * libm::sin(ang) + 0.71);
+            let n = polys.iter().filter(|q| inside(p, q)).count();
+            assert_eq!(n, 1, "{t:?}: {p:?} lies in {n} polygons");
+        }
+        let Some(figures) = figures else { return };
+        for p in &polys {
+            for i in 0..p.len() {
+                let (u, v) = (p[i], p[(i + 1) % p.len()]);
+                let e = libm::hypot(v.0 - u.0, v.1 - u.1);
+                assert!((e - a).abs() < 1e-6, "{t:?}: an edge of {e}");
+            }
+        }
+        let mut verts: Vec<((f64, f64), Vec<usize>)> = Vec::new();
+        for p in &polys {
+            for &v in p {
+                if libm::hypot(v.0, v.1) >= 50_000.0 {
+                    continue;
+                }
+                match verts
+                    .iter_mut()
+                    .find(|(u, _)| libm::hypot(u.0 - v.0, u.1 - v.1) < 1.0)
+                {
+                    Some((_, f)) => f.push(p.len()),
+                    None => verts.push((v, vec![p.len()])),
+                }
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for (v, mut figure) in verts
+            .into_iter()
+            .filter(|(v, _)| libm::hypot(v.0, v.1) < 25_000.0)
+        {
+            figure.sort_unstable();
+            assert!(
+                figures.contains(&figure.as_slice()),
+                "{t:?}: the vertex at {v:?} is {figure:?}"
+            );
+            seen.insert(figure);
+        }
+        assert_eq!(seen.len(), figures.len(), "{t:?}: only {seen:?}");
+    }
+
+    #[test]
+    fn the_two_uniform_tilings_have_their_two_vertex_figures() {
+        let a = 7_000.0;
+        let cases: [(Tiling, &[&[usize]]); 5] = [
+            (
+                Tiling::HexTriangles,
+                &[&[3, 3, 3, 3, 3, 3], &[3, 3, 3, 3, 6]],
+            ),
+            (
+                Tiling::RhombitriSplit,
+                &[&[3, 3, 3, 3, 3, 3], &[3, 3, 3, 4, 4]],
+            ),
+            (Tiling::DodecaRhombitri, &[&[3, 4, 4, 6], &[4, 6, 12]]),
+            (Tiling::ElongatedSquares, &[&[3, 3, 3, 4, 4], &[4, 4, 4, 4]]),
+            (
+                Tiling::ElongatedTriangles,
+                &[&[3, 3, 3, 3, 3, 3], &[3, 3, 3, 4, 4]],
+            ),
+        ];
+        for (t, figures) in cases {
+            covers_once_with(t, a, Some(figures));
+        }
+        // [3⁶; 3².4.3.4]'s corners are 3.3.4.3.4, not 3.3.3.4.4: two
+        // squares that share a corner share nothing else.
+        let squares: Vec<Poly> = polygons(Tiling::RhombitriSplit, a, 30_000.0)
+            .into_iter()
+            .filter(|p| p.len() == 4)
+            .collect();
+        let mut pairs = 0;
+        for (i, p) in squares.iter().enumerate() {
+            for q in &squares[i + 1..] {
+                let shared = p
+                    .iter()
+                    .filter(|u| q.iter().any(|v| libm::hypot(u.0 - v.0, u.1 - v.1) < 1.0))
+                    .count();
+                assert!(shared <= 1, "two squares share an edge");
+                pairs += shared;
+            }
+        }
+        assert!(pairs > 20, "{pairs} squares meet at corners");
+        // The new Laves tilings cover the plane once too.
+        for t in [Tiling::Tetrakis, Tiling::Prismatic, Tiling::Floret] {
+            covers_once_with(t, a, None);
         }
     }
 
