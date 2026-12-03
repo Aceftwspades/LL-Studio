@@ -224,13 +224,20 @@ USAGE:
     ll-cli tiles [--tiling kites|rhombs] [--shape circle|square] [--size MM] [--edge MM]
                  [--border MM] [--whole] [--arcs] [--two-woods] [--material ID] [--thickness MM]
                  [--sheet WxH] [--out-dir DIR]
+                 [--puzzle [--spares N] [--gap MM] [--clearance MM] [--no-tray]]
                                         a wall-art panel of Penrose tiles (kites and darts, or
                                         rhombs; never repeating), 280 mm across by default: the
                                         tiling fills the frame to its border (--whole: whole
                                         tiles only), every edge cut once for the tiles either
                                         side, and a back board with their places scored;
                                         --two-woods cuts it twice to swap the darts; --arcs
-                                        scores the matching arcs, curves running across the tiles
+                                        scores the matching arcs, curves running across the tiles;
+                                        --puzzle: the tiles cut apart to lay by hand, --spares
+                                        more of each kind (default 2), nested as their own
+                                        lattices --gap apart (2 mm), a tray (a ring whose opening
+                                        is the solution grown by --clearance, 0.5 mm, on a base;
+                                        --no-tray for none) engraved NOT A TOY · 14+, and a
+                                        solution card to print
     ll-cli offcuts [clear | drop ID]    the saved offcuts (leftover sheet areas), or forget them
     ll-cli time-calibrate --estimated MIN --actual MIN [--machine ID]
                                         after timing a sheet: corrects every cutting-time estimate
@@ -1044,6 +1051,14 @@ fn run(args: &[String]) -> ExitCode {
                         if code != ExitCode::SUCCESS {
                             return code;
                         }
+                    }
+                    for (name, text) in &made.files {
+                        let path = format!("{}/{name}", o.dir);
+                        if let Err(e) = out::write_file(&path, text) {
+                            out::err_line(&format!("error: {e}"));
+                            return ExitCode::FAILURE;
+                        }
+                        out::line(&format!("wrote {path}"));
                     }
                     ExitCode::SUCCESS
                 }

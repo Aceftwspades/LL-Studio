@@ -233,6 +233,23 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 - **Arc fitting fix (finalize stage 1→2): regenerate any `ll-cli ornament` file made before this change, and don't cut the old one.** The arc fitter checked that each fitted arc passed through the polyline's points, but not what it did *between* them. Where points bunched at the ends of a stretch, it could fit a small arc that bulged outward. On the default ornament this left visible 1–1.5 mm bumps near the petal tips and many arcs 0.02–0.1 mm off. Each arc is now also checked against every edge it replaces: it must stay within 0.02 mm of the edge, or 2 × the 0.01 mm fitting tolerance. The ornament is now 412 segments with 143 arcs, up from 275; the extra segments are short straight lines where an arc wouldn't fit closely enough.
 
 ### Added
+- **Tile-set puzzles (M3a, PLAN §5.0's puzzle variant; `ll-cli tiles --puzzle`, or Puzzle in the app's Tile panel window).** The Penrose tiling cut apart to lay by hand.
+  - **The solution:** the whole tiles inside the frame's border. Every tile is cut on its own outline, grown by half a kerf, so it comes out at true size and any tile of a kind fits any place of that kind. `--spares N` (default 2) more of each kind are cut for the ones that chip.
+  - **Nesting, by exact no-fit polygons:** every Penrose tile is a quadrilateral, and any quadrilateral tiles the plane with its half-turns about its edges' midpoints. A tile and its half-turn about one edge's midpoint repeat on the lattice of its diagonals, v₂ − v₀ and v₃ − v₁, since two half-turns about points p and q make the translation 2(q − p). That tiling is the copies' no-fit arrangement, with no waste at all.
+    - **Gap:** the lattice is laid out for the tile grown by half the gap (`--gap`, default 2 mm, each edge moved out with its angles kept), so the true-size tiles keep the gap between them.
+    - **Fill order:** each kind fills the sheet row by row from the top (trying eight starting offsets along the row and keeping the fullest), the next kind starting below, and what doesn't fit starts another sheet.
+    - **Margins:** the region keeps clear of the margin by how far half a kerf grows the sharpest tip (36°, about 3.2 × half a kerf), so no outline crosses it.
+    - A 280 mm kites-and-darts puzzle's 49 tiles (25 kites and 20 darts, plus 2 spares of each) fit one 12″ sheet.
+  - **Tray (default; `--no-tray` leaves it out):** a ring the frame's size, whose opening is the solution's outline grown by the fit clearance (`--clearance`, default 0.5 mm) and shrunk by half a kerf for the cut, glued on a base board with that outline scored. "NOT A TOY · 14+" is engraved on both, along the bottom of the border (PLAN §15: tile sets carry the label).
+  - **Solution card (`00_puzzle_solution_card.svg`):** the solution at actual size on the smallest of A4, Letter, A3 and Tabloid that holds it (A4 up to about 240 mm with a 10 mm border, A3 for 280 mm), so every tile fits its place on it, as PLAN §13's criterion has it. A puzzle too big even for Tabloid is drawn smaller, and the card says how much. The two kinds are shaded apart, with the counts and "Not a toy: small parts. For ages 14 and up."
+  - **In the app:** the Tile panel window's **Puzzle** box, with **Spares** and **Tray**. The preview shows the solution, and Export writes the tile sheets, the tray and the card.
+  - **Tested:**
+    - a lattice of 12 kites (and of 12 darts) covers exactly its area with no overlap;
+    - a 240 mm puzzle cuts every tile with its spares, inside the margins, every two tiles at least the gap less a kerf apart;
+    - every sheet passes the SVG check;
+    - the tray ring has one opening and the label;
+    - the card has a polygon for every solution tile, at actual size (a tile's long edge on the card is its own), on A4, and a 280 mm puzzle's on A3;
+    - rhombs in a square frame, and no tray, build.
 - **Shapes of your own, as signed distance fields (M3b, PLAN §4's shader / SDF graph and iso-level windows).** A `shape` family takes a shape written as nested calls (lengths in mm, angles in degrees) and cuts it as holes; `ll-cli ornament --pattern shape [--shape EXPR] [--grow MM]`, `ll-cli mandala --style shape [--shape EXPR]`, or Shape (SDF) in the app's New bar.
   - **The graph:**
     - primitives: `circle(r)`, `box(w, h[, r])`, `polygon(n, r)` (regular, circumradius r), `star(n, outer, inner)` and `line(x1, y1, x2, y2, w)` (a capsule);

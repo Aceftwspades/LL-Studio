@@ -1,16 +1,36 @@
 //! `ll-cli tiles` (PLAN §5.0's tile sets, M3a): a wall-art panel of Penrose
-//! tiles with shared edges, and its back board.
+//! tiles with shared edges, and its back board; or (`--puzzle`) the puzzle
+//! variant: separate tiles with spares, a tray and a solution card.
 
 use crate::piece::{Rules, um};
-use ll_engine::tiles::{Fill, Frame, Made, TileSet, make};
+use ll_engine::tiles::{Fill, Frame, TileSet, make};
+use ll_export::svg::write::Document;
 use ll_gen::tiles::Tiling;
+
+/// The puzzle's own options.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PuzzleOpts {
+    spares: u32,
+    gap: i32,
+    clearance: i32,
+    tray: bool,
+}
 
 /// What to make.
 pub(crate) struct Options {
     set: TileSet,
+    puzzle: Option<PuzzleOpts>,
     pub(crate) rules: Rules,
     thickness: i32,
     pub(crate) dir: String,
+}
+
+/// What a run made: the cut files, the lines to print and other files to
+/// write (the puzzle's solution card).
+pub(crate) struct Made {
+    pub(crate) sheets: Vec<(String, Document)>,
+    pub(crate) lines: Vec<String>,
+    pub(crate) files: Vec<(String, String)>,
 }
 
 /// Parses the options.
@@ -28,9 +48,18 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
             sheet: (304_800, 304_800),
             kerf: 0,
         },
+        puzzle: None,
         rules: Rules::default(),
         thickness: 3_000,
         dir: ".".to_owned(),
+    };
+    let puzzle = |o: &mut Options| -> PuzzleOpts {
+        *o.puzzle.get_or_insert(PuzzleOpts {
+            spares: 2,
+            gap: 2_000,
+            clearance: 500,
+            tray: true,
+        })
     };
     let mut i = 0;
     while i < args.len() {
@@ -68,6 +97,42 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
                 i += 1;
                 continue;
             }
+            "--puzzle" => {
+                puzzle(&mut o);
+                i += 1;
+                continue;
+            }
+            "--no-tray" => {
+                let mut q = puzzle(&mut o);
+                q.tray = false;
+                o.puzzle = Some(q);
+                i += 1;
+                continue;
+            }
+            "--spares" => {
+                let mut q = puzzle(&mut o);
+                q.spares = val
+                    .and_then(|v| v.parse().ok())
+                    .filter(|n| *n <= 20)
+                    .ok_or("--spares needs a number from 0 to 20")?;
+                o.puzzle = Some(q);
+            }
+            "--gap" | "--clearance" => {
+                let v = um(val, name)?;
+                let mut q = puzzle(&mut o);
+                if name == "--gap" {
+                    if !(1_000..=10_000).contains(&v) {
+                        return Err("--gap must be 1–10 mm".to_owned());
+                    }
+                    q.gap = v;
+                } else {
+                    if !(100..=3_000).contains(&v) {
+                        return Err("--clearance must be 0.1–3 mm".to_owned());
+                    }
+                    q.clearance = v;
+                }
+                o.puzzle = Some(q);
+            }
             "--sheet" => o.set.sheet = crate::mandala::sheet(val)?,
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
             "--software" => crate::piece::software(&mut o.rules, val)?,
@@ -80,20 +145,67 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-/// Builds the panel with the wood's release kerf.
+/// Builds the panel (or the puzzle) with the wood's release kerf.
 pub(crate) fn run(o: &Options) -> Result<Made, String> {
     let p = o.rules.profiles(o.thickness)?;
     let k = p.kerf();
-    let set = TileSet {
-        kerf: (k.release.0 + k.release.1) / 2,
+    let kerf = (k.release.0 + k.release.1) / 2;
+    if let Some(q) = o.puzzle {
+        let made = ll_engine::puzzle::puzzle(&ll_engine::puzzle::Puzzle {
+            tiling: o.set.tiling,
+            frame: o.set.frame,
+            size: o.set.size,
+            edge: o.set.edge,
+            border: o.set.border,
+            spares: q.spares,
+            gap: q.gap,
+            clearance: q.clearance,
+            tray: q.tray,
+            arcs: o.set.arcs,
+            sheet: o.set.sheet,
+            kerf,
+        })?;
+        return Ok(Made {
+            sheets: made.sheets,
+            lines: made.lines,
+            files: vec![("00_puzzle_solution_card.svg".to_owned(), made.card)],
+        });
+    }
+    let made = make(&TileSet {
+        kerf,
         ..o.set.clone()
-    };
-    make(&set)
+    })?;
+    Ok(Made {
+        sheets: made.sheets,
+        lines: made.lines,
+        files: Vec::new(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_puzzle_builds_with_its_tray_and_card() {
+        let args = |a: &[&str]| -> Vec<String> { a.iter().map(|s| (*s).to_owned()).collect() };
+        let o = parse(&args(&["--puzzle", "--size", "220", "--spares", "3"])).unwrap();
+        let m = run(&o).unwrap();
+        assert!(m.sheets.iter().any(|(n, _)| n.contains("tiles")));
+        assert!(m.sheets.iter().any(|(n, _)| n.contains("tray-ring")));
+        assert_eq!(m.files.len(), 1);
+        assert!(m.files[0].1.contains("14 and up"));
+        assert!(m.lines[0].contains("3 spare"), "{}", m.lines[0]);
+        let o = parse(&args(&["--no-tray", "--tiling", "rhombs"])).unwrap();
+        assert!(
+            run(&o)
+                .unwrap()
+                .sheets
+                .iter()
+                .all(|(n, _)| !n.contains("tray"))
+        );
+        assert!(parse(&args(&["--gap", "0.2"])).is_err());
+    }
 
     #[test]
     fn a_default_panel_builds() {

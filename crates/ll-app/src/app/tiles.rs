@@ -1,5 +1,7 @@
 //! The tile-panel window (PLAN §5.0's tile sets, M3a; UI_DESIGN §3.3): a
-//! wall-art panel of Penrose tiles, its pieces previewed, and Export.
+//! wall-art panel of Penrose tiles, its pieces previewed, and Export; or
+//! the puzzle variant (separate tiles with spares, a tray, a solution
+//! card).
 
 use super::App;
 use crate::io;
@@ -20,6 +22,9 @@ pub(super) struct TilesState {
     whole: bool,
     two_woods: bool,
     arcs: bool,
+    puzzle: bool,
+    spares: u32,
+    tray: bool,
     message: String,
 }
 
@@ -35,6 +40,9 @@ impl Default for TilesState {
             whole: false,
             two_woods: false,
             arcs: false,
+            puzzle: false,
+            spares: 2,
+            tray: true,
             message: String::new(),
         }
     }
@@ -63,11 +71,36 @@ impl App {
             size: um(s.size),
             edge: um(s.edge),
             border: um(s.border),
-            fill: if s.whole { Fill::Whole } else { Fill::Clip },
+            // The puzzle's solution is whole tiles.
+            fill: if s.whole || s.puzzle {
+                Fill::Whole
+            } else {
+                Fill::Clip
+            },
             two_woods: s.two_woods,
             arcs: s.arcs,
             sheet: super::STOCK,
             kerf,
+        }
+    }
+
+    /// The puzzle the window describes (its solution is the panel's whole
+    /// tiles).
+    fn puzzle_spec(&self) -> ll_engine::puzzle::Puzzle {
+        let t = self.tiles_spec();
+        ll_engine::puzzle::Puzzle {
+            tiling: t.tiling,
+            frame: t.frame,
+            size: t.size,
+            edge: t.edge,
+            border: t.border,
+            spares: self.tiles.spares,
+            gap: 2_000,
+            clearance: 500,
+            tray: self.tiles.tray,
+            arcs: t.arcs,
+            sheet: t.sheet,
+            kerf: t.kerf,
         }
     }
 
@@ -76,6 +109,11 @@ impl App {
             return;
         }
         let made: Result<Made, String> = make(&self.tiles_spec());
+        let puzzle = if self.tiles.puzzle {
+            Some(ll_engine::puzzle::puzzle(&self.puzzle_spec()))
+        } else {
+            None
+        };
         let mut open = true;
         let mut export = false;
         egui::Window::new("Tile panel")
@@ -111,12 +149,33 @@ impl App {
                             ui.checkbox(&mut s.arcs, "Matching arcs")
                                 .on_hover_text("Score Conway's arcs on the tiles: they join into curves running across the panel");
                         }
-                        ui.checkbox(&mut s.two_woods, "Two woods")
-                            .on_hover_text("Cut the panel twice in two woods and swap one kind of tile between them");
+                        ui.checkbox(&mut s.puzzle, "Puzzle")
+                            .on_hover_text("The tiles cut apart to lay by hand: spares, nested as their own lattices, a tray and a solution card to print. Not a toy: 14+");
+                        if s.puzzle {
+                            ui.horizontal(|ui| {
+                                let l = ui.label("Spares").id;
+                                ui.add(egui::DragValue::new(&mut s.spares).range(0..=20))
+                                    .labelled_by(l)
+                                    .on_hover_text("Extra tiles of each kind, for the ones that chip");
+                            });
+                            ui.checkbox(&mut s.tray, "Tray")
+                                .on_hover_text("A ring whose opening is the solution with 0.5 mm to spare, glued on a base; engraved NOT A TOY · 14+");
+                        } else {
+                            ui.checkbox(&mut s.two_woods, "Two woods")
+                                .on_hover_text("Cut the panel twice in two woods and swap one kind of tile between them");
+                        }
                         ui.add_space(6.0);
+                        let ready = match &puzzle {
+                            Some(p) => p.is_ok(),
+                            None => made.is_ok(),
+                        };
                         if ui
-                            .add_enabled(made.is_ok(), egui::Button::new("Export"))
-                            .on_hover_text("Write the panel and its back board to the export folder")
+                            .add_enabled(ready, egui::Button::new("Export"))
+                            .on_hover_text(if puzzle.is_some() {
+                                "Write the tile sheets, the tray and the solution card to the export folder"
+                            } else {
+                                "Write the panel and its back board to the export folder"
+                            })
                             .clicked()
                         {
                             export = true;
@@ -126,29 +185,56 @@ impl App {
                         }
                     });
                     ui.separator();
-                    ui.vertical(|ui| match &made {
-                        Ok(m) => {
+                    ui.vertical(|ui| match (&made, &puzzle) {
+                        (Ok(m), Some(Ok(p))) => {
+                            // The solution, then the puzzle's lines.
+                            preview(ui, m);
+                            for line in &p.lines {
+                                ui.label(line);
+                            }
+                        }
+                        (_, Some(Err(e))) | (Err(e), None) => {
+                            ui.colored_label(ui.visuals().error_fg_color, e);
+                        }
+                        (Ok(m), None) => {
                             preview(ui, m);
                             for line in &m.lines {
                                 ui.label(line);
                             }
                         }
-                        Err(e) => {
+                        (Err(e), Some(Ok(_))) => {
                             ui.colored_label(ui.visuals().error_fg_color, e);
                         }
                     });
                 });
             });
-        if export && let Ok(m) = &made {
-            self.tiles.message = self.write_tiles(m);
+        if export {
+            match &puzzle {
+                Some(Ok(p)) => {
+                    self.tiles.message = self.write_tile_sheets(&p.sheets);
+                    if let Err(e) =
+                        io::write_text(&self.export_dir, "00_puzzle_solution_card.svg", &p.card)
+                    {
+                        self.tiles.message = e;
+                    } else {
+                        self.tiles.message.push_str(", and the solution card");
+                    }
+                }
+                None => {
+                    if let Ok(m) = &made {
+                        self.tiles.message = self.write_tile_sheets(&m.sheets);
+                    }
+                }
+                Some(Err(_)) => {}
+            }
         }
         self.tiles.open = open;
     }
 
     /// Writes the cut files as the laser software wants them.
-    fn write_tiles(&self, m: &Made) -> String {
+    fn write_tile_sheets(&self, sheets: &[(String, ll_export::svg::write::Document)]) -> String {
         let mut n = 0;
-        for (name, doc) in &m.sheets {
+        for (name, doc) in sheets {
             let stem = name.strip_suffix(".svg").unwrap_or(name).to_owned();
             for (suffix, d) in ll_export::adapter::files(doc, self.software) {
                 let file = if suffix.is_empty() {
