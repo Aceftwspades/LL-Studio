@@ -54,7 +54,7 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 24] = [
+pub const FAMILIES: [&str; 25] = [
     "lace",
     "frame",
     "web",
@@ -75,6 +75,7 @@ pub const FAMILIES: [&str; 24] = [
     "chladni",
     "interference",
     "shape",
+    "flow",
     "checker",
     "truchet",
     "penrose",
@@ -672,6 +673,59 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 }
             }
             Ok(out)
+        }
+        "flow" => {
+            let base = crate::flow::FlowSpec::scales();
+            let spec = crate::flow::FlowSpec {
+                pitch: p.len("pitch", base.pitch, (4_000, 40_000))?,
+                stretch_milli: p.count("stretch", base.stretch_milli, (400, 4_000))?,
+                wall: p.len("wall", base.wall, (500, 20_000))?,
+                corner: p.len("corner", base.corner, (0, 20_000))?,
+            };
+            // The shape it follows: its region of a silhouette, else the
+            // silhouette inside its frame, else the pattern circle inside
+            // the rim.
+            let ring = |pts: &[(i32, i32)]| -> ll_core::ops::Shape {
+                let mut r: Vec<Point> = pts.iter().map(|&(x, y)| Point::new(x, y)).collect();
+                if ll_core::flatten::area2(&r) < 0 {
+                    r.reverse();
+                }
+                vec![r]
+            };
+            let geometry = |e: ll_core::ops::OpError| FamilyError::Geometry(e.to_string());
+            let shape: Vec<ll_core::ops::Shape> = match outline {
+                Outline::Silhouette {
+                    points,
+                    regions,
+                    frame,
+                    ..
+                } => {
+                    let wanted = match band.params.get(&ParamKey("region".to_owned())) {
+                        Some(ParamValue::Text(t)) => regions.iter().find(|(id, _)| id == t),
+                        _ => None,
+                    };
+                    match wanted {
+                        Some((_, pts)) => vec![ring(pts)],
+                        None => ll_core::ops::offset(&[ring(points)], -frame.get(), ctx.tol)
+                            .map_err(geometry)?,
+                    }
+                }
+                _ => {
+                    let rim =
+                        p.len("rim", scaled(12_000, d, 200_000).max(8_000), (1_000, d / 2))?;
+                    vec![vec![ll_core::flatten::flatten(
+                        &crate::lace::circle(0, 0, d - 2 * rim, false),
+                        ctx.tol,
+                    )]]
+                }
+            };
+            let opened =
+                crate::flow::flow(&shape, &spec, ctx.min_gap, ctx.tol).map_err(geometry)?;
+            Ok(BandHoles {
+                shapes: opened.holes,
+                solid: opened.solid,
+                ..BandHoles::default()
+            })
         }
         "shape" => {
             // A shape of your own keeps its mm; the default scales with

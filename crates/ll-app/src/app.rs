@@ -1729,6 +1729,7 @@ impl App {
                             "kumiko",
                             "truchet",
                             "penrose",
+                            "flow",
                             "solid",
                         ] {
                             ui.selectable_value(

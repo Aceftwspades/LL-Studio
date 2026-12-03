@@ -46,7 +46,7 @@ USAGE:
                     [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
-                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|doyle|dotfield|kumiko|hilbert|gosper|julia|chladni|interference|truchet|penrose] [--bands M,M,..] [--circles N] [--doyle P,Q] [--kumiko NAME] [--julia C] [--chladni N,M[,+]] [--sources K] [--level L] [--shape EXPR [--grow MM]]
+                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|doyle|dotfield|kumiko|hilbert|gosper|julia|chladni|interference|shape|flow|truchet|penrose] [--bands M,M,..] [--circles N] [--doyle P,Q] [--kumiko NAME] [--julia C] [--chladni N,M[,+]] [--sources K] [--level L] [--shape EXPR [--grow MM]] [--pitch MM] [--stretch X]
                     [--tiling square|hex|octagon|cairo|triangle|trihex|dodeca|dodeca-tri|rhombitri|elongated|rhombille|deltoidal|kisrhombille|triakis|snub-square|snub-hex] [--seed N] [--two-colour] [--bridges grid|corners]
                     [--copies N | --names CSV] [--sheet WxH] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
                     [--generations N] [--fill petals|all]
@@ -83,6 +83,11 @@ USAGE:
                                         interference: waves from --sources point sources (default
                                         3) round the centre, the crests cut down to --level
                                         (-0.9 to 0.9, default 0), loose wood tied back
+                                        flow: scales in rows following the outline, staggered like
+                                        brickwork (with --outline-svg: feathers along your shape);
+                                        rows --pitch apart (8 mm), cells --stretch times as long
+                                        along them (default 1; 0.6 gives slots across the rows,
+                                        like a feather's barbs)
                                         shape: a shape you write as nested calls, in mm and
                                         degrees, cut as holes (--grow MM grows it, or shrinks it
                                         if negative): circle(r), box(w,h[,r]), polygon(n,r),

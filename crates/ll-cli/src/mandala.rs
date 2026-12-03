@@ -1021,6 +1021,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     "checker",
                     "truchet",
                     "penrose",
+                    "flow",
                     "solid",
                 ];
                 if !known.contains(&family) {

@@ -61,6 +61,9 @@ pub(crate) struct Options {
     /// `--pattern shape`: (expression, grown by µm) (None = not a shape;
     /// no expression = the default).
     pub(crate) shape: Option<(Option<String>, i32)>,
+    /// `--pattern flow`: scales following the outline, (pitch µm,
+    /// stretch thousandths) when given.
+    pub(crate) flow: Option<(Option<i32>, Option<u32>)>,
     /// `--pattern truchet`: (seed, two-colour) (None = not Truchet).
     pub(crate) truchet: Option<(u64, bool)>,
     /// `--bridges corners`: Truchet corner bridges instead of the grid.
@@ -194,6 +197,7 @@ impl Default for Options {
             interference: None,
             level: None,
             shape: None,
+            flow: None,
             penrose: false,
             sunflower: false,
             apollonian: None,
@@ -300,7 +304,21 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
             seed: 0,
         })
     };
-    if let Some((expr, grow)) = &opts.shape {
+    if let Some((pitch, stretch)) = opts.flow {
+        let mut params = Vec::new();
+        if let Some(v) = pitch {
+            params.push(("pitch", len(v)?));
+        }
+        if let Some(v) = stretch {
+            params.push(("stretch", ParamValue::Int(i64::from(v))));
+        }
+        let band = field_band("flow", params);
+        p.layers = vec![Arc::new(Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Front,
+            bands: vec![band],
+        })];
+    } else if let Some((expr, grow)) = &opts.shape {
         let mut params = vec![("level", len(*grow)?)];
         if let Some(e) = expr {
             params.push(("shape", ParamValue::Text(e.clone())));
@@ -717,13 +735,14 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 Some("julia") => o.julia = Some(o.julia.take().unwrap_or_default()),
                 Some("chladni") => o.chladni = Some(o.chladni.unwrap_or((2, 5, -1))),
                 Some("shape") => o.shape = Some(o.shape.take().unwrap_or((None, 0))),
+                Some("flow") => o.flow = Some(o.flow.unwrap_or((None, None))),
                 Some("interference") => o.interference = Some(o.interference.unwrap_or(3)),
                 Some("islamic") => {
                     o.islamic = Some(o.islamic.take().unwrap_or_else(|| "octagon".to_owned()));
                 }
                 _ => {
                     return Err(
-                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, apollonian, doyle, dotfield, kumiko, hilbert, gosper, julia, chladni, interference, shape, truchet or penrose"
+                        "--pattern must be lace, web, flower, rosette, islamic, voronoi, sunflower, apollonian, doyle, dotfield, kumiko, hilbert, gosper, julia, chladni, interference, shape, flow, truchet or penrose"
                             .to_owned(),
                     );
                 }
@@ -834,6 +853,28 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                     val.ok_or("--shape needs an expression, e.g. \"polar(6, star(5, 20, 9))\"")?;
                 ll_gen::sdf::parse(v).map_err(|e| format!("--shape: {e}"))?;
                 o.shape.get_or_insert((None, 0)).0 = Some(v.trim().to_owned());
+            }
+            "--pitch" => {
+                let v = ll_model::units::Um::parse_mm(val.ok_or("--pitch needs mm")?)
+                    .map_err(|_| "--pitch needs a length in mm")?
+                    .get();
+                if !(4_000..=40_000).contains(&v) {
+                    return Err("--pitch must be 4–40 mm".to_owned());
+                }
+                o.flow.get_or_insert((None, None)).0 = Some(v);
+            }
+            "--stretch" => {
+                let v: f64 = val
+                    .and_then(|v| v.parse().ok())
+                    .filter(|v: &f64| (0.4..=4.0).contains(v))
+                    .ok_or("--stretch needs a number from 0.4 to 4")?;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "checked to 0.4–4"
+                )]
+                let m = libm::round(v * 1000.0) as u32;
+                o.flow.get_or_insert((None, None)).1 = Some(m);
             }
             "--grow" => {
                 let g = ll_model::units::Um::parse_mm(val.ok_or("--grow needs mm")?)
@@ -1041,6 +1082,7 @@ mod tests {
             "kumiko",
             "truchet",
             "penrose",
+            "flow",
         ] {
             let a = [
                 "--outline-svg",
@@ -1480,6 +1522,25 @@ mod tests {
         }
         let e = parse(&args(&["--shape", "blob(3)"])).unwrap_err();
         assert!(e.contains("unknown shape"), "{e}");
+        // Flow's own sizes.
+        let (o, _) = parse(&args(&[
+            "--pattern",
+            "flow",
+            "--pitch",
+            "9",
+            "--stretch",
+            "0.6",
+        ]))
+        .unwrap();
+        assert_eq!(o.flow, Some((Some(9_000), Some(600))));
+        assert!(
+            run(&o)
+                .unwrap()
+                .report
+                .iter()
+                .all(|l| l.starts_with("info"))
+        );
+        assert!(parse(&args(&["--stretch", "9"])).is_err());
     }
 
     #[test]

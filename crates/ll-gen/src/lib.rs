@@ -8,6 +8,7 @@ pub mod dotfield;
 pub mod doyle;
 pub mod family;
 pub mod field;
+pub mod flow;
 pub mod flower;
 pub mod fractal;
 pub mod islamic;
