@@ -24,6 +24,9 @@
 //!   at 8/9 of the sheet touching, and about 4/5 at a 2 mm gap.
 //!   The mirrored hats are cut as mirror images, so every tile lies with
 //!   its face up.
+//! - **Face up:** the tiling's y runs up and the sheet's down, so each
+//!   kind's tile is flipped onto the sheet, as the tray's opening and the
+//!   card are: every tile is cut as they show it, face up.
 //! - Each kind's lattice fills the sheet row by row from the top, the next
 //!   kind's starting below it; what doesn't fit starts another sheet.
 //! - **Tray:** a ring the frame's size whose inner edge is the solution's
@@ -545,7 +548,16 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
         let n = solution.iter().filter(|t| t.kind == kind).count();
         let want = n + usize::try_from(p.spares).unwrap_or(0);
         let arcs = if p.arcs { proto.arcs(long) } else { Vec::new() };
-        let cell = cell(proto, &arcs, f64::from(p.gap), f64::from(p.kerf))?;
+        // The tiling's y runs up and the sheet's down: flipped onto the
+        // sheet as the tray and the card are, so each tile is cut face up
+        // as they show it (unflipped, it'd be its own mirror image).
+        let flip = |q: &P| [q[0], -q[1]];
+        let proto = Tile {
+            kind,
+            corners: proto.corners.iter().map(flip).collect(),
+        };
+        let arcs: Vec<Vec<P>> = arcs.iter().map(|a| a.iter().map(flip).collect()).collect();
+        let cell = cell(&proto, &arcs, f64::from(p.gap), f64::from(p.kerf))?;
         let mut left = want;
         let mut fresh = 0;
         while left > 0 {
@@ -964,6 +976,76 @@ mod tests {
         );
         assert!(made.card.contains("Hat"));
         assert!(made.lines.iter().any(|l| l.contains("mirror images")));
+    }
+
+    /// Round outline `v` (µm, y down), one way round: each side, long or
+    /// not (over `split`), and the angle at its first corner, whole
+    /// degrees. Two outlines are the same shape the same way up (turned,
+    /// not flipped) when one's walk is the other's begun elsewhere.
+    fn walk(v: &[P], split: f64) -> Vec<(bool, i64)> {
+        let mut v = v.to_vec();
+        if area2(&v) < 0.0 {
+            v.reverse();
+        }
+        let n = v.len();
+        (0..n)
+            .map(|i| {
+                let (a, b, c) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
+                let t =
+                    libm::atan2(a[1] - b[1], a[0] - b[0]) - libm::atan2(c[1] - b[1], c[0] - b[0]);
+                #[expect(clippy::cast_possible_truncation, reason = "whole degrees")]
+                let deg = libm::round(t.to_degrees().rem_euclid(360.0)) as i64;
+                (libm::hypot(c[0] - b[0], c[1] - b[1]) > split, deg)
+            })
+            .collect()
+    }
+
+    fn same_way_up(a: &[(bool, i64)], b: &[(bool, i64)]) -> bool {
+        a.len() == b.len()
+            && (0..a.len()).any(|k| (0..a.len()).all(|i| a[i] == b[(i + k) % a.len()]))
+    }
+
+    #[test]
+    fn every_tile_is_cut_face_up_as_the_card_and_the_tray_show_it() {
+        // Hats and mirrored hats as the card and the tray draw them: the
+        // tiling (y up) on the page or the sheet (y down).
+        let (all, _) = cover(Tiling::Hats, 60_000.0, 15_000.0);
+        let shown = |kind: TileKind| {
+            let t = all.iter().find(|t| t.kind == kind).unwrap();
+            let v: Vec<P> = t.corners.iter().map(|q| [q[0], -q[1]]).collect();
+            walk(&v, 12_000.0)
+        };
+        let (hat, mirrored) = (shown(TileKind::Hat), shown(TileKind::HatMirror));
+        assert!(!same_way_up(&hat, &mirrored));
+        // Every tile cut, face up (as the cut file shows it), is its own
+        // kind's shape: as many hats as were cut for the hats' places.
+        let p = Puzzle {
+            tiling: Tiling::Hats,
+            edge: 15_000,
+            arcs: false,
+            ..set()
+        };
+        let made = puzzle(&p).unwrap();
+        let mut cut = [0, 0];
+        for (name, d) in &made.sheets {
+            if !name.contains("tiles") {
+                continue;
+            }
+            let rel = d.paths.iter().find(|x| x.op == Op::Release).unwrap();
+            for c in &rel.contours {
+                let w = walk(&corners(c), 12_000.0);
+                if same_way_up(&w, &hat) {
+                    cut[0] += 1;
+                } else {
+                    assert!(
+                        same_way_up(&w, &mirrored),
+                        "{name}: a tile of neither shape"
+                    );
+                    cut[1] += 1;
+                }
+            }
+        }
+        assert_eq!(cut, [made.counts[0].2, made.counts[1].2]);
     }
 
     #[test]
