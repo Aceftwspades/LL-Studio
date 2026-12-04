@@ -97,6 +97,108 @@ pub fn slabs(outline: &[Shape], depth: i32) -> Result<Vec<SlabSpec>, String> {
     ])
 }
 
+/// How deep the M3 heat-set insert pockets go into the wall's back edge,
+/// µm: room for an insert up to 6 mm long and the plastic it pushes
+/// ahead of it.
+pub const INSERT_DEPTH: i32 = 6_500;
+/// The insert pockets' diameter until one is read off the hardware
+/// coupon (`print-coupon --hardware`: 4.0, 4.1 or 4.2 mm), µm.
+pub const INSERT_HOLE: i32 = 4_000;
+/// The insert pocket diameters accepted, µm.
+pub const INSERT_HOLE_RANGE: core::ops::RangeInclusive<i32> = 3_800..=4_400;
+/// The least stack depth that takes the pockets, µm: [`INSERT_DEPTH`]
+/// with 1 mm of wall left in front of them.
+pub const INSERT_MIN_DEPTH: i32 = INSERT_DEPTH + 1_000;
+
+/// Insert pockets in the wall's back edge (the top as printed): their
+/// centres (y up, as the outline) and diameter, µm.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pockets {
+    /// The centres, on the wall's middle line.
+    pub at: Vec<Point>,
+    /// The diameter.
+    pub hole: i32,
+}
+
+/// `whole` (a frame's slabs, bottom up) with `p`'s pockets, [`INSERT_DEPTH`]
+/// deep from the top: the slabs reaching above that depth are cut there,
+/// and the pockets taken out of the upper part.
+///
+/// # Errors
+/// When the walls are shallower than [`INSERT_MIN_DEPTH`], the diameter is
+/// outside [`INSERT_HOLE_RANGE`], or a boolean fails.
+pub fn pocketed(whole: Vec<SlabSpec>, p: &Pockets) -> Result<Vec<SlabSpec>, String> {
+    if !INSERT_HOLE_RANGE.contains(&p.hole) {
+        return Err(format!(
+            "an insert pocket must be 3.8–4.4 mm across, not {} µm",
+            p.hole
+        ));
+    }
+    let top = whole.iter().map(|s| s.z1).max().unwrap_or(0);
+    if top - LIP < INSERT_MIN_DEPTH {
+        return Err(format!(
+            "insert pockets need a stack at least {} mm deep",
+            f64::from(INSERT_MIN_DEPTH) / 1_000.0
+        ));
+    }
+    let holes: Vec<Shape> = p.at.iter().map(|&c| hole(c, p.hole)).collect();
+    let floor = top - INSERT_DEPTH;
+    let mut out = Vec::with_capacity(whole.len() + 1);
+    for s in whole {
+        if s.z1 <= floor {
+            out.push(s);
+            continue;
+        }
+        if s.z0 < floor {
+            out.push(SlabSpec {
+                shapes: s.shapes.clone(),
+                z0: s.z0,
+                z1: floor,
+            });
+        }
+        let shapes = boolean(&s.shapes, &holes, Bool::Difference).map_err(|e| e.to_string())?;
+        out.push(SlabSpec {
+            shapes,
+            z0: s.z0.max(floor),
+            z1: s.z1,
+        });
+    }
+    Ok(out)
+}
+
+/// Where the back panel's screws go into the frame round `outline` (y
+/// up, one positive ring round the origin), on the wall's middle line:
+/// whole, at 45°, 135°, 225° and 315°; split at `cuts`, in the middle of
+/// each piece (two per piece, at its thirds, when there are fewer than 4
+/// pieces), clear of the laps.
+///
+/// # Errors
+/// When the offset fails or the outline is empty.
+pub fn insert_points(outline: &[Shape], cuts: Option<&[f64]>) -> Result<Vec<Point>, String> {
+    use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
+    let middle = offset(outline, FIT + WALL / 2, TOL).map_err(|e| e.to_string())?;
+    let ring = middle
+        .first()
+        .and_then(|s| s.first())
+        .ok_or("the outline is empty")?;
+    let angles: Vec<f64> = match cuts {
+        None | Some([] | [_]) => (0..4)
+            .map(|k| FRAC_PI_4 + FRAC_PI_2 * f64::from(k))
+            .collect(),
+        Some(c) => {
+            let per = if c.len() < 4 { 2 } else { 1 };
+            (0..c.len())
+                .flat_map(|i| {
+                    let a = c[i];
+                    let b = c.get(i + 1).copied().unwrap_or(c[0] + TAU);
+                    (1..=per).map(move |j| a + (b - a) * f64::from(j) / f64::from(per + 1))
+                })
+                .collect()
+        }
+    };
+    Ok(angles.into_iter().map(|a| at(reach(ring, a), a)).collect())
+}
+
 /// The frame's footprint across, µm, for an outline `size` across.
 #[must_use]
 pub const fn across(size: i32) -> i32 {
@@ -287,6 +389,20 @@ pub fn split(
     cuts: &[f64],
     joint: i32,
 ) -> Result<Vec<Piece>, String> {
+    split_with(outline, depth, cuts, joint, None)
+}
+
+/// [`split`], with insert pockets ([`pocketed`]) in the wall's back edge.
+///
+/// # Errors
+/// As [`split`] and [`pocketed`].
+pub fn split_with(
+    outline: &[Shape],
+    depth: i32,
+    cuts: &[f64],
+    joint: i32,
+    pockets: Option<&Pockets>,
+) -> Result<Vec<Piece>, String> {
     use core::f64::consts::{FRAC_PI_2, TAU};
     if !JOINT_RANGE.contains(&joint) {
         return Err(format!(
@@ -300,7 +416,10 @@ pub fn split(
         return Err("the cuts must increase within one turn".to_owned());
     }
     let e = |e: ll_core::ops::OpError| e.to_string();
-    let whole = slabs(outline, depth)?;
+    let whole = match pockets {
+        Some(p) => pocketed(slabs(outline, depth)?, p)?,
+        None => slabs(outline, depth)?,
+    };
     let middle = offset(outline, FIT + WALL / 2, TOL).map_err(e)?;
     let inner = offset(outline, FIT + WALL / 2 - joint / 2, TOL).map_err(e)?;
     let outer = offset(outline, FIT + WALL / 2 + joint / 2, TOL).map_err(e)?;
@@ -680,6 +799,69 @@ mod tests {
                 (0, COUPON_HEIGHT, 0, COUPON_HEIGHT)
             );
             assert_eq!((ol[1], oh[1], il[1], ih[1]), (0, WALL, 0, WALL));
+        }
+    }
+
+    #[test]
+    fn insert_pockets_sink_into_the_back_edge_on_the_wall_middle() {
+        let r = 100_000.0_f64;
+        let circle: Vec<Point> = (0..256)
+            .map(|k| at(r, core::f64::consts::TAU * f64::from(k) / 256.0))
+            .collect();
+        let outline = vec![vec![circle]];
+        // Whole: 4 at 45° steps, on the wall's middle line.
+        let at4 = insert_points(&outline, None).unwrap();
+        assert_eq!(at4.len(), 4);
+        let mid = r + f64::from(FIT + WALL / 2);
+        for p in &at4 {
+            let d = libm::hypot(f64::from(p.x), f64::from(p.y));
+            assert!((d - mid).abs() < 50.0, "{p:?} {d}");
+            assert!(p.x != 0 && p.y != 0);
+        }
+        let pockets = Pockets {
+            at: at4,
+            hole: INSERT_HOLE,
+        };
+        let depth = 21_000;
+        let plain = slab_stack(&slabs(&outline, depth).unwrap()).unwrap();
+        let with = pocketed(slabs(&outline, depth).unwrap(), &pockets).unwrap();
+        let top = LIP + depth;
+        assert_eq!(
+            with.last().map(|s| (s.z0, s.z1)),
+            Some((top - INSERT_DEPTH, top))
+        );
+        let solid = slab_stack(&with).unwrap();
+        assert!(solid.is_closed());
+        // Each pocket takes π r² × depth (a 48-gon round the circle: a
+        // touch more).
+        #[expect(clippy::cast_precision_loss, reason = "µm³, far within f64's 2^53")]
+        let taken = (plain.volume6() - solid.volume6()) as f64 / 6.0;
+        let one = core::f64::consts::PI * 2_000.0 * 2_000.0 * f64::from(INSERT_DEPTH);
+        assert!((taken / (4.0 * one) - 1.0).abs() < 0.01, "{taken}");
+        // Too shallow, or a hole off the coupon's range: refused.
+        assert!(pocketed(slabs(&outline, INSERT_MIN_DEPTH - 1).unwrap(), &pockets).is_err());
+        assert!(pocketed(slabs(&outline, INSERT_MIN_DEPTH).unwrap(), &pockets).is_ok());
+        let wide = Pockets {
+            hole: 5_000,
+            ..pockets.clone()
+        };
+        assert!(pocketed(slabs(&outline, depth).unwrap(), &wide).is_err());
+        // Split in 3: two per piece, at its thirds, each piece closed with
+        // its two pockets.
+        let cuts = [0.3, 0.3 + 2.1, 0.3 + 4.2];
+        let at6 = insert_points(&outline, Some(&cuts)).unwrap();
+        assert_eq!(at6.len(), 6);
+        let p6 = Pockets {
+            at: at6,
+            hole: INSERT_HOLE,
+        };
+        let pieces = split_with(&outline, depth, &cuts, JOINT, Some(&p6)).unwrap();
+        let bare = split(&outline, depth, &cuts, JOINT).unwrap();
+        for (a, b) in pieces.iter().zip(&bare) {
+            assert!(a.solid.is_closed());
+            #[expect(clippy::cast_precision_loss, reason = "µm³, far within f64's 2^53")]
+            let taken = (b.solid.volume6() - a.solid.volume6()) as f64 / 6.0;
+            assert!((taken / (2.0 * one) - 1.0).abs() < 0.01, "{taken}");
         }
     }
 }

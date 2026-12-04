@@ -380,7 +380,7 @@ pub fn assembly_steps(
         ));
     }
     if crate::frame_print::frame_printed(piece) {
-        steps.push(crate::frame_print::step(piece, thickness));
+        steps.push(crate::frame_print::step(piece, stock, thickness));
     }
     if let Some(extra) = frame_rings(piece, stock, thickness) {
         let n = piece.layers.len();
@@ -857,7 +857,7 @@ pub fn bom_priced(
     prices: &[(String, f64)],
 ) -> Vec<ll_export::bom::Line> {
     use ll_print::estimate::{STRUCTURAL, filament};
-    use ll_print::printer::{PETG_HF_BLACK, PLA_BASIC_BLACK, PLA_BASIC_JADE_WHITE};
+    use ll_print::printer::{PLA_BASIC_BLACK, PLA_BASIC_JADE_WHITE};
     let mut tally = ll_print::estimate::Tally::default();
     let material = woods.first().map_or("", String::as_str);
     use ll_export::bom::{Fab, Line};
@@ -929,55 +929,12 @@ pub fn bom_priced(
             "holds the stack in the frame",
         ));
         if count(&|p| *p == PartKind::FrameBack) > 0 {
-            out.push(Line::new(
-                Fab::Laser,
-                "frame back panel",
-                "1",
-                if crate::hanger::keyhole_printed(piece) {
-                    "glued to the back ring; the keyhole insert's place scored at the top"
-                } else {
-                    "glued to the back ring; the hanger plates' place scored at the top"
-                },
-            ));
-            if crate::hanger::keyhole_printed(piece) {
-                out.push(Line::new(
-                    Fab::Print,
-                    format!(
-                        "keyhole insert (50 × 30 × 6 mm), {}",
-                        ll_print::printer::PETG_HF_BLACK.name
-                    ),
-                    "1",
-                    match crate::hanger::keyhole_insert() {
-                        Ok((solid, _, words)) => {
-                            tally.add(
-                                PETG_HF_BLACK,
-                                filament(&solid, 1, STRUCTURAL, PETG_HF_BLACK),
-                            );
-                            format!(
-                                "print keyhole.3mf keyhole face down, no supports; glue with {}; {words}",
-                                crate::hanger::GLUE
-                            )
-                        }
-                        Err(_) => format!(
-                            "print keyhole.3mf keyhole face down, no supports; glue with {}",
-                            crate::hanger::GLUE
-                        ),
-                    },
-                ));
-            } else {
-                out.push(Line::new(
-                    Fab::Laser,
-                    "hanger plates (50 × 30 mm)",
-                    "2",
-                    "the keyhole plate and the pocket plate under it",
-                ));
-            }
-            out.push(Line::new(
-                Fab::Buy,
-                "nail or screw for the wall",
-                "1",
-                "a head 6–8.5 mm across, a shank under 4.5 mm",
-            ));
+            back_panel_lines(
+                "glued to the back ring",
+                crate::hanger::keyhole_printed(piece),
+                &mut out,
+                &mut tally,
+            );
         }
     } else if rings > 0 {
         out.push(Line::new(
@@ -1009,7 +966,7 @@ pub fn bom_priced(
         ));
     }
     if crate::frame_print::frame_printed(piece) {
-        let made = crate::frame_print::printed_frame(piece, thickness).ok();
+        let made = crate::frame_print::printed_frame(piece, stock, thickness).ok();
         for solid in made.iter().flat_map(|f| &f.solids) {
             tally.add(
                 PLA_BASIC_BLACK,
@@ -1050,6 +1007,36 @@ pub fn bom_priced(
                 ),
                 n.to_string(),
                 "cut from any 1.75 mm PLA filament: one per joint",
+            ));
+        }
+        if count(&|p| *p == PartKind::FrameBack) > 0 {
+            back_panel_lines(
+                "screwed to the frame's back edge",
+                piece.make.printed_keyhole,
+                &mut out,
+                &mut tally,
+            );
+            let k = crate::frame_print::pockets(piece, stock, thickness)
+                .ok()
+                .flatten()
+                .map_or(0, |p| p.at.len());
+            out.push(Line::new(
+                Fab::Buy,
+                "M3 heat-set insert, up to 6 mm long",
+                k.to_string(),
+                format!(
+                    "pressed with a soldering iron into the frame's {} mm pockets",
+                    mm(crate::frame_print::insert_hole(piece))
+                ),
+            ));
+            out.push(Line::new(
+                Fab::Buy,
+                match crate::frame_print::screw_length(thickness) {
+                    Some(l) => format!("M3 × {} mm screw, pan or button head", mm(l)),
+                    None => "M3 screw, pan or button head".to_owned(),
+                },
+                k.to_string(),
+                "through the back panel into the inserts",
             ));
         }
     }
@@ -1253,6 +1240,65 @@ pub fn bom_priced(
     out
 }
 
+/// The back panel's BOM lines: the panel (`how` it's fixed), the hanger
+/// (printed `keyhole` insert or laser plates) and the wall nail.
+fn back_panel_lines(
+    how: &str,
+    keyhole: bool,
+    out: &mut Vec<ll_export::bom::Line>,
+    tally: &mut ll_print::estimate::Tally,
+) {
+    use ll_export::bom::{Fab, Line};
+    use ll_print::estimate::{STRUCTURAL, filament};
+    use ll_print::printer::PETG_HF_BLACK;
+    out.push(Line::new(
+        Fab::Laser,
+        "frame back panel",
+        "1",
+        if keyhole {
+            format!("{how}; the keyhole insert's place scored at the top")
+        } else {
+            format!("{how}; the hanger plates' place scored at the top")
+        },
+    ));
+    if keyhole {
+        out.push(Line::new(
+            Fab::Print,
+            format!("keyhole insert (50 × 30 × 6 mm), {}", PETG_HF_BLACK.name),
+            "1",
+            match crate::hanger::keyhole_insert() {
+                Ok((solid, _, words)) => {
+                    tally.add(
+                        PETG_HF_BLACK,
+                        filament(&solid, 1, STRUCTURAL, PETG_HF_BLACK),
+                    );
+                    format!(
+                        "print keyhole.3mf keyhole face down, no supports; glue with {}; {words}",
+                        crate::hanger::GLUE
+                    )
+                }
+                Err(_) => format!(
+                    "print keyhole.3mf keyhole face down, no supports; glue with {}",
+                    crate::hanger::GLUE
+                ),
+            },
+        ));
+    } else {
+        out.push(Line::new(
+            Fab::Laser,
+            "hanger plates (50 × 30 mm)",
+            "2",
+            "the keyhole plate and the pocket plate under it",
+        ));
+    }
+    out.push(Line::new(
+        Fab::Buy,
+        "nail or screw for the wall",
+        "1",
+        "a head 6–8.5 mm across, a shank under 4.5 mm",
+    ));
+}
+
 /// The stack from the side, for the assembly sheet's diagram (pieces of
 /// more than one layer).
 pub fn side(piece: &Piece, thickness: i32) -> Option<ll_export::assembly::Side> {
@@ -1306,6 +1352,48 @@ const KEYHOLE: (i32, i32, i32, i32) = {
 /// `make.frame_back`).
 fn frame_back(piece: &Piece, frame: bool) -> bool {
     frame && piece.make.frame_back
+}
+
+/// Whether a back panel as big as `piece`'s frame's outer edge (a ring
+/// frame's part box) fits `stock`.
+#[must_use]
+pub fn back_fits(piece: &Piece, stock: (i32, i32)) -> bool {
+    let (w, h) = piece.outline.size();
+    fence_box(w) + 2 * MARGIN <= stock.0 && fence_box(h) + 2 * MARGIN <= stock.1
+}
+
+/// Whether `piece` gets a laser back panel: on its ring frame, or screwed
+/// to its printed frame (`frame_print::screwed_back`).
+#[must_use]
+pub fn back_panel(piece: &Piece, stock: (i32, i32), thickness: i32) -> bool {
+    frame_back(piece, frame_rings(piece, stock, thickness).is_some())
+        || crate::frame_print::screwed_back(piece, stock, thickness)
+}
+
+/// The printed frame's back panel reaches the frame's outer edge, inside
+/// a ring's part box.
+const SCREWED_BACK_WIDTH: i32 = ll_print::frame::FIT + ll_print::frame::WALL;
+const _: () = assert!(SCREWED_BACK_WIDTH + 200 <= FENCE_WIDTH + FENCE_KERF_ROOM);
+
+/// The clearance hole for the back panel's M3 screws, µm.
+pub const SCREW_HOLE: i32 = 3_400;
+
+/// A screw hole about `c`: 32 sides, flats on the circle.
+fn screw_hole(c: Point) -> Shape {
+    let n = 32;
+    let r = f64::from(SCREW_HOLE) / 2.0 / libm::cos(core::f64::consts::PI / f64::from(n));
+    vec![
+        (0..n)
+            .map(|k| {
+                let a = core::f64::consts::TAU * f64::from(k) / f64::from(n);
+                #[expect(clippy::cast_possible_truncation, reason = "within a sheet")]
+                Point::new(
+                    c.x + libm::round(r * libm::cos(a)) as i32,
+                    c.y + libm::round(r * libm::sin(a)) as i32,
+                )
+            })
+            .collect(),
+    ]
 }
 
 /// A rectangle as a material polygon (counter-clockwise), µm.
@@ -1770,6 +1858,12 @@ pub fn plan_sheets_woods(
             }
         }
     }
+    if frame.is_none() && crate::frame_print::screwed_back(piece, stock, thickness) {
+        kinds.push(PartKind::FrameBack);
+        if !piece.make.printed_keyhole {
+            kinds.extend([PartKind::Hanger(0), PartKind::Hanger(1)]);
+        }
+    }
     let segments = if frame.is_some() {
         None
     } else {
@@ -2075,7 +2169,8 @@ pub fn export_sheets_woods(
     // The back panel: the frame's outer edge, with the hanger plates'
     // place scored at the top (moved down until it's inside the outline);
     // and the two plates.
-    let (back, back_marks, plates) = if frame_back(piece, frame) {
+    let screwed = !frame && crate::frame_print::screwed_back(piece, stock, s.thickness);
+    let (back, back_marks, plates) = if frame_back(piece, frame) || screwed {
         let Some(c) = crate::pipeline::outline_contour(&piece.outline) else {
             return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
         };
@@ -2089,7 +2184,29 @@ pub fn export_sheets_woods(
             o.reverse();
         }
         let o = vec![vec![o]];
-        let outer = offset(&o, FENCE_WIDTH, TOL_FULL)?;
+        let mut outer = offset(
+            &o,
+            if screwed {
+                SCREWED_BACK_WIDTH
+            } else {
+                FENCE_WIDTH
+            },
+            TOL_FULL,
+        )?;
+        if screwed {
+            // The screws' holes over the frame's pockets: plate (y up) to
+            // design (y down), then mirrored like the panel.
+            let Ok(pockets) = crate::frame_print::pockets(piece, stock, s.thickness) else {
+                return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
+            };
+            let holes: Vec<Shape> = pockets
+                .map(|p| p.at)
+                .unwrap_or_default()
+                .iter()
+                .map(|q| screw_hole(Point::new(-q.x, -q.y)))
+                .collect();
+            outer = boolean(&outer, &holes, Bool::Difference)?;
+        }
         let (hw, hh) = (HANGER.0 / 2, HANGER.1 / 2);
         let mut y = -h / 2 + FENCE_WIDTH / 2 + hh;
         let mark = loop {
@@ -2106,7 +2223,7 @@ pub fn export_sheets_woods(
             .filter_map(|r| refit(r, true, TOL_FULL))
             .collect();
         (
-            emit(&outer, s.kerf)?.1,
+            emit(&outer, s.kerf)?,
             marks,
             [
                 emit(&hanger_plate(0)?, s.kerf)?,
@@ -2114,7 +2231,7 @@ pub fn export_sheets_woods(
             ],
         )
     } else {
-        (Vec::new(), Vec::new(), Default::default())
+        (Default::default(), Vec::new(), Default::default())
     };
     // Corner locators: each placed by its box, the shape shifted to it.
     let locators: Vec<(Vec<Contour>, (i32, i32))> = if corner_locators(piece, stock) && !frame {
@@ -2194,7 +2311,8 @@ pub fn export_sheets_woods(
                 PartKind::FrameBack => {
                     let at = (p.x + fence_box(w) / 2, p.y + fence_box(h) / 2);
                     score.extend(place(&back_marks, at));
-                    release.extend(place(&back, at));
+                    cut.extend(place(&back.0, at));
+                    release.extend(place(&back.1, at));
                 }
                 PartKind::Hanger(k) => {
                     let (c, r) = &plates[usize::from(*k).min(1)];
@@ -2475,6 +2593,76 @@ mod nested_tests {
         assert!(!fenced(&p, (130_000, 130_000)));
         assert!(fenced(&p, (304_800, 304_800)));
         assert_eq!(fence_segments(&p, (304_800, 304_800)), None);
+    }
+
+    #[test]
+    fn a_printed_frame_back_panel_has_a_hole_over_each_insert() {
+        let mut p = stack_piece(6_000);
+        p.make.printed_frame = true;
+        p.make.frame_back = true;
+        let stock = (304_800, 304_800);
+        assert!(crate::frame_print::screwed_back(&p, stock, 3_000));
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
+        let sheets = export_sheets(&p, &e, &acks, stock).unwrap().unwrap();
+        let parts: Vec<PartKind> = sheets.iter().flat_map(|s| s.parts.clone()).collect();
+        assert!(parts.contains(&PartKind::FrameBack));
+        assert!(!parts.contains(&PartKind::FrameRing));
+        assert_eq!(
+            parts
+                .iter()
+                .filter(|k| matches!(k, PartKind::Hanger(_)))
+                .count(),
+            2
+        );
+        for s in &sheets {
+            assert!(lint(&write(&s.doc)).is_empty());
+        }
+        // The screw holes: 3.4 mm, less the kerf, one per pocket.
+        let back = sheets
+            .iter()
+            .find(|s| s.parts.contains(&PartKind::FrameBack))
+            .unwrap();
+        let k = crate::frame_print::pockets(&p, stock, 3_000)
+            .unwrap()
+            .unwrap()
+            .at
+            .len();
+        assert_eq!(k, 4);
+        let small = back
+            .doc
+            .paths
+            .iter()
+            .filter(|x| x.op != Op::Score)
+            .flat_map(|x| &x.contours)
+            .filter(|c| {
+                let a =
+                    ll_core::flatten::area2(&ll_core::flatten::flatten(c, TOL_FULL)).unsigned_abs();
+                (12_000_000..=20_000_000).contains(&a)
+            })
+            .count();
+        assert_eq!(small, k);
+        let b = ll_export::bom::text(&bom(&p, &sheets, stock, 3_000, "Ply")).join("\n");
+        for want in [
+            "Laser: 1 × frame back panel (screwed to the frame's back edge",
+            "4 × M3 heat-set insert, up to 6 mm long",
+            "4 × M3 × 8 mm screw",
+            "hanger plates",
+        ] {
+            assert!(b.contains(want), "{want}: {b}");
+        }
+        assert!(!b.contains("8 mm frame ring"), "{b}");
+        // The 3D view puts the panel behind the stack.
+        let sc = crate::scene::scene(&p, 3_000, stock);
+        assert_eq!(
+            sc.parts
+                .iter()
+                .filter(|q| q.role == crate::scene::Role::FrameBack)
+                .count(),
+            1
+        );
     }
 
     #[test]

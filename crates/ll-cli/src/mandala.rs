@@ -96,6 +96,8 @@ pub(crate) struct Options {
     pub(crate) printed_frame: bool,
     /// `--frame-joint`: the split printed frame's joint clearance, µm.
     pub(crate) frame_joint: Option<i32>,
+    /// `--insert-hole`: the printed frame's M3 insert pocket diameter, µm.
+    pub(crate) insert_hole: Option<i32>,
     /// `--filament-price`: prices per kg, as given (checked when parsed).
     pub(crate) filament_prices: String,
     /// `--backlit`: no back layer, a diffuser behind.
@@ -171,6 +173,7 @@ impl Default for Options {
             printed_jig: false,
             printed_frame: false,
             frame_joint: None,
+            insert_hole: None,
             filament_prices: String::new(),
             combs: false,
             crush_ribs: false,
@@ -322,7 +325,10 @@ pub(crate) fn piece(o: &Options) -> Piece {
     }
     p.make.fence = o.fence;
     p.make.frame = o.frame;
-    p.make.frame_back = o.frame && o.frame_back;
+    p.make.frame_back = (o.frame || o.printed_frame) && o.frame_back;
+    p.make.insert_hole_um = o
+        .insert_hole
+        .filter(|_| p.make.frame_back && o.printed_frame);
     p.make.printed_keyhole = p.make.frame_back && o.printed_keyhole;
     p.make.printed_jig = o.fence && o.printed_jig;
     p.make.printed_frame = o.printed_frame;
@@ -496,7 +502,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         prints.push(("comb.stl".to_owned(), ll_engine::combs::stl(&c)));
     }
     if ll_engine::hanger::keyhole_printed(&p)
-        && ll_engine::export::frame_rings(&p, o.stock, o.thickness).is_some()
+        && ll_engine::export::back_panel(&p, o.stock, o.thickness)
     {
         let (solid, bytes, words) = ll_engine::hanger::keyhole_insert()?;
         report.push(format!(
@@ -507,7 +513,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     }
     if p.make.printed_frame {
         if ll_engine::frame_print::frame_printed(&p) {
-            let made = ll_engine::frame_print::printed_frame(&p, o.thickness)?;
+            let made = ll_engine::frame_print::printed_frame(&p, o.stock, o.thickness)?;
             let n = made.solids.len();
             report.push(format!(
                 "info: frame: printed in {}, {} mm deep, its lip over the front layer's rim by 3 mm; {}.",
@@ -519,8 +525,29 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 ll_export::svg::write::mm(ll_engine::frame_print::depth(&p, o.thickness)),
                 made.words
             ));
-            if let Some(w) = ll_engine::frame_print::print_check(&p, o.thickness)? {
+            if let Some(w) = ll_engine::frame_print::print_check(&p, o.stock, o.thickness)? {
                 report.push(format!("warning: frame: {w}"));
+            }
+            if let Some(k) = ll_engine::frame_print::pockets(&p, o.stock, o.thickness)? {
+                report.push(format!(
+                    "info: frame: back panel screwed on with {} M3 screws into heat-set inserts, in {} mm pockets {} mm deep in the walls' back edge.",
+                    k.at.len(),
+                    ll_export::svg::write::mm(k.hole),
+                    ll_export::svg::write::mm(ll_print::frame::INSERT_DEPTH)
+                ));
+            } else if p.make.frame_back {
+                let why = if ll_engine::export::back_fits(&p, o.stock) {
+                    format!(
+                        "its screws' inserts need the stack at least {} mm deep, and this one is {} mm",
+                        ll_export::svg::write::mm(ll_print::frame::INSERT_MIN_DEPTH),
+                        ll_export::svg::write::mm(ll_engine::frame_print::depth(&p, o.thickness))
+                    )
+                } else {
+                    "the panel, as big as the frame's outer edge, doesn't fit the sheet".to_owned()
+                };
+                report.push(format!(
+                    "warning: frame: no back panel: {why}. It hangs from the back layer's hang hole instead."
+                ));
             }
             prints.extend(made.files);
         } else {
@@ -1330,7 +1357,6 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 continue;
             }
             "--frame-back" => {
-                o.frame = true;
                 o.frame_back = true;
                 i += 1;
                 continue;
@@ -1354,6 +1380,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 }
                 o.frame_joint = Some(t);
             }
+            "--insert-hole" => {
+                let t = crate::piece::um(val, "--insert-hole")?;
+                if !ll_print::frame::INSERT_HOLE_RANGE.contains(&t) {
+                    return Err("--insert-hole must be 3.8 to 4.4 mm".to_owned());
+                }
+                o.insert_hole = Some(t);
+            }
             "--printed-jig" => {
                 o.printed_jig = true;
                 i += 1;
@@ -1372,6 +1405,16 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
+    }
+    // A back panel goes on the ring frame, or on the printed frame.
+    if o.frame_back && !o.printed_frame {
+        o.frame = true;
+    }
+    if o.insert_hole.is_some() && !(o.printed_frame && o.frame_back) {
+        return Err(
+            "--insert-hole sizes the printed frame's insert pockets: it needs --printed-frame --frame-back"
+                .to_owned(),
+        );
     }
     if o.frame_joint.is_some() && !o.printed_frame {
         return Err(
@@ -1719,6 +1762,97 @@ mod tests {
             "{bom}"
         );
         assert!(parse(&args(&["--combs", "--filament-price", "cheap"])).is_err());
+    }
+
+    #[test]
+    fn a_printed_frame_takes_a_screwed_back_panel() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--printed-frame",
+            "--frame-back",
+            "--printed-keyhole",
+            "--insert-hole",
+            "4.1",
+        ]))
+        .unwrap();
+        let p = piece(&o);
+        assert!(!p.make.frame && p.make.frame_back && p.make.printed_keyhole);
+        assert_eq!(p.make.insert_hole_um, Some(4_100));
+        let out = run(&o).unwrap();
+        let report = out.report.join("\n");
+        assert!(
+            report.contains("back panel screwed on with 4 M3 screws")
+                && report.contains("in 4.1 mm pockets"),
+            "{report}"
+        );
+        let names: Vec<&str> = out.prints.iter().map(|f| f.0.as_str()).collect();
+        assert!(
+            names.contains(&"keyhole.3mf") && names.contains(&"frame.3mf"),
+            "{names:?}"
+        );
+        let text = out.assembly.join("\n");
+        for want in [
+            "frame back panel",
+            "4 × M3 heat-set insert",
+            "4 × M3 × 8 mm screw",
+            "press an M3 heat-set insert into each of the 4 pockets",
+        ] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+        assert!(parse(&args(&["--insert-hole", "4.1"])).is_err());
+        assert!(
+            parse(&args(&[
+                "--printed-frame",
+                "--frame-back",
+                "--insert-hole",
+                "5"
+            ]))
+            .is_err()
+        );
+        // Too shallow: one layer pair glued is 6 mm; no panel, and it says so.
+        let (g, _) = parse(&args(&[
+            "--layers",
+            "2",
+            "--diameter",
+            "150",
+            "--assembly",
+            "glued",
+            "--printed-frame",
+            "--frame-back",
+        ]))
+        .unwrap();
+        let out = run(&g).unwrap();
+        assert!(
+            out.report.iter().any(|l| l.contains("no back panel")),
+            "{:?}",
+            out.report
+        );
+        assert!(!out.assembly.join("\n").contains("frame back panel"));
+        // 290 mm: the panel (307 mm) doesn't fit a 12 in sheet. The rest
+        // still exports, and the frame has no pockets.
+        let (big, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "290",
+            "--printed-frame",
+            "--frame-back",
+        ]))
+        .unwrap();
+        let out = run(&big).unwrap();
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.contains("no back panel: the panel")
+                    && l.contains("doesn't fit the sheet")),
+            "{:?}",
+            out.report
+        );
+        assert!(!out.assembly.join("\n").contains("heat-set"));
     }
 
     #[test]

@@ -207,6 +207,11 @@ pub struct MakeOptions {
     /// coupon (None: the built-in 0.2 mm). Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_joint_um: Option<i32>,
+    /// The M3 heat-set insert pockets' diameter, µm, as read off the
+    /// hardware coupon (None: the built-in 4.0 mm). Used where a printed
+    /// frame's back panel screws on. Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insert_hole_um: Option<i32>,
     /// Clearance added to each comb slot, µm, as read off the print fit
     /// coupon (None: the built-in 0.15 mm). Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,6 +253,7 @@ impl Default for MakeOptions {
             printed_frame: false,
             comb_ribs: false,
             frame_joint_um: None,
+            insert_hole_um: None,
             comb_fit_um: None,
             diffuser_um: None,
         }

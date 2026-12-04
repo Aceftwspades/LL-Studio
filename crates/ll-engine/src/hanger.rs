@@ -20,12 +20,14 @@ pub fn glue_step() -> String {
     )
 }
 
-/// Whether `piece`'s hanger is printed: the frame's back panel is on and
-/// the printed insert asked for. (The frame itself must fit the stock,
-/// which the caller knows.)
+/// Whether `piece`'s hanger is printed: a frame's back panel is on and
+/// the printed insert asked for. (The panel itself must be made, which
+/// `export::back_panel` says.)
 #[must_use]
 pub fn keyhole_printed(piece: &Piece) -> bool {
-    piece.make.frame && piece.make.frame_back && piece.make.printed_keyhole
+    (piece.make.frame || piece.make.printed_frame)
+        && piece.make.frame_back
+        && piece.make.printed_keyhole
 }
 
 /// The keyhole insert's solid, its 3MF (in the middle of the X2D's plate,

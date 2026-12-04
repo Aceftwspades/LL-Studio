@@ -286,6 +286,19 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
                 outlines.push(Outline::Shapes(shapes));
             }
             top = top.max(front + LIP);
+            // The back panel screwed on behind, the frame's outer edge.
+            if crate::frame_print::screwed_back(piece, stock, t) {
+                parts.push(Part {
+                    role: Role::FrameBack,
+                    outline: outlines.len(),
+                    at: (0, 0),
+                    z: -t,
+                    thick: t,
+                    grain: (0, 0),
+                });
+                outlines.push(Outline::Shapes(outer));
+                back = back.min(-t);
+            }
         }
     }
     grain_from_plan(piece, t, stock, wood_of, &mut parts);

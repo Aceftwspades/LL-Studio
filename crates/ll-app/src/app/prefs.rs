@@ -56,6 +56,13 @@ impl App {
                 self.shell.frame_joint_um.unwrap_or(ll_print::frame::JOINT),
             );
         }
+        if self.prefs.insert_hole.is_empty() {
+            self.prefs.insert_hole = ll_export::svg::write::mm(
+                self.shell
+                    .insert_hole_um
+                    .unwrap_or(ll_print::frame::INSERT_HOLE),
+            );
+        }
         if self.prefs.diffuser.is_empty() {
             self.prefs.diffuser = ll_export::svg::write::mm(
                 self.shell
@@ -76,21 +83,28 @@ impl App {
             ui.add(egui::TextEdit::singleline(&mut self.prefs.frame_joint).desired_width(60.0))
                 .labelled_by(l)
                 .on_hover_text("From the joint coupon (ll-cli print-coupon --joints): the snuggest pair whose laps slide together and take the pin. Its label is in hundredths: 15 is 0.15. Used in split printed frames' joints");
+            let l = ui.label("M3 insert hole, mm").id;
+            ui.add(egui::TextEdit::singleline(&mut self.prefs.insert_hole).desired_width(60.0))
+                .labelled_by(l)
+                .on_hover_text("From the hardware coupon (ll-cli print-coupon --hardware): the M3 hole (4.0, 4.1 or 4.2) your heat-set inserts melt into best. Used for the pockets a printed frame's back panel screws into");
             if ui.button("Save").clicked() {
                 let fit = parse_um(&self.prefs.comb_fit, -200..=1_000);
                 let dif = parse_um(&self.prefs.diffuser, 400..=2_000);
                 let joint = parse_um(&self.prefs.frame_joint, ll_print::frame::JOINT_RANGE);
-                self.prefs.printer_result = match (fit, dif, joint) {
-                    (Some(f), Some(d), Some(j)) => {
+                let hole = parse_um(&self.prefs.insert_hole, ll_print::frame::INSERT_HOLE_RANGE);
+                self.prefs.printer_result = match (fit, dif, joint, hole) {
+                    (Some(f), Some(d), Some(j), Some(h)) => {
                         self.shell.comb_fit_um = Some(f);
                         self.shell.diffuser_um = Some(d);
                         self.shell.frame_joint_um = Some(j);
+                        self.shell.insert_hole_um = Some(h);
                         io::save_shell(&self.shell);
-                        "Saved: new combs, diffusers and split frames use these.".to_owned()
+                        "Saved: new combs, diffusers and printed frames use these.".to_owned()
                     }
-                    (None, _, _) => "The comb fit is −0.2 to 1 mm, e.g. 0.1 or -0.05.".to_owned(),
-                    (_, None, _) => "The diffuser is 0.4 to 2 mm thick, e.g. 0.6.".to_owned(),
-                    (_, _, None) => "The frame joint is 0.05 to 0.5 mm, e.g. 0.15.".to_owned(),
+                    (None, ..) => "The comb fit is −0.2 to 1 mm, e.g. 0.1 or -0.05.".to_owned(),
+                    (_, None, ..) => "The diffuser is 0.4 to 2 mm thick, e.g. 0.6.".to_owned(),
+                    (_, _, None, _) => "The frame joint is 0.05 to 0.5 mm, e.g. 0.15.".to_owned(),
+                    (.., None) => "The M3 insert hole is 3.8 to 4.4 mm, e.g. 4.1.".to_owned(),
                 };
             }
         });

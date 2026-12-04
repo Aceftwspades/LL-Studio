@@ -195,11 +195,15 @@ pub fn plate_outline(piece: &Piece) -> Result<ll_core::ops::Shape, String> {
 ///
 /// # Errors
 /// When the outline can't be drawn or an offset fails.
-pub fn print_check(piece: &Piece, thickness: i32) -> Result<Option<String>, String> {
+pub fn print_check(
+    piece: &Piece,
+    stock: (i32, i32),
+    thickness: i32,
+) -> Result<Option<String>, String> {
     if !frame_printed(piece) {
         return Ok(None);
     }
-    let slabs = frame_slabs(piece, thickness)?;
+    let slabs = frame_slabs(piece, stock, thickness)?;
     crate::print_check::sentence("printed frame", &slabs)
 }
 
@@ -220,18 +224,88 @@ pub struct PrintedFrame {
 /// Room round the edge of a plate and between parts on it, µm.
 const PLATE_GAP: i32 = 5_000;
 
+/// Whether `piece`'s printed frame takes a back panel, screwed into M3
+/// heat-set inserts in its back edge: the frame printed, the back panel
+/// asked for, the stack deep enough for the pockets, and the panel within
+/// `stock` (the frame's outer edge, as big as a ring frame's).
+#[must_use]
+pub fn screwed_back(piece: &Piece, stock: (i32, i32), thickness: i32) -> bool {
+    frame_printed(piece)
+        && piece.make.frame_back
+        && depth(piece, thickness) >= ll_print::frame::INSERT_MIN_DEPTH
+        && crate::export::back_fits(piece, stock)
+}
+
+/// The insert pockets' diameter, µm.
+#[must_use]
+pub fn insert_hole(piece: &Piece) -> i32 {
+    piece
+        .make
+        .insert_hole_um
+        .filter(|d| ll_print::frame::INSERT_HOLE_RANGE.contains(d))
+        .unwrap_or(ll_print::frame::INSERT_HOLE)
+}
+
+/// The back panel's screws: where they go into the frame (plate
+/// coordinates, y up) when it [`screwed_back`].
+///
+/// # Errors
+/// When the outline can't be drawn or an offset fails.
+pub fn pockets(
+    piece: &Piece,
+    stock: (i32, i32),
+    thickness: i32,
+) -> Result<Option<ll_print::frame::Pockets>, String> {
+    if !screwed_back(piece, stock, thickness) {
+        return Ok(None);
+    }
+    let outline = [plate_outline(piece)?];
+    Ok(Some(ll_print::frame::Pockets {
+        at: ll_print::frame::insert_points(&outline, cuts(piece).as_deref())?,
+        hole: insert_hole(piece),
+    }))
+}
+
+/// The back panel's screw: M3, the shortest of 6, 8, 10 and 12 mm that
+/// goes at least 4 mm into the insert through a panel `thickness` µm
+/// thick and stops short of the pocket's floor (`None`: no such length).
+#[must_use]
+pub fn screw_length(thickness: i32) -> Option<i32> {
+    [6_000, 8_000, 10_000, 12_000]
+        .into_iter()
+        .find(|&l| l >= thickness + 4_000 && l <= thickness + ll_print::frame::INSERT_DEPTH - 500)
+}
+
 /// The frame's slabs, every piece's, in the design's place on the plate
 /// (y up).
-fn frame_slabs(piece: &Piece, thickness: i32) -> Result<Vec<ll_mesh::solid::SlabSpec>, String> {
+fn frame_slabs(
+    piece: &Piece,
+    stock: (i32, i32),
+    thickness: i32,
+) -> Result<Vec<ll_mesh::solid::SlabSpec>, String> {
     let outline = [plate_outline(piece)?];
     let d = depth(piece, thickness);
+    let pockets = pockets(piece, stock, thickness)?;
     Ok(match cuts(piece) {
-        Some(c) => ll_print::frame::split(&outline, d, &c, joint(piece))?
+        Some(c) => ll_print::frame::split_with(&outline, d, &c, joint(piece), pockets.as_ref())?
             .into_iter()
             .flat_map(|p| p.slabs)
             .collect(),
-        None => ll_print::frame::slabs(&outline, d)?,
+        None => whole_slabs(&outline, d, pockets.as_ref())?,
     })
+}
+
+/// A whole frame's slabs, with its pockets.
+fn whole_slabs(
+    outline: &[ll_core::ops::Shape],
+    d: i32,
+    pockets: Option<&ll_print::frame::Pockets>,
+) -> Result<Vec<ll_mesh::solid::SlabSpec>, String> {
+    let s = ll_print::frame::slabs(outline, d)?;
+    match pockets {
+        Some(p) => ll_print::frame::pocketed(s, p),
+        None => Ok(s),
+    }
 }
 
 /// The printed frame's files: the whole frame on one plate, or a split
@@ -242,7 +316,11 @@ fn frame_slabs(piece: &Piece, thickness: i32) -> Result<Vec<ll_mesh::solid::Slab
 /// # Errors
 /// When the piece doesn't get a printed frame, or meshing or packing
 /// fails.
-pub fn printed_frame(piece: &Piece, thickness: i32) -> Result<PrintedFrame, String> {
+pub fn printed_frame(
+    piece: &Piece,
+    stock: (i32, i32),
+    thickness: i32,
+) -> Result<PrintedFrame, String> {
     use ll_print::pack::{pack, turn_solid};
     if !frame_printed(piece) {
         return Err("this piece doesn't get a printed frame".to_owned());
@@ -250,13 +328,14 @@ pub fn printed_frame(piece: &Piece, thickness: i32) -> Result<PrintedFrame, Stri
     let outline = [plate_outline(piece)?];
     let d = depth(piece, thickness);
     // Each piece: its solid and footprint, both lying as split.
+    let pockets = pockets(piece, stock, thickness)?;
     let pieces: Vec<(Solid, Vec<ll_core::ops::Shape>)> = match cuts(piece) {
-        Some(c) => ll_print::frame::split(&outline, d, &c, joint(piece))?
+        Some(c) => ll_print::frame::split_with(&outline, d, &c, joint(piece), pockets.as_ref())?
             .into_iter()
             .map(|p| (p.solid, p.footprint))
             .collect(),
         None => {
-            let slabs = ll_print::frame::slabs(&outline, d)?;
+            let slabs = whole_slabs(&outline, d, pockets.as_ref())?;
             let solid = ll_mesh::solid::slab_stack(&slabs).map_err(|e| e.to_string())?;
             vec![(solid, slabs[1].shapes.clone())]
         }
@@ -410,10 +489,10 @@ pub fn pieces(piece: &Piece) -> usize {
 
 /// The assembly step for the printed frame.
 #[must_use]
-pub fn step(piece: &Piece, thickness: i32) -> String {
+pub fn step(piece: &Piece, stock: (i32, i32), thickness: i32) -> String {
     let n = pieces(piece);
     let join = if n > 1 {
-        let files = match printed_frame(piece, thickness).map(|f| f.plates) {
+        let files = match printed_frame(piece, stock, thickness).map(|f| f.plates) {
             Ok(p) if p.len() == 1 => format!("{n} pieces on one plate, {}", p[0]),
             Ok(p) => format!(
                 "{n} pieces on {} plates, {} to {}",
@@ -432,10 +511,31 @@ pub fn step(piece: &Piece, thickness: i32) -> String {
         "Frame (printed, frame.3mf: print it front face down, no supports): lay it face down,"
             .to_owned()
     };
+    let mm = ll_export::svg::write::mm;
+    if let Ok(Some(p)) = pockets(piece, stock, thickness) {
+        let k = p.at.len();
+        let screw = screw_length(thickness).map_or_else(
+            || "M3 screws".to_owned(),
+            |l| format!("M3 × {} mm screws", mm(l)),
+        );
+        let hanger = if piece.make.printed_keyhole {
+            format!(
+                "Glue the printed keyhole insert inside the panel's scored rectangle with {} ({}), its flat face to the panel, keyhole out and the slot rising from the round hole.",
+                adhesive(Stuff::Petg, Stuff::Wood),
+                ll_model::join::adhesive_note(Stuff::Petg, Stuff::Wood).unwrap_or("")
+            )
+        } else {
+            "Glue the pocket plate (the wide slot) inside the panel's scored rectangle, then the keyhole plate on it, slots lined up and rising from the round hole.".to_owned()
+        };
+        return format!(
+            "{join} first press an M3 heat-set insert into each of the {k} pockets in the walls' back edge with a soldering iron, straight down until flush, and let them cool. Then drop the finished stack in from the back, front layer first, so the front layer's rim rests on the 3 mm lip. The walls are {} mm deep, the stack's depth. Lay the back panel on, scored face out (it's cut mirrored, so it matches the frame once turned over), its scored rectangle at the top and its holes over the inserts, and fix it with the {k} {screw}: it holds the stack against the lip, so the stack needs no glue and comes out again. {hanger} Hang it on a nail or screw whose head goes through the round hole and slides up the slot.",
+            mm(depth(piece, thickness))
+        );
+    }
     format!(
         "{join} drop the finished stack in from the back, front layer first, so the front layer's rim rests on the 3 mm lip, and fix the back layer's edge to the walls with a few dots of {} (wood glue can't grip the print). The walls are {} mm deep, the stack's depth. Hang it from the back layer's hang hole.",
         adhesive(Stuff::Pla, Stuff::Wood),
-        ll_export::svg::write::mm(depth(piece, thickness))
+        mm(depth(piece, thickness))
     )
 }
 
@@ -444,6 +544,8 @@ mod tests {
     use super::*;
     use ll_gen::recipe::{Wood, mandala_piece};
 
+    const STOCK12: (i32, i32) = (304_800, 304_800);
+
     #[test]
     fn a_small_stack_gets_a_frame_its_depth_and_a_big_one_none() {
         let mut p = mandala_piece(3, 150_000, 6_000, Wood::PLY);
@@ -451,7 +553,7 @@ mod tests {
         assert!(frame_printed(&p));
         // 3 layers of 3 mm, 2 gaps of 6 mm.
         assert_eq!(depth(&p, 3_000), 21_000);
-        let made = printed_frame(&p, 3_000).unwrap();
+        let made = printed_frame(&p, STOCK12, 3_000).unwrap();
         let words = made.words;
         let names: Vec<&str> = made.files.iter().map(|f| f.0.as_str()).collect();
         assert_eq!(names, ["frame.3mf", "frame.stl"]);
@@ -460,7 +562,7 @@ mod tests {
         assert_eq!(made.solids[0].bounds().1[2], ll_print::frame::LIP + 21_000);
         assert!(made.files[0].1.starts_with(b"PK"));
         assert!(words.contains("min to print"), "{words}");
-        assert!(step(&p, 3_000).contains("21 mm deep"));
+        assert!(step(&p, STOCK12, 3_000).contains("21 mm deep"));
         // The scene shows its walls through the stack and its lip in front.
         let s = crate::scene::scene(&p, 3_000, (304_800, 304_800));
         let f: Vec<_> = s
@@ -488,9 +590,9 @@ mod tests {
     fn a_round_frame_passes_the_print_check() {
         let mut p = mandala_piece(3, 150_000, 6_000, Wood::PLY);
         p.make.printed_frame = true;
-        assert_eq!(print_check(&p, 3_000), Ok(None));
+        assert_eq!(print_check(&p, STOCK12, 3_000), Ok(None));
         p.make.printed_frame = false;
-        assert_eq!(print_check(&p, 3_000), Ok(None));
+        assert_eq!(print_check(&p, STOCK12, 3_000), Ok(None));
     }
 
     #[test]
@@ -500,7 +602,7 @@ mod tests {
         let check = |p: &Piece, n: usize, plates: usize| {
             let c = cuts(p).unwrap();
             assert_eq!(c.len(), n, "{c:?}");
-            let made = printed_frame(p, 3_000).unwrap();
+            let made = printed_frame(p, STOCK12, 3_000).unwrap();
             assert_eq!(made.solids.len(), n);
             assert_eq!(made.plates.len(), plates, "{:?}", made.plates);
             assert_eq!(made.files.len(), plates + n);
@@ -518,7 +620,7 @@ mod tests {
                     "{hi:?}"
                 );
             }
-            let st = step(p, 3_000);
+            let st = step(p, STOCK12, 3_000);
             assert!(
                 st.contains(&made.plates[plates - 1]) && st.contains("1.75 mm filament"),
                 "{st}"
@@ -532,7 +634,7 @@ mod tests {
         p.make.printed_frame = true;
         let words = check(&p, 4, 1);
         assert!(words.starts_with("4 pieces on one plate"), "{words}");
-        assert_eq!(print_check(&p, 3_000), Ok(None));
+        assert_eq!(print_check(&p, STOCK12, 3_000), Ok(None));
         // A 400 × 200 rectangle: its corners, and the long sides' middles.
         p.outline = Outline::RoundedRect {
             w: Um::new_checked(400_000).unwrap(),
@@ -541,7 +643,7 @@ mod tests {
         };
         // 6 pieces on 2 plates.
         check(&p, 6, 2);
-        assert_eq!(print_check(&p, 3_000), Ok(None));
+        assert_eq!(print_check(&p, STOCK12, 3_000), Ok(None));
         // A 250 × 150 rectangle: its 250 mm sides (about 286 mm with the
         // walls and lap, over the 246 mm along x) lie across the bed's
         // diagonal, so only the corners are cut: 4 pieces, not 6, and
@@ -553,7 +655,7 @@ mod tests {
         };
         let words = check(&p, 4, 1);
         assert!(words.starts_with("4 pieces on one plate"), "{words}");
-        assert_eq!(print_check(&p, 3_000), Ok(None));
+        assert_eq!(print_check(&p, STOCK12, 3_000), Ok(None));
         // Silhouettes aren't split.
         p.outline = Outline::Silhouette {
             w: Um::new_checked(300_000).unwrap(),

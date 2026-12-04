@@ -297,6 +297,9 @@ pub(crate) struct ShellState {
     /// Split printed frame joint clearance read off the joint coupon, µm.
     #[serde(default)]
     pub(crate) frame_joint_um: Option<i32>,
+    /// M3 insert pocket diameter read off the hardware coupon, µm.
+    #[serde(default)]
+    pub(crate) insert_hole_um: Option<i32>,
     /// Filament prices per kg as typed
     /// (`ll_print::estimate::parse_prices`), for the BOM's filament cost.
     #[serde(default)]

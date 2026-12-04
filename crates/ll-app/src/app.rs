@@ -386,6 +386,8 @@ struct Prefs {
     diffuser: String,
     /// The split frame's joint clearance as typed, mm.
     frame_joint: String,
+    /// The M3 insert pockets' diameter as typed, mm.
+    insert_hole: String,
     printer_result: String,
     /// Filament prices as typed (None until the window first shows them).
     prices: Option<String>,
@@ -1289,20 +1291,26 @@ impl App {
             return " The printed frame doesn't fit the printer's bed whole, and only round and rectangular frames are split: use the stacked-ring frame."
                 .to_owned();
         }
-        match ll_engine::frame_print::printed_frame(piece, self.thickness()).and_then(|made| {
-            for (name, bytes) in &made.files {
-                io::write_bytes(&self.export_dir, name, bytes)?;
-            }
-            let files = match made.plates.as_slice() {
-                [one] => one.clone(),
-                [first, .., last] => format!("{first} to {last}"),
-                [] => String::new(),
-            };
-            Ok((files, made.words))
-        }) {
+        match ll_engine::frame_print::printed_frame(piece, STOCK, self.thickness()).and_then(
+            |made| {
+                for (name, bytes) in &made.files {
+                    io::write_bytes(&self.export_dir, name, bytes)?;
+                }
+                let files = match made.plates.as_slice() {
+                    [one] => one.clone(),
+                    [first, .., last] => format!("{first} to {last}"),
+                    [] => String::new(),
+                };
+                Ok((files, made.words))
+            },
+        ) {
             Ok((files, words)) => format!(
                 " Print the frame from {files} ({words}).{}",
-                check_words(ll_engine::frame_print::print_check(piece, self.thickness()))
+                check_words(ll_engine::frame_print::print_check(
+                    piece,
+                    STOCK,
+                    self.thickness()
+                ))
             ),
             Err(e) => format!(" The frame couldn't be written: {e}."),
         }
@@ -1338,7 +1346,7 @@ impl App {
     fn write_keyhole(&self) -> String {
         let piece = &self.doc.project.piece;
         if !ll_engine::hanger::keyhole_printed(piece)
-            || ll_engine::export::frame_rings(piece, STOCK, self.thickness()).is_none()
+            || !ll_engine::export::back_panel(piece, STOCK, self.thickness())
         {
             return String::new();
         }
@@ -1951,7 +1959,6 @@ impl App {
                     .on_hover_text("The frame printed (lip and walls) instead of cut as rings: in one piece up to 229 mm (frame.3mf), and for bigger round or rectangular pieces in pieces joined by half-laps and filament pins, packed onto as few plates as they fit");
                 if m.printed_frame && !was {
                     m.frame = false;
-                    m.frame_back = false;
                     m.combs = false;
                 } else if m.frame {
                     m.printed_frame = false;
@@ -1959,9 +1966,19 @@ impl App {
             } else {
                 m.printed_frame = false;
             }
-            if m.frame {
-                ui.checkbox(&mut m.frame_back, "Back panel and hanger")
-                    .on_hover_text("A back panel glued to the frame's back ring, with a doubled keyhole hanger plate on it to hang the piece by");
+            if m.frame || m.printed_frame {
+                let deep = ll_engine::frame_print::depth(piece, self.thickness())
+                    >= ll_print::frame::INSERT_MIN_DEPTH
+                    && ll_engine::export::back_fits(piece, STOCK);
+                ui.add_enabled(m.frame || deep, egui::Checkbox::new(&mut m.frame_back, "Back panel and hanger"))
+                    .on_hover_text(if m.frame {
+                        "A back panel glued to the frame's back ring, with a doubled keyhole hanger plate on it to hang the piece by".to_owned()
+                    } else {
+                        format!("A laser back panel screwed to the printed frame's back edge with M3 screws into heat-set inserts (pockets in the walls), holding the stack in without glue, with a doubled keyhole hanger plate on it to hang the piece by. Needs a stack at least {} mm deep, and the panel (the frame's outer edge) must fit the sheet", ll_export::svg::write::mm(ll_print::frame::INSERT_MIN_DEPTH))
+                    });
+                if m.printed_frame && !deep {
+                    m.frame_back = false;
+                }
                 if m.frame_back && printer {
                     ui.checkbox(&mut m.printed_keyhole, "Printed keyhole insert")
                         .on_hover_text("One printed PETG keyhole insert instead of the two laser hanger plates. Export writes keyhole.3mf; glue it on with epoxy or CA");
@@ -2042,6 +2059,9 @@ impl App {
         }
         if m.printed_frame && self.shell.frame_joint_um.is_some() {
             m.frame_joint_um = self.shell.frame_joint_um;
+        }
+        if m.printed_frame && m.frame_back && self.shell.insert_hole_um.is_some() {
+            m.insert_hole_um = self.shell.insert_hole_um;
         }
         if m != piece.make {
             self.seq += 1;
