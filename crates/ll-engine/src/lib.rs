@@ -11,6 +11,7 @@ pub mod coordinator;
 pub mod document;
 pub mod export;
 pub mod fingerprint;
+pub mod frame_print;
 pub mod hanger;
 pub mod inlay;
 pub mod jig;

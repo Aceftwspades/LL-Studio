@@ -6,6 +6,7 @@
 //! - [`coupon`]: the print fit coupon's ply slots.
 //! - [`diffuser`]: flat printed diffusers and their thickness coupon.
 //! - [`estimate`]: grams and metres of filament, without slicing.
+//! - [`frame`]: one-piece printed frames for small pieces.
 //! - [`glb`]: binary glTF of the assembled piece, for 3D viewers.
 //! - [`jig`]: printed corners for the gluing jig.
 //! - [`keyhole`]: the frame back's printed keyhole insert.
@@ -19,6 +20,7 @@ pub mod comb;
 pub mod coupon;
 pub mod diffuser;
 pub mod estimate;
+pub mod frame;
 pub mod glb;
 pub mod jig;
 pub mod keyhole;

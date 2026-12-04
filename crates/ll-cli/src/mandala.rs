@@ -92,6 +92,8 @@ pub(crate) struct Options {
     pub(crate) printed_keyhole: bool,
     /// `--printed-jig`: printed jig corners in place of corner locators.
     pub(crate) printed_jig: bool,
+    /// `--printed-frame`: a one-piece printed frame.
+    pub(crate) printed_frame: bool,
     /// `--backlit`: no back layer, a diffuser behind.
     pub(crate) backlit: bool,
     /// `--combs`: printed edge combs instead of spacer discs.
@@ -161,6 +163,7 @@ impl Default for Options {
             frame_back: false,
             printed_keyhole: false,
             printed_jig: false,
+            printed_frame: false,
             combs: false,
             printed_diffuser: false,
             layer_thickness: Vec::new(),
@@ -313,6 +316,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
     p.make.frame_back = o.frame && o.frame_back;
     p.make.printed_keyhole = p.make.frame_back && o.printed_keyhole;
     p.make.printed_jig = o.fence && o.printed_jig;
+    p.make.printed_frame = o.printed_frame;
     if o.comb_fit_given {
         p.make.comb_fit_um = Some(o.comb_fit);
     }
@@ -484,6 +488,25 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         ));
         prints.push(("keyhole.3mf".to_owned(), bytes));
         prints.push(("keyhole.stl".to_owned(), ll_print::stl::stl(&solid)));
+    }
+    if p.make.printed_frame {
+        if ll_engine::frame_print::frame_printed(&p) {
+            let (solid, bytes, words) = ll_engine::frame_print::printed_frame(&p, o.thickness)?;
+            report.push(format!(
+                "info: frame: printed in one piece, {} mm deep, its lip over the front layer's rim by 3 mm; {words}.",
+                ll_export::svg::write::mm(ll_engine::frame_print::depth(&p, o.thickness))
+            ));
+            prints.push(("frame.3mf".to_owned(), bytes));
+            prints.push(("frame.stl".to_owned(), ll_print::stl::stl(&solid)));
+        } else {
+            report.push(format!(
+                "warning: frame: a printed frame for this piece doesn't fit the {}'s bed (up to {} mm across); use --ring-frame for the laser frame.",
+                ll_print::printer::X2D.name,
+                ll_export::svg::write::mm(
+                    ll_print::printer::X2D.bed.0 - 10_000 - 2 * (ll_print::frame::FIT + ll_print::frame::WALL)
+                )
+            ));
+        }
     }
     if p.make.printed_jig {
         if ll_engine::jig::jig_asked(&p, o.stock, o.thickness) {
@@ -1271,6 +1294,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 }
                 o.diffuser_thickness = Some(t);
             }
+            "--printed-frame" => {
+                o.printed_frame = true;
+                i += 1;
+                continue;
+            }
             "--printed-jig" => {
                 o.printed_jig = true;
                 i += 1;
@@ -1289,6 +1317,12 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
+    }
+    if o.printed_frame && (o.frame || o.combs || o.backlit) {
+        return Err(
+            "--printed-frame is a frame of its own: not with --ring-frame, --combs or --backlit"
+                .to_owned(),
+        );
     }
     if o.printed_jig && !(o.fence && o.glued) {
         return Err("--printed-jig goes with --fence on a glued piece".to_owned());
@@ -1442,6 +1476,38 @@ mod tests {
             assert!(ll_export::svg::lint::lint(&ll_export::svg::write::write(&s.doc)).is_empty());
         }
         assert!(out.total_time.starts_with("about"));
+    }
+
+    #[test]
+    fn a_printed_frame_for_a_small_piece() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--printed-frame",
+        ]))
+        .unwrap();
+        let out = run(&o).unwrap();
+        let names: Vec<&str> = out.prints.iter().map(|p| p.0.as_str()).collect();
+        assert_eq!(names, ["frame.3mf", "frame.stl"]);
+        assert!(out.assembly.iter().any(|l| l.starts_with("Frame (printed")));
+        // No laser rings cut.
+        assert!(out.sheets.iter().all(|s| !s.contents.contains("ring")));
+        let (big, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "260",
+            "--printed-frame",
+        ]))
+        .unwrap();
+        let out = run(&big).unwrap();
+        assert!(out.prints.is_empty());
+        assert!(out.report.iter().any(|l| l.starts_with("warning: frame")));
+        assert!(parse(&args(&["--printed-frame", "--ring-frame"])).is_err());
+        assert!(parse(&args(&["--printed-frame", "--combs"])).is_err());
     }
 
     #[test]

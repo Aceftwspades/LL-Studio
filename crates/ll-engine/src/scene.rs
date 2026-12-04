@@ -44,6 +44,8 @@ pub enum Role {
     Diffuser,
     /// A printed edge comb.
     Comb,
+    /// The one-piece printed frame: its walls and its lip.
+    PrintedFrame,
 }
 
 /// A part's shape, µm, centred like the layers.
@@ -262,6 +264,30 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
             }
         }
     }
+    // The printed frame: walls through the stack, the lip in front.
+    if crate::frame_print::frame_printed(piece) {
+        use ll_print::frame::{FIT, LIP, OVERLAP, WALL};
+        if let (Some(outer), Some(slot), Some(window)) = (
+            grown(piece, FIT + WALL),
+            grown(piece, FIT),
+            grown(piece, -OVERLAP),
+        ) {
+            let walls = boolean(&outer, &slot, Bool::Difference).unwrap_or_default();
+            let lip = boolean(&outer, &window, Bool::Difference).unwrap_or_default();
+            for (shapes, z, thick) in [(walls, 0, front), (lip, front, LIP)] {
+                parts.push(Part {
+                    role: Role::PrintedFrame,
+                    outline: outlines.len(),
+                    at: (0, 0),
+                    z,
+                    thick,
+                    grain: (0, 0),
+                });
+                outlines.push(Outline::Shapes(shapes));
+            }
+            top = top.max(front + LIP);
+        }
+    }
     grain_from_plan(piece, t, stock, wood_of, &mut parts);
     Scene {
         outlines,
@@ -342,7 +368,7 @@ fn grain_from_plan(
             },
             Role::FrameLip => lip,
             Role::FrameBack => back,
-            Role::Diffuser | Role::Comb => Some((0, 0)),
+            Role::Diffuser | Role::Comb | Role::PrintedFrame => Some((0, 0)),
         };
         part.grain = at.unwrap_or_else(|| spare.next().unwrap_or((0, 0)));
     }

@@ -241,6 +241,7 @@ fn glb_of(d: &ll_engine::scene::Drawn, instances: &[Instance]) -> Result<Vec<u8>
             Role::Layer(i) => format!("layer {}", i + 1),
             Role::Diffuser => "diffuser".to_owned(),
             Role::Comb => format!("comb {k}"),
+            Role::PrintedFrame => format!("printed frame {k}"),
             Role::Spacer => format!("spacer {k}"),
             Role::FrameRing | Role::FrameLip | Role::FrameBack => format!("frame {k}"),
         };
@@ -311,7 +312,7 @@ pub(crate) fn run(o: &Options) -> Result<(Made, Vec<String>), String> {
                 ),
                 Role::Diffuser => ([0.86, 0.86, 0.84], None, Finish::Acrylic),
                 // Black PLA, as in the app's 3D view.
-                Role::Comb => ([0.05, 0.05, 0.05], None, Finish::Plain),
+                Role::Comb | Role::PrintedFrame => ([0.05, 0.05, 0.05], None, Finish::Plain),
                 Role::Spacer | Role::FrameRing | Role::FrameLip | Role::FrameBack => {
                     (tone.map(|c| c * 0.92), None, Finish::Wood)
                 }

@@ -1205,6 +1205,7 @@ impl App {
         combs_msg.push_str(&self.write_diffuser());
         combs_msg.push_str(&self.write_keyhole());
         combs_msg.push_str(&self.write_jig());
+        combs_msg.push_str(&self.write_frame());
         let (used, added) = io::save_offcuts(&kept, &self.material, self.thickness());
         let offcut_msg = match (used, added) {
             (0, 0) => String::new(),
@@ -1258,6 +1259,28 @@ impl App {
                 if notes.is_empty() { "" } else { " " }
             ),
             Err(e) => format!(" The combs couldn't be written: {e}."),
+        }
+    }
+
+    /// With a printed frame, writes `frame.3mf` and `frame.stl`.
+    fn write_frame(&self) -> String {
+        let piece = &self.doc.project.piece;
+        if !piece.make.printed_frame {
+            return String::new();
+        }
+        if !ll_engine::frame_print::frame_printed(piece) {
+            return " The printed frame doesn't fit the printer's bed: use the stacked-ring frame."
+                .to_owned();
+        }
+        match ll_engine::frame_print::printed_frame(piece, self.thickness()).and_then(
+            |(solid, bytes, words)| {
+                io::write_bytes(&self.export_dir, "frame.3mf", &bytes)?;
+                io::write_bytes(&self.export_dir, "frame.stl", &ll_print::stl::stl(&solid))?;
+                Ok(words)
+            },
+        ) {
+            Ok(words) => format!(" Print the frame from frame.3mf ({words})."),
+            Err(e) => format!(" The frame couldn't be written: {e}."),
         }
     }
 
@@ -1894,6 +1917,20 @@ impl App {
                 .on_hover_text("Each layer behind the front stays in its sheet by 4 small uncut tabs until you cut it free");
             ui.checkbox(&mut m.frame, "Stacked-ring frame")
                 .on_hover_text("A frame that stays on the piece: an 8 mm ring cut around every layer, plain rings to the stack's depth and a front lip, glued in a stack. Needs room for the ring on the sheet");
+            if printer && !m.backlit {
+                let was = m.printed_frame;
+                ui.checkbox(&mut m.printed_frame, "Printed frame")
+                    .on_hover_text("The frame printed in one piece (lip and walls) instead of cut as rings, for pieces up to 229 mm that fit the printer's bed. Export writes frame.3mf");
+                if m.printed_frame && !was {
+                    m.frame = false;
+                    m.frame_back = false;
+                    m.combs = false;
+                } else if m.frame {
+                    m.printed_frame = false;
+                }
+            } else {
+                m.printed_frame = false;
+            }
             if m.frame {
                 ui.checkbox(&mut m.frame_back, "Back panel and hanger")
                     .on_hover_text("A back panel glued to the frame's back ring, with a doubled keyhole hanger plate on it to hang the piece by");
@@ -1915,6 +1952,7 @@ impl App {
             if m.combs && !was {
                 m.frame = false;
                 m.frame_back = false;
+                m.printed_frame = false;
             } else if m.frame {
                 m.combs = false;
             }

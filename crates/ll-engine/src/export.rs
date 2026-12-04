@@ -379,6 +379,9 @@ pub fn assembly_steps(
             ll_export::svg::write::mm(crate::backlit::DIFFUSER_GAP)
         ));
     }
+    if crate::frame_print::frame_printed(piece) {
+        steps.push(crate::frame_print::step(piece, thickness));
+    }
     if let Some(extra) = frame_rings(piece, stock, thickness) {
         let n = piece.layers.len();
         let insert = crate::hanger::glue_step();
@@ -969,6 +972,21 @@ pub fn bom_woods(
                 "the gluing jig: print jig.3mf upright, no supports; {}",
                 crate::jig::filament_words(&j)
             ),
+        ));
+    }
+    if crate::frame_print::frame_printed(piece) {
+        let words = crate::frame_print::printed_frame(piece, thickness)
+            .map(|(_, _, w)| format!("; {w}"))
+            .unwrap_or_default();
+        out.push(Line::new(
+            Fab::Print,
+            format!(
+                "frame ({} mm deep, its lip 3 mm over the front's rim), {}",
+                mm(crate::frame_print::depth(piece, thickness)),
+                ll_print::printer::PLA_BASIC_BLACK.name
+            ),
+            "1",
+            format!("print frame.3mf front face down, no supports{words}"),
         ));
     }
     let locs = count(&|p| matches!(p, PartKind::Locator(_)));
