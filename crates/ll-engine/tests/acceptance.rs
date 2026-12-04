@@ -108,17 +108,52 @@ fn problems(material: &str, style: &str, layers: u32, diameter: i32) -> Vec<Stri
         .collect()
 }
 
+/// Worker threads for the matrix: one fewer than the cores (at least one),
+/// at most three. Each evaluation holds its own cache, so more threads cost
+/// memory as well as speed.
+fn threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get().saturating_sub(1))
+        .clamp(1, 3)
+}
+
 fn run(materials: &[&str], sizes: &[i32], layers: &[u32]) {
-    let mut bad = Vec::new();
-    for m in materials {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut jobs = Vec::new();
+    for &m in materials {
         for s in STYLES {
             for &d in sizes {
                 for &n in layers {
-                    bad.extend(problems(m, s, n, d));
+                    jobs.push((m, s, n, d));
                 }
             }
         }
     }
+    // Every combination is checked exactly once; the threads only share the
+    // queue. Results are put back in job order so the report reads the same
+    // as a one-thread run.
+    let next = AtomicUsize::new(0);
+    let found: Mutex<Vec<(usize, Vec<String>)>> = Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..threads().min(jobs.len().max(1)) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&(m, s, n, d)) = jobs.get(i) else {
+                        break;
+                    };
+                    let p = problems(m, s, n, d);
+                    if !p.is_empty() {
+                        found.lock().expect("no worker panicked").push((i, p));
+                    }
+                }
+            });
+        }
+    });
+    let mut found = found.into_inner().expect("no worker panicked");
+    found.sort_by_key(|(i, _)| *i);
+    let bad: Vec<String> = found.into_iter().flat_map(|(_, p)| p).collect();
     assert!(
         bad.is_empty(),
         "{} problem(s):\n{}",

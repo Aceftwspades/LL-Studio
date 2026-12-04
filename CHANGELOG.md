@@ -617,6 +617,7 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - **Listing:** `ll-cli profiles` marks your profiles with `*`. A file it can't use is listed with the reason and skipped, never fatal: broken text, an id that doesn't match the file name, or one saved by a newer LL Studio.
 
 ### Changed
+- The acceptance suite's full matrix now checks its combinations on up to three threads (one fewer than the cores) instead of one after another. Every combination is still checked once, and problems are reported in the same order. The ply matrix had grown past two hours on one thread.
 - The app's Tile panel window makes the panel (and the puzzle) again only when a setting or the wood's kerf changes, not on every frame.
 - The release zip now carries the licences of the material bundled in the program: `Inter-OFL.txt` for the Inter font, and `hatviz-BSD-3-Clause.txt` for the hat construction.
 - App: Make → Stain plan (none, tunnel, ombre, alternate) puts the per-layer stain plan on the assembly sheet, as `--finish` does in the CLI.
