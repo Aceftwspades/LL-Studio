@@ -96,6 +96,8 @@ pub(crate) struct Options {
     pub(crate) printed_frame: bool,
     /// `--frame-joint`: the split printed frame's joint clearance, µm.
     pub(crate) frame_joint: Option<i32>,
+    /// `--filament-price`: prices per kg, as given (checked when parsed).
+    pub(crate) filament_prices: String,
     /// `--backlit`: no back layer, a diffuser behind.
     pub(crate) backlit: bool,
     /// `--combs`: printed edge combs instead of spacer discs.
@@ -169,6 +171,7 @@ impl Default for Options {
             printed_jig: false,
             printed_frame: false,
             frame_joint: None,
+            filament_prices: String::new(),
             combs: false,
             crush_ribs: false,
             printed_diffuser: false,
@@ -627,7 +630,9 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     let wood_names: Vec<String> = std::iter::once(o.rules.material()?.name)
         .chain(others.iter().map(|m| m.name.clone()))
         .collect();
-    let bom = ll_engine::export::bom_woods(&p, &sheets, o.stock, o.thickness, &wood_names);
+    let prices = ll_print::estimate::parse_prices(&o.filament_prices)?;
+    let bom =
+        ll_engine::export::bom_priced(&p, &sheets, o.stock, o.thickness, &wood_names, &prices);
     let roles: Vec<LayerRole> = p.layers.iter().map(|l| l.role).collect();
     let files: Vec<SheetFile> = sheets
         .into_iter()
@@ -1270,6 +1275,16 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--filament-price" => {
+                let v = val.ok_or(
+                    "--filament-price needs a price per kg, e.g. \"Bambu PLA Basic=19.99\"",
+                )?;
+                ll_print::estimate::parse_prices(v).map_err(|e| format!("--filament-price {e}"))?;
+                if !o.filament_prices.is_empty() {
+                    o.filament_prices.push(';');
+                }
+                o.filament_prices.push_str(v);
+            }
             "--crush-ribs" => {
                 o.crush_ribs = true;
                 i += 1;
@@ -1681,6 +1696,29 @@ mod tests {
         // The comb fit is recorded in the piece, for the BOM and the scene.
         let (c, _) = parse(&args(&["--combs", "--comb-fit", "0.05"])).unwrap();
         assert_eq!(piece(&c).make.comb_fit_um, Some(50));
+    }
+
+    #[test]
+    fn filament_prices_reach_the_bom() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--combs",
+            "--filament-price",
+            "Bambu PLA Basic=25",
+        ]))
+        .unwrap();
+        let out = run(&o).unwrap();
+        let bom = out.assembly.join("\n");
+        assert!(
+            bom.contains("1.75 mm filament, Bambu PLA Basic Black")
+                && bom.contains("at 25.00 a kg"),
+            "{bom}"
+        );
+        assert!(parse(&args(&["--combs", "--filament-price", "cheap"])).is_err());
     }
 
     #[test]

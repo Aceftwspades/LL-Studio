@@ -484,6 +484,39 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("wood glue"), "{text}");
+        // The filament total, and its cost once priced.
+        let g = ll_print::estimate::filament(
+            &c.comb.solid,
+            4,
+            ll_print::estimate::STRUCTURAL,
+            ll_print::printer::PLA_BASIC_BLACK,
+        )
+        .grams;
+        let line = lines
+            .iter()
+            .find(|l| l.item == "1.75 mm filament, Bambu PLA Basic Black")
+            .unwrap_or_else(|| unreachable!("{text}"));
+        assert_eq!(line.qty, format!("{g:.0} g"));
+        assert!(!line.note.contains("about"), "{}", line.note);
+        let prices = ll_print::estimate::parse_prices("Bambu PLA Basic=20").unwrap();
+        let priced = crate::export::bom_priced(
+            &p,
+            &[],
+            (304_800, 304_800),
+            3_000,
+            &["baltic_birch_3mm".to_owned()],
+            &prices,
+        );
+        let line = priced
+            .iter()
+            .find(|l| l.item.starts_with("1.75 mm filament"))
+            .unwrap_or_else(|| unreachable!());
+        assert!(
+            line.note
+                .ends_with(&format!("; about {:.2} at 20.00 a kg", g / 1_000.0 * 20.0)),
+            "{}",
+            line.note
+        );
         assert!(
             steps.contains("a drop of CA or epoxy in each slot"),
             "{steps}"

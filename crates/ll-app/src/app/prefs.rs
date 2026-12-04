@@ -97,6 +97,32 @@ impl App {
         if !self.prefs.printer_result.is_empty() {
             ui.label(&self.prefs.printer_result);
         }
+        let prices = self
+            .prefs
+            .prices
+            .get_or_insert_with(|| self.shell.filament_prices.clone());
+        let l = ui.label("Filament prices per kg").id;
+        ui.add(
+            egui::TextEdit::multiline(prices)
+                .desired_rows(2)
+                .hint_text("Bambu PLA Basic=19.99\nBambu PETG HF=21.99"),
+        )
+        .labelled_by(l)
+        .on_hover_text("One filament line per row, name=price per kg, in your currency. A line's name prices all its colours; a full name (Bambu PLA Basic Black) prices just that colour. The BOM's filament lines then give the cost");
+        if ui.button("Save prices").clicked() {
+            let text = prices.clone();
+            self.prefs.prices_result = match ll_print::estimate::parse_prices(&text) {
+                Ok(p) => {
+                    self.shell.filament_prices = text;
+                    io::save_shell(&self.shell);
+                    format!("Saved {} prices: the next export's BOM uses them.", p.len())
+                }
+                Err(e) => e,
+            };
+        }
+        if !self.prefs.prices_result.is_empty() {
+            ui.label(&self.prefs.prices_result);
+        }
     }
 
     pub(super) fn prefs_window(&mut self, ctx: &egui::Context) {

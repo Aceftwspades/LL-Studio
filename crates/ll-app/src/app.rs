@@ -387,6 +387,9 @@ struct Prefs {
     /// The split frame's joint clearance as typed, mm.
     frame_joint: String,
     printer_result: String,
+    /// Filament prices as typed (None until the window first shows them).
+    prices: Option<String>,
+    prices_result: String,
 }
 
 /// A printed part's print check after its line in the export summary.
@@ -1200,12 +1203,15 @@ impl App {
         if let Some(f) = self.front_material() {
             wood_names.push(f.name);
         }
-        let bom = ll_engine::export::bom_woods(
+        let prices =
+            ll_print::estimate::parse_prices(&self.shell.filament_prices).unwrap_or_default();
+        let bom = ll_engine::export::bom_priced(
             &self.doc.project.piece,
             sheets,
             STOCK,
             self.thickness(),
             &wood_names,
+            &prices,
         );
         let html = self.assembly_sheet(files, glue_maps, all, total.clone(), bom);
         let sheet_msg = match io::write_text(&self.export_dir, "00_mandala_assembly.html", &html) {

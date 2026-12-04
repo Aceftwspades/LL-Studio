@@ -842,6 +842,23 @@ pub fn bom_woods(
     thickness: i32,
     woods: &[String],
 ) -> Vec<ll_export::bom::Line> {
+    bom_priced(piece, sheets, stock, thickness, woods, &[])
+}
+
+/// [`bom_woods`] with filament prices per kg
+/// ([`ll_print::estimate::parse_prices`]): each filament's line gives its
+/// cost where a price applies.
+pub fn bom_priced(
+    piece: &Piece,
+    sheets: &[NestedSheet],
+    stock: (i32, i32),
+    thickness: i32,
+    woods: &[String],
+    prices: &[(String, f64)],
+) -> Vec<ll_export::bom::Line> {
+    use ll_print::estimate::{STRUCTURAL, filament};
+    use ll_print::printer::{PETG_HF_BLACK, PLA_BASIC_BLACK, PLA_BASIC_JADE_WHITE};
+    let mut tally = ll_print::estimate::Tally::default();
     let material = woods.first().map_or("", String::as_str);
     use ll_export::bom::{Fab, Line};
     use ll_export::svg::write::mm;
@@ -931,10 +948,16 @@ pub fn bom_woods(
                     ),
                     "1",
                     match crate::hanger::keyhole_insert() {
-                        Ok((_, _, words)) => format!(
-                            "print keyhole.3mf keyhole face down, no supports; glue with {}; {words}",
-                            crate::hanger::GLUE
-                        ),
+                        Ok((solid, _, words)) => {
+                            tally.add(
+                                PETG_HF_BLACK,
+                                filament(&solid, 1, STRUCTURAL, PETG_HF_BLACK),
+                            );
+                            format!(
+                                "print keyhole.3mf keyhole face down, no supports; glue with {}; {words}",
+                                crate::hanger::GLUE
+                            )
+                        }
                         Err(_) => format!(
                             "print keyhole.3mf keyhole face down, no supports; glue with {}",
                             crate::hanger::GLUE
@@ -965,6 +988,12 @@ pub fn bom_woods(
         ));
     }
     if let Ok(Some(j)) = crate::jig::jig_corners(piece, stock, thickness) {
+        for solid in &j.solids {
+            tally.add(
+                PLA_BASIC_BLACK,
+                filament(solid, 1, STRUCTURAL, PLA_BASIC_BLACK),
+            );
+        }
         out.push(Line::new(
             Fab::Print,
             format!(
@@ -981,6 +1010,12 @@ pub fn bom_woods(
     }
     if crate::frame_print::frame_printed(piece) {
         let made = crate::frame_print::printed_frame(piece, thickness).ok();
+        for solid in made.iter().flat_map(|f| &f.solids) {
+            tally.add(
+                PLA_BASIC_BLACK,
+                filament(solid, 1, STRUCTURAL, PLA_BASIC_BLACK),
+            );
+        }
         let words = made
             .as_ref()
             .map(|f| format!("; {}", f.words))
@@ -1047,10 +1082,17 @@ pub fn bom_woods(
                 &vec![thickness; piece.layers.len()],
                 crate::combs::fit(piece),
             ) {
-                Ok(c) => format!(
-                    "holds the layers by their edges; print combs.3mf flat; {}",
-                    crate::combs::filament_words(&c)
-                ),
+                Ok(c) => {
+                    let n = u32::try_from(c.sites.len()).unwrap_or(0);
+                    tally.add(
+                        c.filament,
+                        filament(&c.comb.solid, n, STRUCTURAL, c.filament),
+                    );
+                    format!(
+                        "holds the layers by their edges; print combs.3mf flat; {}",
+                        crate::combs::filament_words(&c)
+                    )
+                }
                 Err(_) => "holds the layers by their edges; print combs.3mf flat".to_owned(),
             },
         ));
@@ -1144,7 +1186,13 @@ pub fn bom_woods(
             ),
             "1",
             match crate::backlit::printed_diffuser(piece) {
-                Ok((_, _, words)) => format!("print diffuser.3mf flat, solid; {words}"),
+                Ok((solid, _, words)) => {
+                    tally.add(
+                        PLA_BASIC_JADE_WHITE,
+                        filament(&solid, 1, ll_print::diffuser::SOLID, PLA_BASIC_JADE_WHITE),
+                    );
+                    format!("print diffuser.3mf flat, solid; {words}")
+                }
                 Err(_) => "print diffuser.3mf flat, solid".to_owned(),
             },
         ));
@@ -1171,6 +1219,20 @@ pub fn bom_woods(
             "LED panel, strip grid or light box",
             "1",
             "the light behind the diffuser",
+        ));
+    }
+    for (f, e) in &tally.0 {
+        let cost = ll_print::estimate::price_for(prices, f.name).map_or_else(String::new, |p| {
+            format!("; about {:.2} at {p:.2} a kg", e.grams / 1_000.0 * p)
+        });
+        out.push(Line::new(
+            Fab::Buy,
+            format!("1.75 mm filament, {}", f.name),
+            format!("{:.0} g", e.grams),
+            format!(
+                "{:.1} m, for the printed parts; an estimate, without purge or supports{cost}",
+                e.metres
+            ),
         ));
     }
     out.push(if n == 1 {

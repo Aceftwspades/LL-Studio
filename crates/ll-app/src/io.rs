@@ -297,6 +297,10 @@ pub(crate) struct ShellState {
     /// Split printed frame joint clearance read off the joint coupon, µm.
     #[serde(default)]
     pub(crate) frame_joint_um: Option<i32>,
+    /// Filament prices per kg as typed
+    /// (`ll_print::estimate::parse_prices`), for the BOM's filament cost.
+    #[serde(default)]
+    pub(crate) filament_prices: String,
 }
 
 fn shell_path() -> Option<PathBuf> {

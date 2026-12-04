@@ -143,6 +143,10 @@ Instead of spacer stacks, four flat combs printed on a 3D printer hold the layer
 - **Assembly:** stand the combs slots up, push the back layer into the first slot of each, then the rest in order. Glue in the slots is optional.
 - Not with the stacked-ring frame or a glued piece.
 
+### Filament for the printed parts
+
+The BOM ends with one line per filament the printed parts use (combs, frame, jig corners, diffuser, keyhole insert): grams and metres, summed over every part in that filament. It's an estimate from the part's shape, without the slicer's purge or any supports, so the slicer's figure will be a little higher. To see the cost too, enter your prices per kg once in Preferences → 3D printer → Filament prices, one line per row, e.g. `Bambu PLA Basic=19.99`. A line's name prices all its colours, and a full name like `Bambu PLA Basic Black` prices just that colour. On the command line: `--filament-price "Bambu PLA Basic=19.99"`, repeated for each line. There's no currency: the cost is in whatever your prices are in.
+
 ### Glued (`--assembly glued`, or Glued in the New bar)
 - **Pins:** two 3.1 mm holes per layer behind the front for 3 mm dowel or brass rod. They are 150° apart, so the stack only fits one way round.
 - **Glue zones:** where two layers share wood, kept 1.75 mm back from every opening. They are lightly engraved (black, layer 00, run first) to bare the wood through any sealer, and drawn on the assembly sheet's glue map.

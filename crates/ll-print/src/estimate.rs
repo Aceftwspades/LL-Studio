@@ -84,6 +84,70 @@ pub fn filament(solid: &Solid, count: u32, process: Process, filament: Filament)
     }
 }
 
+/// Filament totals per line and colour, in the order each was first
+/// used (PLAN §9.2: the estimate is broken down per filament).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tally(pub Vec<(Filament, Estimate)>);
+
+impl Tally {
+    /// Adds `e` of `f`.
+    pub fn add(&mut self, f: Filament, e: Estimate) {
+        if let Some((_, t)) = self.0.iter_mut().find(|(g, _)| g.name == f.name) {
+            t.grams += e.grams;
+            t.metres += e.metres;
+        } else {
+            self.0.push((f, e));
+        }
+    }
+}
+
+/// The price per kg that applies to `name`: the entry whose key is the
+/// longest prefix of it, so "Bambu PLA Basic" prices every colour of the
+/// line and "Bambu PLA Basic Black" just that one.
+#[must_use]
+pub fn price_for(prices: &[(String, f64)], name: &str) -> Option<f64> {
+    prices
+        .iter()
+        .filter(|(k, _)| name.starts_with(k.as_str()))
+        .max_by_key(|(k, _)| k.len())
+        .map(|&(_, p)| p)
+}
+
+/// Parses prices per kg: `line=price` entries separated by `;` or new
+/// lines, e.g. `Bambu PLA Basic=19.99; Bambu PETG HF=21.5`. No currency:
+/// the cost comes out in whatever the prices are in.
+///
+/// # Errors
+/// An entry without `=`, an empty name, or a price that isn't a number from
+/// 0 to 1000.
+pub fn parse_prices(text: &str) -> Result<Vec<(String, f64)>, String> {
+    let mut out: Vec<(String, f64)> = Vec::new();
+    for entry in text
+        .split([';', '\n'])
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        let (name, price) = entry
+            .rsplit_once('=')
+            .ok_or_else(|| format!("\"{entry}\": write it as name=price per kg"))?;
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(format!("\"{entry}\": the filament's name is missing"));
+        }
+        let price: f64 = price
+            .trim()
+            .parse()
+            .ok()
+            .filter(|p: &f64| (0.0..=1_000.0).contains(p))
+            .ok_or_else(|| {
+                format!("\"{entry}\": the price per kg must be a number from 0 to 1000")
+            })?;
+        out.retain(|(k, _)| k != name);
+        out.push((name.to_owned(), price));
+    }
+    Ok(out)
+}
+
 /// A speed and the acceleration it's reached with, mm/s and mm/s².
 pub type Motion = (f64, f64);
 
@@ -310,5 +374,39 @@ mod tests {
         assert!(segment(2.0, X2D_STANDARD.outer) / 2.0 > segment(50.0, X2D_STANDARD.outer) / 50.0);
         assert_eq!(time_words(25.0 * 60.0), "about 25 min to print");
         assert_eq!(time_words(98.0 * 60.0), "about 1 h 40 min to print");
+    }
+
+    #[test]
+    fn a_tally_sums_each_filament_and_prices_match_the_longest_prefix() {
+        use crate::printer::{PETG_HF_BLACK, PLA_BASIC_JADE_WHITE};
+        let e = |g| Estimate {
+            grams: g,
+            metres: g / 3.0,
+        };
+        let mut t = Tally::default();
+        t.add(PLA_BASIC_BLACK, e(10.0));
+        t.add(PETG_HF_BLACK, e(4.0));
+        t.add(PLA_BASIC_BLACK, e(5.0));
+        t.add(PLA_BASIC_JADE_WHITE, e(2.0));
+        let names: Vec<&str> = t.0.iter().map(|(f, _)| f.name).collect();
+        assert_eq!(
+            names,
+            [
+                PLA_BASIC_BLACK.name,
+                PETG_HF_BLACK.name,
+                PLA_BASIC_JADE_WHITE.name
+            ]
+        );
+        assert!((t.0[0].1.grams - 15.0).abs() < 1e-12 && (t.0[0].1.metres - 5.0).abs() < 1e-12);
+
+        let p = parse_prices("Bambu PLA Basic=20; Bambu PLA Basic Black = 18.5\nOther=3").unwrap();
+        assert_eq!(price_for(&p, PLA_BASIC_BLACK.name), Some(18.5));
+        assert_eq!(price_for(&p, PLA_BASIC_JADE_WHITE.name), Some(20.0));
+        assert_eq!(price_for(&p, PETG_HF_BLACK.name), None);
+        assert_eq!(parse_prices("").unwrap(), []);
+        assert_eq!(parse_prices("A=1; A=2").unwrap(), [("A".to_owned(), 2.0)]);
+        for bad in ["Bambu PLA", "=3", "A=cheap", "A=-1", "A=2000"] {
+            assert!(parse_prices(bad).is_err(), "{bad}");
+        }
     }
 }
