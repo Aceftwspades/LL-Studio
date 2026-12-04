@@ -11,6 +11,7 @@ license.workspace = true
 i_triangle = "=0.51.0"
 libm = "=0.2.16"
 ll-core.workspace = true
+thiserror = "2.0.21"
 
 [dev-dependencies]
 proptest = "1.12.0"

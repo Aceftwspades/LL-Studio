@@ -2325,6 +2325,7 @@ dependencies = [
  "libm",
  "ll-core",
  "proptest",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

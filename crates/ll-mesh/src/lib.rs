@@ -4,7 +4,10 @@
 //! canvas mesh (S14 Mesh2D), integer triangulation of material shapes with
 //! i_triangle. M2c: [`extrude`], a layer as a watertight slab for the 3D
 //! preview (PLAN §9.1); [`bent`], a flat panel bent round a lamp shade;
-//! [`sphere`], a bulb. Slab meshes for printing arrive in M4.
+//! [`sphere`], a bulb. M4: [`solid`], slab stacks as closed meshes for
+//! printing.
+
+pub mod solid;
 
 use i_triangle::i_overlay::i_float::int::point::IntPoint;
 use i_triangle::int::triangulatable::IntTriangulatable;
