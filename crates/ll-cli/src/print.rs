@@ -13,6 +13,8 @@ pub(crate) struct Options {
     pub(crate) diffuser: bool,
     /// `--hardware`: the magnet, insert and pin coupon instead.
     pub(crate) hardware: bool,
+    /// `--bond`: the PLA–PETG bond-test coupon instead.
+    pub(crate) bond: bool,
 }
 
 /// Parses `[--thickness MM] [--out-dir DIR]`.
@@ -22,6 +24,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
         dir: ".".to_owned(),
         diffuser: false,
         hardware: false,
+        bond: false,
     };
     let mut i = 0;
     while i < args.len() {
@@ -39,6 +42,11 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
                 i += 1;
                 continue;
             }
+            "--bond" => {
+                o.bond = true;
+                i += 1;
+                continue;
+            }
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
@@ -51,8 +59,18 @@ type Files = Vec<(String, Vec<u8>)>;
 
 /// Builds the coupon: the files to write and what to say.
 pub(crate) fn run(o: &Options) -> Result<(Files, Vec<String>), String> {
-    if o.diffuser && o.hardware {
-        return Err("--diffuser and --hardware are separate coupons: one at a time".to_owned());
+    if [o.diffuser, o.hardware, o.bond]
+        .iter()
+        .filter(|&&b| b)
+        .count()
+        > 1
+    {
+        return Err(
+            "--diffuser, --hardware and --bond are separate coupons: one at a time".to_owned(),
+        );
+    }
+    if o.bond {
+        return bond();
     }
     if o.diffuser {
         return diffuser();
@@ -169,6 +187,105 @@ fn hardware() -> Result<(Files, Vec<String>), String> {
     ))
 }
 
+/// The PLA–PETG bond-test coupon: the fused and clip pairs on one plate,
+/// the interlock pair on its own.
+fn bond() -> Result<(Files, Vec<String>), String> {
+    use ll_print::printer::{PETG_HF_BLACK, PLA_BASIC_JADE_WHITE, X2D};
+    let (lap_pla, lap_petg) = ll_print::bond::lap_pair()?;
+    let (clip_pla, clip_petg) = ll_print::bond::clip_pair()?;
+    // Rows: the lap pair, then the clip pair 25 mm above with the PETG
+    // tab 15 mm along, clear of the dovetail.
+    let row = ll_print::bond::CLIP_WIDTH + 9_000;
+    let apart = 15_000;
+    let placed = [
+        ("FUSE PLA", &lap_pla, PLA_BASIC_JADE_WHITE, (0, 0)),
+        ("FUSE PETG", &lap_petg, PETG_HF_BLACK, (0, 0)),
+        ("CLIP PLA", &clip_pla, PLA_BASIC_JADE_WHITE, (0, row)),
+        ("CLIP PETG", &clip_petg, PETG_HF_BLACK, (apart, row)),
+    ];
+    let (mut lo, mut hi) = ([i32::MAX; 2], [i32::MIN; 2]);
+    for (_, s, _, at) in &placed {
+        let (a, b) = s.bounds();
+        lo = [lo[0].min(a[0] + at.0), lo[1].min(a[1] + at.1)];
+        hi = [hi[0].max(b[0] + at.0), hi[1].max(b[1] + at.1)];
+    }
+    let mid = |l: i32, h: i32, bed: i32| (bed - (h - l)) / 2 - l;
+    let shift = (mid(lo[0], hi[0], X2D.bed.0), mid(lo[1], hi[1], X2D.bed.1));
+    let parts: Vec<ll_print::Part<'_>> = placed
+        .iter()
+        .map(|(name, s, f, at)| ll_print::Part {
+            name: (*name).to_owned(),
+            solid: s,
+            material: f.name.to_owned(),
+            colour: f.colour,
+            at: [at.0 + shift.0, at.1 + shift.1, 0],
+        })
+        .collect();
+    let main = ll_print::threemf::three_mf(&parts).map_err(|e| e.to_string())?;
+    let (a, b) = lap_pla.bounds();
+    let (c, d) = lap_petg.bounds();
+    let at = [
+        mid(a[0].min(c[0]), b[0].max(d[0]), X2D.bed.0),
+        mid(a[1].min(c[1]), b[1].max(d[1]), X2D.bed.1),
+        0,
+    ];
+    let inter = ll_print::threemf::three_mf(&[
+        ll_print::Part {
+            name: "INTERLOCK PLA".to_owned(),
+            solid: &lap_pla,
+            material: PLA_BASIC_JADE_WHITE.name.to_owned(),
+            colour: PLA_BASIC_JADE_WHITE.colour,
+            at,
+        },
+        ll_print::Part {
+            name: "INTERLOCK PETG".to_owned(),
+            solid: &lap_petg,
+            material: PETG_HF_BLACK.name.to_owned(),
+            colour: PETG_HF_BLACK.colour,
+            at,
+        },
+    ])
+    .map_err(|e| e.to_string())?;
+    let grams = |solids: &[&ll_mesh::solid::Solid], f| {
+        solids
+            .iter()
+            .map(|s| ll_print::estimate::filament(s, 1, ll_print::estimate::STRUCTURAL, f).grams)
+            .sum::<f64>()
+    };
+    let t = ll_print::estimate::plate_time(
+        &[
+            (&lap_pla, 1),
+            (&lap_petg, 1),
+            (&clip_pla, 1),
+            (&clip_petg, 1),
+        ],
+        ll_print::estimate::STRUCTURAL,
+        ll_print::estimate::X2D_STANDARD,
+    );
+    let mm = ll_export::svg::write::mm;
+    Ok((
+        vec![
+            ("bond_test.3mf".to_owned(), main),
+            ("bond_interlock.3mf".to_owned(), inter),
+        ],
+        vec![
+            format!(
+                "Bond-test coupon (bond_test.3mf, both nozzles: {} and {}): FUSE, a PLA and a PETG tab printed overlapping in a {} mm half-lap, the PETG on the PLA; CLIP, a PLA tab with a dovetail and a PETG tab with its socket ({} mm clear), printed apart. About {:.0} g of PLA and {:.0} g of PETG, {} (without the nozzle changes), an estimate.",
+                PLA_BASIC_JADE_WHITE.name,
+                PETG_HF_BLACK.name,
+                mm(ll_print::bond::LAP),
+                mm(ll_print::bond::CLEAR),
+                grams(&[&lap_pla, &clip_pla], PLA_BASIC_JADE_WHITE),
+                grams(&[&lap_petg, &clip_petg], PETG_HF_BLACK),
+                ll_print::estimate::time_words(t)
+            ),
+            "bond_interlock.3mf: the FUSE tabs again, for the slicer's beam interlocking between the two filaments. Turn it on in the process settings for this plate before slicing (Bambu Studio and Orca call it interlocking beam; check the name in your version). Try 2 or 3 beam widths if you can, one print each, and mark each pair.".to_owned(),
+            "Print both flat, elephant-foot compensation at 0. Slide the CLIP tabs together: the dovetail drops into its socket from above.".to_owned(),
+            "Hook a finger through each tab's hole and pull each pair apart by hand. FUSE: PLA and PETG release like a support interface, so expect it to part easily; if it does, the join matrix is right to keep them from being printed touching. INTERLOCK: if it holds as well as a single piece, interlocking is worth using for this pair. CLIP: it should hold until the plastic gives; that's the mechanical default.".to_owned(),
+        ],
+    ))
+}
+
 /// Runs the command, writing the files.
 pub(crate) fn main(args: &[String]) -> Result<(), String> {
     let o = parse(args)?;
@@ -222,5 +339,22 @@ mod tests {
             lines[0]
         );
         assert!(parse(&args(&["--hardware", "--diffuser"])).is_ok_and(|o| run(&o).is_err()));
+    }
+
+    #[test]
+    fn a_bond_test_coupon() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let o = parse(&args(&["--bond"])).unwrap();
+        let (files, lines) = run(&o).unwrap();
+        let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(names, ["bond_test.3mf", "bond_interlock.3mf"]);
+        assert!(files.iter().all(|f| f.1.starts_with(b"PK")));
+        assert!(
+            lines[0].contains("FUSE") && lines[0].contains("CLIP"),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[1].contains("interlocking"));
+        assert!(run(&parse(&args(&["--bond", "--hardware"])).unwrap()).is_err());
     }
 }

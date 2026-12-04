@@ -214,13 +214,15 @@ USAGE:
                                         layers meet; --transparent for no wall or background
                                         (needs a GPU, or lavapipe on Linux); --out FILE.glb writes
                                         a 3D model instead (flat colours, charred edges; no GPU)
-    ll-cli print-coupon [--thickness MM] [--diffuser | --hardware] [--out-dir DIR]
+    ll-cli print-coupon [--thickness MM] [--diffuser | --hardware | --bond] [--out-dir DIR]
                                         the print fit coupon: 11 ply slots, the ply's thickness
                                         −0.1 to +0.4 mm, numbered in hundredths; print it, try a
                                         ply scrap in each, and give the snuggest to --comb-fit;
                                         --diffuser: 4 white squares 0.4–1.2 mm (1–4 holes) to hold
                                         up to the light; --hardware: magnet pockets (6x3, 8x3,
-                                        10x2), M3 heat-set insert holes and 1.75 mm pin holes
+                                        10x2), M3 heat-set insert holes and 1.75 mm pin holes;
+                                        --bond: PLA and PETG tabs fused, interlocked and
+                                        dovetailed, to pull apart by hand
     ll-cli sign --text WORDS [--height MM] [--style cut|engrave] [--sheet WxH] [--material ID] [--out FILE]
                                         words on a plate with two hang holes: letters cut through
                                         as stencils (bridges hold each counter), capitals 40 mm,

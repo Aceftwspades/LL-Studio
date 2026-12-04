@@ -2,6 +2,7 @@
 //! slicer opens. Pure: every function returns bytes or geometry, the shell
 //! writes the files.
 //!
+//! - [`bond`]: the bond-test coupon's PLA and PETG tab pairs.
 //! - [`comb`]: edge combs that hold a spaced stack by its edge.
 //! - [`coupon`]: the print fit coupon's ply slots.
 //! - [`dfm`]: what a slicer can't print well (thin walls, narrow gaps).
@@ -19,6 +20,7 @@
 //! - [`threemf`]: generic 3MF (core specification 1.3), several named,
 //!   coloured parts in one file (Exports 2).
 
+pub mod bond;
 pub mod comb;
 pub mod coupon;
 pub mod dfm;
