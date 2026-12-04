@@ -282,6 +282,17 @@ pub fn fit_coupon(thickness: i32) -> Result<ll_print::coupon::Coupon, String> {
     ply_slots(thickness, &labels).map_err(|e| e.to_string())
 }
 
+/// The print fit coupon's hardware rows (magnet pockets, M3 insert holes,
+/// pin holes), labelled in Inter.
+///
+/// # Errors
+/// When a label or the solid can't be made.
+pub fn hardware_coupon() -> Result<ll_print::hardware::Hardware, String> {
+    ll_print::hardware::hardware(&|s| {
+        ll_gen::text::line(s, ll_print::hardware::CAP).map(|l| (l.shapes, l.width))
+    })
+}
+
 /// The coupon as a generic 3MF, in the middle of the X2D's plate.
 ///
 /// # Errors

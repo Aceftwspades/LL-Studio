@@ -8,6 +8,7 @@
 //! - [`estimate`]: grams and metres of filament, without slicing.
 //! - [`frame`]: one-piece printed frames for small pieces.
 //! - [`glb`]: binary glTF of the assembled piece, for 3D viewers.
+//! - [`hardware`]: the fit coupon's magnet, insert and pin holes.
 //! - [`jig`]: printed corners for the gluing jig.
 //! - [`keyhole`]: the frame back's printed keyhole insert.
 //! - [`printer`]: printer and filament built-ins (the X2D).
@@ -22,6 +23,7 @@ pub mod diffuser;
 pub mod estimate;
 pub mod frame;
 pub mod glb;
+pub mod hardware;
 pub mod jig;
 pub mod keyhole;
 pub mod printer;

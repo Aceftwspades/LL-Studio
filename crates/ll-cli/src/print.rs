@@ -11,6 +11,8 @@ pub(crate) struct Options {
     pub(crate) dir: String,
     /// `--diffuser`: the printed-diffuser thickness coupon instead.
     pub(crate) diffuser: bool,
+    /// `--hardware`: the magnet, insert and pin coupon instead.
+    pub(crate) hardware: bool,
 }
 
 /// Parses `[--thickness MM] [--out-dir DIR]`.
@@ -19,6 +21,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
         thickness: 3_000,
         dir: ".".to_owned(),
         diffuser: false,
+        hardware: false,
     };
     let mut i = 0;
     while i < args.len() {
@@ -28,6 +31,11 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
             "--out-dir" => o.dir = val.ok_or("--out-dir needs a folder")?.clone(),
             "--diffuser" => {
                 o.diffuser = true;
+                i += 1;
+                continue;
+            }
+            "--hardware" => {
+                o.hardware = true;
                 i += 1;
                 continue;
             }
@@ -43,8 +51,14 @@ type Files = Vec<(String, Vec<u8>)>;
 
 /// Builds the coupon: the files to write and what to say.
 pub(crate) fn run(o: &Options) -> Result<(Files, Vec<String>), String> {
+    if o.diffuser && o.hardware {
+        return Err("--diffuser and --hardware are separate coupons: one at a time".to_owned());
+    }
     if o.diffuser {
         return diffuser();
+    }
+    if o.hardware {
+        return hardware();
     }
     let c = ll_engine::combs::fit_coupon(o.thickness)?;
     let mm = ll_export::svg::write::mm;
@@ -113,6 +127,48 @@ fn diffuser() -> Result<(Files, Vec<String>), String> {
     ))
 }
 
+/// The magnet, insert and pin coupon.
+fn hardware() -> Result<(Files, Vec<String>), String> {
+    let c = ll_engine::combs::hardware_coupon()?;
+    let (pla, x2d) = (ll_print::printer::PLA_BASIC_BLACK, ll_print::printer::X2D);
+    let bytes = ll_print::threemf::three_mf(&[ll_print::Part {
+        name: "fit_coupon_hardware".to_owned(),
+        solid: &c.solid,
+        material: pla.name.to_owned(),
+        colour: pla.colour,
+        at: [(x2d.bed.0 - c.size.0) / 2, (x2d.bed.1 - c.size.1) / 2, 0],
+    }])
+    .map_err(|e| e.to_string())?;
+    let mm = ll_export::svg::write::mm;
+    let e = ll_print::estimate::filament(&c.solid, 1, ll_print::estimate::STRUCTURAL, pla);
+    let t = ll_print::estimate::plate_time(
+        &[(&c.solid, 1)],
+        ll_print::estimate::STRUCTURAL,
+        ll_print::estimate::X2D_STANDARD,
+    );
+    Ok((
+        vec![
+            ("hardware_coupon.3mf".to_owned(), bytes),
+            ("hardware_coupon.stl".to_owned(), ll_print::stl::stl(&c.solid)),
+        ],
+        vec![
+            format!(
+                "Hardware fit coupon: {} × {} × {} mm; about {:.0} g of {}, {}, an estimate.",
+                mm(c.size.0),
+                mm(c.size.1),
+                mm(ll_print::hardware::THICKNESS),
+                e.grams,
+                pla.name,
+                ll_print::estimate::time_words(t)
+            ),
+            "Print it flat in the filament the parts will use, elephant-foot compensation at 0.".to_owned(),
+            "Magnet rows (6x3, 8x3, 10x2): pockets from 0.05 mm under the magnet to 0.15 mm over, numbered in hundredths. Press a magnet into each by thumb: the tightest that goes fully in without cracking the wall is the press fit.".to_owned(),
+            "M3 row: 4.0, 4.1 and 4.2 mm holes for heat-set inserts. Melt one into each; use the one that goes in straight and holds when you turn a screw in it.".to_owned(),
+            "PIN row: 1.75 mm filament pin holes, 0.05 to 0.25 mm over. The snug one that still slides is the pin fit.".to_owned(),
+        ],
+    ))
+}
+
 /// Runs the command, writing the files.
 pub(crate) fn main(args: &[String]) -> Result<(), String> {
     let o = parse(args)?;
@@ -151,5 +207,20 @@ mod tests {
         let (files, lines) = run(&parse(&args(&["--diffuser"])).unwrap()).unwrap();
         assert_eq!(files[0].0, "diffuser_coupon.3mf");
         assert!(lines[0].contains("0.4, 0.6, 0.8 and 1.2 mm"));
+    }
+
+    #[test]
+    fn a_hardware_coupon() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (files, lines) = run(&parse(&args(&["--hardware"])).unwrap()).unwrap();
+        let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(names, ["hardware_coupon.3mf", "hardware_coupon.stl"]);
+        assert!(files[0].1.starts_with(b"PK"));
+        assert!(
+            lines[0].starts_with("Hardware fit coupon: 106 × 108 × 6 mm"),
+            "{}",
+            lines[0]
+        );
+        assert!(parse(&args(&["--hardware", "--diffuser"])).is_ok_and(|o| run(&o).is_err()));
     }
 }
