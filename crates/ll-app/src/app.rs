@@ -1245,8 +1245,9 @@ impl App {
         let notes = c.notes.join(" ");
         match written {
             Ok(_) => format!(
-                " Print the {} edge combs from combs.3mf (Bambu Studio).{}{notes}",
+                " Print the {} edge combs from combs.3mf (Bambu Studio; {}).{}{notes}",
                 c.sites.len(),
+                ll_engine::combs::filament_words(&c),
                 if notes.is_empty() { "" } else { " " }
             ),
             Err(e) => format!(" The combs couldn't be written: {e}."),

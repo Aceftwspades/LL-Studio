@@ -54,6 +54,16 @@ pub(crate) fn run(o: &Options) -> Result<(Files, Vec<String>), String> {
             mm(c.slots[0].1 - c.slots[0].0),
             mm(c.slots[c.slots.len() - 1].1 - c.slots[c.slots.len() - 1].0),
         ),
+        format!(
+            "Filament: about {:.1} g, an estimate.",
+            ll_print::estimate::filament(
+                &c.solid,
+                1,
+                ll_print::estimate::STRUCTURAL,
+                ll_print::printer::PLA_BASIC_BLACK
+            )
+            .grams
+        ),
         "Print it flat in the filament the combs will use, with Bambu Studio's elephant-foot compensation at 0 (the coupon allows for it, as the combs do).".to_owned(),
         "Push a scrap of the ply into each slot. Each slot is numbered in hundredths of a mm over the ply's thickness: pick the snuggest one that takes the scrap all the way without forcing, and give its number to the combs: e.g. +10 is `--comb-fit 0.1`.".to_owned(),
     ];

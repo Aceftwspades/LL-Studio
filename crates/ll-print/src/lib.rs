@@ -4,6 +4,7 @@
 //!
 //! - [`comb`]: edge combs that hold a spaced stack by its edge.
 //! - [`coupon`]: the print fit coupon's ply slots.
+//! - [`estimate`]: grams and metres of filament, without slicing.
 //! - [`printer`]: printer and filament built-ins (the X2D).
 //! - [`stl`]: binary STL, one solid per file (the last resort, PLAN §9.2
 //!   Exports 3).
@@ -12,6 +13,7 @@
 
 pub mod comb;
 pub mod coupon;
+pub mod estimate;
 pub mod printer;
 pub mod stl;
 pub mod threemf;

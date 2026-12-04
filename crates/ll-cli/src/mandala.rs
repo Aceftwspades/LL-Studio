@@ -438,7 +438,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         let c = ll_engine::combs::combs(&p, Some(&eval), &t, o.comb_fit)?;
         report.extend(c.notes.iter().map(|w| format!("warning: combs: {w}")));
         report.push(format!(
-            "info: combs: {} edge combs, {} × {} mm, {} mm thick; slots {} (each layer's sheet + {} mm).",
+            "info: combs: {} edge combs, {} × {} mm, {} mm thick; slots {} (each layer's sheet + {} mm); {}.",
             c.sites.len(),
             ll_export::svg::write::mm(c.comb.length),
             ll_export::svg::write::mm(c.comb.height),
@@ -449,7 +449,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 .map(|(a, b)| ll_export::svg::write::mm(b - a))
                 .collect::<Vec<_>>()
                 .join(", "),
-            ll_export::svg::write::mm(o.comb_fit)
+            ll_export::svg::write::mm(o.comb_fit),
+            ll_engine::combs::filament_words(&c)
         ));
         prints.push(("combs.3mf".to_owned(), ll_engine::combs::three_mf(&c)?));
         prints.push(("comb.stl".to_owned(), ll_engine::combs::stl(&c)));

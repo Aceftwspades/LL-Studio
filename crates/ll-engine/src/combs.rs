@@ -287,6 +287,19 @@ pub fn fit_coupon_3mf(c: &ll_print::coupon::Coupon) -> Result<Vec<u8>, String> {
     .map_err(|e| e.to_string())
 }
 
+/// The filament for all the combs, in words: "about 3.2 g (1.1 m) of Bambu
+/// PLA Basic Black, an estimate".
+#[must_use]
+pub fn filament_words(c: &Combs) -> String {
+    let n = u32::try_from(c.sites.len()).unwrap_or(0);
+    let e =
+        ll_print::estimate::filament(&c.comb.solid, n, ll_print::estimate::STRUCTURAL, c.filament);
+    format!(
+        "about {:.1} g ({:.1} m) of {}, an estimate",
+        e.grams, e.metres, c.filament.name
+    )
+}
+
 /// One comb as binary STL.
 #[must_use]
 pub fn stl(c: &Combs) -> Vec<u8> {

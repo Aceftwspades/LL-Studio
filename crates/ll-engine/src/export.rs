@@ -933,7 +933,18 @@ pub fn bom_woods(
             Fab::Print,
             format!("edge comb, {}", ll_print::printer::PLA_BASIC_BLACK.name),
             crate::combs::sites(&piece.outline).len().to_string(),
-            "holds the layers by their edges; print combs.3mf flat",
+            match crate::combs::combs(
+                piece,
+                None,
+                &vec![thickness; piece.layers.len()],
+                ll_print::comb::FIT,
+            ) {
+                Ok(c) => format!(
+                    "holds the layers by their edges; print combs.3mf flat; {}",
+                    crate::combs::filament_words(&c)
+                ),
+                Err(_) => "holds the layers by their edges; print combs.3mf flat".to_owned(),
+            },
         ));
     }
     let spacers = count(&|p| *p == PartKind::Spacer);
