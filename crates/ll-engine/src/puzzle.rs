@@ -25,7 +25,8 @@
 //!   The mirrored hats are cut as mirror images, so every tile lies with
 //!   its face up.
 //! - **Spectres** are one shape, so both kinds (the turned ones only lie
-//!   differently in the tiling) share one double lattice. A curved
+//!   differently in the tiling) share one double lattice, nested as one run:
+//!   the turned ones take its next places, straight on from the plain ones. A curved
 //!   spectre's outline is a few hundred chords of its arcs; the search
 //!   simplifies it and keeps the copies that much further apart, about 3/4
 //!   of the sheet at a 2 mm gap (12 mm sides). It's cut as its 28 true
@@ -34,8 +35,9 @@
 //! - **Face up:** the tiling's y runs up and the sheet's down, so each
 //!   kind's tile is flipped onto the sheet, as the tray's opening and the
 //!   card are: every tile is cut as they show it, face up.
-//! - Each kind's lattice fills the sheet row by row from the top, the next
-//!   kind's starting below it; what doesn't fit starts another sheet.
+//! - Each kind's lattice (both spectres' one) fills the sheet row by row
+//!   from the top, the next kind's starting below it; what doesn't fit
+//!   starts another sheet.
 //! - **Tray:** a ring the frame's size whose inner edge is the solution's
 //!   outline grown by the fit clearance (so the tiles drop in), glued on a
 //!   base board with that outline scored; "NOT A TOY · 14+" engraved on
@@ -631,8 +633,6 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
     } else {
         0
     };
-    // Spectres of both kinds are one shape: one lattice for both.
-    let mut shared: Option<Cell> = None;
     // Nest each kind's copies on its lattice, the sheets filled in turn,
     // inside the margins less how far half a kerf grows the sharpest tip
     // (mitred: a 36° tip 1/sin 18° ≈ 3.24 times as far, a hat's 90° √2).
@@ -646,16 +646,35 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
             f64::from(p.sheet.1 - MARGIN) - tip,
         )
     };
+    // How many of each kind to cut: the solution's and the spares.
+    let spares = usize::try_from(p.spares).unwrap_or(0);
+    let counts: Vec<(TileKind, usize, usize)> = kinds
+        .iter()
+        .map(|&kind| {
+            let n = solution.iter().filter(|t| t.kind == kind).count();
+            (kind, n, if n == 0 { 0 } else { n + spares })
+        })
+        .collect();
+    // The kinds nested together: spectres of both kinds are one shape, so
+    // they share one lattice and the turned ones take its next places,
+    // straight on from the last plain one; any other kind has its own.
+    let groups: Vec<Vec<usize>> = if matches!(p.tiling, Tiling::Spectres { .. }) {
+        vec![(0..kinds.len()).collect()]
+    } else {
+        (0..kinds.len()).map(|i| vec![i]).collect()
+    };
     let mut placed: Vec<Placed> = Vec::new();
-    let mut counts = Vec::new();
     let (mut sheet, mut y) = (0usize, f64::from(MARGIN));
-    for &kind in &kinds {
-        let Some(proto) = solution.iter().find(|t| t.kind == kind) else {
-            counts.push((kind, 0, 0));
+    for group in groups {
+        // The group's tile: its first kind the solution has.
+        let Some(proto) = group
+            .iter()
+            .find_map(|&i| solution.iter().find(|t| t.kind == kinds[i]))
+        else {
             continue;
         };
-        let n = solution.iter().filter(|t| t.kind == kind).count();
-        let want = n + usize::try_from(p.spares).unwrap_or(0);
+        let kind = proto.kind;
+        let want: usize = group.iter().map(|&i| counts[i].2).sum();
         let arcs = if p.arcs { proto.arcs(long) } else { Vec::new() };
         // The tiling's y runs up and the sheet's down: flipped onto the
         // sheet as the tray and the card are, so each tile is cut face up
@@ -673,13 +692,10 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
                 .collect(),
         };
         let arcs: Vec<Vec<P>> = arcs.iter().map(|a| a.iter().map(flip).collect()).collect();
-        let cell = match &shared {
-            Some(c) => c.clone(),
-            None => cell(&proto, &arcs, f64::from(p.gap), f64::from(p.kerf))?,
-        };
-        if matches!(p.tiling, Tiling::Spectres { .. }) {
-            shared = Some(cell.clone());
-        }
+        let cell = cell(&proto, &arcs, f64::from(p.gap), f64::from(p.kerf))?;
+        // The group's places in order (sheet by sheet, top rows first),
+        // then dealt to its kinds in turn.
+        let mut spots: Vec<(usize, Vec<P>, Vec<Vec<P>>)> = Vec::new();
         let mut left = want;
         let mut fresh = 0;
         while left > 0 {
@@ -706,21 +722,24 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
                 .iter()
                 .flat_map(|(c, _)| c.iter().map(|q| q[1]))
                 .fold(f64::MIN, f64::max);
-            for (corners, arcs) in got {
-                placed.push(Placed {
-                    sheet,
-                    kind,
-                    corners,
-                    arcs,
-                });
-            }
+            spots.extend(got.into_iter().map(|(c, a)| (sheet, c, a)));
             y = low + f64::from(p.gap);
             if left > 0 {
                 sheet += 1;
                 y = f64::from(MARGIN);
             }
         }
-        counts.push((kind, n, want));
+        let mut spots = spots.into_iter();
+        for &i in &group {
+            for (sheet, corners, arcs) in spots.by_ref().take(counts[i].2) {
+                placed.push(Placed {
+                    sheet,
+                    kind: kinds[i],
+                    corners,
+                    arcs,
+                });
+            }
+        }
     }
     // The tile sheets: each tile's outline grown by half a kerf, released;
     // its arcs scored first.
@@ -1304,6 +1323,79 @@ mod tests {
             }
         }
         assert_eq!(n, straight.counts.iter().map(|c| c.2).sum::<usize>());
+    }
+
+    #[test]
+    fn both_kinds_of_spectre_sit_on_one_lattice() {
+        // The turned spectres take the shared lattice's next places, straight
+        // on from the plain ones, not a fresh block of their own below them:
+        // every tile on a sheet, of either kind, is the first one moved by a
+        // lattice step (or its half-turn, the double lattice's other copy).
+        let p = Puzzle {
+            tiling: Tiling::Spectres { curved: false },
+            edge: 12_000,
+            arcs: false,
+            ..set()
+        };
+        let made = puzzle(&p).unwrap();
+        // The lattice the puzzle nests on: its first spectre's, face up.
+        let half = f64::from(p.size) / 2.0;
+        let (all, _) = cover(p.tiling, half, f64::from(p.edge));
+        let first = all
+            .iter()
+            .find(|t| t.kind == TileKind::Spectre && inside(t, p.frame, half, f64::from(p.border)))
+            .unwrap();
+        let c = &first.corners;
+        let proto = Tile {
+            kind: TileKind::Spectre,
+            corners: std::iter::once(&c[0])
+                .chain(c[1..].iter().rev())
+                .map(|q| [q[0], -q[1]])
+                .collect(),
+        };
+        let cell = cell(&proto, &[], f64::from(p.gap), f64::from(p.kerf)).unwrap();
+        let centroid = |v: &[P]| {
+            let (mut a, mut x, mut y) = (0.0, 0.0, 0.0);
+            for (i, q) in v.iter().enumerate() {
+                let r = v[(i + 1) % v.len()];
+                let k = q[0] * r[1] - r[0] * q[1];
+                a += k;
+                x += (q[0] + r[0]) * k;
+                y += (q[1] + r[1]) * k;
+            }
+            [x / (3.0 * a), y / (3.0 * a)]
+        };
+        // The two copies as they're cut (grown by half a kerf, which moves a
+        // centroid one way for a copy and the other for its half-turn).
+        let cut = |q: &[P]| centroid(&corners(&polygon(q, f64::from(p.kerf) / 2.0, 0)));
+        let other = sub(cut(&cell.copies[1].0), cut(&cell.copies[0].0));
+        let (t1, t2) = (cell.t1, cell.t2);
+        let det = t1[0] * t2[1] - t1[1] * t2[0];
+        // `d` a whole number of lattice steps, to 20 µm.
+        let on = |d: P| {
+            let a = (d[0] * t2[1] - d[1] * t2[0]) / det;
+            let b = (t1[0] * d[1] - t1[1] * d[0]) / det;
+            let off = add(
+                [(a - a.round()) * t1[0], (a - a.round()) * t1[1]],
+                [(b - b.round()) * t2[0], (b - b.round()) * t2[1]],
+            );
+            libm::hypot(off[0], off[1]) < 20.0
+        };
+        let mut n = 0;
+        for (name, d) in made.sheets.iter().filter(|(n, _)| n.contains("tiles")) {
+            let rel = d.paths.iter().find(|x| x.op == Op::Release).unwrap();
+            let at: Vec<P> = rel.contours.iter().map(|c| centroid(&corners(c))).collect();
+            for &g in &at {
+                let d = sub(g, at[0]);
+                assert!(
+                    on(d) || on(sub(d, other)) || on(add(d, other)),
+                    "{name}: a spectre off the lattice"
+                );
+            }
+            n += at.len();
+        }
+        assert_eq!(n, made.counts.iter().map(|c| c.2).sum::<usize>());
+        assert!(made.counts.iter().all(|c| c.2 > 0));
     }
 
     #[test]
