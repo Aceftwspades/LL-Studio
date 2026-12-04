@@ -92,6 +92,8 @@ pub(crate) struct Options {
     pub(crate) backlit: bool,
     /// `--combs`: printed edge combs instead of spacer discs.
     pub(crate) combs: bool,
+    /// `--printed-diffuser`: a backlit piece's diffuser printed in white.
+    pub(crate) printed_diffuser: bool,
     /// `--layer-thickness N=MM`: a layer's sheet measured thicker or
     /// thinner than `--thickness` (its comb slots fit it).
     pub(crate) layer_thickness: Vec<(usize, i32)>,
@@ -151,6 +153,7 @@ impl Default for Options {
             frame: false,
             frame_back: false,
             combs: false,
+            printed_diffuser: false,
             layer_thickness: Vec::new(),
             comb_fit: ll_print::comb::FIT,
             comb_fit_given: false,
@@ -299,6 +302,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
     p.make.frame = o.frame;
     p.make.frame_back = o.frame && o.frame_back;
     p.make.combs = o.combs && !o.glued;
+    p.make.printed_diffuser = o.printed_diffuser && o.backlit;
     if o.backlit {
         ll_gen::recipe::backlit(&mut p);
     }
@@ -454,6 +458,23 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         ));
         prints.push(("combs.3mf".to_owned(), ll_engine::combs::three_mf(&c)?));
         prints.push(("comb.stl".to_owned(), ll_engine::combs::stl(&c)));
+    }
+    if p.make.printed_diffuser {
+        if ll_engine::backlit::diffuser_printed(&p) {
+            let (solid, bytes, words) = ll_engine::backlit::printed_diffuser(&p)?;
+            report.push(format!(
+                "info: diffuser: printed, {} mm thick; {words}.",
+                ll_export::svg::write::mm(solid.bounds().1[2])
+            ));
+            prints.push(("diffuser.3mf".to_owned(), bytes));
+            prints.push(("diffuser.stl".to_owned(), ll_print::stl::stl(&solid)));
+        } else {
+            report.push(format!(
+                "warning: diffuser: {} mm is too big for the {}'s bed, so buy it in opal acrylic (the BOM says what size).",
+                ll_export::svg::write::mm(p.outline.size().0.max(p.outline.size().1)),
+                ll_print::printer::X2D.name
+            ));
+        }
     }
     let acks: BTreeSet<IssueId> = if o.rules.accept_notes {
         eval.issues
@@ -1148,6 +1169,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--printed-diffuser" => {
+                o.printed_diffuser = true;
+                i += 1;
+                continue;
+            }
             "--comb-fit" => {
                 let v = val.ok_or("--comb-fit needs a value in mm, e.g. 0.1 or -0.05")?;
                 let (neg, digits) = v
@@ -1196,6 +1222,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
+    }
+    if o.printed_diffuser && !o.backlit {
+        return Err("--printed-diffuser is for a --backlit piece".to_owned());
     }
     if o.combs && o.glued {
         return Err("--combs hold spaced layers; a glued mandala needs none".to_owned());

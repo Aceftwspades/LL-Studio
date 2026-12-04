@@ -1739,7 +1739,11 @@ impl Evaluator {
                 layer: geom.clone(),
                 cover: cov,
                 outline: piece.outline.clone(),
-                spacers: gap.is_some() && !piece.make.combs && i + 1 < n,
+                // With combs, only a backlit piece's back layer keeps its
+                // circles: the diffuser's spacer stacks go behind them.
+                spacers: gap.is_some()
+                    && i + 1 < n
+                    && (!piece.make.combs || (piece.make.backlit && i == 0)),
                 label: (piece.make.labels && i + 1 < n).then(|| u32::try_from(i + 1).unwrap_or(0)),
                 pins: gap.is_none() && piece.make.pins && i + 1 < n,
             };

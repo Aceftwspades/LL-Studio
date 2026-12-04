@@ -194,6 +194,11 @@ pub struct MakeOptions {
     /// of spacer discs (PLAN §9.2). Not written when off.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     pub combs: bool,
+    /// Backlit: the diffuser is printed in white instead of bought as opal
+    /// acrylic, where it fits the printer's bed (PLAN §9.2). Not written
+    /// when off.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub printed_diffuser: bool,
 }
 
 impl Default for MakeOptions {
@@ -208,6 +213,7 @@ impl Default for MakeOptions {
             frame_back: false,
             backlit: false,
             combs: false,
+            printed_diffuser: false,
         }
     }
 }

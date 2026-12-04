@@ -153,11 +153,11 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
                 role: Role::Diffuser,
                 outline: i,
                 at: (0, 0),
-                z: -per * t - 3_000,
-                thick: 3_000,
+                z: -per * t - crate::backlit::diffuser_thickness(piece),
+                thick: crate::backlit::diffuser_thickness(piece),
                 grain: (0, 0),
             });
-            back = -per * t - 3_000;
+            back = -per * t - crate::backlit::diffuser_thickness(piece);
         }
     }
     for i in 0..n {

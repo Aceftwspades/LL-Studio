@@ -155,6 +155,8 @@ A frame that stays on the piece. Every layer is cut with an 8 mm ring around it,
 ### Backlit (`--backlit`, or Backlit in the New bar)
 `--through-dots` adds a ring of small holes through every layer's rim, lined up, for a halo of light dots. For a piece lit from behind: the back layer is left out, and an opal acrylic diffuser (bought; a diode can't cut it) stands 18 mm behind on spacer stacks, with the light behind it. The Stack view glows where light passes straight through every layer, and the status bar gives the share of the window. Under 5% looks dark: use larger openings toward the back, or fewer layers.
 
+With a 3D printer, `--printed-diffuser` (Make → Printed diffuser) prints the diffuser instead: the outline, 0.8 mm of white PLA, written as `diffuser.3mf` beside the sheets. Print it flat on the textured plate with every layer solid, one wall loop and no ironing. It is printed only up to 246 mm, where it fits the X2D's bed; bigger pieces keep the acrylic. To choose the thickness, `ll-cli print-coupon --diffuser` prints four squares from 0.4 to 1.2 mm (1 to 4 holes): hold each 18 mm in front of your light and take the thinnest that hides every LED.
+
 ## 5. LightBurn
 
 - Open each SVG. Turn **Optimize cut path off** (the file order is the cut order) and set **kerf offset 0** on every layer (kerf is already in the file).

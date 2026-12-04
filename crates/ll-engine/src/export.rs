@@ -366,8 +366,16 @@ pub fn assembly_steps(
     let mut steps = assembly_steps_without_frame(piece, sheets, stock, thickness);
     if piece.make.backlit {
         let per = crate::backlit::diffuser_spacers(piece, thickness) / 4;
+        let diffuser = if crate::backlit::diffuser_printed(piece) {
+            format!(
+                "the printed diffuser (diffuser.3mf: {} mm of white PLA, printed flat on the textured plate with every layer solid, one wall loop and no ironing)",
+                ll_export::svg::write::mm(ll_print::diffuser::THICKNESS)
+            )
+        } else {
+            "an opal (white) acrylic diffuser".to_owned()
+        };
         steps.push(format!(
-            "Backlit: there is no solid back. Glue 4 stacks of {per} spacers ({} mm) on the back of layer 1, behind the scored circles, and stand an opal (white) acrylic diffuser on them; put the light behind the diffuser (an LED panel, a strip grid or a light box). The diffuser spreads the light so no single LED shows through the lace.",
+            "Backlit: there is no solid back. Glue 4 stacks of {per} spacers ({} mm) on the back of layer 1, behind the scored circles, and stand {diffuser} on them; put the light behind the diffuser (an LED panel, a strip grid or a light box). The diffuser spreads the light so no single LED shows through the lace.",
             ll_export::svg::write::mm(crate::backlit::DIFFUSER_GAP)
         ));
     }
@@ -1016,7 +1024,27 @@ pub fn bom_woods(
             "to press the stack while the glue sets",
         ));
     }
-    if piece.make.backlit {
+    if crate::backlit::diffuser_printed(piece) {
+        out.push(Line::new(
+            Fab::Print,
+            format!(
+                "diffuser, {}, {} mm",
+                ll_print::printer::PLA_BASIC_JADE_WHITE.name,
+                mm(ll_print::diffuser::THICKNESS)
+            ),
+            "1",
+            match crate::backlit::printed_diffuser(piece) {
+                Ok((_, _, words)) => format!("print diffuser.3mf flat, solid; {words}"),
+                Err(_) => "print diffuser.3mf flat, solid".to_owned(),
+            },
+        ));
+        out.push(Line::new(
+            Fab::Buy,
+            "LED panel, strip grid or light box",
+            "1",
+            "the light behind the diffuser",
+        ));
+    } else if piece.make.backlit {
         let (w, h) = piece.outline.size();
         out.push(Line::new(
             Fab::Buy,

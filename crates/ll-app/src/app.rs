@@ -1197,7 +1197,8 @@ impl App {
             Ok(_) => "; the assembly sheet is 00_mandala_assembly.html",
             Err(_) => "; the assembly sheet couldn't be written",
         };
-        let combs_msg = self.write_combs();
+        let mut combs_msg = self.write_combs();
+        combs_msg.push_str(&self.write_diffuser());
         let (used, added) = io::save_offcuts(&kept, &self.material, self.thickness());
         let offcut_msg = match (used, added) {
             (0, 0) => String::new(),
@@ -1251,6 +1252,30 @@ impl App {
                 if notes.is_empty() { "" } else { " " }
             ),
             Err(e) => format!(" The combs couldn't be written: {e}."),
+        }
+    }
+
+    /// With a printed diffuser, writes `diffuser.3mf` and `diffuser.stl`.
+    fn write_diffuser(&self) -> String {
+        let piece = &self.doc.project.piece;
+        if !(piece.make.backlit && piece.make.printed_diffuser) {
+            return String::new();
+        }
+        if !ll_engine::backlit::diffuser_printed(piece) {
+            return " The diffuser is too big for the printer's bed: buy it in opal acrylic."
+                .to_owned();
+        }
+        match ll_engine::backlit::printed_diffuser(piece).and_then(|(solid, bytes, words)| {
+            io::write_bytes(&self.export_dir, "diffuser.3mf", &bytes)?;
+            io::write_bytes(
+                &self.export_dir,
+                "diffuser.stl",
+                &ll_print::stl::stl(&solid),
+            )?;
+            Ok(words)
+        }) {
+            Ok(words) => format!(" Print the diffuser from diffuser.3mf ({words})."),
+            Err(e) => format!(" The diffuser couldn't be written: {e}."),
         }
     }
 
@@ -1837,6 +1862,10 @@ impl App {
             }
         } else {
             m.combs = false;
+        }
+        if m.backlit {
+            ui.checkbox(&mut m.printed_diffuser, "Printed diffuser")
+                .on_hover_text("Print the diffuser in white PLA (0.8 mm, solid) instead of buying opal acrylic, where it fits the printer's bed. Export writes diffuser.3mf");
         }
         if glued && stacked {
             ui.checkbox(&mut m.pins, "Registration pins")

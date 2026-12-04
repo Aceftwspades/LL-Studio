@@ -459,5 +459,13 @@ mod tests {
             4 * 5
         );
         assert_eq!(s.depth, c.comb.length);
+        // Backlit with combs: the back layer keeps its circles for the
+        // diffuser's spacer stacks.
+        let mut lit = p.clone();
+        lit.make.backlit = true;
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&lit, &profiles(), Lod::Full)
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        assert_eq!(scores(&e), scores(&plain));
     }
 }

@@ -81,6 +81,74 @@ pub fn diffuser_spacers(piece: &Piece, thickness: i32) -> usize {
     4 * usize::try_from((DIFFUSER_GAP + thickness - 1) / thickness).unwrap_or(0)
 }
 
+/// Room left round a printed part on the bed, µm.
+const BED_MARGIN: i32 = 5_000;
+
+/// Whether `piece`'s diffuser is printed: backlit, printed asked for, and
+/// the outline fits the printer's bed with a margin.
+pub fn diffuser_printed(piece: &Piece) -> bool {
+    let (w, h) = piece.outline.size();
+    let bed = ll_print::printer::X2D.bed;
+    piece.make.backlit
+        && piece.make.printed_diffuser
+        && w <= bed.0 - 2 * BED_MARGIN
+        && h <= bed.1 - 2 * BED_MARGIN
+}
+
+/// The diffuser's thickness in the stack, µm: the printed panel's, or
+/// 3 mm acrylic.
+pub fn diffuser_thickness(piece: &Piece) -> i32 {
+    if diffuser_printed(piece) {
+        ll_print::diffuser::THICKNESS
+    } else {
+        3_000
+    }
+}
+
+/// The printed diffuser: the outline, flat, `ll_print::diffuser::THICKNESS`
+/// thick, with its 3MF (in the middle of the X2D's plate, Jade White) and
+/// filament estimate in words.
+///
+/// # Errors
+/// When the diffuser isn't printed for this piece, or meshing fails.
+pub fn printed_diffuser(piece: &Piece) -> Result<(ll_mesh::solid::Solid, Vec<u8>, String), String> {
+    if !diffuser_printed(piece) {
+        return Err("the diffuser isn't printed for this piece".to_owned());
+    }
+    let c = outline_contour(&piece.outline).ok_or("the outline can't be drawn")?;
+    // Cut-file y runs down; the plate's runs up.
+    let mut ring: Vec<_> = flatten(&c, TOL_FULL)
+        .into_iter()
+        .map(|p| ll_core::geom::Point::new(p.x, -p.y))
+        .collect();
+    if area2(&ring) < 0 {
+        ring.reverse();
+    }
+    let solid = ll_print::diffuser::panel(vec![vec![ring]], ll_print::diffuser::THICKNESS)
+        .map_err(|e| e.to_string())?;
+    let white = ll_print::printer::PLA_BASIC_JADE_WHITE;
+    let bed = ll_print::printer::X2D.bed;
+    let (lo, hi) = solid.bounds();
+    let bytes = ll_print::threemf::three_mf(&[ll_print::Part {
+        name: "diffuser".to_owned(),
+        solid: &solid,
+        material: white.name.to_owned(),
+        colour: white.colour,
+        at: [
+            (bed.0 - (hi[0] - lo[0])) / 2 - lo[0],
+            (bed.1 - (hi[1] - lo[1])) / 2 - lo[1],
+            0,
+        ],
+    }])
+    .map_err(|e| e.to_string())?;
+    let e = ll_print::estimate::filament(&solid, 1, ll_print::diffuser::SOLID, white);
+    let words = format!(
+        "about {:.0} g ({:.1} m) of {}, an estimate",
+        e.grams, e.metres, white.name
+    );
+    Ok((solid, bytes, words))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +195,49 @@ mod tests {
         let mut two = mandala_piece(2, 200_000, 6_000, Wood::PLY);
         ll_gen::recipe::backlit(&mut two);
         assert_eq!(two.layers.len(), 2);
+    }
+
+    #[test]
+    fn a_diffuser_is_printed_where_it_fits_the_bed() {
+        use crate::export::{assembly_steps, bom};
+        let mut p = mandala_piece(4, 200_000, 6_000, Wood::PLY);
+        ll_gen::recipe::backlit(&mut p);
+        p.make.printed_diffuser = true;
+        assert!(diffuser_printed(&p));
+        let (solid, bytes, words) = printed_diffuser(&p).unwrap();
+        assert!(solid.is_closed() && bytes.starts_with(b"PK"));
+        // A 200 mm disc 0.8 mm thick: π × 100² × 0.8 mm³ ≈ 25.1 cm³, 31 g.
+        let (lo, hi) = solid.bounds();
+        assert_eq!((hi[0] - lo[0], hi[2]), (200_000, 800));
+        assert!(words.starts_with("about 31 g"), "{words}");
+        let lines =
+            ll_export::bom::text(&bom(&p, &[], (304_800, 304_800), 3_000, "ply")).join("\n");
+        assert!(
+            lines.contains("Print: 1 × diffuser, Bambu PLA Basic Jade White, 0.8 mm"),
+            "{lines}"
+        );
+        assert!(!lines.contains("acrylic"), "{lines}");
+        let steps = assembly_steps(&p, 1, (304_800, 304_800), 3_000).join("\n");
+        assert!(
+            steps.contains("the printed diffuser (diffuser.3mf"),
+            "{steps}"
+        );
+        // The scene stands the thin panel behind the spacer stacks.
+        let s = crate::scene::scene(&p, 3_000, (304_800, 304_800));
+        let d = s
+            .parts
+            .iter()
+            .find(|q| q.role == crate::scene::Role::Diffuser)
+            .unwrap();
+        assert_eq!((d.z, d.thick), (-18_000 - 800, 800));
+        // 260 mm is too big for the X2D's 256 mm bed: acrylic it is.
+        let mut big = mandala_piece(4, 260_000, 6_000, Wood::PLY);
+        ll_gen::recipe::backlit(&mut big);
+        big.make.printed_diffuser = true;
+        assert!(!diffuser_printed(&big) && printed_diffuser(&big).is_err());
+        let lines =
+            ll_export::bom::text(&bom(&big, &[], (304_800, 304_800), 3_000, "ply")).join("\n");
+        assert!(lines.contains("opal (white) acrylic"), "{lines}");
     }
 
     #[test]
