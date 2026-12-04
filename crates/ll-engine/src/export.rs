@@ -976,18 +976,36 @@ pub fn bom_woods(
     }
     if crate::frame_print::frame_printed(piece) {
         let words = crate::frame_print::printed_frame(piece, thickness)
-            .map(|(_, _, w)| format!("; {w}"))
+            .map(|(_, w)| format!("; {w}"))
             .unwrap_or_default();
+        let n = crate::frame_print::pieces(piece);
+        let deep = crate::frame_print::depth(piece, thickness);
         out.push(Line::new(
             Fab::Print,
             format!(
-                "frame ({} mm deep, its lip 3 mm over the front's rim), {}",
-                mm(crate::frame_print::depth(piece, thickness)),
+                "frame{} ({} mm deep, its lip 3 mm over the front's rim), {}",
+                if n > 1 { " piece" } else { "" },
+                mm(deep),
                 ll_print::printer::PLA_BASIC_BLACK.name
             ),
-            "1",
-            format!("print frame.3mf front face down, no supports{words}"),
+            n.to_string(),
+            if n > 1 {
+                format!("print frame_1.3mf to frame_{n}.3mf front face down, no supports{words}")
+            } else {
+                format!("print frame.3mf front face down, no supports{words}")
+            },
         ));
+        if n > 1 {
+            out.push(Line::new(
+                Fab::Buy,
+                format!(
+                    "frame pin, 1.75 mm filament, {} mm long",
+                    mm(deep + ll_print::frame::LIP)
+                ),
+                n.to_string(),
+                "cut from any 1.75 mm PLA filament: one per joint",
+            ));
+        }
     }
     let locs = count(&|p| matches!(p, PartKind::Locator(_)));
     if locs > 0 {

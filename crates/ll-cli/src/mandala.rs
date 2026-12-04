@@ -491,19 +491,27 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     }
     if p.make.printed_frame {
         if ll_engine::frame_print::frame_printed(&p) {
-            let (solid, bytes, words) = ll_engine::frame_print::printed_frame(&p, o.thickness)?;
+            let (parts, words) = ll_engine::frame_print::printed_frame(&p, o.thickness)?;
             report.push(format!(
-                "info: frame: printed in one piece, {} mm deep, its lip over the front layer's rim by 3 mm; {words}.",
+                "info: frame: printed in {}, {} mm deep, its lip over the front layer's rim by 3 mm; {words}.",
+                if parts.len() == 1 {
+                    "one piece".to_owned()
+                } else {
+                    format!("{} pieces joined by half-laps and filament pins", parts.len())
+                },
                 ll_export::svg::write::mm(ll_engine::frame_print::depth(&p, o.thickness))
             ));
             if let Some(w) = ll_engine::frame_print::print_check(&p, o.thickness)? {
                 report.push(format!("warning: frame: {w}"));
             }
-            prints.push(("frame.3mf".to_owned(), bytes));
-            prints.push(("frame.stl".to_owned(), ll_print::stl::stl(&solid)));
+            for f in parts {
+                let stl = ll_print::stl::stl(&f.solid);
+                prints.push((format!("{}.3mf", f.file), f.three_mf));
+                prints.push((format!("{}.stl", f.file), stl));
+            }
         } else {
             report.push(format!(
-                "warning: frame: a printed frame for this piece doesn't fit the {}'s bed (up to {} mm across); use --ring-frame for the laser frame.",
+                "warning: frame: a printed frame for this piece doesn't fit the {}'s bed whole (up to {} mm across), and only round and rectangular frames are split into pieces; use --ring-frame for the laser frame.",
                 ll_print::printer::X2D.name,
                 ll_export::svg::write::mm(
                     ll_print::printer::X2D.bed.0 - 10_000 - 2 * (ll_print::frame::FIT + ll_print::frame::WALL)
@@ -1512,9 +1520,28 @@ mod tests {
             "--printed-frame",
         ]))
         .unwrap();
+        // 260 mm: split, each piece with its own files.
         let out = run(&big).unwrap();
-        assert!(out.prints.is_empty());
-        assert!(out.report.iter().any(|l| l.starts_with("warning: frame")));
+        let names: Vec<&str> = out.prints.iter().map(|p| p.0.as_str()).collect();
+        let n = names.len() / 2;
+        assert!(n >= 3, "{names:?}");
+        assert_eq!(names[0], "frame_1.3mf");
+        assert_eq!(names[2 * n - 1], format!("frame_{n}.stl"));
+        assert!(
+            !out.report.iter().any(|l| l.starts_with("warning: frame")),
+            "{:?}",
+            out.report
+        );
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.contains(&format!("printed in {n} pieces")))
+        );
+        assert!(
+            out.assembly
+                .iter()
+                .any(|l| l.contains("first join the pieces"))
+        );
         assert!(parse(&args(&["--printed-frame", "--ring-frame"])).is_err());
         assert!(parse(&args(&["--printed-frame", "--combs"])).is_err());
     }
