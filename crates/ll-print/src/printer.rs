@@ -1,7 +1,9 @@
 //! Printer and filament built-ins (PLAN §9.2).
 //!
 //! Only the owner's printer and the structural filaments for now; the full
-//! Bambu filament catalogue import comes later in M4.
+//! Bambu filament catalogue import comes later in M4. The built-in colours
+//! match the catalogue's (`filaments_color_codes.json`: PLA Basic Black
+//! and PETG HF Black #000000FF, PLA Basic Jade White #FFFFFFFF).
 
 /// A printer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,9 +16,12 @@ pub struct Printer {
     pub both_nozzles_width: i32,
 }
 
-/// Bambu Lab X2D. The bed sizes are the plan's (PLAN §9.2: 256 mm, 235.5 mm
-/// on a plate using both nozzles) and haven't yet been checked against
-/// Bambu Studio's printer profile.
+/// Bambu Lab X2D. The bed sizes are checked against Bambu Studio's own
+/// profile, "Bambu Lab X2D 0.4 nozzle" (`resources/profiles/BBL/machine`):
+/// `printable_area` 256 × 256 mm, and `extruder_printable_area` starts the
+/// second nozzle's area at x = 20.5 mm, which leaves 235.5 mm on a plate
+/// using both nozzles. Its filament presets are per nozzle size, e.g.
+/// "Bambu PLA Basic @BBL X2D 0.4 nozzle".
 pub const X2D: Printer = Printer {
     name: "Bambu Lab X2D",
     bed: (256_000, 256_000),
