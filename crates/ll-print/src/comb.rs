@@ -129,8 +129,8 @@ pub fn comb(spec: &CombSpec) -> Result<Comb, CombError> {
     if spec.layers.iter().any(|&t| !(500..=20_000).contains(&t)) {
         return Err(CombError::Range("layer thicknesses must be 0.5–20 mm"));
     }
-    if !(0..=1_000).contains(&spec.fit) {
-        return Err(CombError::Range("the fit must be 0–1 mm"));
+    if !(-200..=1_000).contains(&spec.fit) {
+        return Err(CombError::Range("the fit must be −0.2 to +1 mm"));
     }
     if !(2 * CHAMFER + 500..=20_000).contains(&spec.depth) {
         return Err(CombError::Range("the finger depth must be 1.5–20 mm"));

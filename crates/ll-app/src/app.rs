@@ -1233,7 +1233,7 @@ impl App {
             .filter(|(_, lod, _)| *lod == Lod::Full)
             .map(|(_, _, e)| &**e);
         let t = vec![self.thickness(); piece.layers.len()];
-        let c = match ll_engine::combs::combs(piece, eval, &t) {
+        let c = match ll_engine::combs::combs(piece, eval, &t, ll_print::comb::FIT) {
             Ok(c) => c,
             Err(e) => return format!(" No combs: {e}."),
         };

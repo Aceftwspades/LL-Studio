@@ -3,6 +3,7 @@
 //! writes the files.
 //!
 //! - [`comb`]: edge combs that hold a spaced stack by its edge.
+//! - [`coupon`]: the print fit coupon's ply slots.
 //! - [`printer`]: printer and filament built-ins (the X2D).
 //! - [`stl`]: binary STL, one solid per file (the last resort, PLAN §9.2
 //!   Exports 3).
@@ -10,6 +11,7 @@
 //!   coloured parts in one file (Exports 2).
 
 pub mod comb;
+pub mod coupon;
 pub mod printer;
 pub mod stl;
 pub mod threemf;

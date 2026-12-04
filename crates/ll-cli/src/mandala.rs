@@ -95,6 +95,11 @@ pub(crate) struct Options {
     /// `--layer-thickness N=MM`: a layer's sheet measured thicker or
     /// thinner than `--thickness` (its comb slots fit it).
     pub(crate) layer_thickness: Vec<(usize, i32)>,
+    /// `--comb-fit MM`: clearance added to each comb slot, read off the
+    /// print fit coupon (default `ll_print::comb::FIT`).
+    pub(crate) comb_fit: i32,
+    /// `--comb-fit` was given (it needs `--combs`).
+    pub(crate) comb_fit_given: bool,
     /// `--layer-material N=ID`: layers cut from another wood (layer number,
     /// 1 = back; 0 = the front), each on that wood's own sheets.
     pub(crate) layer_materials: Vec<(usize, String)>,
@@ -147,6 +152,8 @@ impl Default for Options {
             frame_back: false,
             combs: false,
             layer_thickness: Vec::new(),
+            comb_fit: ll_print::comb::FIT,
+            comb_fit_given: false,
             backlit: false,
             layer_materials: Vec::new(),
             regions: Vec::new(),
@@ -428,7 +435,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 return Err(format!("--layer-thickness: there is no layer {k} (1–{n})"));
             }
         }
-        let c = ll_engine::combs::combs(&p, Some(&eval), &t)?;
+        let c = ll_engine::combs::combs(&p, Some(&eval), &t, o.comb_fit)?;
         report.extend(c.notes.iter().map(|w| format!("warning: combs: {w}")));
         report.push(format!(
             "info: combs: {} edge combs, {} × {} mm, {} mm thick; slots {} (each layer's sheet + {} mm).",
@@ -442,7 +449,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 .map(|(a, b)| ll_export::svg::write::mm(b - a))
                 .collect::<Vec<_>>()
                 .join(", "),
-            ll_export::svg::write::mm(ll_print::comb::FIT)
+            ll_export::svg::write::mm(o.comb_fit)
         ));
         prints.push(("combs.3mf".to_owned(), ll_engine::combs::three_mf(&c)?));
         prints.push(("comb.stl".to_owned(), ll_engine::combs::stl(&c)));
@@ -1140,6 +1147,19 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--comb-fit" => {
+                let v = val.ok_or("--comb-fit needs a value in mm, e.g. 0.1 or -0.05")?;
+                let (neg, digits) = v
+                    .strip_prefix('-')
+                    .map_or((false, v.as_str()), |d| (true, d));
+                let t = crate::piece::um(Some(&digits.to_owned()), "--comb-fit")?;
+                let t = if neg { -t } else { t };
+                if !(-200..=1_000).contains(&t) {
+                    return Err("--comb-fit must be −0.2 to 1 mm".to_owned());
+                }
+                o.comb_fit = t;
+                o.comb_fit_given = true;
+            }
             "--layer-thickness" => {
                 let v = val.ok_or("--layer-thickness needs N=MM, e.g. 3=3.2")?;
                 let (n, mm) = v
@@ -1182,8 +1202,10 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     if o.combs && o.frame {
         return Err("--combs stand where the ring frame goes: use one or the other".to_owned());
     }
-    if !o.layer_thickness.is_empty() && !o.combs {
-        return Err("--layer-thickness sets comb slots: it needs --combs".to_owned());
+    if (!o.layer_thickness.is_empty() || o.comb_fit_given) && !o.combs {
+        return Err(
+            "--layer-thickness and --comb-fit set comb slots: they need --combs".to_owned(),
+        );
     }
     if svg.is_none() && !o.region_fills.is_empty() {
         return Err(
@@ -1350,6 +1372,10 @@ mod tests {
         assert!(parse(&args(&["--combs", "--assembly", "glued"])).is_err());
         assert!(parse(&args(&["--combs", "--ring-frame"])).is_err());
         assert!(parse(&args(&["--layer-thickness", "2=3.1"])).is_err());
+        assert!(parse(&args(&["--comb-fit", "0.1"])).is_err());
+        let (fit, _) = parse(&args(&["--combs", "--comb-fit", "-0.05"])).unwrap();
+        assert_eq!(fit.comb_fit, -50);
+        assert!(parse(&args(&["--combs", "--comb-fit", "2"])).is_err());
         assert!(parse(&args(&["--combs", "--layer-thickness", "0=3.1"])).is_err());
         let far = parse(&args(&[
             "--layers",

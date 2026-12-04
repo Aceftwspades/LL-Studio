@@ -18,6 +18,7 @@ mod offcuts;
 mod ornament;
 mod out;
 mod piece;
+mod print;
 mod stack;
 
 use ll_export::svg::lint::lint;
@@ -105,7 +106,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--combs [--layer-thickness N=MM]...] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--combs [--layer-thickness N=MM]... [--comb-fit MM]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -157,7 +158,8 @@ USAGE:
                                         around every layer, plain rings to the stack's depth, a lip);
                                         --combs: 4 printed edge combs hold the layers by their rims
                                         instead of spacers (combs.3mf + comb.stl for the printer;
-                                        --layer-thickness 3=3.2 fits a slot to a measured sheet);
+                                        --layer-thickness 3=3.2 fits a slot to a measured sheet,
+                                        --comb-fit 0.1 sets the clearance read off print-coupon);
                                         --backlit leaves out the back layer for a diffuser and light
                                         behind (spacers for the diffuser; says how much light passes);
                                         --through-dots cuts a ring of small holes through every
@@ -200,6 +202,10 @@ USAGE:
                                         0 for masked work; default 0.5), contact shading where
                                         layers meet; --transparent for no wall or background
                                         (needs a GPU, or lavapipe on Linux)
+    ll-cli print-coupon [--thickness MM] [--out-dir DIR]
+                                        the print fit coupon: 11 ply slots, the ply's thickness
+                                        −0.1 to +0.4 mm, numbered in hundredths; print it, try a
+                                        ply scrap in each, and give the snuggest to --comb-fit
     ll-cli sign --text WORDS [--height MM] [--style cut|engrave] [--sheet WxH] [--material ID] [--out FILE]
                                         words on a plate with two hang holes: letters cut through
                                         as stencils (bridges hold each counter), capitals 40 mm,
@@ -1046,6 +1052,13 @@ fn run(args: &[String]) -> ExitCode {
                 }
             },
             Err(e) => usage(&e),
+        },
+        [a, rest @ ..] if a == "print-coupon" => match print::main(rest) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                out::err_line(&format!("error: {e}"));
+                ExitCode::FAILURE
+            }
         },
         [a, rest @ ..] if a == "sign" => match sign::parse(rest) {
             Ok(o) => match material_line(&o.rules).and_then(|()| sign::run(&o)) {

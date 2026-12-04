@@ -64,7 +64,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # A cold cache on Windows spends ~30 min compiling alone (a8d37d1's run
+    # was cancelled still compiling); warm runs take 10–15.
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2

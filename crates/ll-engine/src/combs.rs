@@ -152,14 +152,20 @@ pub struct Combs {
     pub notes: Vec<String>,
 }
 
-/// The combs for spaced `piece`, each slot fitting its layer's measured
-/// `thickness` (back to front). With `eval` (Full LOD), every layer is
+/// The combs for spaced `piece`, each slot its layer's measured
+/// `thickness` (back to front) plus `fit` µm (`ll_print::comb::FIT` until
+/// the print fit coupon is read). With `eval` (Full LOD), every layer is
 /// checked for solid wood under every comb's fingers.
 ///
 /// # Errors
 /// When the piece isn't spaced, has one layer, has no comb sites, or its
 /// gap leaves fingers too thin.
-pub fn combs(piece: &Piece, eval: Option<&Evaluation>, thickness: &[i32]) -> Result<Combs, String> {
+pub fn combs(
+    piece: &Piece,
+    eval: Option<&Evaluation>,
+    thickness: &[i32],
+    fit: i32,
+) -> Result<Combs, String> {
     let Assembly::Spaced { gap } = piece.assembly else {
         return Err("edge combs hold spaced pieces".to_owned());
     };
@@ -173,7 +179,11 @@ pub fn combs(piece: &Piece, eval: Option<&Evaluation>, thickness: &[i32]) -> Res
             piece.layers.len()
         ));
     }
-    let comb = comb(&CombSpec::new(thickness.to_vec(), gap.get())).map_err(|e| e.to_string())?;
+    let spec = CombSpec {
+        fit,
+        ..CombSpec::new(thickness.to_vec(), gap.get())
+    };
+    let comb = comb(&spec).map_err(|e| e.to_string())?;
     let sites = sites(&piece.outline);
     if sites.is_empty() {
         return Err("no place on the outline for the combs".to_owned());
@@ -245,6 +255,36 @@ pub fn three_mf(c: &Combs) -> Result<Vec<u8>, String> {
         })
         .collect();
     ll_print::threemf::three_mf(&parts).map_err(|e| e.to_string())
+}
+
+/// The print fit coupon's ply slots for ply `thickness` µm thick, its
+/// clearances numbered in Inter.
+///
+/// # Errors
+/// A thickness out of range, or a geometry failure.
+pub fn fit_coupon(thickness: i32) -> Result<ll_print::coupon::Coupon, String> {
+    use ll_print::coupon::{CAP, STEPS, label, ply_slots};
+    let labels = STEPS
+        .iter()
+        .map(|&s| ll_gen::text::line(&label(s), CAP).map(|l| (l.shapes, l.width)))
+        .collect::<Result<Vec<_>, _>>()?;
+    ply_slots(thickness, &labels).map_err(|e| e.to_string())
+}
+
+/// The coupon as a generic 3MF, in the middle of the X2D's plate.
+///
+/// # Errors
+/// When the 3MF can't be written.
+pub fn fit_coupon_3mf(c: &ll_print::coupon::Coupon) -> Result<Vec<u8>, String> {
+    let bed = X2D.bed;
+    ll_print::threemf::three_mf(&[ll_print::Part {
+        name: "fit_coupon_ply_slots".to_owned(),
+        solid: &c.solid,
+        material: PLA_BASIC_BLACK.name.to_owned(),
+        colour: PLA_BASIC_BLACK.colour,
+        at: [(bed.0 - c.size.0) / 2, (bed.1 - c.size.1) / 2, 0],
+    }])
+    .map_err(|e| e.to_string())
 }
 
 /// One comb as binary STL.
@@ -372,7 +412,8 @@ mod tests {
             .unwrap_or_else(|e| unreachable!("{e:?}"));
         assert!(sheet.layout.spacer_at.is_empty());
         // The rims are solid under all four combs.
-        let c = combs(&p, Some(&e), &[3_000, 3_000]).unwrap_or_else(|e| unreachable!("{e}"));
+        let c = combs(&p, Some(&e), &[3_000, 3_000], ll_print::comb::FIT)
+            .unwrap_or_else(|e| unreachable!("{e}"));
         assert!(c.notes.is_empty(), "{:?}", c.notes);
         // A layer whose rim is cut away under a comb is noted: shrink the
         // check's idea of the wood by shifting the comb sites inward past
@@ -381,7 +422,8 @@ mod tests {
         small.outline = Outline::Circle {
             diameter: um(60_000),
         };
-        let off = combs(&small, Some(&e), &[3_000, 3_000]).unwrap_or_else(|e| unreachable!("{e}"));
+        let off = combs(&small, Some(&e), &[3_000, 3_000], ll_print::comb::FIT)
+            .unwrap_or_else(|e| unreachable!("{e}"));
         assert!(!off.notes.is_empty());
         // Steps and BOM speak of combs.
         let steps = assembly_steps(&p, 1, (304_800, 304_800), 3_000).join("\n");

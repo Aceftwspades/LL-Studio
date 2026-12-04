@@ -22,6 +22,7 @@ ll-core.workspace = true
 ll-engine.workspace = true
 ll-export.workspace = true
 ll-gen.workspace = true
+ll-print.workspace = true
 ll-io.workspace = true
 ll-mesh.workspace = true
 ll-render.workspace = true
