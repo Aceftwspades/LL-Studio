@@ -1200,6 +1200,7 @@ impl App {
         let mut combs_msg = self.write_combs();
         combs_msg.push_str(&self.write_diffuser());
         combs_msg.push_str(&self.write_keyhole());
+        combs_msg.push_str(&self.write_jig());
         let (used, added) = io::save_offcuts(&kept, &self.material, self.thickness());
         let offcut_msg = match (used, added) {
             (0, 0) => String::new(),
@@ -1253,6 +1254,31 @@ impl App {
                 if notes.is_empty() { "" } else { " " }
             ),
             Err(e) => format!(" The combs couldn't be written: {e}."),
+        }
+    }
+
+    /// With printed jig corners, writes `jig.3mf` and `jig.stl`.
+    fn write_jig(&self) -> String {
+        let piece = &self.doc.project.piece;
+        if !ll_engine::jig::jig_asked(piece, STOCK, self.thickness()) {
+            return String::new();
+        }
+        match ll_engine::jig::jig_corners(piece, STOCK, self.thickness()) {
+            Ok(None) => {
+                " The jig corners don't fit the printer's bed: cut the corner locators.".to_owned()
+            }
+            Ok(Some(j)) => match ll_engine::jig::three_mf(&j).and_then(|bytes| {
+                io::write_bytes(&self.export_dir, "jig.3mf", &bytes)?;
+                io::write_bytes(&self.export_dir, "jig.stl", &ll_engine::jig::stl(&j))?;
+                Ok(())
+            }) {
+                Ok(()) => format!(
+                    " Print the jig corners from jig.3mf ({}).",
+                    ll_engine::jig::filament_words(&j)
+                ),
+                Err(e) => format!(" The jig corners couldn't be written: {e}."),
+            },
+            Err(e) => format!(" The jig corners couldn't be made: {e}."),
         }
     }
 
@@ -1902,6 +1928,12 @@ impl App {
                 );
             ui.checkbox(&mut m.fence, "Outline fence")
                 .on_hover_text("An 8 mm ring cut around each layer behind the front: stack the rings on a board to hold the outline while gluing. A round piece too big for a whole ring on the sheet gets it in arcs, glued in courses like brickwork");
+            if m.fence {
+                ui.checkbox(&mut m.printed_jig, "Printed jig corners")
+                    .on_hover_text("Where the piece is too big for a whole fence ring and isn't round, print 2 corners as tall as the courses instead of cutting a pair of corner locators per layer. Export writes jig.3mf");
+            } else {
+                m.printed_jig = false;
+            }
         }
         let stain = ui.label("Stain plan").id;
         egui::ComboBox::from_id_salt("finish")

@@ -106,7 +106,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back [--printed-keyhole]]] [--combs [--layer-thickness N=MM]... [--comb-fit MM]] [--backlit [--printed-diffuser]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]]] [--combs [--layer-thickness N=MM]... [--comb-fit MM]] [--backlit [--printed-diffuser]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -153,7 +153,9 @@ USAGE:
                                         voronoi: organic cells, finer toward the front);
                                         one file per 12″ sheet, front layer first, plus spacers;
                                         glued: no spacers, 2 registration pin holes per layer,
-                                        glue zones; --fence adds an 8 mm ring around each layer;
+                                        glue zones; --fence adds an 8 mm ring around each layer
+                                        (--printed-jig: 2 printed corners where it needs corner
+                                        locators, jig.3mf);
                                         --ring-frame cuts a frame that stays on the piece (a ring
                                         around every layer, plain rings to the stack's depth, a lip;
                                         --frame-back adds a back panel and keyhole hanger plates,

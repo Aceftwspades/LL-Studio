@@ -190,6 +190,10 @@ pub struct MakeOptions {
     /// the two laser hanger plates (PLAN §9.2). Not written when off.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     pub printed_keyhole: bool,
+    /// Where a glued piece gets corner locators, two printed jig corners
+    /// in place of the laser pairs (PLAN §9.2). Not written when off.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub printed_jig: bool,
     /// Backlit: no solid back; a diffuser stands behind the back layer on
     /// spacer stacks and light comes through. Not written when off.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
@@ -219,6 +223,7 @@ impl Default for MakeOptions {
             combs: false,
             printed_diffuser: false,
             printed_keyhole: false,
+            printed_jig: false,
         }
     }
 }

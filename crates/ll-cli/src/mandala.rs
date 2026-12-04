@@ -90,6 +90,8 @@ pub(crate) struct Options {
     pub(crate) frame_back: bool,
     /// `--printed-keyhole`: a printed keyhole insert for the back panel.
     pub(crate) printed_keyhole: bool,
+    /// `--printed-jig`: printed jig corners in place of corner locators.
+    pub(crate) printed_jig: bool,
     /// `--backlit`: no back layer, a diffuser behind.
     pub(crate) backlit: bool,
     /// `--combs`: printed edge combs instead of spacer discs.
@@ -155,6 +157,7 @@ impl Default for Options {
             frame: false,
             frame_back: false,
             printed_keyhole: false,
+            printed_jig: false,
             combs: false,
             printed_diffuser: false,
             layer_thickness: Vec::new(),
@@ -305,6 +308,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
     p.make.frame = o.frame;
     p.make.frame_back = o.frame && o.frame_back;
     p.make.printed_keyhole = p.make.frame_back && o.printed_keyhole;
+    p.make.printed_jig = o.fence && o.printed_jig;
     p.make.combs = o.combs && !o.glued;
     p.make.printed_diffuser = o.printed_diffuser && o.backlit;
     if o.backlit {
@@ -472,6 +476,30 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         ));
         prints.push(("keyhole.3mf".to_owned(), bytes));
         prints.push(("keyhole.stl".to_owned(), ll_print::stl::stl(&solid)));
+    }
+    if p.make.printed_jig {
+        if ll_engine::jig::jig_asked(&p, o.stock, o.thickness) {
+            match ll_engine::jig::jig_corners(&p, o.stock, o.thickness)? {
+                Some(j) => {
+                    report.push(format!(
+                        "info: jig corners: 2 printed, {} mm tall, in place of the corner locators; {}.",
+                        ll_export::svg::write::mm(j.height),
+                        ll_engine::jig::filament_words(&j)
+                    ));
+                    prints.push(("jig.3mf".to_owned(), ll_engine::jig::three_mf(&j)?));
+                    prints.push(("jig.stl".to_owned(), ll_engine::jig::stl(&j)));
+                }
+                None => report.push(format!(
+                    "warning: jig corners: the pair doesn't fit the {}'s bed, so the corner locators are cut instead.",
+                    ll_print::printer::X2D.name
+                )),
+            }
+        } else {
+            report.push(
+                "info: jig corners: not needed; the piece gets a whole fence ring (or arcs, if round) on the sheet."
+                    .to_owned(),
+            );
+        }
     }
     if p.make.printed_diffuser {
         if ll_engine::backlit::diffuser_printed(&p) {
@@ -1228,6 +1256,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--printed-jig" => {
+                o.printed_jig = true;
+                i += 1;
+                continue;
+            }
             "--printed-keyhole" => {
                 o.printed_keyhole = true;
                 i += 1;
@@ -1241,6 +1274,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
+    }
+    if o.printed_jig && !(o.fence && o.glued) {
+        return Err("--printed-jig goes with --fence on a glued piece".to_owned());
     }
     if o.printed_keyhole && !o.frame_back {
         return Err("--printed-keyhole goes on the --frame-back panel".to_owned());
@@ -1388,6 +1424,43 @@ mod tests {
             assert!(ll_export::svg::lint::lint(&ll_export::svg::write::write(&s.doc)).is_empty());
         }
         assert!(out.total_time.starts_with("about"));
+    }
+
+    #[test]
+    fn printed_jig_corners_replace_the_corner_locators() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--assembly",
+            "glued",
+            "--fence",
+            "--printed-jig",
+            "--outline",
+            "rect",
+            "--width",
+            "280",
+            "--height",
+            "280",
+            "--accept-notes",
+        ]))
+        .unwrap();
+        let out = run(&o).unwrap();
+        let names: Vec<&str> = out.prints.iter().map(|p| p.0.as_str()).collect();
+        assert_eq!(names, ["jig.3mf", "jig.stl"]);
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.starts_with("info: jig corners: 2 printed, 6 mm tall")),
+            "{:?}",
+            out.report
+        );
+        assert!(out.assembly.iter().any(|l| l.starts_with("Jig corners:")));
+        assert!(parse(&args(&["--printed-jig"])).is_err());
+        assert!(
+            parse(&args(&["--fence", "--printed-jig"])).is_err(),
+            "spaced"
+        );
     }
 
     #[test]

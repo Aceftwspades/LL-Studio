@@ -13,6 +13,7 @@ pub mod export;
 pub mod fingerprint;
 pub mod hanger;
 pub mod inlay;
+pub mod jig;
 pub mod key;
 pub mod lamp;
 pub mod names;

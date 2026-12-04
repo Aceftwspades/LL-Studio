@@ -434,7 +434,14 @@ fn assembly_steps_without_frame(
                     n - 1
                 ));
             }
-            if corner_locators(piece, stock) && frame_rings(piece, stock, thickness).is_none() {
+            if let Ok(Some(j)) = crate::jig::jig_corners(piece, stock, thickness) {
+                steps.push(format!(
+                    "Jig corners: the piece is too big for a whole fence ring on the sheet, so 2 printed L-shaped corners ({} mm tall, 0.2 mm clear of the outline) hug two opposite corners. Stick them to a flat base board (waxed paper on top) with double-sided tape around layer 1, as it lies in the cut file, and put a strip of tape on their inner faces so squeeze-out doesn't stick; drop each layer in between them as you glue it. The front layer stands above them, so the board and weights press it flat.",
+                    ll_export::svg::write::mm(j.height)
+                ));
+            } else if corner_locators(piece, stock)
+                && frame_rings(piece, stock, thickness).is_none()
+            {
                 steps.push(format!(
                     "Corner locators: the piece is too big for a whole fence ring on the sheet, so each course is 2 L-shaped locators that hug two opposite corners ({} in all, 0.2 mm clear of the outline). Glue the first pair to a flat base board (waxed paper on top) around layer 1, then each next pair on top; drop each layer in between them as you glue it.",
                     2 * (n - 1)
@@ -941,6 +948,21 @@ pub fn bom_woods(
             "the gluing jig",
         ));
     }
+    if let Ok(Some(j)) = crate::jig::jig_corners(piece, stock, thickness) {
+        out.push(Line::new(
+            Fab::Print,
+            format!(
+                "jig corner ({} mm tall), {}",
+                mm(j.height),
+                ll_print::printer::PLA_BASIC_BLACK.name
+            ),
+            "2",
+            format!(
+                "the gluing jig: print jig.3mf upright, no supports; {}",
+                crate::jig::filament_words(&j)
+            ),
+        ));
+    }
     let locs = count(&|p| matches!(p, PartKind::Locator(_)));
     if locs > 0 {
         out.push(Line::new(
@@ -1263,7 +1285,7 @@ pub fn corner_locators(piece: &Piece, stock: (i32, i32)) -> bool {
 /// The two locators' material, in piece coordinates: the fence ring
 /// (0.2 mm clear of the outline, 8 mm wide) inside two opposite corner
 /// windows of the outline's box, each 35% of its longer side.
-fn locator_shapes(piece: &Piece) -> Result<[Vec<Shape>; 2], EvalError> {
+pub(crate) fn locator_shapes(piece: &Piece) -> Result<[Vec<Shape>; 2], EvalError> {
     let Some(c) = crate::pipeline::outline_contour(&piece.outline) else {
         return Ok([Vec::new(), Vec::new()]);
     };
@@ -1633,7 +1655,9 @@ pub fn plan_sheets_woods(
             (n - 1) * usize::try_from(k).unwrap_or(0),
         ));
     }
-    let locators = corner_locators(piece, stock) && frame.is_none();
+    // Printed jig corners take the laser locators' place where they fit.
+    let printed_jig = crate::jig::jig_corners(piece, stock, thickness)?.is_some();
+    let locators = corner_locators(piece, stock) && frame.is_none() && !printed_jig;
     let loc_boxes = if locators {
         let shapes = locator_shapes(piece).map_err(|e| e.to_string())?;
         shapes.map(|s| {
@@ -2739,6 +2763,60 @@ mod nested_tests {
         assert!(shape_box(&a).0 < 0 && shape_box(&b).2 > 0);
         let steps = assembly_steps(&p, sheets.len(), stock, 3_000);
         assert!(steps.iter().any(|l| l.starts_with("Corner locators:")));
+        // Printed jig corners take their place: none cut, two printed, one
+        // course tall (2 layers: 3 mm), side by side within the bed.
+        let mut q = p.clone();
+        q.make.printed_jig = true;
+        let j = crate::jig::jig_corners(&q, stock, 3_000).unwrap().unwrap();
+        assert_eq!(j.height, 3_000);
+        for (s, at) in j.solids.iter().zip(j.at) {
+            assert!(s.is_closed());
+            let (lo, hi) = s.bounds();
+            assert_eq!((lo[2], hi[2]), (0, 3_000));
+            assert!(at[0] + lo[0] >= 5_000 && at[0] + hi[0] <= 251_000);
+            assert!(at[1] + lo[1] >= 5_000 && at[1] + hi[1] <= 251_000);
+        }
+        // The two don't touch.
+        let (a0, a1) = j.solids[0].bounds();
+        let (b0, b1) = j.solids[1].bounds();
+        let apart = a1[0] < b0[0] || b1[0] < a0[0] || a1[1] < b0[1] || b1[1] < a0[1];
+        let footprint = |s: &ll_mesh::solid::Solid| {
+            let top: std::collections::BTreeSet<(i32, i32)> = s
+                .vertices
+                .iter()
+                .filter(|v| v[2] == 3_000)
+                .map(|v| (v[0], v[1]))
+                .collect();
+            top
+        };
+        assert!(apart || footprint(&j.solids[0]).is_disjoint(&footprint(&j.solids[1])));
+        // Nested: the pair takes little more than one corner's box.
+        let side = 120_000 * 35 / 100;
+        let span = |k: usize| a1[k].max(b1[k]) - a0[k].min(b0[k]);
+        assert!(
+            span(0) < side + 20_000 && span(1) < side + 20_000,
+            "{} × {}",
+            span(0),
+            span(1)
+        );
+        assert!(crate::jig::three_mf(&j).unwrap().starts_with(b"PK"));
+        let sheets = export_sheets(&q, &e, &acks, stock).unwrap().unwrap();
+        assert!(
+            !sheets
+                .iter()
+                .flat_map(|s| s.parts.clone())
+                .any(|k| matches!(k, PartKind::Locator(_)))
+        );
+        let b = ll_export::bom::text(&bom(&q, &sheets, stock, 3_000, "Ply"));
+        assert!(!b.iter().any(|l| l.contains("corner locator")));
+        assert!(
+            b.iter().any(|l| l.contains("2 × jig corner (3 mm tall)")),
+            "{b:?}"
+        );
+        let steps = assembly_steps(&q, sheets.len(), stock, 3_000);
+        assert!(steps.iter().any(|l| l.starts_with("Jig corners:")));
+        // Not asked: none.
+        assert!(crate::jig::jig_corners(&p, stock, 3_000).unwrap().is_none());
     }
 
     #[test]
