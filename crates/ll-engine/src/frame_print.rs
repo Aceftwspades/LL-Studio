@@ -45,15 +45,11 @@ pub fn depth(piece: &Piece, thickness: i32) -> i32 {
     n * thickness + (n - 1).max(0) * gap
 }
 
-/// The printed frame's solid, its 3MF (in the middle of the X2D's plate,
-/// PLA Basic Black) and its filament and time in words.
+/// The piece's outline on the plate: y up, one positive ring.
 ///
 /// # Errors
-/// When the piece doesn't get a printed frame, or meshing fails.
-pub fn printed_frame(piece: &Piece, thickness: i32) -> Result<(Solid, Vec<u8>, String), String> {
-    if !frame_printed(piece) {
-        return Err("this piece doesn't get a printed frame".to_owned());
-    }
+/// When the outline can't be drawn.
+pub fn plate_outline(piece: &Piece) -> Result<ll_core::ops::Shape, String> {
     let c = outline_contour(&piece.outline).ok_or("the outline can't be drawn")?;
     // Cut-file y runs down; the plate's runs up.
     let mut ring: Vec<_> = flatten(&c, TOL_FULL)
@@ -63,7 +59,32 @@ pub fn printed_frame(piece: &Piece, thickness: i32) -> Result<(Solid, Vec<u8>, S
     if area2(&ring) < 0 {
         ring.reverse();
     }
-    let solid = ll_print::frame::frame(&[vec![ring]], depth(piece, thickness))?;
+    Ok(vec![ring])
+}
+
+/// The print check of `piece`'s printed frame, or `None` when it passes
+/// (or there's no printed frame).
+///
+/// # Errors
+/// When the outline can't be drawn or an offset fails.
+pub fn print_check(piece: &Piece, thickness: i32) -> Result<Option<String>, String> {
+    if !frame_printed(piece) {
+        return Ok(None);
+    }
+    let slabs = ll_print::frame::slabs(&[plate_outline(piece)?], depth(piece, thickness))?;
+    crate::print_check::sentence("printed frame", &slabs)
+}
+
+/// The printed frame's solid, its 3MF (in the middle of the X2D's plate,
+/// PLA Basic Black) and its filament and time in words.
+///
+/// # Errors
+/// When the piece doesn't get a printed frame, or meshing fails.
+pub fn printed_frame(piece: &Piece, thickness: i32) -> Result<(Solid, Vec<u8>, String), String> {
+    if !frame_printed(piece) {
+        return Err("this piece doesn't get a printed frame".to_owned());
+    }
+    let solid = ll_print::frame::frame(&[plate_outline(piece)?], depth(piece, thickness))?;
     let (lo, hi) = solid.bounds();
     let bytes = ll_print::threemf::three_mf(&[ll_print::Part {
         name: "frame".to_owned(),
@@ -143,5 +164,14 @@ mod tests {
         p.make.frame = false;
         p.make.combs = true;
         assert!(!frame_printed(&p));
+    }
+
+    #[test]
+    fn a_round_frame_passes_the_print_check() {
+        let mut p = mandala_piece(3, 150_000, 6_000, Wood::PLY);
+        p.make.printed_frame = true;
+        assert_eq!(print_check(&p, 3_000), Ok(None));
+        p.make.printed_frame = false;
+        assert_eq!(print_check(&p, 3_000), Ok(None));
     }
 }

@@ -496,6 +496,9 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "info: frame: printed in one piece, {} mm deep, its lip over the front layer's rim by 3 mm; {words}.",
                 ll_export::svg::write::mm(ll_engine::frame_print::depth(&p, o.thickness))
             ));
+            if let Some(w) = ll_engine::frame_print::print_check(&p, o.thickness)? {
+                report.push(format!("warning: frame: {w}"));
+            }
             prints.push(("frame.3mf".to_owned(), bytes));
             prints.push(("frame.stl".to_owned(), ll_print::stl::stl(&solid)));
         } else {
@@ -517,6 +520,9 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                         ll_export::svg::write::mm(j.height),
                         ll_engine::jig::filament_words(&j)
                     ));
+                    if let Some(w) = &j.check {
+                        report.push(format!("warning: jig corners: {w}"));
+                    }
                     prints.push(("jig.3mf".to_owned(), ll_engine::jig::three_mf(&j)?));
                     prints.push(("jig.stl".to_owned(), ll_engine::jig::stl(&j)));
                 }
@@ -539,6 +545,9 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "info: diffuser: printed, {} mm thick; {words}.",
                 ll_export::svg::write::mm(solid.bounds().1[2])
             ));
+            if let Some(w) = ll_engine::backlit::diffuser_check(&p)? {
+                report.push(format!("warning: diffuser: {w}"));
+            }
             prints.push(("diffuser.3mf".to_owned(), bytes));
             prints.push(("diffuser.stl".to_owned(), ll_print::stl::stl(&solid)));
         } else {

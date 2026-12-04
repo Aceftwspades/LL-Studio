@@ -19,6 +19,7 @@ pub mod key;
 pub mod lamp;
 pub mod names;
 pub mod pipeline;
+pub mod print_check;
 pub mod puzzle;
 pub mod scene;
 pub mod sign;

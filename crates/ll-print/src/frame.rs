@@ -32,6 +32,14 @@ const TOL: i32 = 5;
 /// # Errors
 /// When `depth` is out of 1–250 mm, or an offset or meshing fails.
 pub fn frame(outline: &[Shape], depth: i32) -> Result<Solid, String> {
+    slab_stack(&slabs(outline, depth)?).map_err(|e| e.to_string())
+}
+
+/// [`frame`]'s slabs, bottom up, for the print check.
+///
+/// # Errors
+/// As [`frame`], bar meshing.
+pub fn slabs(outline: &[Shape], depth: i32) -> Result<Vec<SlabSpec>, String> {
     if !(1_000..=250_000).contains(&depth) {
         return Err(format!("a frame must be 1–250 mm deep, not {depth} µm"));
     }
@@ -43,7 +51,7 @@ pub fn frame(outline: &[Shape], depth: i32) -> Result<Solid, String> {
     let lip = boolean(&outer, &window, Bool::Difference).map_err(e)?;
     let relief = crate::comb::RELIEF;
     let relieved = offset(&lip, -relief.1, TOL).map_err(e)?;
-    slab_stack(&[
+    Ok(vec![
         SlabSpec {
             shapes: relieved,
             z0: 0,
@@ -60,7 +68,6 @@ pub fn frame(outline: &[Shape], depth: i32) -> Result<Solid, String> {
             z1: LIP + depth,
         },
     ])
-    .map_err(|e| e.to_string())
 }
 
 /// The frame's footprint across, µm, for an outline `size` across.

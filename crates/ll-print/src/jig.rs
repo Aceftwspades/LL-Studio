@@ -19,6 +19,14 @@ const TOL: i32 = 5;
 /// # Errors
 /// When `height` is under 1 mm or over 250 mm, or meshing fails.
 pub fn corner(footprint: Vec<Shape>, height: i32) -> Result<Solid, String> {
+    slab_stack(&corner_slabs(footprint, height)?).map_err(|e| e.to_string())
+}
+
+/// [`corner`]'s slabs, bottom up, for the print check.
+///
+/// # Errors
+/// As [`corner`], bar meshing.
+pub fn corner_slabs(footprint: Vec<Shape>, height: i32) -> Result<Vec<SlabSpec>, String> {
     let relief = crate::comb::RELIEF;
     if !(1_000..=250_000).contains(&height) {
         return Err(format!(
@@ -27,7 +35,7 @@ pub fn corner(footprint: Vec<Shape>, height: i32) -> Result<Solid, String> {
         ));
     }
     let relieved = offset(&footprint, -relief.1, TOL).map_err(|e| e.to_string())?;
-    slab_stack(&[
+    Ok(vec![
         SlabSpec {
             shapes: relieved,
             z0: 0,
@@ -39,7 +47,6 @@ pub fn corner(footprint: Vec<Shape>, height: i32) -> Result<Solid, String> {
             z1: height,
         },
     ])
-    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

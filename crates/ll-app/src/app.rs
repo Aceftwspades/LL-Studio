@@ -387,6 +387,15 @@ struct Prefs {
     printer_result: String,
 }
 
+/// A printed part's print check after its line in the export summary.
+fn check_words(check: Result<Option<String>, String>) -> String {
+    match check {
+        Ok(Some(w)) => format!(" {w}"),
+        Ok(None) => String::new(),
+        Err(e) => format!(" The print check failed: {e}."),
+    }
+}
+
 impl App {
     /// A new window with a 5-layer, 260 mm mandala.
     pub(crate) fn new(ctx: &egui::Context) -> Self {
@@ -1279,7 +1288,10 @@ impl App {
                 Ok(words)
             },
         ) {
-            Ok(words) => format!(" Print the frame from frame.3mf ({words})."),
+            Ok(words) => format!(
+                " Print the frame from frame.3mf ({words}).{}",
+                check_words(ll_engine::frame_print::print_check(piece, self.thickness()))
+            ),
             Err(e) => format!(" The frame couldn't be written: {e}."),
         }
     }
@@ -1300,8 +1312,9 @@ impl App {
                 Ok(())
             }) {
                 Ok(()) => format!(
-                    " Print the jig corners from jig.3mf ({}).",
-                    ll_engine::jig::filament_words(&j)
+                    " Print the jig corners from jig.3mf ({}).{}",
+                    ll_engine::jig::filament_words(&j),
+                    check_words(Ok(j.check.clone()))
                 ),
                 Err(e) => format!(" The jig corners couldn't be written: {e}."),
             },
@@ -1346,7 +1359,10 @@ impl App {
             )?;
             Ok(words)
         }) {
-            Ok(words) => format!(" Print the diffuser from diffuser.3mf ({words})."),
+            Ok(words) => format!(
+                " Print the diffuser from diffuser.3mf ({words}).{}",
+                check_words(ll_engine::backlit::diffuser_check(piece))
+            ),
             Err(e) => format!(" The diffuser couldn't be written: {e}."),
         }
     }

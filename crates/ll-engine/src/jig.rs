@@ -23,6 +23,8 @@ pub struct JigCorners {
     pub at: [[i32; 3]; 2],
     /// Their height, µm: one course per layer behind the front.
     pub height: i32,
+    /// The print check, when it finds something.
+    pub check: Option<String>,
 }
 
 /// Cut-file shapes (y down) as plate shapes (y up): the same outline seen
@@ -88,6 +90,9 @@ pub fn jig_corners(
     let height = courses * thickness;
     let [a, b] = locator_shapes(piece).map_err(|e| e.to_string())?;
     let (a, b) = (y_up(&a), y_up(&b));
+    let mut slabs = ll_print::jig::corner_slabs(a.clone(), height)?;
+    slabs.extend(ll_print::jig::corner_slabs(b.clone(), height)?);
+    let check = crate::print_check::sentence("jig corners", &slabs)?;
     let (ba, bb) = (bbox(&a), bbox(&b));
     // The first corner at the origin. The second (the opposite corner,
     // its legs on the other two sides) is tried nested against it, moved
@@ -132,6 +137,7 @@ pub fn jig_corners(
         solids,
         at: [at, at],
         height,
+        check,
     }))
 }
 

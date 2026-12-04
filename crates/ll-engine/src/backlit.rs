@@ -110,6 +110,23 @@ pub fn diffuser_thickness(piece: &Piece) -> i32 {
     }
 }
 
+/// The print check of `piece`'s printed diffuser, or `None` when it
+/// passes (or the diffuser isn't printed).
+///
+/// # Errors
+/// When the outline can't be drawn or an offset fails.
+pub fn diffuser_check(piece: &Piece) -> Result<Option<String>, String> {
+    if !diffuser_printed(piece) {
+        return Ok(None);
+    }
+    let slabs = [ll_mesh::solid::SlabSpec {
+        shapes: vec![crate::frame_print::plate_outline(piece)?],
+        z0: 0,
+        z1: diffuser_thickness(piece),
+    }];
+    crate::print_check::sentence("printed diffuser", &slabs)
+}
+
 /// The printed diffuser: the outline, flat, [`diffuser_thickness`] thick, with its 3MF (in the middle of the X2D's plate, Jade White) and
 /// filament estimate in words.
 ///
@@ -119,16 +136,8 @@ pub fn printed_diffuser(piece: &Piece) -> Result<(ll_mesh::solid::Solid, Vec<u8>
     if !diffuser_printed(piece) {
         return Err("the diffuser isn't printed for this piece".to_owned());
     }
-    let c = outline_contour(&piece.outline).ok_or("the outline can't be drawn")?;
-    // Cut-file y runs down; the plate's runs up.
-    let mut ring: Vec<_> = flatten(&c, TOL_FULL)
-        .into_iter()
-        .map(|p| ll_core::geom::Point::new(p.x, -p.y))
-        .collect();
-    if area2(&ring) < 0 {
-        ring.reverse();
-    }
-    let solid = ll_print::diffuser::panel(vec![vec![ring]], diffuser_thickness(piece))
+    let outline = crate::frame_print::plate_outline(piece)?;
+    let solid = ll_print::diffuser::panel(vec![outline], diffuser_thickness(piece))
         .map_err(|e| e.to_string())?;
     let white = ll_print::printer::PLA_BASIC_JADE_WHITE;
     let bed = ll_print::printer::X2D.bed;
@@ -289,5 +298,33 @@ mod tests {
             .dark()
         );
         assert!(ThroughLight { window: 0, ..t }.dark());
+    }
+
+    #[test]
+    fn a_round_diffuser_passes_the_print_check_and_a_spiky_star_does_not() {
+        let mut p = mandala_piece(3, 150_000, 6_000, Wood::PLY);
+        ll_gen::recipe::backlit(&mut p);
+        p.make.printed_diffuser = true;
+        assert!(diffuser_printed(&p));
+        assert_eq!(diffuser_check(&p), Ok(None));
+        // An 8-point star, its points about 21° sharp.
+        let points: Vec<(i32, i32)> = (0..16)
+            .map(|k| {
+                let a = f64::from(k) * core::f64::consts::PI / 8.0;
+                let r = if k % 2 == 0 { 60_000.0 } else { 20_000.0 };
+                #[expect(clippy::cast_possible_truncation, reason = "µm, within ±60 mm")]
+                let pt = ((r * libm::cos(a)) as i32, (r * libm::sin(a)) as i32);
+                pt
+            })
+            .collect();
+        p.outline = ll_model::project::Outline::Silhouette {
+            w: ll_model::units::Um::new_checked(120_000).unwrap(),
+            h: ll_model::units::Um::new_checked(120_000).unwrap(),
+            frame: ll_model::units::Um::new_checked(4_000).unwrap(),
+            points: std::sync::Arc::new(points),
+            regions: std::sync::Arc::new(Vec::new()),
+        };
+        let w = diffuser_check(&p).unwrap().unwrap();
+        assert!(w.contains("8 places thinner than 0.84 mm"), "{w}");
     }
 }

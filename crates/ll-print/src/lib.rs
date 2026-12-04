@@ -4,6 +4,7 @@
 //!
 //! - [`comb`]: edge combs that hold a spaced stack by its edge.
 //! - [`coupon`]: the print fit coupon's ply slots.
+//! - [`dfm`]: what a slicer can't print well (thin walls, narrow gaps).
 //! - [`diffuser`]: flat printed diffusers and their thickness coupon.
 //! - [`estimate`]: grams and metres of filament, without slicing.
 //! - [`frame`]: one-piece printed frames for small pieces.
@@ -19,6 +20,7 @@
 
 pub mod comb;
 pub mod coupon;
+pub mod dfm;
 pub mod diffuser;
 pub mod estimate;
 pub mod frame;
