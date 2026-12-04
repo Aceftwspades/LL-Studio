@@ -106,6 +106,22 @@ pub struct Piece {
     /// How far it was turned from its place in the frame, radians
     /// (anticlockwise).
     pub turn: f64,
+    /// Its footprint on the plate, turned with the solid (for packing).
+    pub footprint: Vec<Shape>,
+}
+
+/// `p` turned by the angle whose cosine and sine are `c` and `s`, to the
+/// µm.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "µm within the working range"
+)]
+fn turn_by(p: (i32, i32), c: f64, s: f64) -> (i32, i32) {
+    let (x, y) = (f64::from(p.0), f64::from(p.1));
+    (
+        libm::round(x * c - y * s) as i32,
+        libm::round(x * s + y * c) as i32,
+    )
 }
 
 /// The distance from the origin to `ring` along angle `a` (radians), µm:
@@ -370,21 +386,30 @@ pub fn split(outline: &[Shape], depth: i32, cuts: &[f64]) -> Result<Vec<Piece>, 
         let mut solid = slab_stack(&piece).map_err(|e| e.to_string())?;
         let (c, s) = (libm::cos(turn), libm::sin(turn));
         for v in &mut solid.vertices {
-            let (x, y) = (f64::from(v[0]), f64::from(v[1]));
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "µm within the working range"
-            )]
-            let t = (
-                libm::round(x * c - y * s) as i32,
-                libm::round(x * s + y * c) as i32,
-            );
-            (v[0], v[1]) = t;
+            (v[0], v[1]) = turn_by((v[0], v[1]), c, s);
         }
+        let all: Vec<Shape> = piece.iter().flat_map(|s| s.shapes.clone()).collect();
+        let footprint: Vec<Shape> = boolean(&all, &[], Bool::Union)
+            .map_err(e)?
+            .iter()
+            .map(|sh| {
+                sh.iter()
+                    .map(|r| {
+                        r.iter()
+                            .map(|p| {
+                                let q = turn_by((p.x, p.y), c, s);
+                                Point::new(q.0, q.1)
+                            })
+                            .collect()
+                    })
+                    .collect()
+            })
+            .collect();
         out.push(Piece {
             slabs: piece,
             solid,
             turn,
+            footprint,
         });
     }
     Ok(out)

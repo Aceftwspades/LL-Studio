@@ -1281,24 +1281,17 @@ impl App {
             return " The printed frame doesn't fit the printer's bed whole, and only round and rectangular frames are split: use the stacked-ring frame."
                 .to_owned();
         }
-        match ll_engine::frame_print::printed_frame(piece, self.thickness()).and_then(
-            |(parts, words)| {
-                for f in &parts {
-                    io::write_bytes(&self.export_dir, &format!("{}.3mf", f.file), &f.three_mf)?;
-                    io::write_bytes(
-                        &self.export_dir,
-                        &format!("{}.stl", f.file),
-                        &ll_print::stl::stl(&f.solid),
-                    )?;
-                }
-                let files = if parts.len() == 1 {
-                    "frame.3mf".to_owned()
-                } else {
-                    format!("frame_1.3mf to frame_{}.3mf", parts.len())
-                };
-                Ok((files, words))
-            },
-        ) {
+        match ll_engine::frame_print::printed_frame(piece, self.thickness()).and_then(|made| {
+            for (name, bytes) in &made.files {
+                io::write_bytes(&self.export_dir, name, bytes)?;
+            }
+            let files = match made.plates.as_slice() {
+                [one] => one.clone(),
+                [first, .., last] => format!("{first} to {last}"),
+                [] => String::new(),
+            };
+            Ok((files, made.words))
+        }) {
             Ok((files, words)) => format!(
                 " Print the frame from {files} ({words}).{}",
                 check_words(ll_engine::frame_print::print_check(piece, self.thickness()))
@@ -1947,7 +1940,7 @@ impl App {
             if printer && !m.backlit {
                 let was = m.printed_frame;
                 ui.checkbox(&mut m.printed_frame, "Printed frame")
-                    .on_hover_text("The frame printed (lip and walls) instead of cut as rings: in one piece up to 229 mm (frame.3mf), and for bigger round or rectangular pieces in pieces joined by half-laps and filament pins (frame_1.3mf, …)");
+                    .on_hover_text("The frame printed (lip and walls) instead of cut as rings: in one piece up to 229 mm (frame.3mf), and for bigger round or rectangular pieces in pieces joined by half-laps and filament pins, packed onto as few plates as they fit");
                 if m.printed_frame && !was {
                     m.frame = false;
                     m.frame_back = false;

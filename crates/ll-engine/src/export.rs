@@ -975,9 +975,19 @@ pub fn bom_woods(
         ));
     }
     if crate::frame_print::frame_printed(piece) {
-        let words = crate::frame_print::printed_frame(piece, thickness)
-            .map(|(_, w)| format!("; {w}"))
+        let made = crate::frame_print::printed_frame(piece, thickness).ok();
+        let words = made
+            .as_ref()
+            .map(|f| format!("; {}", f.words))
             .unwrap_or_default();
+        let files = made.map_or_else(
+            || "frame.3mf".to_owned(),
+            |f| match f.plates.as_slice() {
+                [one] => one.clone(),
+                [first, .., last] => format!("{first} to {last}"),
+                [] => String::new(),
+            },
+        );
         let n = crate::frame_print::pieces(piece);
         let deep = crate::frame_print::depth(piece, thickness);
         out.push(Line::new(
@@ -989,11 +999,7 @@ pub fn bom_woods(
                 ll_print::printer::PLA_BASIC_BLACK.name
             ),
             n.to_string(),
-            if n > 1 {
-                format!("print frame_1.3mf to frame_{n}.3mf front face down, no supports{words}")
-            } else {
-                format!("print frame.3mf front face down, no supports{words}")
-            },
+            format!("print {files} front face down, no supports{words}"),
         ));
         if n > 1 {
             out.push(Line::new(

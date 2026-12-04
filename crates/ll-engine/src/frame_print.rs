@@ -187,110 +187,184 @@ pub fn print_check(piece: &Piece, thickness: i32) -> Result<Option<String>, Stri
     if !frame_printed(piece) {
         return Ok(None);
     }
-    let slabs: Vec<_> = frame_slabs(piece, thickness)?
-        .into_iter()
-        .flat_map(|(s, _)| s)
-        .collect();
+    let slabs = frame_slabs(piece, thickness)?;
     crate::print_check::sentence("printed frame", &slabs)
 }
 
-/// One printed frame file: the whole frame, or a piece of a split one.
+/// The printed frame's files and what's in them.
 #[derive(Clone, Debug)]
-pub struct FramePart {
-    /// Its file name without the extension: `frame`, or `frame_1` … for
-    /// pieces.
-    pub file: String,
-    /// Its solid.
-    pub solid: Solid,
-    /// Its 3MF, alone in the middle of the X2D's plate, PLA Basic Black.
-    pub three_mf: Vec<u8>,
+pub struct PrintedFrame {
+    /// The files to write, named with their extensions: a 3MF per plate,
+    /// then an STL per piece.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// The 3MF files' names, one per plate.
+    pub plates: Vec<String>,
+    /// The pieces' solids, as placed on their plates.
+    pub solids: Vec<Solid>,
+    /// Filament, time and plates in words.
+    pub words: String,
 }
 
-/// One frame file's slabs, and its solid when already meshed.
-type FileSlabs = (Vec<ll_mesh::solid::SlabSpec>, Option<Solid>);
+/// Room round the edge of a plate and between parts on it, µm.
+const PLATE_GAP: i32 = 5_000;
 
-/// The frame's slabs, one list per file, in the design's place on the
-/// plate (y up).
-fn frame_slabs(piece: &Piece, thickness: i32) -> Result<Vec<FileSlabs>, String> {
+/// The frame's slabs, every piece's, in the design's place on the plate
+/// (y up).
+fn frame_slabs(piece: &Piece, thickness: i32) -> Result<Vec<ll_mesh::solid::SlabSpec>, String> {
     let outline = [plate_outline(piece)?];
     let d = depth(piece, thickness);
     Ok(match cuts(piece) {
         Some(c) => ll_print::frame::split(&outline, d, &c)?
             .into_iter()
-            .map(|p| (p.slabs, Some(p.solid)))
+            .flat_map(|p| p.slabs)
             .collect(),
-        None => vec![(ll_print::frame::slabs(&outline, d)?, None)],
+        None => ll_print::frame::slabs(&outline, d)?,
     })
 }
 
-/// The printed frame's files (one, or one per piece of a split frame) and
-/// their filament and time in words.
+/// The printed frame's files: the whole frame on one plate, or a split
+/// frame's pieces packed onto as few plates as they fit (`ll_print::pack`,
+/// turned in 45° steps), each plate centred on the X2D's bed, and their
+/// filament and time in words.
 ///
 /// # Errors
-/// When the piece doesn't get a printed frame, or meshing fails.
-pub fn printed_frame(piece: &Piece, thickness: i32) -> Result<(Vec<FramePart>, String), String> {
+/// When the piece doesn't get a printed frame, or meshing or packing
+/// fails.
+pub fn printed_frame(piece: &Piece, thickness: i32) -> Result<PrintedFrame, String> {
+    use ll_print::pack::{pack, turn_solid};
     if !frame_printed(piece) {
         return Err("this piece doesn't get a printed frame".to_owned());
     }
-    let all = frame_slabs(piece, thickness)?;
-    let n = all.len();
-    let mut parts = Vec::with_capacity(n);
-    for (k, (slabs, solid)) in all.into_iter().enumerate() {
-        let solid = match solid {
-            Some(s) => s,
-            None => ll_mesh::solid::slab_stack(&slabs).map_err(|e| e.to_string())?,
+    let outline = [plate_outline(piece)?];
+    let d = depth(piece, thickness);
+    // Each piece: its solid and footprint, both lying as split.
+    let pieces: Vec<(Solid, Vec<ll_core::ops::Shape>)> = match cuts(piece) {
+        Some(c) => ll_print::frame::split(&outline, d, &c)?
+            .into_iter()
+            .map(|p| (p.solid, p.footprint))
+            .collect(),
+        None => {
+            let slabs = ll_print::frame::slabs(&outline, d)?;
+            let solid = ll_mesh::solid::slab_stack(&slabs).map_err(|e| e.to_string())?;
+            vec![(solid, slabs[1].shapes.clone())]
+        }
+    };
+    let split = pieces.len() > 1;
+    let place = if split {
+        let fp: Vec<_> = pieces.iter().map(|p| p.1.clone()).collect();
+        pack(&fp, X2D.bed, PLATE_GAP, PLATE_GAP)?
+    } else {
+        vec![ll_print::pack::Placement {
+            plate: 0,
+            turn: 0,
+            at: (0, 0),
+        }]
+    };
+    let n_plates = place.iter().map(|p| p.plate + 1).max().unwrap_or(1);
+    let mut solids: Vec<Solid> = pieces
+        .into_iter()
+        .zip(&place)
+        .map(|((mut s, _), p)| {
+            turn_solid(&mut s, p.turn);
+            s
+        })
+        .collect();
+    let mut files = Vec::new();
+    let mut plates = Vec::new();
+    for plate in 0..n_plates {
+        let on: Vec<usize> = (0..solids.len())
+            .filter(|&k| place[k].plate == plate)
+            .collect();
+        // The plate's parts as packed, then all moved to the bed's middle.
+        let (mut lo, mut hi) = ([i32::MAX; 2], [i32::MIN; 2]);
+        for &k in &on {
+            let (a, b) = solids[k].bounds();
+            let at = place[k].at;
+            lo = [lo[0].min(a[0] + at.0), lo[1].min(a[1] + at.1)];
+            hi = [hi[0].max(b[0] + at.0), hi[1].max(b[1] + at.1)];
+        }
+        let shift = [
+            (X2D.bed.0 - (hi[0] - lo[0])) / 2 - lo[0],
+            (X2D.bed.1 - (hi[1] - lo[1])) / 2 - lo[1],
+        ];
+        let name = |k: usize| {
+            if split {
+                format!("frame piece {}", k + 1)
+            } else {
+                "frame".to_owned()
+            }
         };
-        let file = if n == 1 {
-            "frame".to_owned()
+        let parts: Vec<ll_print::Part<'_>> = on
+            .iter()
+            .map(|&k| ll_print::Part {
+                name: name(k),
+                solid: &solids[k],
+                material: PLA_BASIC_BLACK.name.to_owned(),
+                colour: PLA_BASIC_BLACK.colour,
+                at: [place[k].at.0 + shift[0], place[k].at.1 + shift[1], 0],
+            })
+            .collect();
+        let bytes = ll_print::threemf::three_mf(&parts).map_err(|e| e.to_string())?;
+        let file = if n_plates == 1 {
+            "frame.3mf".to_owned()
         } else {
-            format!("frame_{}", k + 1)
+            format!("frame_plate_{}.3mf", plate + 1)
         };
-        let (lo, hi) = solid.bounds();
-        let three_mf = ll_print::threemf::three_mf(&[ll_print::Part {
-            name: file.clone(),
-            solid: &solid,
-            material: PLA_BASIC_BLACK.name.to_owned(),
-            colour: PLA_BASIC_BLACK.colour,
-            at: [
-                (X2D.bed.0 - (hi[0] - lo[0])) / 2 - lo[0],
-                (X2D.bed.1 - (hi[1] - lo[1])) / 2 - lo[1],
-                0,
-            ],
-        }])
-        .map_err(|e| e.to_string())?;
-        parts.push(FramePart {
-            file,
-            solid,
-            three_mf,
-        });
+        plates.push(file.clone());
+        files.push((file, bytes));
+        // The solids as they sit on the plate.
+        for &k in &on {
+            let at = [place[k].at.0 + shift[0], place[k].at.1 + shift[1]];
+            for v in &mut solids[k].vertices {
+                v[0] += at[0];
+                v[1] += at[1];
+            }
+        }
+    }
+    for (k, s) in solids.iter().enumerate() {
+        let file = if split {
+            format!("frame_piece_{}.stl", k + 1)
+        } else {
+            "frame.stl".to_owned()
+        };
+        files.push((file, ll_print::stl::stl(s)));
     }
     let (mut grams, mut metres, mut secs) = (0.0, 0.0, 0.0);
-    for p in &parts {
-        let e = ll_print::estimate::filament(
-            &p.solid,
-            1,
-            ll_print::estimate::STRUCTURAL,
-            PLA_BASIC_BLACK,
-        );
-        grams += e.grams;
-        metres += e.metres;
+    for plate in 0..n_plates {
+        let on: Vec<(&Solid, u32)> = solids
+            .iter()
+            .zip(&place)
+            .filter(|(_, p)| p.plate == plate)
+            .map(|(s, _)| (s, 1))
+            .collect();
+        for (s, _) in &on {
+            let e =
+                ll_print::estimate::filament(s, 1, ll_print::estimate::STRUCTURAL, PLA_BASIC_BLACK);
+            grams += e.grams;
+            metres += e.metres;
+        }
         secs += ll_print::estimate::plate_time(
-            &[(&p.solid, 1)],
+            &on,
             ll_print::estimate::STRUCTURAL,
             ll_print::estimate::X2D_STANDARD,
         );
     }
-    let plates = if n == 1 {
-        String::new()
-    } else {
-        format!("{n} pieces, one plate each: ")
+    let lead = match (split, n_plates) {
+        (false, _) => String::new(),
+        (true, 1) => format!("{} pieces on one plate: ", solids.len()),
+        (true, p) => format!("{} pieces on {p} plates: ", solids.len()),
     };
     let words = format!(
-        "{plates}about {grams:.0} g ({metres:.1} m) of {}, {}, an estimate",
+        "{lead}about {grams:.0} g ({metres:.1} m) of {}, {}, an estimate",
         PLA_BASIC_BLACK.name,
         ll_print::estimate::time_words(secs)
     );
-    Ok((parts, words))
+    Ok(PrintedFrame {
+        files,
+        plates,
+        solids,
+        words,
+    })
 }
 
 /// How many pieces the printed frame is in (1 when whole).
@@ -304,8 +378,18 @@ pub fn pieces(piece: &Piece) -> usize {
 pub fn step(piece: &Piece, thickness: i32) -> String {
     let n = pieces(piece);
     let join = if n > 1 {
+        let files = match printed_frame(piece, thickness).map(|f| f.plates) {
+            Ok(p) if p.len() == 1 => format!("{n} pieces on one plate, {}", p[0]),
+            Ok(p) => format!(
+                "{n} pieces on {} plates, {} to {}",
+                p.len(),
+                p[0],
+                p[p.len() - 1]
+            ),
+            Err(_) => format!("{n} pieces"),
+        };
         format!(
-            "Frame (printed in {n} pieces, frame_1.3mf to frame_{n}.3mf: print each front face down, no supports): first join the pieces into a ring, face down on a flat table. Each piece's inner lap drops down inside the next piece's outer lap; push a pin cut from 1.75 mm filament, {} mm long, into the hole in each joint, and wick {} into the joints. Then lay it face down,",
+            "Frame (printed in {files}: print them front face down, no supports): first join the pieces into a ring, face down on a flat table. Each piece's inner lap drops down inside the next piece's outer lap; push a pin cut from 1.75 mm filament, {} mm long, into the hole in each joint, and wick {} into the joints. Then lay it face down,",
             ll_export::svg::write::mm(depth(piece, thickness) + ll_print::frame::LIP),
             adhesive(Stuff::Pla, Stuff::Pla)
         )
@@ -332,12 +416,14 @@ mod tests {
         assert!(frame_printed(&p));
         // 3 layers of 3 mm, 2 gaps of 6 mm.
         assert_eq!(depth(&p, 3_000), 21_000);
-        let (parts, words) = printed_frame(&p, 3_000).unwrap();
-        assert_eq!(parts.len(), 1);
-        assert_eq!(parts[0].file, "frame");
-        assert!(parts[0].solid.is_closed());
-        assert_eq!(parts[0].solid.bounds().1[2], ll_print::frame::LIP + 21_000);
-        assert!(parts[0].three_mf.starts_with(b"PK"));
+        let made = printed_frame(&p, 3_000).unwrap();
+        let words = made.words;
+        let names: Vec<&str> = made.files.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(names, ["frame.3mf", "frame.stl"]);
+        assert_eq!(made.solids.len(), 1);
+        assert!(made.solids[0].is_closed());
+        assert_eq!(made.solids[0].bounds().1[2], ll_print::frame::LIP + 21_000);
+        assert!(made.files[0].1.starts_with(b"PK"));
         assert!(words.contains("min to print"), "{words}");
         assert!(step(&p, 3_000).contains("21 mm deep"));
         // The scene shows its walls through the stack and its lip in front.
@@ -376,34 +462,40 @@ mod tests {
     fn big_frames_split_into_pieces_that_fit_the_bed() {
         use ll_model::units::Um;
         let room = X2D.bed.0 - 2 * BED_MARGIN;
-        let check = |p: &Piece, n: usize| {
+        let check = |p: &Piece, n: usize, plates: usize| {
             let c = cuts(p).unwrap();
             assert_eq!(c.len(), n, "{c:?}");
-            let (parts, words) = printed_frame(p, 3_000).unwrap();
-            assert_eq!(parts.len(), n);
-            for (k, f) in parts.iter().enumerate() {
-                assert_eq!(f.file, format!("frame_{}", k + 1));
-                assert!(f.solid.is_closed());
-                let (lo, hi) = f.solid.bounds();
+            let made = printed_frame(p, 3_000).unwrap();
+            assert_eq!(made.solids.len(), n);
+            assert_eq!(made.plates.len(), plates, "{:?}", made.plates);
+            assert_eq!(made.files.len(), plates + n);
+            for (k, s) in made.solids.iter().enumerate() {
+                assert_eq!(
+                    made.files[plates + k].0,
+                    format!("frame_piece_{}.stl", k + 1)
+                );
+                assert!(s.is_closed());
+                // On the bed, 5 mm in from its edges.
+                let (lo, hi) = s.bounds();
+                assert!(lo[0] >= BED_MARGIN && lo[1] >= BED_MARGIN, "{lo:?}");
                 assert!(
-                    hi[0] - lo[0] <= room && hi[1] - lo[1] <= room,
-                    "{lo:?} {hi:?}"
+                    hi[0] <= room + BED_MARGIN && hi[1] <= room + BED_MARGIN,
+                    "{hi:?}"
                 );
             }
-            assert!(
-                words.starts_with(&format!("{n} pieces, one plate each")),
-                "{words}"
-            );
             let st = step(p, 3_000);
             assert!(
-                st.contains(&format!("frame_{n}.3mf")) && st.contains("1.75 mm filament"),
+                st.contains(&made.plates[plates - 1]) && st.contains("1.75 mm filament"),
                 "{st}"
             );
+            made.words
         };
-        // A 300 mm circle: 4 quarters (halves and thirds are too long).
+        // A 300 mm circle: 4 quarters (halves and thirds are too long),
+        // nested on one plate.
         let mut p = mandala_piece(3, 300_000, 6_000, Wood::PLY);
         p.make.printed_frame = true;
-        check(&p, 4);
+        let words = check(&p, 4, 1);
+        assert!(words.starts_with("4 pieces on one plate"), "{words}");
         assert_eq!(print_check(&p, 3_000), Ok(None));
         // A 400 × 200 rectangle: its corners, and the long sides' middles.
         p.outline = Outline::RoundedRect {
@@ -411,7 +503,8 @@ mod tests {
             h: Um::new_checked(200_000).unwrap(),
             r: Um::new_checked(10_000).unwrap(),
         };
-        check(&p, 6);
+        // 6 pieces on 2 plates.
+        check(&p, 6, 2);
         assert_eq!(print_check(&p, 3_000), Ok(None));
         // Silhouettes aren't split.
         p.outline = Outline::Silhouette {

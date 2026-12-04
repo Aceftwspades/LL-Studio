@@ -12,6 +12,7 @@
 //! - [`hardware`]: the fit coupon's magnet, insert and pin holes.
 //! - [`jig`]: printed corners for the gluing jig.
 //! - [`keyhole`]: the frame back's printed keyhole insert.
+//! - [`pack`]: several parts on as few plates as they fit, in 45° turns.
 //! - [`printer`]: printer and filament built-ins (the X2D).
 //! - [`stl`]: binary STL, one solid per file (the last resort, PLAN §9.2
 //!   Exports 3).
@@ -28,6 +29,7 @@ pub mod glb;
 pub mod hardware;
 pub mod jig;
 pub mod keyhole;
+pub mod pack;
 pub mod printer;
 pub mod stl;
 pub mod threemf;

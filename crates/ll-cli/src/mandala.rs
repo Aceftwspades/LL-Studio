@@ -491,24 +491,22 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     }
     if p.make.printed_frame {
         if ll_engine::frame_print::frame_printed(&p) {
-            let (parts, words) = ll_engine::frame_print::printed_frame(&p, o.thickness)?;
+            let made = ll_engine::frame_print::printed_frame(&p, o.thickness)?;
+            let n = made.solids.len();
             report.push(format!(
-                "info: frame: printed in {}, {} mm deep, its lip over the front layer's rim by 3 mm; {words}.",
-                if parts.len() == 1 {
+                "info: frame: printed in {}, {} mm deep, its lip over the front layer's rim by 3 mm; {}.",
+                if n == 1 {
                     "one piece".to_owned()
                 } else {
-                    format!("{} pieces joined by half-laps and filament pins", parts.len())
+                    format!("{n} pieces joined by half-laps and filament pins")
                 },
-                ll_export::svg::write::mm(ll_engine::frame_print::depth(&p, o.thickness))
+                ll_export::svg::write::mm(ll_engine::frame_print::depth(&p, o.thickness)),
+                made.words
             ));
             if let Some(w) = ll_engine::frame_print::print_check(&p, o.thickness)? {
                 report.push(format!("warning: frame: {w}"));
             }
-            for f in parts {
-                let stl = ll_print::stl::stl(&f.solid);
-                prints.push((format!("{}.3mf", f.file), f.three_mf));
-                prints.push((format!("{}.stl", f.file), stl));
-            }
+            prints.extend(made.files);
         } else {
             report.push(format!(
                 "warning: frame: a printed frame for this piece doesn't fit the {}'s bed whole (up to {} mm across), and only round and rectangular frames are split into pieces; use --ring-frame for the laser frame.",
@@ -1522,11 +1520,12 @@ mod tests {
         .unwrap();
         // 260 mm: split, each piece with its own files.
         let out = run(&big).unwrap();
+        // The 4 quarters nest on one plate.
         let names: Vec<&str> = out.prints.iter().map(|p| p.0.as_str()).collect();
-        let n = names.len() / 2;
+        let n = names.len() - 1;
         assert!(n >= 3, "{names:?}");
-        assert_eq!(names[0], "frame_1.3mf");
-        assert_eq!(names[2 * n - 1], format!("frame_{n}.stl"));
+        assert_eq!(names[0], "frame.3mf");
+        assert_eq!(names[n], format!("frame_piece_{n}.stl"));
         assert!(
             !out.report.iter().any(|l| l.starts_with("warning: frame")),
             "{:?}",
