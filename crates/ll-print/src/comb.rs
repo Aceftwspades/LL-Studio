@@ -14,6 +14,12 @@
 //! so a 3.2 mm sheet sits as snugly as a 2.8 mm one. Every finger between
 //! two layers holds the stack's gap; the end fingers hold the back and
 //! front layers in.
+//!
+//! With [`CombSpec::ribs`], each slot is [`RIB`] wider and each of its
+//! walls carries a triangular crush rib [`RIB`] tall halfway down
+//! (PLAN §9.2: "optional 0.3 mm crush ribs absorb ±0.15 mm"): a sheet from
+//! [`RIB`] thinner to [`RIB`] thicker than the slot's nominal width holds,
+//! the ribs crushing as it goes in.
 
 use ll_core::flatten::area2;
 use ll_core::geom::Point;
@@ -40,6 +46,10 @@ pub const FIT: i32 = 150;
 /// narrow the slots. Bambu Studio's own elephant-foot compensation should
 /// be 0 for these parts.
 pub const RELIEF: (i32, i32) = (300, 125);
+/// A crush rib's height, and how much wider a ribbed slot is, µm.
+pub const RIB: i32 = 300;
+/// A crush rib's base along the slot wall, µm.
+pub const RIB_BASE: i32 = 1_000;
 /// Arc tolerance of the relief's rounded corners, µm.
 const TOL: i32 = 5;
 
@@ -54,6 +64,8 @@ pub struct CombSpec {
     pub fit: i32,
     /// How far the fingers reach into the stack, µm ([`DEPTH`] by default).
     pub depth: i32,
+    /// Crush ribs on the slot walls (off by default).
+    pub ribs: bool,
 }
 
 impl CombSpec {
@@ -65,6 +77,7 @@ impl CombSpec {
             gap,
             fit: FIT,
             depth: DEPTH,
+            ribs: false,
         }
     }
 }
@@ -132,17 +145,20 @@ pub fn comb(spec: &CombSpec) -> Result<Comb, CombError> {
     if !(-200..=1_000).contains(&spec.fit) {
         return Err(CombError::Range("the fit must be −0.2 to +1 mm"));
     }
-    if !(2 * CHAMFER + 500..=20_000).contains(&spec.depth) {
+    let rib_room = if spec.ribs { RIB_BASE } else { 0 };
+    if !(2 * CHAMFER + 500 + rib_room..=20_000).contains(&spec.depth) {
         return Err(CombError::Range("the finger depth must be 1.5–20 mm"));
     }
     if spec.layers.len() > 1 && !(0..=100_000).contains(&spec.gap) {
         return Err(CombError::Range("the gap must be 0–100 mm"));
     }
-    let finger = spec.gap - spec.fit;
+    // A ribbed slot is `RIB` wider.
+    let extra = if spec.ribs { RIB } else { 0 };
+    let finger = spec.gap - spec.fit - extra;
     if spec.layers.len() > 1 && finger < FINGER_MIN {
         return Err(CombError::Thin {
             finger,
-            need: FINGER_MIN + spec.fit,
+            need: FINGER_MIN + spec.fit + extra,
         });
     }
     let (d, c) = (spec.depth, CHAMFER);
@@ -153,8 +169,8 @@ pub fn comb(spec: &CombSpec) -> Result<Comb, CombError> {
         if i > 0 {
             x += finger;
         }
-        slots.push((x, x + t + spec.fit));
-        x += t + spec.fit;
+        slots.push((x, x + t + spec.fit + extra));
+        x += t + spec.fit + extra;
     }
     let length = x + END;
     let height = d + SPINE;
@@ -168,16 +184,33 @@ pub fn comb(spec: &CombSpec) -> Result<Comb, CombError> {
     fingers.push((from, length));
     // The ring: down the back end, along the finger tips and slot bottoms,
     // up the front end, back along the spine.
+    // A rib halfway down each slot wall, pointing into the slot.
+    let (rib_lo, rib_hi) = ((c + d - RIB_BASE) / 2, (c + d + RIB_BASE) / 2);
+    let rib_mid = (c + d) / 2;
     let mut ring = vec![Point::new(0, height)];
     for &(a, b) in &fingers {
+        ring.push(Point::new(a, d));
+        if spec.ribs && a > 0 {
+            ring.extend([
+                Point::new(a, rib_hi),
+                Point::new(a - RIB, rib_mid),
+                Point::new(a, rib_lo),
+            ]);
+        }
         ring.extend([
-            Point::new(a, d),
             Point::new(a, c),
             Point::new(a + c, 0),
             Point::new(b - c, 0),
             Point::new(b, c),
-            Point::new(b, d),
         ]);
+        if spec.ribs && b < length {
+            ring.extend([
+                Point::new(b, rib_lo),
+                Point::new(b + RIB, rib_mid),
+                Point::new(b, rib_hi),
+            ]);
+        }
+        ring.push(Point::new(b, d));
     }
     ring.push(Point::new(length, height));
     // The ends' outer corners at y = depth are spurious vertices on the
@@ -202,7 +235,10 @@ pub fn comb(spec: &CombSpec) -> Result<Comb, CombError> {
             z1: THICKNESS,
         },
     ])?;
-    let layer_x = slots.iter().map(|&(a, _)| a + spec.fit / 2).collect();
+    let layer_x = slots
+        .iter()
+        .map(|&(a, _)| a + (spec.fit + extra) / 2)
+        .collect();
     Ok(Comb {
         profile: ring,
         slots,
@@ -295,5 +331,47 @@ mod tests {
             comb(&CombSpec::new(vec![], 6_000)).err(),
             Some(CombError::NoLayers)
         );
+    }
+
+    #[test]
+    fn ribbed_slots_are_wider_with_a_rib_on_each_wall() {
+        let plain = comb(&CombSpec::new(vec![3_000; 3], 6_000)).unwrap();
+        let ribbed = comb(&CombSpec {
+            ribs: true,
+            ..CombSpec::new(vec![3_000; 3], 6_000)
+        })
+        .unwrap();
+        assert!(ribbed.solid.is_closed());
+        for (p, r) in plain.slots.iter().zip(&ribbed.slots) {
+            assert_eq!((r.1 - r.0) - (p.1 - p.0), RIB);
+        }
+        // Rib tips: 2 per slot, each RIB into its slot, so the space
+        // between them is the plain slot's less RIB.
+        let mid = (CHAMFER + DEPTH) / 2;
+        let tips: Vec<i32> = ribbed
+            .profile
+            .iter()
+            .filter(|p| p.y == mid)
+            .map(|p| p.x)
+            .collect();
+        assert_eq!(tips.len(), 6, "{tips:?}");
+        for (k, s) in ribbed.slots.iter().enumerate() {
+            assert_eq!(tips[2 * k], s.0 + RIB);
+            assert_eq!(tips[2 * k + 1], s.1 - RIB);
+            assert_eq!(
+                tips[2 * k + 1] - tips[2 * k],
+                plain.slots[k].1 - plain.slots[k].0 - RIB
+            );
+        }
+        // The fingers between slots give up the width, so the layers keep
+        // their pitch (the gap) and the comb is RIB longer only once; the
+        // layers still sit mid-slot.
+        assert_eq!(ribbed.length - plain.length, RIB);
+        let pitch = |c: &Comb| c.layer_x[1] - c.layer_x[0];
+        assert_eq!(pitch(&ribbed), pitch(&plain));
+        assert_eq!(ribbed.layer_x[0], ribbed.slots[0].0 + (FIT + RIB) / 2);
+        // The print check doesn't mind the ribs.
+        let found = crate::dfm::check(&[vec![ribbed.profile]], crate::dfm::X2D_04, (0, 1)).unwrap();
+        assert_eq!(found, vec![]);
     }
 }

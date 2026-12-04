@@ -1976,6 +1976,12 @@ impl App {
             } else if m.frame {
                 m.combs = false;
             }
+            if m.combs {
+                ui.checkbox(&mut m.comb_ribs, "Crush ribs in the comb slots")
+                    .on_hover_text("Each slot 0.3 mm wider with a 0.3 mm rib on each wall that crushes as the layer goes in, so a sheet up to 0.3 mm thinner or thicker than its slot still holds. For ply that varies, or when you haven't measured each sheet");
+            } else {
+                m.comb_ribs = false;
+            }
         } else {
             m.combs = false;
         }

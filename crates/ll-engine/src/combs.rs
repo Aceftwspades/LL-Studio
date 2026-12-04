@@ -192,6 +192,7 @@ pub fn combs(
     }
     let spec = CombSpec {
         fit,
+        ribs: piece.make.comb_ribs,
         ..CombSpec::new(thickness.to_vec(), gap.get())
     };
     let comb = comb(&spec).map_err(|e| e.to_string())?;

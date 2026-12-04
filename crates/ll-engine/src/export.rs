@@ -508,9 +508,14 @@ fn assembly_steps_without_frame(
                 cut,
                 hold,
                 format!(
-                    "Combs: print {} edge combs (combs.3mf) flat in {}, Bambu Studio's elephant-foot compensation at 0 (the combs allow for it). Each slot fits its own layer and every finger holds the {} mm gap.",
+                    "Combs: print {} edge combs (combs.3mf) flat in {}, Bambu Studio's elephant-foot compensation at 0 (the combs allow for it). Each slot fits its own layer{} and every finger holds the {} mm gap.",
                     sites.len(),
                     ll_print::printer::PLA_BASIC_BLACK.name,
+                    if piece.make.comb_ribs {
+                        ", with a crush rib on each wall that gives as the layer goes in (a sheet up to 0.3 mm thinner or thicker than its slot still holds),"
+                    } else {
+                        ""
+                    },
                     mm(gap.get())
                 ),
                 if piece.make.tabs { TAB_STEP.to_owned() } else { String::new() },

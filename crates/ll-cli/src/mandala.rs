@@ -98,6 +98,8 @@ pub(crate) struct Options {
     pub(crate) backlit: bool,
     /// `--combs`: printed edge combs instead of spacer discs.
     pub(crate) combs: bool,
+    /// Crush ribs on the comb slots.
+    pub(crate) crush_ribs: bool,
     /// `--printed-diffuser`: a backlit piece's diffuser printed in white.
     pub(crate) printed_diffuser: bool,
     /// `--layer-thickness N=MM`: a layer's sheet measured thicker or
@@ -165,6 +167,7 @@ impl Default for Options {
             printed_jig: false,
             printed_frame: false,
             combs: false,
+            crush_ribs: false,
             printed_diffuser: false,
             layer_thickness: Vec::new(),
             comb_fit: ll_print::comb::FIT,
@@ -322,6 +325,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
     }
     p.make.diffuser_um = o.diffuser_thickness;
     p.make.combs = o.combs && !o.glued;
+    p.make.comb_ribs = p.make.combs && o.crush_ribs;
     p.make.printed_diffuser = o.printed_diffuser && o.backlit;
     if o.backlit {
         ll_gen::recipe::backlit(&mut p);
@@ -462,7 +466,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         let c = ll_engine::combs::combs(&p, Some(&eval), &t, o.comb_fit)?;
         report.extend(c.notes.iter().map(|w| format!("warning: combs: {w}")));
         report.push(format!(
-            "info: combs: {} edge combs, {} × {} mm, {} mm thick; slots {} (each layer's sheet + {} mm); {}.",
+            "info: combs: {} edge combs, {} × {} mm, {} mm thick; slots {} (each layer's sheet + {} mm{}); {}.",
             c.sites.len(),
             ll_export::svg::write::mm(c.comb.length),
             ll_export::svg::write::mm(c.comb.height),
@@ -474,6 +478,11 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 .collect::<Vec<_>>()
                 .join(", "),
             ll_export::svg::write::mm(o.comb_fit),
+            if p.make.comb_ribs {
+                ", + 0.3 mm for a 0.3 mm crush rib on each wall"
+            } else {
+                ""
+            },
             ll_engine::combs::filament_words(&c)
         ));
         prints.push(("combs.3mf".to_owned(), ll_engine::combs::three_mf(&c)?));
@@ -1257,6 +1266,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--crush-ribs" => {
+                o.crush_ribs = true;
+                i += 1;
+                continue;
+            }
             "--printed-diffuser" => {
                 o.printed_diffuser = true;
                 i += 1;
@@ -1357,9 +1371,10 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     if o.combs && o.frame {
         return Err("--combs stand where the ring frame goes: use one or the other".to_owned());
     }
-    if (!o.layer_thickness.is_empty() || o.comb_fit_given) && !o.combs {
+    if (!o.layer_thickness.is_empty() || o.comb_fit_given || o.crush_ribs) && !o.combs {
         return Err(
-            "--layer-thickness and --comb-fit set comb slots: they need --combs".to_owned(),
+            "--layer-thickness, --comb-fit and --crush-ribs set comb slots: they need --combs"
+                .to_owned(),
         );
     }
     if svg.is_none() && !o.region_fills.is_empty() {
@@ -1649,6 +1664,36 @@ mod tests {
         // The comb fit is recorded in the piece, for the BOM and the scene.
         let (c, _) = parse(&args(&["--combs", "--comb-fit", "0.05"])).unwrap();
         assert_eq!(piece(&c).make.comb_fit_um, Some(50));
+    }
+
+    #[test]
+    fn crush_ribs_widen_the_comb_slots_and_are_recorded() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--combs",
+            "--crush-ribs",
+        ]))
+        .unwrap();
+        assert!(piece(&o).make.comb_ribs);
+        let out = run(&o).unwrap();
+        // 3 mm sheets + 0.15 mm fit + 0.3 mm for the ribs.
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.contains("slots 3.45, 3.45, 3.45") && l.contains("crush rib")),
+            "{:?}",
+            out.report
+        );
+        assert!(
+            out.assembly
+                .iter()
+                .any(|l| l.contains("crush rib on each wall"))
+        );
+        assert!(parse(&args(&["--crush-ribs"])).is_err());
     }
 
     #[test]

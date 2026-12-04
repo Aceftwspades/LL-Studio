@@ -106,7 +106,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame] [--combs [--layer-thickness N=MM]... [--comb-fit MM]] [--backlit [--printed-diffuser [--diffuser-thickness MM]]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -165,7 +165,9 @@ USAGE:
                                         --combs: 4 printed edge combs hold the layers by their rims
                                         instead of spacers (combs.3mf + comb.stl for the printer;
                                         --layer-thickness 3=3.2 fits a slot to a measured sheet,
-                                        --comb-fit 0.1 sets the clearance read off print-coupon);
+                                        --comb-fit 0.1 sets the clearance read off print-coupon,
+                                        --crush-ribs widens each slot 0.3 mm and adds a 0.3 mm rib
+                                        to each wall, for sheets that vary);
                                         --backlit leaves out the back layer for a diffuser and light
                                         behind (spacers for the diffuser; says how much light passes;
                                         --printed-diffuser prints it in white where it fits the bed,
