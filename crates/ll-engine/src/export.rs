@@ -499,6 +499,7 @@ fn assembly_steps_without_frame(
             steps
         }
         Assembly::Spaced { gap } if piece.make.combs => {
+            let in_frame = crate::frame_print::frame_printed(piece);
             let sites = crate::combs::sites(&piece.outline);
             let places: Vec<&str> = sites
                 .iter()
@@ -519,14 +520,33 @@ fn assembly_steps_without_frame(
                     mm(gap.get())
                 ),
                 if piece.make.tabs { TAB_STEP.to_owned() } else { String::new() },
-                format!(
-                    "1. Stand the combs with their slots up and push layer 1 (the back) into the first slot of each, the combs at the {} of the layer.",
-                    join_words(&places)
-                ),
-                format!(
-                    "2. Push layers 2 to {n} into the next slots in order, hang holes lined up at the top. The combs hold by their slots; a drop of {} in each slot makes it permanent (not wood glue: it can't grip the printed comb), and without glue the stack comes apart for cleaning.",
-                    ll_model::join::adhesive(ll_model::join::Stuff::Pla, ll_model::join::Stuff::Wood)
-                ),
+                if in_frame {
+                    format!(
+                        "1. Stand the combs on their open ends (the front: the end slot has no finger beyond it), slots up, the combs at the {} of the layers, and push layer {} into the lowest closed slot of each.",
+                        join_words(&places),
+                        n - 1
+                    )
+                } else {
+                    format!(
+                        "1. Stand the combs with their slots up and push layer 1 (the back) into the first slot of each, the combs at the {} of the layer.",
+                        join_words(&places)
+                    )
+                },
+                if in_frame {
+                    format!(
+                        "2. {}The front layer (layer {n}) goes into the frame first, and the combs' open front slots take it there (the Frame step below). No glue: the frame's notches and lip hold the combs and the front layer.",
+                        if n > 2 {
+                            format!("Push layers {} down to 1 (the back) into the next slots in order, hang holes lined up at the top. ", n - 2)
+                        } else {
+                            String::new()
+                        }
+                    )
+                } else {
+                    format!(
+                        "2. Push layers 2 to {n} into the next slots in order, hang holes lined up at the top. The combs hold by their slots; a drop of {} in each slot makes it permanent (not wood glue: it can't grip the printed comb), and without glue the stack comes apart for cleaning.",
+                        ll_model::join::adhesive(ll_model::join::Stuff::Pla, ll_model::join::Stuff::Wood)
+                    )
+                },
                 "3. Seal both faces of each layer equally before assembly.".to_owned(),
             ]
             .into_iter()
@@ -986,13 +1006,18 @@ pub fn bom_priced(
             },
         );
         let n = crate::frame_print::pieces(piece);
-        let deep = crate::frame_print::depth(piece, thickness);
+        let deep = crate::frame_print::frame_depth(piece, thickness);
         out.push(Line::new(
             Fab::Print,
             format!(
-                "frame{} ({} mm deep, its lip 3 mm over the front's rim), {}",
+                "frame{} ({} mm deep, its lip 3 mm over the front's rim{}), {}",
                 if n > 1 { " piece" } else { "" },
                 mm(deep),
+                if crate::frame_print::with_combs(piece) {
+                    ", notched for the combs"
+                } else {
+                    ""
+                },
                 ll_print::printer::PLA_BASIC_BLACK.name
             ),
             n.to_string(),
@@ -1108,7 +1133,7 @@ pub fn bom_priced(
         "seal the stock before cutting; let it cure 24 h",
     ));
     let combs = piece.make.combs && piece.assembly != Assembly::Glued;
-    if n > 1 && combs {
+    if n > 1 && combs && !crate::frame_print::frame_printed(piece) {
         // Printed comb ↔ ply: not wood glue (PLAN §9.2's join matrix).
         out.push(Line::new(
             Fab::Buy,

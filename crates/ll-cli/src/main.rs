@@ -169,7 +169,9 @@ USAGE:
                                         --layer-thickness 3=3.2 fits a slot to a measured sheet,
                                         --comb-fit 0.1 sets the clearance read off print-coupon,
                                         --crush-ribs widens each slot 0.3 mm and adds a 0.3 mm rib
-                                        to each wall, for sheets that vary);
+                                        to each wall, for sheets that vary; with --printed-frame
+                                        the combs stand in notches in its walls, open at the
+                                        front where its lip holds the front layer: no glue);
                                         --filament-price \"Bambu PLA Basic=19.99\" prices a filament
                                         line per kg (or one colour, by its full name), so the BOM's
                                         filament lines give the cost; repeat it for each line;

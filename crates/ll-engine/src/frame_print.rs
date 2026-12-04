@@ -27,16 +27,116 @@ pub fn fits(piece: &Piece) -> bool {
 }
 
 /// Whether `piece` gets the printed frame: asked for, stacked, not with
-/// the laser frame, combs (they stand where the frame goes) or a backlit
-/// diffuser behind, and small enough for the bed or split to fit it.
+/// the laser frame or a backlit diffuser behind, and small enough for the
+/// bed or split to fit it. With edge combs, the combs stand in notches in
+/// its walls ([`notches`]), clear of a split frame's joints.
 #[must_use]
 pub fn frame_printed(piece: &Piece) -> bool {
     piece.make.printed_frame
         && !piece.make.frame
-        && !piece.make.combs
         && !piece.make.backlit
         && piece.layers.len() > 1
+        && (!with_combs(piece) || !crate::combs::sites(&piece.outline).is_empty())
         && (fits(piece) || cuts(piece).is_some())
+}
+
+/// Whether `piece` has edge combs that its printed frame (if any) must
+/// take: combs asked for on a spaced piece.
+#[must_use]
+pub fn with_combs(piece: &Piece) -> bool {
+    piece.make.combs && matches!(piece.assembly, Assembly::Spaced { .. })
+}
+
+/// How far a comb may move along the stack in its notch, µm: the walls
+/// stand this much deeper than the combs are long.
+pub const COMB_PLAY: i32 = 200;
+
+/// The comb sites on the plate (y up): each site's point and outward
+/// direction.
+fn plate_sites(piece: &Piece) -> Vec<(ll_core::geom::Point, (f64, f64))> {
+    crate::combs::sites(&piece.outline)
+        .into_iter()
+        .map(|s| {
+            (
+                ll_core::geom::Point::new(s.at.x, -s.at.y),
+                (s.dir.0, -s.dir.1),
+            )
+        })
+        .collect()
+}
+
+/// The notches for `piece`'s edge combs in its printed frame's walls
+/// (plate coordinates, y up): at each comb site, from inside the outline
+/// out past the comb's spine, the comb's thickness wide, each with
+/// `ll_print::frame::NOTCH_FIT` all round. Empty without combs.
+#[must_use]
+pub fn notches(piece: &Piece) -> Vec<ll_core::ops::Shape> {
+    use ll_print::comb::{SPINE, THICKNESS};
+    use ll_print::frame::NOTCH_FIT;
+    if !with_combs(piece) {
+        return Vec::new();
+    }
+    let w = f64::from(THICKNESS / 2 + NOTCH_FIT);
+    let (s0, s1) = (-1_000.0, f64::from(SPINE + NOTCH_FIT));
+    plate_sites(piece)
+        .into_iter()
+        .map(|(at, (dx, dy))| {
+            let (px, py) = (-dy, dx);
+            #[expect(clippy::cast_possible_truncation, reason = "within the piece")]
+            let pt = |s: f64, t: f64| {
+                ll_core::geom::Point::new(
+                    libm::round(f64::from(at.x) + dx * s + px * t) as i32,
+                    libm::round(f64::from(at.y) + dy * s + py * t) as i32,
+                )
+            };
+            let mut ring = vec![pt(s0, -w), pt(s1, -w), pt(s1, w), pt(s0, w)];
+            if area2(&ring) < 0 {
+                ring.reverse();
+            }
+            vec![ring]
+        })
+        .collect()
+}
+
+/// The notches' centres on the plate, for keeping insert pockets clear.
+fn notch_centres(piece: &Piece) -> Vec<ll_core::geom::Point> {
+    use ll_print::comb::SPINE;
+    if !with_combs(piece) {
+        return Vec::new();
+    }
+    let mid = f64::from(SPINE) / 2.0;
+    #[expect(clippy::cast_possible_truncation, reason = "within the piece")]
+    plate_sites(piece)
+        .into_iter()
+        .map(|(at, (dx, dy))| {
+            ll_core::geom::Point::new(
+                libm::round(f64::from(at.x) + dx * mid) as i32,
+                libm::round(f64::from(at.y) + dy * mid) as i32,
+            )
+        })
+        .collect()
+}
+
+/// Whether a frame split at `cuts` keeps every comb notch of `piece` off
+/// its joints: no notch within half a comb, the notch clearance, a joint
+/// clearance and 2 mm of a cut, or on a lap.
+fn joints_clear_of_combs(piece: &Piece, middle: &[ll_core::geom::Point], cuts: &[f64]) -> bool {
+    use core::f64::consts::TAU;
+    let half = f64::from(
+        ll_print::comb::THICKNESS / 2
+            + ll_print::frame::NOTCH_FIT
+            + ll_print::frame::JOINT_RANGE.end()
+            + 2_000,
+    );
+    plate_sites(piece).iter().all(|(at, _)| {
+        let a = libm::atan2(f64::from(at.y), f64::from(at.x));
+        let r = ll_print::frame::reach(middle, a).max(1.0);
+        let (w, lap) = (half / r, f64::from(ll_print::frame::LAP) / r);
+        cuts.iter().all(|&c| {
+            let d = (a - c).rem_euclid(TAU);
+            d >= lap + w && d <= TAU - w
+        })
+    })
 }
 
 /// Where a frame too big for the bed is split, radians on the plate (y
@@ -69,22 +169,40 @@ pub fn cuts(piece: &Piece) -> Option<Vec<f64>> {
         TOL_FULL,
     )
     .ok()?;
-    let (outer, window) = (
+    let middle = ll_core::ops::offset(
+        std::slice::from_ref(&outline),
+        ll_print::frame::FIT + ll_print::frame::WALL / 2,
+        TOL_FULL,
+    )
+    .ok()?;
+    let (outer, window, middle) = (
         outer.first()?.first()?.clone(),
         window.first()?.first()?.clone(),
+        middle.first()?.first()?.clone(),
     );
     let fit = |cuts: &[f64], diagonal: bool| -> Vec<bool> {
         (0..cuts.len())
             .map(|i| piece_fits(&outer, &window, cuts, i, diagonal))
             .collect()
     };
+    let combs = with_combs(piece);
+    let clear = |cuts: &[f64]| !combs || joints_clear_of_combs(piece, &middle, cuts);
     match &piece.outline {
         Outline::Circle { .. } => (2..=MAX_PIECES).find_map(|n| {
             #[expect(clippy::cast_precision_loss, reason = "at most 16")]
             let step = TAU / n as f64;
-            #[expect(clippy::cast_precision_loss, reason = "at most 16")]
-            let c: Vec<f64> = (0..n).map(|k| FRAC_PI_4 + step * k as f64).collect();
-            fit(&c, false).iter().all(|&f| f).then_some(c)
+            // The first cut at 45°; with combs, turned on in 24ths of a
+            // piece until the joints clear the combs' notches.
+            (0..if combs { 24 } else { 1 }).find_map(|m| {
+                let from = FRAC_PI_4 + step * f64::from(m) / 24.0;
+                #[expect(clippy::cast_precision_loss, reason = "at most 16")]
+                let c: Vec<f64> = (0..n)
+                    .map(|k| (from + step * k as f64).rem_euclid(TAU))
+                    .collect::<Vec<_>>();
+                let mut c = c;
+                c.sort_by(f64::total_cmp);
+                (clear(&c) && fit(&c, false).iter().all(|&f| f)).then_some(c)
+            })
         }),
         Outline::RoundedRect { w, h, .. } => {
             let a = libm::atan2(f64::from(h.get()), f64::from(w.get()));
@@ -92,7 +210,7 @@ pub fn cuts(piece: &Piece) -> Option<Vec<f64>> {
             loop {
                 let ok = fit(&c, true);
                 if ok.iter().all(|&f| f) {
-                    return Some(c);
+                    return clear(&c).then_some(c);
                 }
                 if c.len() >= MAX_PIECES {
                     return None;
@@ -173,6 +291,24 @@ pub fn depth(piece: &Piece, thickness: i32) -> i32 {
     n * thickness + (n - 1).max(0) * gap
 }
 
+/// The printed frame's walls' depth, µm: the stack's; with edge combs,
+/// the combs' length (they rest on the lip and stand past the back layer)
+/// and [`COMB_PLAY`].
+#[must_use]
+pub fn frame_depth(piece: &Piece, thickness: i32) -> i32 {
+    let d = depth(piece, thickness);
+    if !with_combs(piece) {
+        return d;
+    }
+    crate::combs::combs(
+        piece,
+        None,
+        &vec![thickness; piece.layers.len()],
+        crate::combs::fit(piece),
+    )
+    .map_or(d, |c| c.comb.length.max(d) + COMB_PLAY)
+}
+
 /// The piece's outline on the plate: y up, one positive ring.
 ///
 /// # Errors
@@ -232,7 +368,7 @@ const PLATE_GAP: i32 = 5_000;
 pub fn screwed_back(piece: &Piece, stock: (i32, i32), thickness: i32) -> bool {
     frame_printed(piece)
         && piece.make.frame_back
-        && depth(piece, thickness) >= ll_print::frame::INSERT_MIN_DEPTH
+        && frame_depth(piece, thickness) >= ll_print::frame::INSERT_MIN_DEPTH
         && crate::export::back_fits(piece, stock)
 }
 
@@ -261,7 +397,11 @@ pub fn pockets(
     }
     let outline = [plate_outline(piece)?];
     Ok(Some(ll_print::frame::Pockets {
-        at: ll_print::frame::insert_points(&outline, cuts(piece).as_deref())?,
+        at: ll_print::frame::insert_points_clear(
+            &outline,
+            cuts(piece).as_deref(),
+            &notch_centres(piece),
+        )?,
         hole: insert_hole(piece),
     }))
 }
@@ -284,28 +424,27 @@ fn frame_slabs(
     thickness: i32,
 ) -> Result<Vec<ll_mesh::solid::SlabSpec>, String> {
     let outline = [plate_outline(piece)?];
-    let d = depth(piece, thickness);
-    let pockets = pockets(piece, stock, thickness)?;
+    let d = frame_depth(piece, thickness);
+    let extras = extras(piece, stock, thickness)?;
     Ok(match cuts(piece) {
-        Some(c) => ll_print::frame::split_with(&outline, d, &c, joint(piece), pockets.as_ref())?
+        Some(c) => ll_print::frame::split_with(&outline, d, &c, joint(piece), &extras)?
             .into_iter()
             .flat_map(|p| p.slabs)
             .collect(),
-        None => whole_slabs(&outline, d, pockets.as_ref())?,
+        None => ll_print::frame::dressed(ll_print::frame::slabs(&outline, d)?, &extras)?,
     })
 }
 
-/// A whole frame's slabs, with its pockets.
-fn whole_slabs(
-    outline: &[ll_core::ops::Shape],
-    d: i32,
-    pockets: Option<&ll_print::frame::Pockets>,
-) -> Result<Vec<ll_mesh::solid::SlabSpec>, String> {
-    let s = ll_print::frame::slabs(outline, d)?;
-    match pockets {
-        Some(p) => ll_print::frame::pocketed(s, p),
-        None => Ok(s),
-    }
+/// The frame's insert pockets and comb notches.
+fn extras(
+    piece: &Piece,
+    stock: (i32, i32),
+    thickness: i32,
+) -> Result<ll_print::frame::Extras, String> {
+    Ok(ll_print::frame::Extras {
+        pockets: pockets(piece, stock, thickness)?,
+        notches: notches(piece),
+    })
 }
 
 /// The printed frame's files: the whole frame on one plate, or a split
@@ -326,16 +465,16 @@ pub fn printed_frame(
         return Err("this piece doesn't get a printed frame".to_owned());
     }
     let outline = [plate_outline(piece)?];
-    let d = depth(piece, thickness);
+    let d = frame_depth(piece, thickness);
     // Each piece: its solid and footprint, both lying as split.
-    let pockets = pockets(piece, stock, thickness)?;
+    let extras = extras(piece, stock, thickness)?;
     let pieces: Vec<(Solid, Vec<ll_core::ops::Shape>)> = match cuts(piece) {
-        Some(c) => ll_print::frame::split_with(&outline, d, &c, joint(piece), pockets.as_ref())?
+        Some(c) => ll_print::frame::split_with(&outline, d, &c, joint(piece), &extras)?
             .into_iter()
             .map(|p| (p.solid, p.footprint))
             .collect(),
         None => {
-            let slabs = whole_slabs(&outline, d, pockets.as_ref())?;
+            let slabs = ll_print::frame::dressed(ll_print::frame::slabs(&outline, d)?, &extras)?;
             let solid = ll_mesh::solid::slab_stack(&slabs).map_err(|e| e.to_string())?;
             vec![(solid, slabs[1].shapes.clone())]
         }
@@ -490,7 +629,10 @@ pub fn pieces(piece: &Piece) -> usize {
 /// The assembly step for the printed frame.
 #[must_use]
 pub fn step(piece: &Piece, stock: (i32, i32), thickness: i32) -> String {
+    let mm = ll_export::svg::write::mm;
     let n = pieces(piece);
+    let combs = with_combs(piece);
+    let screwed = matches!(pockets(piece, stock, thickness), Ok(Some(_)));
     let join = if n > 1 {
         let files = match printed_frame(piece, stock, thickness).map(|f| f.plates) {
             Ok(p) if p.len() == 1 => format!("{n} pieces on one plate, {}", p[0]),
@@ -502,16 +644,47 @@ pub fn step(piece: &Piece, stock: (i32, i32), thickness: i32) -> String {
             ),
             Err(_) => format!("{n} pieces"),
         };
+        let glue = if combs && screwed {
+            format!(
+                "and, if it is to be permanent, wick {} into the joints (dry, the back panel's screws hold the pieces together)",
+                adhesive(Stuff::Pla, Stuff::Pla)
+            )
+        } else {
+            format!(
+                "and wick {} into the joints",
+                adhesive(Stuff::Pla, Stuff::Pla)
+            )
+        };
         format!(
-            "Frame (printed in {files}: print them front face down, no supports): first join the pieces into a ring, face down on a flat table. Each piece's inner lap drops down inside the next piece's outer lap; push a pin cut from 1.75 mm filament, {} mm long, into the hole in each joint, and wick {} into the joints. Then lay it face down,",
-            ll_export::svg::write::mm(depth(piece, thickness) + ll_print::frame::LIP),
-            adhesive(Stuff::Pla, Stuff::Pla)
+            "Frame (printed in {files}: print them front face down, no supports): first join the pieces into a ring, face down on a flat table. Each piece's inner lap drops down inside the next piece's outer lap; push a pin cut from 1.75 mm filament, {} mm long, into the hole in each joint, {glue}. Then lay it face down,",
+            mm(frame_depth(piece, thickness) + ll_print::frame::LIP),
         )
     } else {
         "Frame (printed, frame.3mf: print it front face down, no supports): lay it face down,"
             .to_owned()
     };
-    let mm = ll_export::svg::write::mm;
+    let layers = piece.layers.len();
+    let (drop_in, walls) = if combs {
+        (
+            format!(
+                "lay the front layer (layer {layers}) face down in it, its rim on the 3 mm lip and its hang hole at the top. Then lift the combs with layers 1 to {} in them by the back layer and lower them in, each comb down its notch in the walls, until its open front slot takes the front layer's rim and the comb stands on the lip.",
+                layers - 1
+            ),
+            format!(
+                "The walls are {} mm deep: the combs' length and {} mm to spare.",
+                mm(frame_depth(piece, thickness)),
+                mm(COMB_PLAY)
+            ),
+        )
+    } else {
+        (
+            "drop the finished stack in from the back, front layer first, so the front layer's rim rests on the 3 mm lip.".to_owned(),
+            format!(
+                "The walls are {} mm deep, the stack's depth.",
+                mm(depth(piece, thickness))
+            ),
+        )
+    };
     if let Ok(Some(p)) = pockets(piece, stock, thickness) {
         let k = p.at.len();
         let screw = screw_length(thickness).map_or_else(
@@ -527,15 +700,24 @@ pub fn step(piece: &Piece, stock: (i32, i32), thickness: i32) -> String {
         } else {
             "Glue the pocket plate (the wide slot) inside the panel's scored rectangle, then the keyhole plate on it, slots lined up and rising from the round hole.".to_owned()
         };
+        let holds = if combs {
+            "it holds the combs down on the lip, and the combs hold every layer, so the stack needs no glue anywhere and comes apart again"
+        } else {
+            "it holds the stack against the lip, so the stack needs no glue and comes out again"
+        };
         return format!(
-            "{join} first press an M3 heat-set insert into each of the {k} pockets in the walls' back edge with a soldering iron, straight down until flush, and let them cool. Then drop the finished stack in from the back, front layer first, so the front layer's rim rests on the 3 mm lip. The walls are {} mm deep, the stack's depth. Lay the back panel on, scored face out (it's cut mirrored, so it matches the frame once turned over), its scored rectangle at the top and its holes over the inserts, and fix it with the {k} {screw}: it holds the stack against the lip, so the stack needs no glue and comes out again. {hanger} Hang it on a nail or screw whose head goes through the round hole and slides up the slot.",
-            mm(depth(piece, thickness))
+            "{join} first press an M3 heat-set insert into each of the {k} pockets in the walls' back edge with a soldering iron, straight down until flush, and let them cool. Then {drop_in} {walls} Lay the back panel on, scored face out (it's cut mirrored, so it matches the frame once turned over), its scored rectangle at the top and its holes over the inserts, and fix it with the {k} {screw}: {holds}. {hanger} Hang it on a nail or screw whose head goes through the round hole and slides up the slot."
+        );
+    }
+    if combs {
+        return format!(
+            "{join} {drop_in} {walls} The notches stop the combs moving sideways or out; to keep them from sliding out of the back, put a dot of {} where each comb's back end meets its notch, or add the back panel (--frame-back), whose screws hold them with no glue. Hang it from the back layer's hang hole.",
+            adhesive(Stuff::Pla, Stuff::Pla)
         );
     }
     format!(
-        "{join} drop the finished stack in from the back, front layer first, so the front layer's rim rests on the 3 mm lip, and fix the back layer's edge to the walls with a few dots of {} (wood glue can't grip the print). The walls are {} mm deep, the stack's depth. Hang it from the back layer's hang hole.",
+        "{join} drop the finished stack in from the back, front layer first, so the front layer's rim rests on the 3 mm lip, and fix the back layer's edge to the walls with a few dots of {} (wood glue can't grip the print). {walls} Hang it from the back layer's hang hole.",
         adhesive(Stuff::Pla, Stuff::Wood),
-        mm(depth(piece, thickness))
     )
 }
 
@@ -582,8 +764,76 @@ mod tests {
         p.make.frame = true;
         assert!(!frame_printed(&p));
         p.make.frame = false;
+        // With combs, the combs stand in its walls.
         p.make.combs = true;
-        assert!(!frame_printed(&p));
+        assert!(frame_printed(&p));
+    }
+
+    #[test]
+    fn combs_stand_in_notches_in_the_printed_frame_and_the_screws_miss_them() {
+        let mut p = mandala_piece(3, 150_000, 6_000, Wood::PLY);
+        p.make.printed_frame = true;
+        p.make.combs = true;
+        p.make.frame_back = true;
+        assert!(frame_printed(&p) && with_combs(&p));
+        // Open-front combs: 3 + 3 × 3.15 + 2 × 5.85 mm = 24.15 mm long; the
+        // walls 0.2 mm deeper.
+        let c = crate::combs::combs(&p, None, &[3_000; 3], crate::combs::fit(&p)).unwrap();
+        assert_eq!(c.comb.length, 24_150);
+        assert_eq!(frame_depth(&p, 3_000), 24_150 + COMB_PLAY);
+        // A notch per comb, taken out of the walls above the lip only.
+        let n = notches(&p);
+        assert_eq!(n.len(), 4);
+        let made = frame_slabs(&p, STOCK12, 3_000).unwrap();
+        let plain =
+            ll_print::frame::slabs(&[plate_outline(&p).unwrap()], frame_depth(&p, 3_000)).unwrap();
+        assert_eq!(made[1], plain[1]);
+        let solid = ll_mesh::solid::slab_stack(&made).unwrap();
+        assert!(solid.is_closed());
+        // Each notch through the 8 mm wall: 5 mm of spine + 0.2 mm, less
+        // the 0.2 mm fit, 5.4 mm wide, the walls' depth; less the pockets.
+        let bare = ll_mesh::solid::slab_stack(&plain).unwrap();
+        let pockets = pockets(&p, STOCK12, 3_000).unwrap().unwrap();
+        #[expect(clippy::cast_precision_loss, reason = "µm³, far within f64's 2^53")]
+        let taken = (bare.volume6() - solid.volume6()) as f64 / 6.0;
+        let r = f64::from(pockets.hole) / 2.0;
+        let hole = core::f64::consts::PI * r * r * f64::from(ll_print::frame::INSERT_DEPTH);
+        let notch = 5_000.0 * 5_400.0 * f64::from(frame_depth(&p, 3_000));
+        let want = 4.0 * (notch + hole);
+        assert!((taken / want - 1.0).abs() < 0.02, "{taken} vs {want}");
+        // The screws' pockets keep clear of the notches.
+        assert_eq!(pockets.at.len(), 4);
+        for a in &pockets.at {
+            for b in notch_centres(&p) {
+                let d = libm::hypot(f64::from(a.x - b.x), f64::from(a.y - b.y));
+                assert!(d >= f64::from(ll_print::frame::POCKET_CLEAR), "{a:?} {b:?}");
+            }
+        }
+        let step = step(&p, STOCK12, 3_000);
+        assert!(
+            step.contains("lower them in, each comb down its notch"),
+            "{step}"
+        );
+        assert!(step.contains("needs no glue anywhere"), "{step}");
+        // 260 mm: split, its joints turned off the combs' diagonals.
+        let mut big = mandala_piece(3, 260_000, 6_000, Wood::PLY);
+        big.make.printed_frame = true;
+        big.make.combs = true;
+        let c = cuts(&big).unwrap();
+        let outline = plate_outline(&big).unwrap();
+        let middle = ll_core::ops::offset(
+            std::slice::from_ref(&outline),
+            ll_print::frame::FIT + ll_print::frame::WALL / 2,
+            TOL_FULL,
+        )
+        .unwrap();
+        assert!(joints_clear_of_combs(&big, &middle[0][0], &c));
+        assert!((c[0] - core::f64::consts::FRAC_PI_4).abs() > 1e-9, "{c:?}");
+        let made = printed_frame(&big, STOCK12, 3_000).unwrap();
+        assert!(made.solids.iter().all(Solid::is_closed));
+        // Without the combs, the first cut stays at 45°.
+        big.make.combs = false;
+        assert!((cuts(&big).unwrap()[0] - core::f64::consts::FRAC_PI_4).abs() < 1e-9);
     }
 
     #[test]

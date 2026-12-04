@@ -1956,10 +1956,9 @@ impl App {
             if printer && !m.backlit {
                 let was = m.printed_frame;
                 ui.checkbox(&mut m.printed_frame, "Printed frame")
-                    .on_hover_text("The frame printed (lip and walls) instead of cut as rings: in one piece up to 229 mm (frame.3mf), and for bigger round or rectangular pieces in pieces joined by half-laps and filament pins, packed onto as few plates as they fit");
+                    .on_hover_text("The frame printed (lip and walls) instead of cut as rings: in one piece up to 229 mm (frame.3mf), and for bigger round or rectangular pieces in pieces joined by half-laps and filament pins, packed onto as few plates as they fit. With edge combs, the combs stand in notches in its walls and the lip holds the front layer, so nothing needs glue");
                 if m.printed_frame && !was {
                     m.frame = false;
-                    m.combs = false;
                 } else if m.frame {
                     m.printed_frame = false;
                 }
@@ -1967,7 +1966,7 @@ impl App {
                 m.printed_frame = false;
             }
             if m.frame || m.printed_frame {
-                let deep = ll_engine::frame_print::depth(piece, self.thickness())
+                let deep = ll_engine::frame_print::frame_depth(piece, self.thickness())
                     >= ll_print::frame::INSERT_MIN_DEPTH
                     && ll_engine::export::back_fits(piece, STOCK);
                 ui.add_enabled(m.frame || deep, egui::Checkbox::new(&mut m.frame_back, "Back panel and hanger"))
@@ -1993,11 +1992,12 @@ impl App {
         if !glued && stacked && printer {
             let was = m.combs;
             ui.checkbox(&mut m.combs, "Edge combs (3D printed)")
-                .on_hover_text("Four printed combs hold the layers by their rims instead of spacer discs, each slot fitted to its layer. Export writes combs.3mf for Bambu Studio. Not with the stacked-ring frame, which goes where the combs stand");
+                .on_hover_text("Four printed combs hold the layers by their rims instead of spacer discs, each slot fitted to its layer. Export writes combs.3mf for Bambu Studio. Not with the stacked-ring frame, which goes where the combs stand; with the printed frame they lock into notches in its walls");
             if m.combs && !was {
                 m.frame = false;
-                m.frame_back = false;
-                m.printed_frame = false;
+                if !m.printed_frame {
+                    m.frame_back = false;
+                }
             } else if m.frame {
                 m.combs = false;
             }

@@ -193,6 +193,9 @@ pub fn combs(
     let spec = CombSpec {
         fit,
         ribs: piece.make.comb_ribs,
+        // In a printed frame the lip holds the front layer and the combs
+        // stand on it.
+        open_front: crate::frame_print::frame_printed(piece),
         ..CombSpec::new(thickness.to_vec(), gap.get())
     };
     let comb = comb(&spec).map_err(|e| e.to_string())?;
@@ -355,7 +358,10 @@ pub fn scene_blocks(c: &Combs) -> Vec<(Shape, i32, i32)> {
             out.push((spine.clone(), a - origin, b - a));
             from = b;
         }
-        out.push((finger.clone(), from - origin, c.comb.length - from));
+        // The front end finger (none on an open-front comb).
+        if c.comb.length > from {
+            out.push((finger.clone(), from - origin, c.comb.length - from));
+        }
     }
     out
 }

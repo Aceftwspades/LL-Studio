@@ -272,9 +272,31 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
             grown(piece, FIT),
             grown(piece, -OVERLAP),
         ) {
-            let walls = boolean(&outer, &slot, Bool::Difference).unwrap_or_default();
+            let mut walls = boolean(&outer, &slot, Bool::Difference).unwrap_or_default();
+            // Edge combs stand in notches in the walls (plate y runs up),
+            // and the walls reach back past the back layer to hold them.
+            let notches: Vec<Shape> = crate::frame_print::notches(piece)
+                .into_iter()
+                .map(|sh| {
+                    sh.into_iter()
+                        .map(|r| {
+                            let mut r: Vec<_> = r
+                                .into_iter()
+                                .map(|p| ll_core::geom::Point::new(p.x, -p.y))
+                                .collect();
+                            r.reverse();
+                            r
+                        })
+                        .collect()
+                })
+                .collect();
+            if !notches.is_empty() {
+                walls = boolean(&walls, &notches, Bool::Difference).unwrap_or(walls);
+            }
+            let deep = crate::frame_print::frame_depth(piece, t);
+            let rear = front - deep;
             let lip = boolean(&outer, &window, Bool::Difference).unwrap_or_default();
-            for (shapes, z, thick) in [(walls, 0, front), (lip, front, LIP)] {
+            for (shapes, z, thick) in [(walls, rear, deep), (lip, front, LIP)] {
                 parts.push(Part {
                     role: Role::PrintedFrame,
                     outline: outlines.len(),
@@ -292,12 +314,12 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
                     role: Role::FrameBack,
                     outline: outlines.len(),
                     at: (0, 0),
-                    z: -t,
+                    z: rear - t,
                     thick: t,
                     grain: (0, 0),
                 });
                 outlines.push(Outline::Shapes(outer));
-                back = back.min(-t);
+                back = back.min(rear - t);
             }
         }
     }

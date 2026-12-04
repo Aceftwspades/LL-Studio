@@ -20,6 +20,11 @@
 //! (PLAN §9.2: "optional 0.3 mm crush ribs absorb ±0.15 mm"): a sheet from
 //! [`RIB`] thinner to [`RIB`] thicker than the slot's nominal width holds,
 //! the ribs crushing as it goes in.
+//!
+//! With [`CombSpec::open_front`] the comb has no front end finger: the
+//! front slot is open at the comb's front end. A printed frame's lip holds
+//! the front layer instead, and the comb, standing in a notch in the
+//! frame's wall, rests on the lip (`frame::notched`).
 
 use ll_core::flatten::area2;
 use ll_core::geom::Point;
@@ -66,6 +71,9 @@ pub struct CombSpec {
     pub depth: i32,
     /// Crush ribs on the slot walls (off by default).
     pub ribs: bool,
+    /// No front end finger: the front slot opens at the comb's front end
+    /// (off by default).
+    pub open_front: bool,
 }
 
 impl CombSpec {
@@ -78,6 +86,7 @@ impl CombSpec {
             fit: FIT,
             depth: DEPTH,
             ribs: false,
+            open_front: false,
         }
     }
 }
@@ -172,7 +181,7 @@ pub fn comb(spec: &CombSpec) -> Result<Comb, CombError> {
         slots.push((x, x + t + spec.fit + extra));
         x += t + spec.fit + extra;
     }
-    let length = x + END;
+    let length = if spec.open_front { x } else { x + END };
     let height = d + SPINE;
     // Fingers: from each slot's end to the next slot's start, with the ends.
     let mut fingers = Vec::with_capacity(slots.len() + 1);
@@ -181,7 +190,9 @@ pub fn comb(spec: &CombSpec) -> Result<Comb, CombError> {
         fingers.push((from, a));
         from = b;
     }
-    fingers.push((from, length));
+    if !spec.open_front {
+        fingers.push((from, length));
+    }
     // The ring: down the back end, along the finger tips and slot bottoms,
     // up the front end, back along the spine.
     // A rib halfway down each slot wall, pointing into the slot.
@@ -212,11 +223,18 @@ pub fn comb(spec: &CombSpec) -> Result<Comb, CombError> {
         }
         ring.push(Point::new(b, d));
     }
+    if spec.open_front {
+        // The open front slot's bottom, then up the front end.
+        ring.push(Point::new(length, d));
+    }
     ring.push(Point::new(length, height));
     // The ends' outer corners at y = depth are spurious vertices on the
-    // back and front sides: drop them.
+    // back and front sides: drop them (an open front's is the slot's
+    // corner).
     ring.remove(1);
-    ring.remove(ring.len() - 2);
+    if !spec.open_front {
+        ring.remove(ring.len() - 2);
+    }
     if area2(&ring) < 0 {
         ring.reverse();
     }
@@ -372,6 +390,34 @@ mod tests {
         assert_eq!(ribbed.layer_x[0], ribbed.slots[0].0 + (FIT + RIB) / 2);
         // The print check doesn't mind the ribs.
         let found = crate::dfm::check(&[vec![ribbed.profile]], crate::dfm::X2D_04, (0, 1)).unwrap();
+        assert_eq!(found, vec![]);
+    }
+
+    #[test]
+    fn an_open_front_comb_ends_at_its_front_slot() {
+        let closed = comb(&CombSpec::new(vec![3_000, 3_200, 2_800], 6_000)).unwrap();
+        let open = comb(&CombSpec {
+            open_front: true,
+            ..CombSpec::new(vec![3_000, 3_200, 2_800], 6_000)
+        })
+        .unwrap();
+        assert!(open.solid.is_closed());
+        // The same slots and layers, the front end finger gone.
+        assert_eq!(open.slots, closed.slots);
+        assert_eq!(open.layer_x, closed.layer_x);
+        assert_eq!(open.length, closed.length - END);
+        assert_eq!(open.length, open.slots[2].1);
+        // The front slot's bottom runs out to the front end, and nothing
+        // of the comb stands in front of the slot below the slot bottom.
+        assert!(open.profile.contains(&Point::new(open.length, DEPTH)));
+        assert!(
+            open.profile
+                .iter()
+                .all(|p| p.x <= open.slots[2].0 || p.y >= DEPTH)
+        );
+        let (lo, hi) = open.solid.bounds();
+        assert_eq!((lo, hi), ([0, 0, 0], [open.length, open.height, THICKNESS]));
+        let found = crate::dfm::check(&[vec![open.profile]], crate::dfm::X2D_04, (0, 1)).unwrap();
         assert_eq!(found, vec![]);
     }
 }

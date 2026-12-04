@@ -166,6 +166,55 @@ pub fn pocketed(whole: Vec<SlabSpec>, p: &Pockets) -> Result<Vec<SlabSpec>, Stri
     Ok(out)
 }
 
+/// The clearance round an edge comb in its notch, µm, each side.
+pub const NOTCH_FIT: i32 = 200;
+
+/// `whole` (a frame's slabs, bottom up) with `notches` (y up, as the
+/// outline) taken out of the walls above the lip, for edge combs that
+/// stand in the walls and rest on the lip: the lip and its relief are
+/// left whole.
+///
+/// # Errors
+/// When a boolean fails.
+pub fn notched(whole: Vec<SlabSpec>, notches: &[Shape]) -> Result<Vec<SlabSpec>, String> {
+    if notches.is_empty() {
+        return Ok(whole);
+    }
+    whole
+        .into_iter()
+        .map(|s| {
+            if s.z0 < LIP {
+                return Ok(s);
+            }
+            let shapes =
+                boolean(&s.shapes, notches, Bool::Difference).map_err(|e| e.to_string())?;
+            Ok(SlabSpec { shapes, ..s })
+        })
+        .collect()
+}
+
+/// What a frame carries beyond lip and walls: insert pockets in its back
+/// edge and notches for edge combs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Extras {
+    /// The back panel's insert pockets.
+    pub pockets: Option<Pockets>,
+    /// The edge combs' notches ([`notched`]).
+    pub notches: Vec<Shape>,
+}
+
+/// `whole` with `x`'s notches and pockets.
+///
+/// # Errors
+/// As [`notched`] and [`pocketed`].
+pub fn dressed(whole: Vec<SlabSpec>, x: &Extras) -> Result<Vec<SlabSpec>, String> {
+    let s = notched(whole, &x.notches)?;
+    match &x.pockets {
+        Some(p) => pocketed(s, p),
+        None => Ok(s),
+    }
+}
+
 /// Where the back panel's screws go into the frame round `outline` (y
 /// up, one positive ring round the origin), on the wall's middle line:
 /// whole, at 45°, 135°, 225° and 315°; split at `cuts`, in the middle of
@@ -175,6 +224,25 @@ pub fn pocketed(whole: Vec<SlabSpec>, p: &Pockets) -> Result<Vec<SlabSpec>, Stri
 /// # Errors
 /// When the offset fails or the outline is empty.
 pub fn insert_points(outline: &[Shape], cuts: Option<&[f64]>) -> Result<Vec<Point>, String> {
+    insert_points_clear(outline, cuts, &[])
+}
+
+/// How near an insert pocket's centre may come to a comb notch's, µm:
+/// half a notch across its diagonal, half the widest pocket, and 1 mm of
+/// wall between.
+pub const POCKET_CLEAR: i32 = 7_000;
+
+/// [`insert_points`], each moved along the wall, a degree at a time either
+/// way, until it is [`POCKET_CLEAR`] from every point of `avoid` (the comb
+/// notches' centres).
+///
+/// # Errors
+/// As [`insert_points`], and when a point can't be moved clear within 30°.
+pub fn insert_points_clear(
+    outline: &[Shape],
+    cuts: Option<&[f64]>,
+    avoid: &[Point],
+) -> Result<Vec<Point>, String> {
     use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
     let middle = offset(outline, FIT + WALL / 2, TOL).map_err(|e| e.to_string())?;
     let ring = middle
@@ -196,7 +264,25 @@ pub fn insert_points(outline: &[Shape], cuts: Option<&[f64]>) -> Result<Vec<Poin
                 .collect()
         }
     };
-    Ok(angles.into_iter().map(|a| at(reach(ring, a), a)).collect())
+    let clear = |p: Point| {
+        avoid.iter().all(|q| {
+            libm::hypot(f64::from(p.x - q.x), f64::from(p.y - q.y)) >= f64::from(POCKET_CLEAR)
+        })
+    };
+    angles
+        .into_iter()
+        .map(|a| {
+            (0..=60)
+                .map(|k| {
+                    // 0, +1°, −1°, +2°, …
+                    let step = f64::from((k + 1) / 2) * if k % 2 == 1 { 1.0 } else { -1.0 };
+                    let b = a + step.to_radians();
+                    at(reach(ring, b), b)
+                })
+                .find(|&p| clear(p))
+                .ok_or_else(|| "no room in the wall for an insert pocket beside a comb".to_owned())
+        })
+        .collect()
 }
 
 /// The frame's footprint across, µm, for an outline `size` across.
@@ -389,19 +475,20 @@ pub fn split(
     cuts: &[f64],
     joint: i32,
 ) -> Result<Vec<Piece>, String> {
-    split_with(outline, depth, cuts, joint, None)
+    split_with(outline, depth, cuts, joint, &Extras::default())
 }
 
-/// [`split`], with insert pockets ([`pocketed`]) in the wall's back edge.
+/// [`split`], with `extras`: insert pockets ([`pocketed`]) in the wall's
+/// back edge and notches for edge combs ([`notched`]).
 ///
 /// # Errors
-/// As [`split`] and [`pocketed`].
+/// As [`split`], [`notched`] and [`pocketed`].
 pub fn split_with(
     outline: &[Shape],
     depth: i32,
     cuts: &[f64],
     joint: i32,
-    pockets: Option<&Pockets>,
+    extras: &Extras,
 ) -> Result<Vec<Piece>, String> {
     use core::f64::consts::{FRAC_PI_2, TAU};
     if !JOINT_RANGE.contains(&joint) {
@@ -416,10 +503,7 @@ pub fn split_with(
         return Err("the cuts must increase within one turn".to_owned());
     }
     let e = |e: ll_core::ops::OpError| e.to_string();
-    let whole = match pockets {
-        Some(p) => pocketed(slabs(outline, depth)?, p)?,
-        None => slabs(outline, depth)?,
-    };
+    let whole = dressed(slabs(outline, depth)?, extras)?;
     let middle = offset(outline, FIT + WALL / 2, TOL).map_err(e)?;
     let inner = offset(outline, FIT + WALL / 2 - joint / 2, TOL).map_err(e)?;
     let outer = offset(outline, FIT + WALL / 2 + joint / 2, TOL).map_err(e)?;
@@ -855,7 +939,17 @@ mod tests {
             at: at6,
             hole: INSERT_HOLE,
         };
-        let pieces = split_with(&outline, depth, &cuts, JOINT, Some(&p6)).unwrap();
+        let pieces = split_with(
+            &outline,
+            depth,
+            &cuts,
+            JOINT,
+            &Extras {
+                pockets: Some(p6),
+                notches: Vec::new(),
+            },
+        )
+        .unwrap();
         let bare = split(&outline, depth, &cuts, JOINT).unwrap();
         for (a, b) in pieces.iter().zip(&bare) {
             assert!(a.solid.is_closed());
@@ -863,5 +957,56 @@ mod tests {
             let taken = (b.solid.volume6() - a.solid.volume6()) as f64 / 6.0;
             assert!((taken / (2.0 * one) - 1.0).abs() < 0.01, "{taken}");
         }
+    }
+
+    #[test]
+    fn comb_notches_go_through_the_walls_and_leave_the_lip() {
+        let r = 100_000.0_f64;
+        let circle: Vec<Point> = (0..256)
+            .map(|k| at(r, core::f64::consts::TAU * f64::from(k) / 256.0))
+            .collect();
+        let outline = vec![vec![circle]];
+        // A notch on +x: from inside the outline to 5.2 mm out, 5.4 mm wide.
+        let (x0, x1, w) = (95_000, 105_200, 2_700);
+        let notch: Shape = vec![vec![
+            Point::new(x0, -w),
+            Point::new(x1, -w),
+            Point::new(x1, w),
+            Point::new(x0, w),
+        ]];
+        let depth = 21_000;
+        let plain = slabs(&outline, depth).unwrap();
+        let with = notched(plain.clone(), std::slice::from_ref(&notch)).unwrap();
+        // The relief and lip are untouched; the walls lose the notch.
+        assert_eq!(with[0], plain[0]);
+        assert_eq!(with[1], plain[1]);
+        let walls = |v: &[SlabSpec]| ll_core::ops::total_area2(&v[2].shapes);
+        let taken = walls(&plain) - walls(&with);
+        // The notch over the walls: (x1 − (r + FIT)) × 2w, less the sliver
+        // the circle's curve leaves (under 1%).
+        let want = 2 * i64::from(x1 - 100_000 - FIT) * i64::from(2 * w);
+        #[expect(clippy::cast_precision_loss, reason = "a test estimate")]
+        let ratio = taken as f64 / want as f64;
+        assert!((ratio - 1.0).abs() < 0.01, "{taken} vs {want}");
+        let solid = slab_stack(&with).unwrap();
+        assert!(solid.is_closed());
+        // Insert pockets move off the notch: at 0° it would sit on it.
+        let centre = Point::new((x0 + x1) / 2, 0);
+        let at = insert_points_clear(&outline, None, &[centre]).unwrap();
+        assert_eq!(at, insert_points(&outline, None).unwrap());
+        let cuts = [0.0, core::f64::consts::PI];
+        let near = insert_points_clear(&outline, Some(&cuts), &[]).unwrap();
+        let moved = insert_points_clear(&outline, Some(&cuts), &[near[0]]).unwrap();
+        let d = libm::hypot(
+            f64::from(moved[0].x - near[0].x),
+            f64::from(moved[0].y - near[0].y),
+        );
+        // The first moves just far enough (whole degrees, 100 mm out), the
+        // rest stay.
+        assert!(
+            d >= f64::from(POCKET_CLEAR) && d < f64::from(POCKET_CLEAR) + 2_000.0,
+            "{d}"
+        );
+        assert_eq!(moved[1..], near[1..]);
     }
 }

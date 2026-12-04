@@ -478,6 +478,22 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         }
         let c = ll_engine::combs::combs(&p, Some(&eval), &t, o.comb_fit)?;
         report.extend(c.notes.iter().map(|w| format!("warning: combs: {w}")));
+        if ll_engine::frame_print::frame_printed(&p) {
+            // The frame's walls are sized for combs at the stock thickness.
+            let walls = ll_engine::frame_print::frame_depth(&p, o.thickness);
+            if c.comb.length > walls {
+                report.push(format!(
+                    "warning: combs: with these sheet thicknesses the combs are {} mm long, longer than the printed frame's {} mm walls, so the back panel won't sit flat: set --thickness to the thickest sheet.",
+                    ll_export::svg::write::mm(c.comb.length),
+                    ll_export::svg::write::mm(walls)
+                ));
+            } else {
+                report.push(format!(
+                    "info: combs: open at the front, standing in notches in the printed frame's walls on its lip, which holds the front layer; {} mm of play behind them.",
+                    ll_export::svg::write::mm(walls - c.comb.length)
+                ));
+            }
+        }
         report.push(format!(
             "info: combs: {} edge combs, {} × {} mm, {} mm thick; slots {} (each layer's sheet + {} mm{}); {}.",
             c.sites.len(),
@@ -522,7 +538,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 } else {
                     format!("{n} pieces joined by half-laps and filament pins")
                 },
-                ll_export::svg::write::mm(ll_engine::frame_print::depth(&p, o.thickness)),
+                ll_export::svg::write::mm(ll_engine::frame_print::frame_depth(&p, o.thickness)),
                 made.words
             ));
             if let Some(w) = ll_engine::frame_print::print_check(&p, o.stock, o.thickness)? {
@@ -540,7 +556,10 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                     format!(
                         "its screws' inserts need the stack at least {} mm deep, and this one is {} mm",
                         ll_export::svg::write::mm(ll_print::frame::INSERT_MIN_DEPTH),
-                        ll_export::svg::write::mm(ll_engine::frame_print::depth(&p, o.thickness))
+                        ll_export::svg::write::mm(ll_engine::frame_print::frame_depth(
+                            &p,
+                            o.thickness
+                        ))
                     )
                 } else {
                     "the panel, as big as the frame's outer edge, doesn't fit the sheet".to_owned()
@@ -550,6 +569,13 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 ));
             }
             prints.extend(made.files);
+        } else if p.make.combs
+            && (ll_engine::frame_print::fits(&p)
+                || !matches!(p.outline, ll_model::project::Outline::Silhouette { .. }))
+        {
+            report.push(
+                "warning: frame: no printed frame: the split frame's joints would cut through a comb's notch (or there's no place for the combs); the combs hold the stack without it.".to_owned(),
+            );
         } else {
             report.push(format!(
                 "warning: frame: a printed frame for this piece doesn't fit the {}'s bed whole (up to {} mm across), and only round and rectangular frames are split into pieces; use --ring-frame for the laser frame.",
@@ -1422,10 +1448,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 .to_owned(),
         );
     }
-    if o.printed_frame && (o.frame || o.combs || o.backlit) {
+    if o.printed_frame && (o.frame || o.backlit) {
         return Err(
-            "--printed-frame is a frame of its own: not with --ring-frame, --combs or --backlit"
-                .to_owned(),
+            "--printed-frame is a frame of its own: not with --ring-frame or --backlit".to_owned(),
         );
     }
     if o.printed_jig && !(o.fence && o.glued) {
@@ -1632,7 +1657,53 @@ mod tests {
                 .any(|l| l.contains("first join the pieces"))
         );
         assert!(parse(&args(&["--printed-frame", "--ring-frame"])).is_err());
-        assert!(parse(&args(&["--printed-frame", "--combs"])).is_err());
+        assert!(parse(&args(&["--printed-frame", "--combs"])).is_ok());
+    }
+
+    #[test]
+    fn combs_lock_into_a_split_printed_frame_without_glue() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "260",
+            "--printed-frame",
+            "--combs",
+            "--frame-back",
+        ]))
+        .unwrap();
+        let out = run(&o).unwrap();
+        let names: Vec<&str> = out.prints.iter().map(|p| p.0.as_str()).collect();
+        assert!(names.contains(&"combs.3mf"), "{names:?}");
+        assert!(names.iter().any(|n| n.starts_with("frame")), "{names:?}");
+        assert!(
+            !out.report.iter().any(|l| l.starts_with("warning:")),
+            "{:?}",
+            out.report
+        );
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.contains("standing in notches in the printed frame's walls")),
+            "{:?}",
+            out.report
+        );
+        let steps = out.assembly.join("\n");
+        assert!(
+            steps.contains("Stand the combs on their open ends"),
+            "{steps}"
+        );
+        assert!(
+            steps.contains("the combs' length and 0.2 mm to spare"),
+            "{steps}"
+        );
+        assert!(steps.contains("needs no glue anywhere"), "{steps}");
+        assert!(
+            steps.contains("dry, the back panel's screws hold the pieces together"),
+            "{steps}"
+        );
+        assert!(!steps.contains("a drop of"), "{steps}");
     }
 
     #[test]
