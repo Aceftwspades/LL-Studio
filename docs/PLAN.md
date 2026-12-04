@@ -874,6 +874,12 @@ The §5.1/§5.4/§6.4/§6.5 laser accessories remain the laser options; **this t
 - **First-layer relief:** every through-opening touching the bed is widened by 0.25 mm in the first 0.3 mm slab. **The app owns elephant-foot compensation** and tells the user to set Bambu's to 0 for these parts (the same "no double compensation" rule as laser kerf).
 - True 3D features via manifold3d come later (M10).
 
+**Bambu project 3MF, as Bambu Studio writes it (checked Dec 2026 against an X2D project saved by Bambu Studio 02.09.01.70; the owner supplied it, and it is not kept in the repo):**
+- **Parts:** `[Content_Types].xml`; `_rels/.rels` (the model, plus thumbnail relationships including Bambu's `cover-thumbnail-middle` / `-small` types); `3D/3dmodel.model`; `Metadata/project_settings.config` (JSON, 638 keys); `Metadata/model_settings.config` (XML: per object `name` and `extruder`, per part `matrix` and `source_*`, a `<plate>` with `plater_id`, `filament_map_mode` and thumbnails, and `<assemble>`); `Metadata/slice_info.config` (`X-BBL-Client-Version` 02.09.01.70); `Metadata/cut_information.xml`; `Metadata/filament_sequence.json`; plate PNGs.
+- **Model:** namespace core/2015/02 plus `xmlns:BambuStudio="http://schemas.bambulab.com/package/2021"`, `unit="millimeter"`; metadata `Application` = `BambuStudio-02.09.01.70` and `BambuStudio:3mfVersion` = 1. The mesh is object 1; object 2 holds it as a `<component>`; the build item is object 2, placed in bed coordinates (the bed's middle is 128, 128).
+- **Settings:** `printer_settings_id` "Bambu Lab X2D 0.4 nozzle", `print_settings_id` (the default print profile is "0.20mm Standard @BBL X2D"; `inherits_group` names it when the print settings are a user preset), `filament_settings_id` one per filament slot (e.g. "Bambu PLA Basic @BBL X2D 0.4 nozzle", "Bambu PETG HF @BBL X2D 0.4 nozzle", "Generic PLA @BBL X2D 0.4 nozzle"), with parallel `filament_colour` ("#RRGGBB"), `filament_type`, `filament_ids` (GFA00 PLA Basic, GFG02 PETG HF, GFL99 Generic PLA, GFG99 Generic PETG), `filament_density`, `filament_cost`, `filament_map` (1-based extruder per filament) and `filament_nozzle_map`. `different_settings_to_system` lists the keys changed from the system presets. Printer facts as the profile: `printable_area` 256 × 256, `extruder_printable_area` second nozzle from x = 20.5, `printable_height` 261, `extruder_type` [Direct Drive, Bowden], `physical_extruder_map` [1, 0], `master_extruder_id` 1.
+- **Our exports** keep to the system presets (no `different_settings_to_system` entries), so Bambu Studio opens them as the owner's own presets would. Elephant-foot compensation stays the preset's: the combs' and frames' first-layer relief already allows for the squash, so the steps tell the owner to set it to 0 for those parts.
+
 **Catalogue rules (round 10 corrections):**
 - **Edge combs (not corner posts).**
   - Comb profiles lie flat in XY and are extruded through their thickness. Slot widths are XY-accurate (±0.05 mm) and the fingers bend along their perimeters (the strong direction).
@@ -937,7 +943,7 @@ The §5.1/§5.4/§6.4/§6.5 laser accessories remain the laser options; **this t
 
 `time ≈ Σ_layers ( perimeter_len × walls / v_wall + skin_area / (line_w × v_infill) ) + islands × travel_cost + swaps × t_swap + ≈ 4 min heat-up per plate`
 
-`grams = (shells + infill × interior_volume) × density (PLA 1.24, PETG 1.27, ASA 1.07, ABS 1.04, PC 1.20, TPU 1.21, PA ≈ 1.14 g/cm³ [V]; catalogue value preferred) + purge per swap`
+`grams = (shells + infill × interior_volume) × density (PLA 1.24, PETG 1.27, ASA 1.07, ABS 1.04, PC 1.20, TPU 1.21, PA ≈ 1.14 g/cm³ [V]; the preset's value preferred: Bambu PLA Basic 1.26 and PETG HF 1.28, checked Dec 2026) + purge per swap`
 
 These are reported **per filament (line + colour)** in grams, metres and cost, so the user can check spools before printing. The app tracks no inventory.
 

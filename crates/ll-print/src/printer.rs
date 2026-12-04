@@ -3,7 +3,10 @@
 //! Only the owner's printer and the structural filaments for now; the full
 //! Bambu filament catalogue import comes later in M4. The built-in colours
 //! match the catalogue's (`filaments_color_codes.json`: PLA Basic Black
-//! and PETG HF Black #000000FF, PLA Basic Jade White #FFFFFFFF).
+//! and PETG HF Black #000000FF, PLA Basic Jade White #FFFFFFFF). Their
+//! densities are the system presets' as an X2D project saved by Bambu
+//! Studio 02.09.01.70 resolves them: PLA Basic 1.26, PETG HF 1.28 g/cm³
+//! (Generic PLA is 1.24, Generic PETG 1.27).
 
 /// A printer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +40,8 @@ pub struct Filament {
     pub kind: &'static str,
     /// Colour, RGBA.
     pub colour: [u8; 4],
-    /// Density, mg/cm³ (PLAN §9.2's table).
+    /// Density, mg/cm³: Bambu Studio's system preset's
+    /// `filament_density` where it has one (PLAN §9.2's table otherwise).
     pub density: u32,
 }
 
@@ -46,7 +50,7 @@ pub const PLA_BASIC_BLACK: Filament = Filament {
     name: "Bambu PLA Basic Black",
     kind: "PLA",
     colour: [0x00, 0x00, 0x00, 0xFF],
-    density: 1_240,
+    density: 1_260,
 };
 
 /// Bambu PLA Basic, Jade White.
@@ -54,7 +58,7 @@ pub const PLA_BASIC_JADE_WHITE: Filament = Filament {
     name: "Bambu PLA Basic Jade White",
     kind: "PLA",
     colour: [0xFF, 0xFF, 0xFF, 0xFF],
-    density: 1_240,
+    density: 1_260,
 };
 
 /// Bambu PETG HF, Black: for parts under load (PLAN §9.2: keyhole
@@ -63,5 +67,5 @@ pub const PETG_HF_BLACK: Filament = Filament {
     name: "Bambu PETG HF Black",
     kind: "PETG",
     colour: [0x00, 0x00, 0x00, 0xFF],
-    density: 1_250,
+    density: 1_280,
 };

@@ -329,7 +329,7 @@ mod tests {
             STRUCTURAL,
             PLA_BASIC_BLACK,
         );
-        let solid_g = 0.8 * 1.24; // 800 mm³ at 1.24 g/cm³
+        let solid_g = 0.8 * 1.26; // 800 mm³ at 1.26 g/cm³
         assert!((thin.grams - solid_g).abs() < 1e-9, "{}", thin.grams);
         // 1 m of 1.75 mm filament is 2405 mm³.
         assert!((thin.metres - 800.0 / 2_405.0).abs() < 1e-9);
@@ -343,7 +343,7 @@ mod tests {
         );
         let mm3 = 13_400.0 + (125_000.0 - 13_400.0) * 0.15;
         assert!(
-            (cube.grams - mm3 / 1_000.0 * 1.24).abs() < 1e-6,
+            (cube.grams - mm3 / 1_000.0 * 1.26).abs() < 1e-6,
             "{}",
             cube.grams
         );

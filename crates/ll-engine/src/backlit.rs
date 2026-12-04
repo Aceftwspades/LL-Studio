@@ -227,10 +227,11 @@ mod tests {
         assert!(diffuser_printed(&p));
         let (solid, bytes, words) = printed_diffuser(&p).unwrap();
         assert!(solid.is_closed() && bytes.starts_with(b"PK"));
-        // A 200 mm disc 0.8 mm thick: π × 100² × 0.8 mm³ ≈ 25.1 cm³, 31 g.
+        // A 200 mm disc 0.8 mm thick: π × 100² × 0.8 mm³ ≈ 25.1 cm³, 32 g
+        // at PLA Basic's 1.26 g/cm³.
         let (lo, hi) = solid.bounds();
         assert_eq!((hi[0] - lo[0], hi[2]), (200_000, 800));
-        assert!(words.starts_with("about 31 g"), "{words}");
+        assert!(words.starts_with("about 32 g"), "{words}");
         let lines =
             ll_export::bom::text(&bom(&p, &[], (304_800, 304_800), 3_000, "ply")).join("\n");
         assert!(
