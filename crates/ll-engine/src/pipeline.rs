@@ -408,6 +408,10 @@ pub struct ComposeIn {
     pub outline: Outline,
     /// This layer's bands, outermost first.
     pub bands: Vec<Arc<Band>>,
+    /// S3 of the layer in front, for a layer whose bands bridge loose
+    /// pieces ([`ll_gen::family::BRIDGED`]): their bars hide behind its
+    /// wood where they can.
+    pub front: Option<Up>,
 }
 
 impl Canon for ComposeIn {
@@ -415,7 +419,52 @@ impl Canon for ComposeIn {
         e.field(&self.setup)?;
         e.field(&self.outline)?;
         e.u32(Encoder::len_u32(self.bands.len())?);
-        self.bands.iter().try_for_each(|b| e.field(&**b))
+        self.bands.iter().try_for_each(|b| e.field(&**b))?;
+        // Written only when present, so other layers' keys don't change.
+        if let Some(f) = &self.front {
+            e.tag(2);
+            e.field(f)?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether a layer reads the layer in front's S3 (its bridges hide behind
+/// that wood): it has bands that bridge loose pieces
+/// ([`ll_gen::family::BRIDGED`]), and isn't a step of a nested tunnel. A
+/// tunnel's step has one band the same as the front's but for a level
+/// that opens the front wider (a shape's higher, a ripple's lower): its
+/// holes lie inside the front's, so the front's wood never covers them and
+/// waiting for it would only slow the layers down.
+fn reads_front(bands: &[Arc<Band>], front: &[Arc<Band>]) -> bool {
+    if !bands
+        .iter()
+        .any(|b| ll_gen::family::BRIDGED.contains(&b.family.as_str()))
+    {
+        return false;
+    }
+    let ([b], [f]) = (bands, front) else {
+        return true;
+    };
+    let level = ll_model::project::ParamKey("level".to_owned());
+    let without = |x: &Band| {
+        let mut p = x.params.clone();
+        p.remove(&level);
+        p
+    };
+    if b.family != f.family || without(b) != without(f) {
+        return true;
+    }
+    let at = |x: &Band| match x.params.get(&level) {
+        Some(ll_model::project::ParamValue::Int(v)) => Some(*v),
+        Some(ll_model::project::ParamValue::Len(v)) => Some(i64::from(v.get())),
+        _ => None,
+    };
+    let (lb, lf) = (at(b).unwrap_or(0), at(f).unwrap_or(0));
+    match b.family.as_str() {
+        "shape" => lf < lb,
+        "interference" => lf > lb,
+        _ => true,
     }
 }
 
@@ -815,6 +864,7 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
     let ctx = Ctx {
         min_gap: setup.min_gap,
         tol: tol(lod),
+        cover: i.front.as_ref().map(|f| f.layer().material.as_slice()),
     };
     if let Outline::Silhouette { frame, .. } = &i.outline {
         let t = tol(lod);
@@ -1630,14 +1680,25 @@ impl Evaluator {
         let s = setup.setup();
         let n = piece.layers.len();
 
-        let mut geoms = Vec::with_capacity(n);
-        for layer in &piece.layers {
+        // Front to back too: a layer that bridges loose pieces reads the
+        // layer in front's S3, so it waits for it.
+        let mut geoms: Vec<Option<Up>> = vec![None; n];
+        for (i, layer) in piece.layers.iter().enumerate().rev() {
+            let front = if i + 1 < n && reads_front(&layer.bands, &piece.layers[i + 1].bands) {
+                match &geoms[i + 1] {
+                    Some(f) => Some(f.clone()),
+                    None => continue,
+                }
+            } else {
+                None
+            };
             let input = ComposeIn {
                 setup: setup.clone(),
                 outline: piece.outline.clone(),
                 bands: layer.bands.clone(),
+                front,
             };
-            geoms.push(self.need(w, Scope::Layer(geoms.len()), input, s_compose)?);
+            geoms[i] = self.need(w, Scope::Layer(i), input, s_compose)?;
         }
 
         // Front to back: S5(i) needs S7(j) for every j > i.
@@ -2062,6 +2123,87 @@ pub(crate) mod tests {
         assert_eq!(
             e.issues.iter().map(|i| i.id).collect::<Vec<_>>(),
             again.issues.iter().map(|i| i.id).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn bridging_layers_read_the_front_unless_they_step_a_nested_tunnel() {
+        use ll_gen::recipe::{Wood, chladni_mandala, ripple_mandala, shape_mandala};
+        let reads = |plan: &[ll_gen::recipe::LayerPlan]| -> Vec<bool> {
+            plan.windows(2)
+                .map(|w| reads_front(&w[0].1, &w[1].1))
+                .collect()
+        };
+        // Ripples and shape tunnels open wider toward the front: nothing
+        // behind can hide, so no layer waits.
+        assert!(
+            reads(&ripple_mandala(5, Wood::PLY, 10, 6))
+                .iter()
+                .all(|r| !r)
+        );
+        assert!(
+            reads(&shape_mandala(5, Wood::PLY, 10, None, 5_000))
+                .iter()
+                .all(|r| !r)
+        );
+        // Chladni layers are different figures: every one reads the front.
+        assert!(reads(&chladni_mandala(5, Wood::PLY, 10)).iter().all(|r| *r));
+        // A shape tunnel turned round (windows shrinking toward the front)
+        // reads it too.
+        let mut back_to_front = shape_mandala(5, Wood::PLY, 10, None, 5_000);
+        let levels: Vec<_> = back_to_front
+            .iter()
+            .map(|(_, b)| Arc::clone(&b[0]))
+            .collect();
+        for (k, (_, b)) in back_to_front.iter_mut().enumerate() {
+            b[0] = Arc::clone(&levels[levels.len() - 1 - k]);
+        }
+        assert!(reads(&back_to_front).iter().all(|r| *r));
+        // Families that don't bridge never wait.
+        let lace = ll_gen::recipe::mandala_piece(4, 200_000, 6_000, Wood::PLY);
+        assert!(
+            lace.layers
+                .windows(2)
+                .all(|w| !reads_front(&w[0].bands, &w[1].bands))
+        );
+    }
+
+    #[test]
+    fn a_bridging_layer_is_keyed_on_the_layer_in_front() {
+        // Change only the front layer: a Chladni back layer (it reads the
+        // front) is made again; a ripple's (a nested step, still one with
+        // its front opened wider) isn't, but turned it's another figure.
+        use ll_gen::recipe::{Wood, chladni_piece, ripple_piece};
+        use ll_model::project::{ParamKey, ParamValue};
+        let back_key = |p: &Piece| {
+            let e = Evaluator::new(256 << 20)
+                .evaluate(p, &profiles(), Lod::Coarse)
+                .unwrap();
+            e.keys
+                .iter()
+                .find(|(s, sc, _)| *s == StageId::Compose && *sc == Scope::Layer(0))
+                .map(|k| k.2)
+                .unwrap()
+        };
+        let front = |mut p: Piece, k: &str, v: i64| {
+            let layer = Arc::make_mut(&mut p.layers[1]);
+            let b = Arc::make_mut(&mut layer.bands[0]);
+            b.params.insert(ParamKey(k.to_owned()), ParamValue::Int(v));
+            p
+        };
+        let chladni = chladni_piece(2, 120_000, 6_000, Wood::PLY);
+        assert_ne!(
+            back_key(&chladni),
+            back_key(&front(chladni.clone(), "turn", 7_000))
+        );
+        let ripple = ripple_piece(2, 120_000, 6_000, Wood::PLY, 6);
+        assert_eq!(
+            back_key(&ripple),
+            back_key(&front(ripple.clone(), "level", -100))
+        );
+        assert_ne!(
+            back_key(&ripple),
+            back_key(&front(ripple.clone(), "turn", 7_000))
         );
     }
 

@@ -169,14 +169,23 @@ pub struct BandHoles {
     pub score: Vec<Contour>,
 }
 
-/// Rules a band needs from the profiles.
+/// Rules a band needs from the profiles, and what it may know of the
+/// layer in front.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Ctx {
+pub struct Ctx<'a> {
     /// Minimum gap g, µm.
     pub min_gap: i32,
     /// Flattening tolerance, µm.
     pub tol: i32,
+    /// The wood of the layer in front (same frame), for the families that
+    /// bridge loose pieces ([`BRIDGED`]): their bars prefer to hide behind
+    /// it.
+    pub cover: Option<&'a [Shape]>,
 }
+
+/// The families whose bars tie loose pieces back ([`ll_core::bridge`]):
+/// given the layer in front's wood, they hide them behind it.
+pub const BRIDGED: [&str; 3] = ["chladni", "interference", "shape"];
 
 fn contours(c: Vec<Contour>) -> BandHoles {
     BandHoles {
@@ -186,7 +195,7 @@ fn contours(c: Vec<Contour>) -> BandHoles {
 }
 
 /// The holes `band` cuts into `outline` (centred on (0, 0)).
-pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, FamilyError> {
+pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles, FamilyError> {
     // Families draw in the outline's pattern circle (a rounded rectangle's
     // inscribed circle; its corners stay solid frame).
     let d = outline.pattern_diameter();
@@ -771,6 +780,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 wall,
                 ctx.min_gap,
                 ctx.tol,
+                ctx.cover,
             )
             .map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
@@ -809,7 +819,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 corner: p.len("corner", base.corner, (0, 20_000))?,
                 hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
             };
-            let (c, opened) = crate::chladni::chladni(&spec, ctx.min_gap, ctx.tol)
+            let (c, opened) = crate::chladni::chladni(&spec, ctx.min_gap, ctx.tol, ctx.cover)
                 .map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
                 contours: c,
@@ -841,7 +851,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
                 corner: p.len("corner", base.corner, (0, 20_000))?,
                 hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
             };
-            let (c, opened) = crate::chladni::interference(&spec, ctx.min_gap, ctx.tol)
+            let (c, opened) = crate::chladni::interference(&spec, ctx.min_gap, ctx.tol, ctx.cover)
                 .map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
                 contours: c,
@@ -1158,10 +1168,51 @@ mod tests {
         }
     }
 
-    const CTX: Ctx = Ctx {
+    const CTX: Ctx<'static> = Ctx {
         min_gap: 2_500,
         tol: 10,
+        cover: None,
     };
+
+    #[test]
+    fn a_shapes_bars_hide_behind_the_wood_in_front() {
+        // A ring of windows leaves its middle loose: tied back by bars. With
+        // the layer in front's wood a strip across the left, they go behind
+        // it.
+        use ll_core::ops::{Bool, boolean, total_area2};
+        let b = band(
+            "shape",
+            &[("shape", ParamValue::Text("ring(8, circle(30))".to_owned()))],
+        );
+        let outline = circle(200);
+        let disc = vec![vec![ll_core::flatten::flatten(
+            &crate::lace::circle(0, 0, 200_000, false),
+            10,
+        )]];
+        let wood = |cover: Option<&[Shape]>| {
+            let h = holes(&b, &outline, &Ctx { cover, ..CTX }).unwrap();
+            boolean(&disc, &h.shapes, Bool::Difference).unwrap()
+        };
+        let strip = vec![vec![vec![
+            Point::new(-100_000, -8_000),
+            Point::new(0, -8_000),
+            Point::new(0, 8_000),
+            Point::new(-100_000, 8_000),
+        ]]];
+        let (plain, hiding) = (wood(None), wood(Some(&strip)));
+        assert_eq!(hiding.len(), 1, "the middle came loose");
+        let area = |s: &[Shape]| total_area2(s) / 2;
+        // Bars moved: wood the hiding cut has that the plain one hasn't,
+        // all of it behind the strip.
+        let added = boolean(&hiding, &plain, Bool::Difference).unwrap();
+        assert!(area(&added) > 10_000_000, "{} µm² moved", area(&added));
+        let shows = boolean(&added, &strip, Bool::Difference).unwrap();
+        assert!(
+            area(&shows) < 1_000_000,
+            "{} µm² of bar shows",
+            area(&shows)
+        );
+    }
 
     #[test]
     fn web_defaults_open_every_cell() {

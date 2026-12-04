@@ -1305,6 +1305,7 @@ mod tests {
         let ctx = Ctx {
             min_gap: 2_500,
             tol: 10,
+            cover: None,
         };
         let holes: Vec<Vec<ll_core::ops::Shape>> = ripple
             .iter()
@@ -1342,6 +1343,7 @@ mod tests {
         let ctx = Ctx {
             min_gap: 2_500,
             tol: 10,
+            cover: None,
         };
         let area =
             |b: &Band| ll_core::ops::total_area2(&holes(b, &outline, &ctx).unwrap().shapes) / 2;
@@ -1372,6 +1374,7 @@ mod tests {
         let ctx = Ctx {
             min_gap: 2_500,
             tol: 50,
+            cover: None,
         };
         for (_, bands) in &plan {
             assert!(!holes(&bands[0], &outline, &ctx).unwrap().shapes.is_empty());
@@ -1421,6 +1424,7 @@ mod tests {
         let ctx = Ctx {
             min_gap: 2_500,
             tol: 50,
+            cover: None,
         };
         for (_, bands) in &plan {
             for b in bands {

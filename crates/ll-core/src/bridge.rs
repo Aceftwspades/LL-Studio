@@ -8,6 +8,16 @@
 //!   (Kruskal), so each loose piece is tied in by the shortest bars that do
 //!   it. A span never passes through a third piece: its two spans to that
 //!   piece would both be shorter, so they'd have joined the three first.
+//! - **Hidden spans** ([`bridge_holes`] with a cover, PLAN §4: "preferring
+//!   spans hidden by layer i+1"): where the layer in front covers this one,
+//!   a bar behind its wood doesn't show. Each pair's span is then the one
+//!   that costs least, its visible length plus a quarter of its hidden
+//!   length, of the shortest span from every edge of either piece to the
+//!   other, none more than twice the shortest (plus a wall) and none
+//!   through a third piece; the tree is built on those costs. "Hidden" is
+//!   judged against the cover shrunk by half a wall and the gap, so the
+//!   whole bar's width hides with some room for the eye's angle. Lengths
+//!   are sampled on a bitmap of about a tenth of a wall.
 //! - **Bars:** a rectangle a wall wide along each span, run half a wall into
 //!   the pieces at both ends. The holes lose the bars and are opened again
 //!   by the corner radius, so every corner a bar makes is rounded (the
@@ -199,11 +209,217 @@ pub struct Bridged {
     pub holes: Vec<Shape>,
     /// The bars added (one per span).
     pub bars: Vec<Shape>,
+    /// How many of the bars lie wholly behind the cover.
+    pub hidden: usize,
+}
+
+/// Shapes as a bitmap (even–odd), for sampling points fast.
+struct Raster {
+    x0: f64,
+    y0: f64,
+    cell: f64,
+    w: usize,
+    h: usize,
+    on: Vec<bool>,
+}
+
+impl Raster {
+    /// `shapes` over the box `b` in cells `cell` µm across.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "bitmap indices of a piece-sized box"
+    )]
+    fn new(shapes: &[Shape], b: (f64, f64, f64, f64), cell: f64) -> Self {
+        let w = (((b.2 - b.0) / cell).ceil() as usize).max(1);
+        let h = (((b.3 - b.1) / cell).ceil() as usize).max(1);
+        let mut on = vec![false; w * h];
+        let mut xs: Vec<f64> = Vec::new();
+        for r in 0..h {
+            let y = b.1 + (r as f64 + 0.5) * cell;
+            xs.clear();
+            for ring in shapes.iter().flatten() {
+                let n = ring.len();
+                for i in 0..n {
+                    let (p, q) = (ring[i], ring[(i + 1) % n]);
+                    let (py, qy) = (f64::from(p.y), f64::from(q.y));
+                    if (py > y) != (qy > y) {
+                        let t = (y - py) / (qy - py);
+                        xs.push(f64::from(p.x) + t * f64::from(q.x - p.x));
+                    }
+                }
+            }
+            xs.sort_by(f64::total_cmp);
+            for pair in xs.chunks_exact(2) {
+                let c0 = ((pair[0] - b.0) / cell - 0.5).ceil().max(0.0) as usize;
+                let c1 = ((pair[1] - b.0) / cell - 0.5).ceil().max(0.0) as usize;
+                for c in c0..c1.min(w) {
+                    on[r * w + c] = true;
+                }
+            }
+        }
+        Self {
+            x0: b.0,
+            y0: b.1,
+            cell,
+            w,
+            h,
+            on,
+        }
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a bitmap index, range-checked"
+    )]
+    fn at(&self, p: (f64, f64)) -> bool {
+        let (cx, cy) = ((p.0 - self.x0) / self.cell, (p.1 - self.y0) / self.cell);
+        if cx < 0.0 || cy < 0.0 {
+            return false;
+        }
+        let (c, r) = (cx as usize, cy as usize);
+        c < self.w && r < self.h && self.on[r * self.w + c]
+    }
+}
+
+/// What a span is judged against: the cover (shrunk) and the pieces.
+struct Judge {
+    cover: Raster,
+    pieces: Raster,
+}
+
+impl Judge {
+    /// The cost of span `s` (visible + a quarter of hidden length), or
+    /// `None` if it passes through a piece on its way.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "a sample count along a span"
+    )]
+    fn cost(&self, s: &Span) -> Option<(f64, bool)> {
+        let step = self.cover.cell;
+        let n = ((s.len / step).ceil() as usize).max(1);
+        let (mut seen, mut hid) = (0usize, 0usize);
+        for k in 0..n {
+            let t = (k as f64 + 0.5) / n as f64;
+            let p = (s.a.0 + t * (s.b.0 - s.a.0), s.a.1 + t * (s.b.1 - s.a.1));
+            let from_end = (t.min(1.0 - t)) * s.len;
+            if from_end > 2.0 * step && self.pieces.at(p) {
+                return None;
+            }
+            if self.cover.at(p) {
+                hid += 1;
+            } else {
+                seen += 1;
+            }
+        }
+        let each = s.len / n as f64;
+        Some((each * (seen as f64 + HIDDEN_COST * hid as f64), seen == 0))
+    }
+}
+
+/// A hidden bar's cost per µm, against a visible one's 1.
+const HIDDEN_COST: f64 = 0.25;
+
+/// The shortest span from each edge of `a` to `b` (and of `b` to `a`), no
+/// longer than `limit`; spans starting within `near` of one already kept
+/// are skipped.
+fn candidates(a: &[Seg], b: &[Seg], limit: f64, near: f64) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::new();
+    for (from, to, flip) in [(a, b, false), (b, a, true)] {
+        for &s in from {
+            let one = span(&[s], to);
+            if one.len > limit {
+                continue;
+            }
+            let one = if flip {
+                Span {
+                    a: one.b,
+                    b: one.a,
+                    len: one.len,
+                }
+            } else {
+                one
+            };
+            if out
+                .iter()
+                .any(|k| dist(k.a, one.a) < near && dist(k.b, one.b) < near)
+            {
+                continue;
+            }
+            out.push(one);
+        }
+    }
+    out
+}
+
+/// The spans that tie every piece of `material` into one, as [`spans`]
+/// does, but each pair's the cheapest against `judge` (see the module
+/// notes); and whether each lies wholly behind the cover.
+fn spans_judged(material: &[Shape], reach: f64, wall: f64, judge: &Judge) -> Vec<(Span, bool)> {
+    if material.len() <= 1 {
+        return Vec::new();
+    }
+    let segs: Vec<Vec<Seg>> = material.iter().map(edges).collect();
+    let boxes: Vec<_> = segs.iter().map(|s| bbox(s)).collect();
+    let mut found: Vec<(f64, usize, usize, Span, bool)> = Vec::new();
+    for i in 0..segs.len() {
+        for j in i + 1..segs.len() {
+            if box_gap(boxes[i], boxes[j]) > reach {
+                continue;
+            }
+            let short = span(&segs[i], &segs[j]);
+            if short.len > reach {
+                continue;
+            }
+            // The shortest is always a choice (it can't pass through a
+            // third piece that matters: the tree takes shorter spans first).
+            let (c0, h0) = judge.cost(&short).unwrap_or((short.len, false));
+            let mut best = (c0, short, h0);
+            let limit = 2.0 * short.len + wall;
+            for c in candidates(&segs[i], &segs[j], limit, 2.0 * judge.cover.cell) {
+                if let Some((k, h)) = judge.cost(&c)
+                    && k < best.0 - 1.0
+                {
+                    best = (k, c, h);
+                }
+            }
+            found.push((best.0, i, j, best.1, best.2));
+        }
+    }
+    found.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+    let mut parent: Vec<usize> = (0..segs.len()).collect();
+    let mut out = Vec::new();
+    for (_, i, j, s, h) in found {
+        let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+        if a != b {
+            parent[a.max(b)] = a.min(b);
+            out.push((s, h));
+        }
+    }
+    out
+}
+
+fn shapes_box(s: &[Shape]) -> (f64, f64, f64, f64) {
+    s.iter()
+        .map(shape_box)
+        .fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, c| {
+            (b.0.min(c.0), b.1.min(c.1), b.2.max(c.2), b.3.max(c.3))
+        })
 }
 
 /// `holes` in `sheet` bridged so the sheet stays one piece: bars `wall`
 /// wide along the spanning tree's spans (out to `reach`), taken out of the
-/// holes as [`cut_holes`] does.
+/// holes as [`cut_holes`] does. With `cover` (the wood of the layer in
+/// front, same frame), spans behind it are preferred (see the module
+/// notes); `gap` is then the extra room kept inside its edge.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the bridger's rules, each a length"
+)]
 pub fn bridge_holes(
     sheet: &[Shape],
     holes: &[Shape],
@@ -211,20 +427,37 @@ pub fn bridge_holes(
     rc: i32,
     hole_min: i64,
     reach: f64,
+    cover: Option<(&[Shape], i32)>,
     tol: i32,
 ) -> Result<Bridged, OpError> {
     let material = boolean(sheet, holes, Bool::Difference)?;
-    let found = spans(&material, reach);
+    let found: Vec<(Span, bool)> = match cover {
+        Some((c, gap)) if material.len() > 1 && !c.is_empty() => {
+            let shrunk = offset(c, -(wall / 2 + gap), tol)?;
+            let b = shapes_box(&material);
+            let cell = (f64::from(wall) / 10.0).max((b.2 - b.0).max(b.3 - b.1) / 2_000.0);
+            let judge = Judge {
+                cover: Raster::new(&shrunk, b, cell),
+                pieces: Raster::new(&material, b, cell),
+            };
+            spans_judged(&material, reach, f64::from(wall), &judge)
+        }
+        _ => spans(&material, reach)
+            .into_iter()
+            .map(|s| (s, false))
+            .collect(),
+    };
     if found.is_empty() {
         return Ok(Bridged {
             holes: holes.to_vec(),
-            bars: Vec::new(),
+            ..Bridged::default()
         });
     }
-    let bars: Vec<Shape> = found.iter().map(|s| bar(s, wall)).collect();
+    let bars: Vec<Shape> = found.iter().map(|(s, _)| bar(s, wall)).collect();
     Ok(Bridged {
         holes: cut_holes(holes, &bars, wall, rc, hole_min, tol)?,
         bars,
+        hidden: found.iter().filter(|(_, h)| *h).count(),
     })
 }
 
@@ -497,6 +730,73 @@ mod tests {
     }
 
     #[test]
+    fn bars_hide_behind_the_layer_in_front_where_they_can() {
+        // The same rings, with the layer in front's wood a strip across the
+        // left of the piece: every ring is as near its neighbour all round,
+        // so the bars go behind the strip (and without it, they don't).
+        let sheet = vec![disc(60_000, 720)];
+        let mut holes = Vec::new();
+        for (r_out, r_in) in [(50_000, 40_000), (35_000, 20_000)] {
+            let mut h = disc(r_out, 720);
+            let mut inner = disc(r_in, 720).remove(0);
+            inner.reverse();
+            h.push(inner);
+            holes.push(h);
+        }
+        let strip = vec![vec![
+            Point::new(-70_000, -6_000),
+            Point::new(0, -6_000),
+            Point::new(0, 6_000),
+            Point::new(-70_000, 6_000),
+        ]];
+        let cover = [strip];
+        let behind = |b: &Shape| b[0].iter().all(|p| p.x < 0 && p.y.abs() <= 6_000);
+        let plain = bridge_holes(&sheet, &holes, 2_500, 1_300, 6_000_000, 1e9, None, 10).unwrap();
+        assert_eq!(plain.hidden, 0);
+        assert!(
+            !plain.bars.iter().all(behind),
+            "the plain bars happen to hide"
+        );
+        let out = bridge_holes(
+            &sheet,
+            &holes,
+            2_500,
+            1_300,
+            6_000_000,
+            1e9,
+            Some((&cover, 1_000)),
+            10,
+        )
+        .unwrap();
+        assert_eq!(out.bars.len(), 2);
+        assert_eq!(out.hidden, 2);
+        assert!(out.bars.iter().all(behind), "{:?}", out.bars);
+        let after = boolean(&sheet, &out.holes, Bool::Difference).unwrap();
+        assert!(connectivity(&after).is_empty(), "{} pieces", after.len());
+        assert!(min_width(&after, 2_400, 10).unwrap().is_empty());
+        assert!(min_gap(&after, 2_500, 10).unwrap().is_empty());
+        // A cover that hides nothing changes nothing.
+        let far = [vec![vec![
+            Point::new(200_000, 200_000),
+            Point::new(210_000, 200_000),
+            Point::new(210_000, 210_000),
+            Point::new(200_000, 210_000),
+        ]]];
+        let same = bridge_holes(
+            &sheet,
+            &holes,
+            2_500,
+            1_300,
+            6_000_000,
+            1e9,
+            Some((&far, 1_000)),
+            10,
+        )
+        .unwrap();
+        assert_eq!(same.bars, plain.bars);
+    }
+
+    #[test]
     fn rings_in_an_annular_hole_are_tied_back_and_cut_clean() {
         // A disc with a ring-shaped hole, and two loose rings inside it:
         // material = rim, an island ring, a centre disc.
@@ -511,7 +811,7 @@ mod tests {
         }
         let before = boolean(&sheet, &holes, Bool::Difference).unwrap();
         assert_eq!(before.len(), 3, "rim, island ring, centre");
-        let out = bridge_holes(&sheet, &holes, 2_500, 1_300, 6_000_000, 1e9, 10).unwrap();
+        let out = bridge_holes(&sheet, &holes, 2_500, 1_300, 6_000_000, 1e9, None, 10).unwrap();
         assert_eq!(out.bars.len(), 2);
         let after = boolean(&sheet, &out.holes, Bool::Difference).unwrap();
         assert!(connectivity(&after).is_empty(), "{} pieces", after.len());

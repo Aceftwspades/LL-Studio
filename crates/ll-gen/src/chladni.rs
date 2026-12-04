@@ -197,6 +197,7 @@ fn open_and_bridge(
     corner: i32,
     gap: i32,
     tol: i32,
+    cover: Option<&[Shape]>,
 ) -> Result<Opened, OpError> {
     let mut opened = open_faces(faces, wall, corner, gap, HOLE_MIN, tol)?;
     let sheet: Vec<Shape> = vec![vec![flatten(&circle(0, 0, diameter, false), tol)]];
@@ -205,7 +206,16 @@ fn open_and_bridge(
     // open, joined the long way round, leaves a plug in it) is widened, then
     // the loose rings are tied back.
     let holes = cut_back_thin(&sheet, &opened.holes, wall, rc, HOLE_MIN, tol)?;
-    let bridged = bridge_holes(&sheet, &holes, wall, rc, HOLE_MIN, f64::from(diameter), tol)?;
+    let bridged = bridge_holes(
+        &sheet,
+        &holes,
+        wall,
+        rc,
+        HOLE_MIN,
+        f64::from(diameter),
+        cover.map(|c| (c, gap)),
+        tol,
+    )?;
     // Re-opened round the bars, a hole can split at a neck and leave a plug
     // thinner than a wall: cut back once more (it never cuts the sheet
     // apart).
@@ -228,23 +238,40 @@ fn hang(diameter: i32, rim: i32, hang_hole: i32) -> Vec<Contour> {
     }
 }
 
-/// A Chladni figure's holes: the hang hole and the opened cells.
-pub fn chladni(spec: &ChladniSpec, gap: i32, tol: i32) -> Result<(Vec<Contour>, Opened), OpError> {
+/// A Chladni figure's holes: the hang hole and the opened cells, the bars
+/// that tie its islands back preferring to hide behind `cover` (the wood of
+/// the layer in front, if any).
+pub fn chladni(
+    spec: &ChladniSpec,
+    gap: i32,
+    tol: i32,
+    cover: Option<&[Shape]>,
+) -> Result<(Vec<Contour>, Opened), OpError> {
     let r = f64::from(spec.diameter / 2 - spec.rim);
     let step = grid_step(spec.wall, gap);
     let f = |x: f64, y: f64| chladni_f(spec, r, (x, y));
     let neg = |x: f64, y: f64| -chladni_f(spec, r, (x, y));
     let mut faces = cells(&f, r, step, tol)?;
     faces.extend(cells(&neg, r, step, tol)?);
-    let opened = open_and_bridge(&faces, spec.diameter, spec.wall, spec.corner, gap, tol)?;
+    let opened = open_and_bridge(
+        &faces,
+        spec.diameter,
+        spec.wall,
+        spec.corner,
+        gap,
+        tol,
+        cover,
+    )?;
     Ok((hang(spec.diameter, spec.rim, spec.hang_hole), opened))
 }
 
-/// Wave interference's holes: the hang hole and the opened crests.
+/// Wave interference's holes: the hang hole and the opened crests (bars
+/// as [`chladni`]'s).
 pub fn interference(
     spec: &WaveSpec,
     gap: i32,
     tol: i32,
+    cover: Option<&[Shape]>,
 ) -> Result<(Vec<Contour>, Opened), OpError> {
     let r = f64::from(spec.diameter / 2 - spec.rim);
     let step = grid_step(spec.wall, gap);
@@ -265,7 +292,15 @@ pub fn interference(
     // The crests {f ≥ t} are {t − f ≤ 0}.
     let f = |x: f64, y: f64| t - wave_f(&src, lambda, (x, y));
     let faces = cells(&f, r, step, tol)?;
-    let opened = open_and_bridge(&faces, spec.diameter, spec.wall, spec.corner, gap, tol)?;
+    let opened = open_and_bridge(
+        &faces,
+        spec.diameter,
+        spec.wall,
+        spec.corner,
+        gap,
+        tol,
+        cover,
+    )?;
     Ok((hang(spec.diameter, spec.rim, spec.hang_hole), opened))
 }
 
@@ -331,7 +366,7 @@ mod tests {
                 sign,
                 ..ChladniSpec::plate_200()
             };
-            let h = chladni(&spec, 2_500, 10).unwrap();
+            let h = chladni(&spec, 2_500, 10, None).unwrap();
             let cells = check(spec.diameter, &h, &format!("({n}, {m}, {sign})"));
             assert!(cells >= 6, "({n}, {m}): {cells} cells");
         }
@@ -368,6 +403,7 @@ mod tests {
             },
             2_500,
             10,
+            None,
         )
         .unwrap();
         check(spec.diameter, &h, "a level on a saddle");
@@ -381,7 +417,7 @@ mod tests {
                 level_milli: level,
                 ..WaveSpec::ripple_200()
             };
-            let h = interference(&spec, 2_500, 10).unwrap();
+            let h = interference(&spec, 2_500, 10, None).unwrap();
             check(spec.diameter, &h, &format!("{k} sources at {level}"));
             // Open, but not all hole: below 0 the crests merge into one
             // hole round the troughs, which are bridged.
@@ -413,7 +449,7 @@ mod tests {
             level_milli: 150,
             ..WaveSpec::ripple_200()
         };
-        let h = interference(&spec, 2_500, 10).unwrap();
+        let h = interference(&spec, 2_500, 10, None).unwrap();
         check(spec.diameter, &h, "the 250 mm ripple at 150");
     }
 
@@ -432,7 +468,7 @@ mod tests {
             level_milli: 150,
             ..WaveSpec::ripple_200()
         };
-        let h = interference(&spec, 2_500, 10).unwrap();
+        let h = interference(&spec, 2_500, 10, None).unwrap();
         check(spec.diameter, &h, "the 230 mm ripple at 150");
     }
 }

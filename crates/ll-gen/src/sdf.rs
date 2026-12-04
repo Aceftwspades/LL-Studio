@@ -562,6 +562,10 @@ impl Node {
 
 /// The windows {f ≤ `level`} inside radius `r_win`, cleaned (see the module
 /// notes). `level` is µm; `f` evaluates in the expression's frame (y up).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the field's level and the cutting rules"
+)]
 pub fn windows(
     shape: &Node,
     level: f64,
@@ -570,6 +574,7 @@ pub fn windows(
     wall: i32,
     gap: i32,
     tol: i32,
+    cover: Option<&[Shape]>,
 ) -> Result<Vec<Shape>, OpError> {
     let fine = (f64::from(wall.min(gap)) / 10.0).clamp(150.0, 400.0);
     let lip = shape.lipschitz(r_win);
@@ -599,7 +604,16 @@ pub fn windows(
         .collect();
     let sheet: Vec<Shape> = vec![vec![flatten(&circle(0, 0, diameter, false), tol)]];
     let w = cut_back_thin(&sheet, &w, wall, rg, HOLE_MIN, tol)?;
-    let bridged = bridge_holes(&sheet, &w, wall, rg, HOLE_MIN, f64::from(diameter), tol)?;
+    let bridged = bridge_holes(
+        &sheet,
+        &w,
+        wall,
+        rg,
+        HOLE_MIN,
+        f64::from(diameter),
+        cover.map(|c| (c, gap)),
+        tol,
+    )?;
     let w = if bridged.bars.is_empty() {
         bridged.holes
     } else {
@@ -691,7 +705,7 @@ mod tests {
             parse("scale(0.6, smooth(6, polar(6, move(44, 0, star(5, 20, 9))), circle(24)))")
                 .unwrap();
         let outline = circle(0, 0, 120_000, true);
-        let w = windows(&shape, 5_000.0, 42_000.0, 120_000, 3_500, 2_500, 10).unwrap();
+        let w = windows(&shape, 5_000.0, 42_000.0, 120_000, 3_500, 2_500, 10, None).unwrap();
         let m = cut_holes(std::slice::from_ref(&outline), &[], 10, 2_500)
             .unwrap()
             .material;
@@ -727,7 +741,7 @@ mod tests {
             "{far}"
         );
         assert!(parse("julia(0.285, 0.01, 30)").is_err(), "dust is refused");
-        let w = windows(&n, 3_000.0, 88_000.0, 200_000, 2_500, 2_500, 10).unwrap();
+        let w = windows(&n, 3_000.0, 88_000.0, 200_000, 2_500, 2_500, 10, None).unwrap();
         assert!(!w.is_empty());
     }
 
@@ -737,7 +751,7 @@ mod tests {
         let outline = circle(0, 0, 200_000, true);
         let mut ahead: Option<Vec<Shape>> = None;
         for level in [9_000.0, 4_000.0, 0.0] {
-            let w = windows(&shape, level, 88_000.0, 200_000, 2_500, 2_500, 10).unwrap();
+            let w = windows(&shape, level, 88_000.0, 200_000, 2_500, 2_500, 10, None).unwrap();
             assert!(!w.is_empty());
             let m = cut_holes(std::slice::from_ref(&outline), &[], 10, 2_500)
                 .unwrap()
@@ -760,7 +774,7 @@ mod tests {
         }
         // A ring makes an island of its middle: bridged back.
         let ring = parse("ring(8, circle(30))").unwrap();
-        let w = windows(&ring, 0.0, 88_000.0, 200_000, 2_500, 2_500, 10).unwrap();
+        let w = windows(&ring, 0.0, 88_000.0, 200_000, 2_500, 2_500, 10, None).unwrap();
         let m = cut_holes(std::slice::from_ref(&outline), &[], 10, 2_500)
             .unwrap()
             .material;
