@@ -42,6 +42,8 @@ pub enum Role {
     FrameBack,
     /// The backlit piece's diffuser (opal acrylic, bought).
     Diffuser,
+    /// A printed edge comb.
+    Comb,
 }
 
 /// A part's shape, µm, centred like the layers.
@@ -85,10 +87,12 @@ pub struct Scene {
     pub front: i32,
 }
 
-/// The real gap between spaced layers: whole spacer discs of `thickness`.
+/// The real gap between spaced layers: whole spacer discs of `thickness`,
+/// or with edge combs the gap itself (the combs' fingers are printed to it).
 #[must_use]
 pub fn real_gap(piece: &Piece, thickness: i32) -> i32 {
     match piece.assembly {
+        Assembly::Spaced { gap } if piece.make.combs && piece.layers.len() > 1 => gap.get(),
         Assembly::Spaced { gap } if piece.layers.len() > 1 && thickness > 0 => {
             let per = (gap.get() + thickness - 1) / thickness;
             per * thickness
@@ -167,8 +171,23 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
             grain: (0, 0),
         });
     }
-    // Spacer stacks in every gap.
-    if gap > 0 && n > 1 {
+    // Edge combs, or spacer stacks in every gap.
+    if piece.make.combs && gap > 0 && n > 1 {
+        if let Ok(c) = crate::combs::combs(piece, None, &vec![t; n]) {
+            for (shape, z, thick) in crate::combs::scene_blocks(&c) {
+                let o = outlines.len();
+                outlines.push(Outline::Shapes(vec![shape]));
+                parts.push(Part {
+                    role: Role::Comb,
+                    outline: o,
+                    at: (0, 0),
+                    z,
+                    thick,
+                    grain: (0, 0),
+                });
+            }
+        }
+    } else if gap > 0 && n > 1 {
         let disc = outlines.len();
         outlines.push(Outline::Shapes(spacer_shape()));
         for g in 0..n - 1 {
@@ -190,6 +209,10 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
     let n32 = i32::try_from(n).unwrap_or(0);
     let front = n32 * t + (n32 - 1).max(0) * gap;
     let mut top = front;
+    for p in parts.iter().filter(|p| p.role == Role::Comb) {
+        back = back.min(p.z);
+        top = top.max(p.z + p.thick);
+    }
     // The frame: rings from the back to the stack's depth, the lip on top,
     // the back panel behind.
     if let Some(extra) = frame_rings(piece, stock, t) {
@@ -319,7 +342,7 @@ fn grain_from_plan(
             },
             Role::FrameLip => lip,
             Role::FrameBack => back,
-            Role::Diffuser => Some((0, 0)),
+            Role::Diffuser | Role::Comb => Some((0, 0)),
         };
         part.grain = at.unwrap_or_else(|| spare.next().unwrap_or((0, 0)));
     }

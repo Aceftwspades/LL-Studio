@@ -530,9 +530,12 @@ mod tests {
         use ll_core::ops::{Bool, boolean, total_area2};
         use proptest::prelude::*;
 
+        /// A piece: x, y, width, height (mm) and whether it's a triangle.
+        type Piece = (i32, i32, i32, i32, bool);
+
         /// A slab: the union of a few rectangles and triangles on a 1 mm
         /// grid, from z0 for h mm.
-        fn slab_strategy() -> impl Strategy<Value = (Vec<(i32, i32, i32, i32, bool)>, i32, i32)> {
+        fn slab_strategy() -> impl Strategy<Value = (Vec<Piece>, i32, i32)> {
             (
                 prop::collection::vec(
                     (0..30i32, 0..30i32, 1..15i32, 1..15i32, any::<bool>()),

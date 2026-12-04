@@ -517,7 +517,7 @@ fn silhouette_contour(points: &[(i32, i32)]) -> Option<Contour> {
 }
 
 /// The silhouette inset by `by` µm, as one polygon (the largest piece).
-fn silhouette_inset(outline: &Outline, by: i32) -> Option<Vec<Point>> {
+pub(crate) fn silhouette_inset(outline: &Outline, by: i32) -> Option<Vec<Point>> {
     let c = outline_contour(outline)?;
     let mut ring = flatten(&c, TOL_FULL);
     if area2(&ring) < 0 {
@@ -531,7 +531,7 @@ fn silhouette_inset(outline: &Outline, by: i32) -> Option<Vec<Point>> {
 }
 
 /// The vertex of `ring` furthest along direction `d`.
-fn extreme(ring: &[Point], d: (i64, i64)) -> Option<Point> {
+pub(crate) fn extreme(ring: &[Point], d: (i64, i64)) -> Option<Point> {
     ring.iter()
         .copied()
         .max_by_key(|p| i64::from(p.x) * d.0 + i64::from(p.y) * d.1)
@@ -1739,7 +1739,7 @@ impl Evaluator {
                 layer: geom.clone(),
                 cover: cov,
                 outline: piece.outline.clone(),
-                spacers: gap.is_some() && i + 1 < n,
+                spacers: gap.is_some() && !piece.make.combs && i + 1 < n,
                 label: (piece.make.labels && i + 1 < n).then(|| u32::try_from(i + 1).unwrap_or(0)),
                 pins: gap.is_none() && piece.make.pins && i + 1 < n,
             };

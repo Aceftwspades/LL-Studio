@@ -78,7 +78,7 @@ pub fn layout(piece: &Piece, thickness: i32) -> Option<Layout> {
     let (w, h) = piece.outline.size();
     let n = i32::try_from(piece.layers.len()).ok()?;
     let per_gap = match piece.assembly {
-        Assembly::Spaced { gap } if n > 1 && thickness > 0 => {
+        Assembly::Spaced { gap } if n > 1 && thickness > 0 && !piece.make.combs => {
             u32::try_from((gap.get() + thickness - 1) / thickness).ok()?
         }
         _ => 0,
@@ -477,6 +477,33 @@ fn assembly_steps_without_frame(
             ));
             steps
         }
+        Assembly::Spaced { gap } if piece.make.combs => {
+            let sites = crate::combs::sites(&piece.outline);
+            let places: Vec<&str> = sites
+                .iter()
+                .map(|s| crate::combs::place_words(s.name))
+                .collect();
+            vec![
+                cut,
+                hold,
+                format!(
+                    "Combs: print {} edge combs (combs.3mf) flat in {}, Bambu Studio's elephant-foot compensation at 0 (the combs allow for it). Each slot fits its own layer and every finger holds the {} mm gap.",
+                    sites.len(),
+                    ll_print::printer::PLA_BASIC_BLACK.name,
+                    mm(gap.get())
+                ),
+                if piece.make.tabs { TAB_STEP.to_owned() } else { String::new() },
+                format!(
+                    "1. Stand the combs with their slots up and push layer 1 (the back) into the first slot of each, the combs at the {} of the layer.",
+                    join_words(&places)
+                ),
+                format!("2. Push layers 2 to {n} into the next slots in order, hang holes lined up at the top. A drop of glue in each slot makes it permanent; without glue the stack comes apart for cleaning."),
+                "3. Seal both faces of each layer equally before assembly.".to_owned(),
+            ]
+            .into_iter()
+            .filter(|l| !l.is_empty())
+            .collect()
+        }
         Assembly::Spaced { gap } => {
             let per = layout(piece, thickness).map_or(0, |l| l.spacers_per_gap);
             let gaps = n.saturating_sub(1);
@@ -497,6 +524,15 @@ fn assembly_steps_without_frame(
             .filter(|l| !l.is_empty())
             .collect()
         }
+    }
+}
+
+/// "a, b, c and d".
+fn join_words(words: &[&str]) -> String {
+    match words {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -892,6 +928,14 @@ pub fn bom_woods(
             "the gluing jig, in courses like brickwork",
         ));
     }
+    if piece.make.combs && matches!(piece.assembly, Assembly::Spaced { .. }) && n > 1 {
+        out.push(Line::new(
+            Fab::Print,
+            format!("edge comb, {}", ll_print::printer::PLA_BASIC_BLACK.name),
+            crate::combs::sites(&piece.outline).len().to_string(),
+            "holds the layers by their edges; print combs.3mf flat",
+        ));
+    }
     let spacers = count(&|p| *p == PartKind::Spacer);
     if spacers > 0 {
         out.push(Line::new(
@@ -922,6 +966,8 @@ pub fn bom_woods(
             "1",
             if piece.assembly == Assembly::Glued {
                 "small dots on the glue zones"
+            } else if piece.make.combs {
+                "a drop in each comb slot, if the stack is to be permanent"
             } else {
                 "the spacer stacks"
             },

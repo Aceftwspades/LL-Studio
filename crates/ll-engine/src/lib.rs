@@ -6,6 +6,7 @@
 pub mod backlit;
 pub mod boxes;
 pub mod cache;
+pub mod combs;
 pub mod coordinator;
 pub mod document;
 pub mod export;

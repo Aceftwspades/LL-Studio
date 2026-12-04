@@ -190,6 +190,10 @@ pub struct MakeOptions {
     /// spacer stacks and light comes through. Not written when off.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     pub backlit: bool,
+    /// Printed edge combs hold the spaced layers by their edges, in place
+    /// of spacer discs (PLAN §9.2). Not written when off.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub combs: bool,
 }
 
 impl Default for MakeOptions {
@@ -203,6 +207,7 @@ impl Default for MakeOptions {
             frame: false,
             frame_back: false,
             backlit: false,
+            combs: false,
         }
     }
 }

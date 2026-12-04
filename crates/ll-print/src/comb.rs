@@ -1,0 +1,299 @@
+//! Edge combs (PLAN §9.2, catalogue rules): flat printed strips that hold
+//! a spaced stack by its edge, in place of spacer discs.
+//!
+//! A comb lies flat on the plate and is extruded through its thickness, so
+//! the slot widths are XY-accurate and the fingers bend along their
+//! perimeters, the strong way. Its profile, in comb coordinates (µm):
+//!
+//! - x runs along the stack, back (x = 0) to front;
+//! - y runs outward from the stack's axis: the finger tips at y = 0 reach
+//!   [`CombSpec::depth`] into the stack, the slot bottoms at y = depth rest
+//!   on the layers' edges, and the spine runs on to depth + [`SPINE`].
+//!
+//! Each slot is its own layer's measured thickness plus the fit clearance,
+//! so a 3.2 mm sheet sits as snugly as a 2.8 mm one. Every finger between
+//! two layers holds the stack's gap; the end fingers hold the back and
+//! front layers in.
+
+use ll_core::flatten::area2;
+use ll_core::geom::Point;
+use ll_core::ops::{Shape, offset};
+use ll_mesh::solid::{SlabSpec, Solid, SolidError, slab_stack};
+
+/// Thinnest finger, µm (PLAN §9.2: fingers ≥ 3 mm wide).
+pub const FINGER_MIN: i32 = 3_000;
+/// The end fingers' width, µm.
+pub const END: i32 = 3_000;
+/// The spine's width beyond the slot bottoms, µm.
+pub const SPINE: i32 = 5_000;
+/// How far the fingers reach into the stack by default, µm.
+pub const DEPTH: i32 = 3_000;
+/// The comb's printed thickness, µm.
+pub const THICKNESS: i32 = 5_000;
+/// The 45° chamfer on each slot mouth, µm (PLAN §9.2: 0.5 mm).
+pub const CHAMFER: i32 = 500;
+/// Clearance added to each slot by default, µm: a starting value until the
+/// print fit coupon (ply slots −0.1…+0.4 mm) measures the owner's printer.
+pub const FIT: i32 = 150;
+/// First-layer relief (PLAN §9.2): the bottom `.0` µm of the comb is shrunk
+/// by `.1` µm all round, so the first layer's squash (elephant foot) doesn't
+/// narrow the slots. Bambu Studio's own elephant-foot compensation should
+/// be 0 for these parts.
+pub const RELIEF: (i32, i32) = (300, 125);
+/// Arc tolerance of the relief's rounded corners, µm.
+const TOL: i32 = 5;
+
+/// What a comb holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CombSpec {
+    /// Each layer's measured thickness, back to front, µm.
+    pub layers: Vec<i32>,
+    /// The gap between neighbouring layers, µm.
+    pub gap: i32,
+    /// Clearance added to each slot, µm ([`FIT`] by default).
+    pub fit: i32,
+    /// How far the fingers reach into the stack, µm ([`DEPTH`] by default).
+    pub depth: i32,
+}
+
+impl CombSpec {
+    /// A comb for these layers and gap, with the default fit and depth.
+    #[must_use]
+    pub fn new(layers: Vec<i32>, gap: i32) -> Self {
+        Self {
+            layers,
+            gap,
+            fit: FIT,
+            depth: DEPTH,
+        }
+    }
+}
+
+/// A comb.
+#[derive(Clone, Debug)]
+pub struct Comb {
+    /// The profile: one ring, positive area, comb coordinates.
+    pub profile: Vec<Point>,
+    /// Each slot's x range, back to front.
+    pub slots: Vec<(i32, i32)>,
+    /// Where each layer's back face sits, x (the middle of its slot).
+    pub layer_x: Vec<i32>,
+    /// Length along the stack, µm.
+    pub length: i32,
+    /// Profile height (finger tips to spine), µm.
+    pub height: i32,
+    /// The printed solid, z = 0 on the plate.
+    pub solid: Solid,
+}
+
+/// Why a comb can't be made.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CombError {
+    /// No layers to hold.
+    #[error("a comb needs at least one layer")]
+    NoLayers,
+    /// A thickness, gap, fit or depth is out of range.
+    #[error("{0}")]
+    Range(&'static str),
+    /// The gap leaves fingers thinner than [`FINGER_MIN`].
+    #[error(
+        "the gap leaves {finger} µm fingers between the layers; combs need {FINGER_MIN} µm, so a gap of at least {need} µm"
+    )]
+    Thin {
+        /// The finger width the gap leaves.
+        finger: i32,
+        /// The smallest gap that works.
+        need: i32,
+    },
+    /// Meshing failed (a bug).
+    #[error("meshing the comb: {0}")]
+    Mesh(String),
+}
+
+impl From<SolidError> for CombError {
+    fn from(e: SolidError) -> Self {
+        Self::Mesh(e.to_string())
+    }
+}
+
+/// The comb for `spec`.
+///
+/// # Errors
+/// [`CombError::NoLayers`], [`CombError::Range`] for a thickness, gap, fit
+/// or depth out of range, [`CombError::Thin`] when the gap leaves fingers
+/// under [`FINGER_MIN`].
+pub fn comb(spec: &CombSpec) -> Result<Comb, CombError> {
+    if spec.layers.is_empty() {
+        return Err(CombError::NoLayers);
+    }
+    if spec.layers.iter().any(|&t| !(500..=20_000).contains(&t)) {
+        return Err(CombError::Range("layer thicknesses must be 0.5–20 mm"));
+    }
+    if !(0..=1_000).contains(&spec.fit) {
+        return Err(CombError::Range("the fit must be 0–1 mm"));
+    }
+    if !(2 * CHAMFER + 500..=20_000).contains(&spec.depth) {
+        return Err(CombError::Range("the finger depth must be 1.5–20 mm"));
+    }
+    if spec.layers.len() > 1 && !(0..=100_000).contains(&spec.gap) {
+        return Err(CombError::Range("the gap must be 0–100 mm"));
+    }
+    let finger = spec.gap - spec.fit;
+    if spec.layers.len() > 1 && finger < FINGER_MIN {
+        return Err(CombError::Thin {
+            finger,
+            need: FINGER_MIN + spec.fit,
+        });
+    }
+    let (d, c) = (spec.depth, CHAMFER);
+    // Slots along x.
+    let mut slots = Vec::with_capacity(spec.layers.len());
+    let mut x = END;
+    for (i, &t) in spec.layers.iter().enumerate() {
+        if i > 0 {
+            x += finger;
+        }
+        slots.push((x, x + t + spec.fit));
+        x += t + spec.fit;
+    }
+    let length = x + END;
+    let height = d + SPINE;
+    // Fingers: from each slot's end to the next slot's start, with the ends.
+    let mut fingers = Vec::with_capacity(slots.len() + 1);
+    let mut from = 0;
+    for &(a, b) in &slots {
+        fingers.push((from, a));
+        from = b;
+    }
+    fingers.push((from, length));
+    // The ring: down the back end, along the finger tips and slot bottoms,
+    // up the front end, back along the spine.
+    let mut ring = vec![Point::new(0, height)];
+    for &(a, b) in &fingers {
+        ring.extend([
+            Point::new(a, d),
+            Point::new(a, c),
+            Point::new(a + c, 0),
+            Point::new(b - c, 0),
+            Point::new(b, c),
+            Point::new(b, d),
+        ]);
+    }
+    ring.push(Point::new(length, height));
+    // The ends' outer corners at y = depth are spurious vertices on the
+    // back and front sides: drop them.
+    ring.remove(1);
+    ring.remove(ring.len() - 2);
+    if area2(&ring) < 0 {
+        ring.reverse();
+    }
+    let shape: Shape = vec![ring.clone()];
+    let relieved = offset(std::slice::from_ref(&shape), -RELIEF.1, TOL)
+        .map_err(|e| CombError::Mesh(e.to_string()))?;
+    let solid = slab_stack(&[
+        SlabSpec {
+            shapes: relieved,
+            z0: 0,
+            z1: RELIEF.0,
+        },
+        SlabSpec {
+            shapes: vec![shape],
+            z0: RELIEF.0,
+            z1: THICKNESS,
+        },
+    ])?;
+    let layer_x = slots.iter().map(|&(a, _)| a + spec.fit / 2).collect();
+    Ok(Comb {
+        profile: ring,
+        slots,
+        layer_x,
+        length,
+        height,
+        solid,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_slot_fits_its_own_sheet_and_the_fingers_hold_the_gap() {
+        let spec = CombSpec::new(vec![3_000, 3_200, 2_800], 6_000);
+        let k = comb(&spec).unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(
+            k.slots,
+            [(3_000, 6_150), (12_000, 15_350), (21_200, 24_150)]
+        );
+        assert_eq!(k.length, 27_150);
+        assert_eq!(k.height, DEPTH + SPINE);
+        // Back faces: each layer centred in its slot, a gap apart.
+        assert_eq!(k.layer_x, [3_075, 12_075, 21_275]);
+        for i in 1..3 {
+            assert_eq!(
+                k.layer_x[i] - (k.layer_x[i - 1] + spec.layers[i - 1]),
+                6_000
+            );
+        }
+        // 4 fingers × 6 points + the two spine corners, less the two dropped.
+        assert_eq!(k.profile.len(), 24);
+        assert!(k.solid.is_closed());
+        let (lo, hi) = k.solid.bounds();
+        assert_eq!((lo, hi), ([0, 0, 0], [k.length, k.height, THICKNESS]));
+        // The volume: the profile's area through the thickness, less the
+        // relief's ring (perimeter × 0.125 mm, give or take its corners)
+        // in the first 0.3 mm.
+        let area = i128::from(area2(&k.profile)) / 2;
+        let full = area * i128::from(THICKNESS);
+        let per: f64 = k
+            .profile
+            .iter()
+            .zip(k.profile.iter().cycle().skip(1))
+            .map(|(a, b)| libm::hypot(f64::from(a.x - b.x), f64::from(a.y - b.y)))
+            .sum();
+        #[expect(clippy::cast_precision_loss, reason = "a test estimate")]
+        let lost = (full - k.solid.volume6() / 6) as f64;
+        let ring = per * f64::from(RELIEF.1) * f64::from(RELIEF.0);
+        assert!((lost / ring - 1.0).abs() < 0.02, "{lost} vs {ring}");
+    }
+
+    #[test]
+    fn the_first_layer_is_relieved_so_the_slots_open_wider_at_the_bed() {
+        let k =
+            comb(&CombSpec::new(vec![3_000, 3_000], 6_000)).unwrap_or_else(|e| unreachable!("{e}"));
+        // On the bed, a slot's walls sit 0.125 mm further out each side.
+        let (a, b) = k.slots[0];
+        let bed: Vec<&[i32; 3]> = k.solid.vertices.iter().filter(|v| v[2] == 0).collect();
+        // (The mesher works on a 10 µm grid.)
+        let near = |x: i32| {
+            bed.iter()
+                .any(|v| (v[0] - x).abs() <= 10 && v[1] > CHAMFER && v[1] < DEPTH)
+        };
+        assert!(near(a - RELIEF.1) && near(b + RELIEF.1));
+        assert!(!near(a) && !near(b));
+        let top: Vec<&[i32; 3]> = k
+            .solid
+            .vertices
+            .iter()
+            .filter(|v| v[2] == THICKNESS)
+            .collect();
+        assert!(top.iter().any(|v| v[0] == a) && top.iter().any(|v| v[0] == b));
+    }
+
+    #[test]
+    fn a_gap_too_small_for_three_millimetre_fingers_is_refused() {
+        assert_eq!(
+            comb(&CombSpec::new(vec![3_000, 3_000], 3_000)).err(),
+            Some(CombError::Thin {
+                finger: 2_850,
+                need: 3_150
+            })
+        );
+        // One layer needs no gap.
+        assert!(comb(&CombSpec::new(vec![3_000], 0)).is_ok());
+        assert_eq!(
+            comb(&CombSpec::new(vec![], 6_000)).err(),
+            Some(CombError::NoLayers)
+        );
+    }
+}

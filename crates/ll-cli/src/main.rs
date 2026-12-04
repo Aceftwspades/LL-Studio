@@ -105,7 +105,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--combs [--layer-thickness N=MM]...] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -155,6 +155,9 @@ USAGE:
                                         glue zones; --fence adds an 8 mm ring around each layer;
                                         --ring-frame cuts a frame that stays on the piece (a ring
                                         around every layer, plain rings to the stack's depth, a lip);
+                                        --combs: 4 printed edge combs hold the layers by their rims
+                                        instead of spacers (combs.3mf + comb.stl for the printer;
+                                        --layer-thickness 3=3.2 fits a slot to a measured sheet);
                                         --backlit leaves out the back layer for a diffuser and light
                                         behind (spacers for the diffuser; says how much light passes);
                                         --through-dots cuts a ring of small holes through every
@@ -1001,6 +1004,14 @@ fn run(args: &[String]) -> ExitCode {
                         out::line(&format!(
                             "wrote {html} (assembly sheet: open it in a browser and print it)"
                         ));
+                        for (name, bytes) in &outcome.prints {
+                            let path = format!("{dir}/{name}");
+                            if let Err(e) = out::write_bytes(&path, bytes) {
+                                out::err_line(&format!("couldn't write {path}: {e}"));
+                                return ExitCode::FAILURE;
+                            }
+                            out::line(&format!("wrote {path}"));
+                        }
                         for line in &outcome.assembly {
                             out::line(line);
                         }

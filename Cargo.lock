@@ -2237,6 +2237,7 @@ dependencies = [
  "ll-io",
  "ll-mesh",
  "ll-model",
+ "ll-print",
  "ll-render",
  "png",
 ]
@@ -2268,6 +2269,7 @@ dependencies = [
  "ll-gen",
  "ll-mesh",
  "ll-model",
+ "ll-print",
  "proptest",
  "ron",
  "thiserror 2.0.21",
@@ -2338,6 +2340,17 @@ dependencies = [
  "serde",
  "smallvec",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ll-print"
+version = "0.0.0"
+dependencies = [
+ "libm",
+ "ll-core",
+ "ll-mesh",
+ "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]

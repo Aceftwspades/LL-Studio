@@ -1197,6 +1197,7 @@ impl App {
             Ok(_) => "; the assembly sheet is 00_mandala_assembly.html",
             Err(_) => "; the assembly sheet couldn't be written",
         };
+        let combs_msg = self.write_combs();
         let (used, added) = io::save_offcuts(&kept, &self.material, self.thickness());
         let offcut_msg = match (used, added) {
             (0, 0) => String::new(),
@@ -1213,9 +1214,43 @@ impl App {
             String::new()
         };
         self.message = format!(
-            "Exported {written} sheet(s) to {}{sheet_msg}. Cut them in file order (front first): {total} of cutting.{offcut_msg}{picture}",
+            "Exported {written} sheet(s) to {}{sheet_msg}. Cut them in file order (front first): {total} of cutting.{combs_msg}{offcut_msg}{picture}",
             self.export_dir
         );
+    }
+
+    /// With edge combs on, writes `combs.3mf` and `comb.stl` beside the
+    /// sheets (every slot fitted to the stock thickness) and says so, with
+    /// any rim the combs can't grip.
+    fn write_combs(&self) -> String {
+        let piece = &self.doc.project.piece;
+        if !piece.make.combs {
+            return String::new();
+        }
+        let eval = self
+            .eval
+            .as_ref()
+            .filter(|(_, lod, _)| *lod == Lod::Full)
+            .map(|(_, _, e)| &**e);
+        let t = vec![self.thickness(); piece.layers.len()];
+        let c = match ll_engine::combs::combs(piece, eval, &t) {
+            Ok(c) => c,
+            Err(e) => return format!(" No combs: {e}."),
+        };
+        let written = ll_engine::combs::three_mf(&c)
+            .and_then(|b| io::write_bytes(&self.export_dir, "combs.3mf", &b))
+            .and_then(|_| {
+                io::write_bytes(&self.export_dir, "comb.stl", &ll_engine::combs::stl(&c))
+            });
+        let notes = c.notes.join(" ");
+        match written {
+            Ok(_) => format!(
+                " Print the {} edge combs from combs.3mf (Bambu Studio).{}{notes}",
+                c.sites.len(),
+                if notes.is_empty() { "" } else { " " }
+            ),
+            Err(e) => format!(" The combs couldn't be written: {e}."),
+        }
     }
 
     fn assembly_sheet(
@@ -1788,6 +1823,19 @@ impl App {
             } else {
                 m.frame_back = false;
             }
+        }
+        if !glued && stacked {
+            let was = m.combs;
+            ui.checkbox(&mut m.combs, "Edge combs (3D printed)")
+                .on_hover_text("Four printed combs hold the layers by their rims instead of spacer discs, each slot fitted to its layer. Export writes combs.3mf for Bambu Studio. Not with the stacked-ring frame, which goes where the combs stand");
+            if m.combs && !was {
+                m.frame = false;
+                m.frame_back = false;
+            } else if m.frame {
+                m.combs = false;
+            }
+        } else {
+            m.combs = false;
         }
         if glued && stacked {
             ui.checkbox(&mut m.pins, "Registration pins")

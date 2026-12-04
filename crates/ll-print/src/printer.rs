@@ -1,0 +1,53 @@
+//! Printer and filament built-ins (PLAN §9.2).
+//!
+//! Only the owner's printer and the structural filaments for now; the full
+//! Bambu filament catalogue import comes later in M4.
+
+/// A printer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Printer {
+    /// Its name.
+    pub name: &'static str,
+    /// The bed's usable width and depth, µm.
+    pub bed: (i32, i32),
+    /// The usable width when a plate uses both nozzles, µm.
+    pub both_nozzles_width: i32,
+}
+
+/// Bambu Lab X2D. The bed sizes are the plan's (PLAN §9.2: 256 mm, 235.5 mm
+/// on a plate using both nozzles) and haven't yet been checked against
+/// Bambu Studio's printer profile.
+pub const X2D: Printer = Printer {
+    name: "Bambu Lab X2D",
+    bed: (256_000, 256_000),
+    both_nozzles_width: 235_500,
+};
+
+/// A filament: a line and colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Filament {
+    /// Name, as Bambu Studio shows it.
+    pub name: &'static str,
+    /// Material type (`PLA`, `PETG`, ...).
+    pub kind: &'static str,
+    /// Colour, RGBA.
+    pub colour: [u8; 4],
+    /// Density, mg/cm³ (PLAN §9.2's table).
+    pub density: u32,
+}
+
+/// Bambu PLA Basic, Black: the default for structural parts.
+pub const PLA_BASIC_BLACK: Filament = Filament {
+    name: "Bambu PLA Basic Black",
+    kind: "PLA",
+    colour: [0x00, 0x00, 0x00, 0xFF],
+    density: 1_240,
+};
+
+/// Bambu PLA Basic, Jade White.
+pub const PLA_BASIC_JADE_WHITE: Filament = Filament {
+    name: "Bambu PLA Basic Jade White",
+    kind: "PLA",
+    colour: [0xFF, 0xFF, 0xFF, 0xFF],
+    density: 1_240,
+};

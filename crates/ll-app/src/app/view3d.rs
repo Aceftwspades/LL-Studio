@@ -84,6 +84,9 @@ pub(super) fn instances(
                     Finish::Wood,
                 ),
                 Role::Diffuser => ([0.86, 0.86, 0.84], None, Finish::Acrylic),
+                // Black PLA (sRGB #000000 reads as a hole; a print's sheen
+                // is a little lighter).
+                Role::Comb => ([0.05, 0.05, 0.05], None, Finish::Plain),
                 Role::Spacer | Role::FrameRing | Role::FrameLip | Role::FrameBack => {
                     (tone.map(|c| c * 0.92), None, Finish::Wood)
                 }

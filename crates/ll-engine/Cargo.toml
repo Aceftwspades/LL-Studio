@@ -16,6 +16,7 @@ ll-export.workspace = true
 ll-gen.workspace = true
 ll-mesh.workspace = true
 ll-model.workspace = true
+ll-print.workspace = true
 thiserror = "2.0.21"
 
 [dev-dependencies]

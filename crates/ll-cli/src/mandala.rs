@@ -90,6 +90,11 @@ pub(crate) struct Options {
     pub(crate) frame_back: bool,
     /// `--backlit`: no back layer, a diffuser behind.
     pub(crate) backlit: bool,
+    /// `--combs`: printed edge combs instead of spacer discs.
+    pub(crate) combs: bool,
+    /// `--layer-thickness N=MM`: a layer's sheet measured thicker or
+    /// thinner than `--thickness` (its comb slots fit it).
+    pub(crate) layer_thickness: Vec<(usize, i32)>,
     /// `--layer-material N=ID`: layers cut from another wood (layer number,
     /// 1 = back; 0 = the front), each on that wood's own sheets.
     pub(crate) layer_materials: Vec<(usize, String)>,
@@ -140,6 +145,8 @@ impl Default for Options {
             no_offcuts: false,
             frame: false,
             frame_back: false,
+            combs: false,
+            layer_thickness: Vec::new(),
             backlit: false,
             layer_materials: Vec::new(),
             regions: Vec::new(),
@@ -173,6 +180,8 @@ pub(crate) struct Outcome {
     pub(crate) total_time: String,
     /// The printable assembly sheet (HTML), written next to the SVGs.
     pub(crate) assembly_html: String,
+    /// Files for the 3D printer: (name, bytes).
+    pub(crate) prints: Vec<(String, Vec<u8>)>,
 }
 
 fn role_word(r: LayerRole) -> &'static str {
@@ -282,6 +291,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
     p.make.fence = o.fence;
     p.make.frame = o.frame;
     p.make.frame_back = o.frame && o.frame_back;
+    p.make.combs = o.combs && !o.glued;
     if o.backlit {
         ll_gen::recipe::backlit(&mut p);
     }
@@ -407,6 +417,36 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             format!("info: backlit: {pct:.0}% of the window lets light straight through every layer.")
         });
     }
+    let mut prints = Vec::new();
+    if p.make.combs {
+        let mut t = vec![o.thickness; n];
+        for &(k, v) in &o.layer_thickness {
+            let at = if k == 0 { n.saturating_sub(1) } else { k - 1 };
+            if let Some(slot) = t.get_mut(at) {
+                *slot = v;
+            } else {
+                return Err(format!("--layer-thickness: there is no layer {k} (1–{n})"));
+            }
+        }
+        let c = ll_engine::combs::combs(&p, Some(&eval), &t)?;
+        report.extend(c.notes.iter().map(|w| format!("warning: combs: {w}")));
+        report.push(format!(
+            "info: combs: {} edge combs, {} × {} mm, {} mm thick; slots {} (each layer's sheet + {} mm).",
+            c.sites.len(),
+            ll_export::svg::write::mm(c.comb.length),
+            ll_export::svg::write::mm(c.comb.height),
+            ll_export::svg::write::mm(ll_print::comb::THICKNESS),
+            c.comb
+                .slots
+                .iter()
+                .map(|(a, b)| ll_export::svg::write::mm(b - a))
+                .collect::<Vec<_>>()
+                .join(", "),
+            ll_export::svg::write::mm(ll_print::comb::FIT)
+        ));
+        prints.push(("combs.3mf".to_owned(), ll_engine::combs::three_mf(&c)?));
+        prints.push(("comb.stl".to_owned(), ll_engine::combs::stl(&c)));
+    }
     let acks: BTreeSet<IssueId> = if o.rules.accept_notes {
         eval.issues
             .iter()
@@ -439,6 +479,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                     assembly: Vec::new(),
                     total_time: String::new(),
                     assembly_html: String::new(),
+                    prints: Vec::new(),
                 });
             }
             Err(NestBlocked::TooBig(why)) => {
@@ -449,6 +490,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                     assembly: Vec::new(),
                     total_time: String::new(),
                     assembly_html: String::new(),
+                    prints: Vec::new(),
                 });
             }
         };
@@ -763,6 +805,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         assembly,
         total_time,
         assembly_html: html,
+        prints,
     })
 }
 
@@ -1092,6 +1135,27 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--combs" => {
+                o.combs = true;
+                i += 1;
+                continue;
+            }
+            "--layer-thickness" => {
+                let v = val.ok_or("--layer-thickness needs N=MM, e.g. 3=3.2")?;
+                let (n, mm) = v
+                    .split_once('=')
+                    .ok_or("--layer-thickness needs N=MM, e.g. 3=3.2 or front=2.9")?;
+                let n = if n == "front" {
+                    0
+                } else {
+                    n.parse::<usize>()
+                        .ok()
+                        .filter(|&k| k >= 1)
+                        .ok_or("--layer-thickness: N is a layer number (1 = back) or `front`")?
+                };
+                let t = crate::piece::um(Some(&mm.to_owned()), "--layer-thickness")?;
+                o.layer_thickness.push((n, t));
+            }
             "--ring-frame" => {
                 o.frame = true;
                 i += 1;
@@ -1111,6 +1175,15 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
+    }
+    if o.combs && o.glued {
+        return Err("--combs hold spaced layers; a glued mandala needs none".to_owned());
+    }
+    if o.combs && o.frame {
+        return Err("--combs stand where the ring frame goes: use one or the other".to_owned());
+    }
+    if !o.layer_thickness.is_empty() && !o.combs {
+        return Err("--layer-thickness sets comb slots: it needs --combs".to_owned());
     }
     if svg.is_none() && !o.region_fills.is_empty() {
         return Err(
@@ -1241,6 +1314,53 @@ mod tests {
             assert!(ll_export::svg::lint::lint(&ll_export::svg::write::write(&s.doc)).is_empty());
         }
         assert!(out.total_time.starts_with("about"));
+    }
+
+    #[test]
+    fn combs_print_for_a_spaced_mandala_in_place_of_spacers() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--combs",
+            "--layer-thickness",
+            "front=2.9",
+        ]))
+        .unwrap();
+        assert_eq!(o.layer_thickness, [(0, 2_900)]);
+        let out = run(&o).unwrap();
+        let names: Vec<&str> = out.prints.iter().map(|p| p.0.as_str()).collect();
+        assert_eq!(names, ["combs.3mf", "comb.stl"]);
+        assert!(out.prints[0].1.starts_with(b"PK"));
+        // The front's slot fits its thinner sheet; no rim was refused.
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.contains("slots 3.15, 3.15, 3.05")),
+            "{:?}",
+            out.report
+        );
+        assert!(!out.report.iter().any(|l| l.starts_with("warning: combs")));
+        assert!(out.assembly.iter().any(|l| l.starts_with("Combs: print 4")));
+        assert!(out.sheets.iter().all(|s| !s.contents.contains("spacer")));
+        // Only with spaced layers, not with the ring frame, and slots only
+        // with combs.
+        assert!(parse(&args(&["--combs", "--assembly", "glued"])).is_err());
+        assert!(parse(&args(&["--combs", "--ring-frame"])).is_err());
+        assert!(parse(&args(&["--layer-thickness", "2=3.1"])).is_err());
+        assert!(parse(&args(&["--combs", "--layer-thickness", "0=3.1"])).is_err());
+        let far = parse(&args(&[
+            "--layers",
+            "3",
+            "--combs",
+            "--layer-thickness",
+            "9=3",
+        ]))
+        .unwrap()
+        .0;
+        assert!(run(&far).is_err());
     }
 
     #[test]

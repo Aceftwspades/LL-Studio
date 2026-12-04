@@ -1,0 +1,17 @@
+//! LL Studio's print route (PLAN §9.2): printed parts and the files a
+//! slicer opens. Pure: every function returns bytes or geometry, the shell
+//! writes the files.
+//!
+//! - [`comb`]: edge combs that hold a spaced stack by its edge.
+//! - [`printer`]: printer and filament built-ins (the X2D).
+//! - [`stl`]: binary STL, one solid per file (the last resort, PLAN §9.2
+//!   Exports 3).
+//! - [`threemf`]: generic 3MF (core specification 1.3), several named,
+//!   coloured parts in one file (Exports 2).
+
+pub mod comb;
+pub mod printer;
+pub mod stl;
+pub mod threemf;
+
+pub use threemf::{Part, ThreeMfError};

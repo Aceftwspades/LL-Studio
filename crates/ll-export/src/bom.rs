@@ -1,5 +1,6 @@
-//! Bill of materials (PLAN §9, M2b: laser + buy). Every physical part has a
-//! fabrication route: cut on the laser from the stock, or bought. The
+//! Bill of materials (PLAN §9, M2b: laser + buy; M4: print). Every physical
+//! part has a fabrication route: cut on the laser from the stock, printed,
+//! or bought. The
 //! assembly sheet lists them so nothing is missing at the bench.
 
 /// How a part is made.
@@ -9,6 +10,8 @@ pub enum Fab {
     Laser,
     /// Bought (or already in the workshop).
     Buy,
+    /// Printed on the 3D printer.
+    Print,
 }
 
 impl Fab {
@@ -17,6 +20,7 @@ impl Fab {
         match self {
             Self::Laser => "Laser",
             Self::Buy => "Buy / have",
+            Self::Print => "Print",
         }
     }
 }

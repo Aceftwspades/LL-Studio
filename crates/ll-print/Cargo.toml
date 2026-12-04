@@ -1,0 +1,20 @@
+[package]
+name = "ll-print"
+description = "LL Studio print route: printed-part catalogue and 3MF/STL bytes (pure, no IO)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+ll-core.workspace = true
+ll-mesh.workspace = true
+thiserror = "2.0.21"
+zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+libm = "=0.2.16"
+
+[lints]
+workspace = true
