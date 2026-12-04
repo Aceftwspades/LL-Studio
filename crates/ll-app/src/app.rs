@@ -1199,6 +1199,7 @@ impl App {
         };
         let mut combs_msg = self.write_combs();
         combs_msg.push_str(&self.write_diffuser());
+        combs_msg.push_str(&self.write_keyhole());
         let (used, added) = io::save_offcuts(&kept, &self.material, self.thickness());
         let offcut_msg = match (used, added) {
             (0, 0) => String::new(),
@@ -1252,6 +1253,24 @@ impl App {
                 if notes.is_empty() { "" } else { " " }
             ),
             Err(e) => format!(" The combs couldn't be written: {e}."),
+        }
+    }
+
+    /// With a printed keyhole insert, writes `keyhole.3mf` and `keyhole.stl`.
+    fn write_keyhole(&self) -> String {
+        let piece = &self.doc.project.piece;
+        if !ll_engine::hanger::keyhole_printed(piece)
+            || ll_engine::export::frame_rings(piece, STOCK, self.thickness()).is_none()
+        {
+            return String::new();
+        }
+        match ll_engine::hanger::keyhole_insert().and_then(|(solid, bytes, words)| {
+            io::write_bytes(&self.export_dir, "keyhole.3mf", &bytes)?;
+            io::write_bytes(&self.export_dir, "keyhole.stl", &ll_print::stl::stl(&solid))?;
+            Ok(words)
+        }) {
+            Ok(words) => format!(" Print the keyhole insert from keyhole.3mf ({words})."),
+            Err(e) => format!(" The keyhole insert couldn't be written: {e}."),
         }
     }
 
@@ -1846,8 +1865,15 @@ impl App {
             if m.frame {
                 ui.checkbox(&mut m.frame_back, "Back panel and hanger")
                     .on_hover_text("A back panel glued to the frame's back ring, with a doubled keyhole hanger plate on it to hang the piece by");
+                if m.frame_back {
+                    ui.checkbox(&mut m.printed_keyhole, "Printed keyhole insert")
+                        .on_hover_text("One printed PETG keyhole insert instead of the two laser hanger plates. Export writes keyhole.3mf; glue it on with epoxy or CA");
+                } else {
+                    m.printed_keyhole = false;
+                }
             } else {
                 m.frame_back = false;
+                m.printed_keyhole = false;
             }
         }
         if !glued && stacked {

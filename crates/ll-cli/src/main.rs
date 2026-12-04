@@ -106,7 +106,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--combs [--layer-thickness N=MM]... [--comb-fit MM]] [--backlit [--printed-diffuser]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back [--printed-keyhole]]] [--combs [--layer-thickness N=MM]... [--comb-fit MM]] [--backlit [--printed-diffuser]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -155,7 +155,9 @@ USAGE:
                                         glued: no spacers, 2 registration pin holes per layer,
                                         glue zones; --fence adds an 8 mm ring around each layer;
                                         --ring-frame cuts a frame that stays on the piece (a ring
-                                        around every layer, plain rings to the stack's depth, a lip);
+                                        around every layer, plain rings to the stack's depth, a lip;
+                                        --frame-back adds a back panel and keyhole hanger plates,
+                                        --printed-keyhole a printed PETG insert in their place);
                                         --combs: 4 printed edge combs hold the layers by their rims
                                         instead of spacers (combs.3mf + comb.stl for the printer;
                                         --layer-thickness 3=3.2 fits a slot to a measured sheet,
@@ -194,7 +196,7 @@ USAGE:
                                         as through-pockets in the ground board (default basswood,
                                         100 × 100 mm) and mirrored inserts (default walnut); --gap
                                         is your per-side gap from the T8c ladder (default 0)
-    ll-cli mockup [--project FILE | mandala options] [--out FILE.png] [--size WxH] [--yaw DEG]
+    ll-cli mockup [--project FILE | mandala options] [--out FILE.png|.glb] [--size WxH] [--yaw DEG]
                   [--pitch DEG] [--explode 0-1] [--stain tunnel|ombre|alternate] [--halo 0-1]
                   [--no-wall | --transparent] [--supersample N]
                                         a PNG mock-up of the assembled piece (1600 × 1200 px, up to
@@ -202,7 +204,8 @@ USAGE:
                                         shadows on the wall behind, smoke stain by the cuts (--halo
                                         0 for masked work; default 0.5), contact shading where
                                         layers meet; --transparent for no wall or background
-                                        (needs a GPU, or lavapipe on Linux)
+                                        (needs a GPU, or lavapipe on Linux); --out FILE.glb writes
+                                        a 3D model instead (flat colours, charred edges; no GPU)
     ll-cli print-coupon [--thickness MM] [--diffuser] [--out-dir DIR]
                                         the print fit coupon: 11 ply slots, the ply's thickness
                                         −0.1 to +0.4 mm, numbered in hundredths; print it, try a
@@ -1037,11 +1040,15 @@ fn run(args: &[String]) -> ExitCode {
         [a, b, id] if a == "profiles" && b == "copy" => copy_profile(id),
         [a, rest @ ..] if a == "mockup" => match mockup::parse(rest) {
             Ok(o) => match mockup::run(&o) {
-                Ok((px, size, lines)) => {
+                Ok((made, lines)) => {
                     for l in &lines {
                         out::line(l);
                     }
-                    match out::write_png(&o.out, &px, size) {
+                    let wrote = match &made {
+                        mockup::Made::Png(px, size) => out::write_png(&o.out, px, *size),
+                        mockup::Made::Glb(bytes) => out::write_bytes(&o.out, bytes),
+                    };
+                    match wrote {
                         Ok(()) => out::line(&format!("wrote {}", o.out)),
                         Err(e) => {
                             out::err_line(&format!("couldn't write {}: {e}", o.out));

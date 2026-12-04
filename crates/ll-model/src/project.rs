@@ -186,6 +186,10 @@ pub struct MakeOptions {
     /// off.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     pub frame_back: bool,
+    /// With the back panel: one printed PETG keyhole insert in place of
+    /// the two laser hanger plates (PLAN §9.2). Not written when off.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub printed_keyhole: bool,
     /// Backlit: no solid back; a diffuser stands behind the back layer on
     /// spacer stacks and light comes through. Not written when off.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
@@ -214,6 +218,7 @@ impl Default for MakeOptions {
             backlit: false,
             combs: false,
             printed_diffuser: false,
+            printed_keyhole: false,
         }
     }
 }

@@ -88,6 +88,8 @@ pub(crate) struct Options {
     pub(crate) frame: bool,
     /// The frame's back panel and keyhole hanger plates.
     pub(crate) frame_back: bool,
+    /// `--printed-keyhole`: a printed keyhole insert for the back panel.
+    pub(crate) printed_keyhole: bool,
     /// `--backlit`: no back layer, a diffuser behind.
     pub(crate) backlit: bool,
     /// `--combs`: printed edge combs instead of spacer discs.
@@ -152,6 +154,7 @@ impl Default for Options {
             no_offcuts: false,
             frame: false,
             frame_back: false,
+            printed_keyhole: false,
             combs: false,
             printed_diffuser: false,
             layer_thickness: Vec::new(),
@@ -301,6 +304,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
     p.make.fence = o.fence;
     p.make.frame = o.frame;
     p.make.frame_back = o.frame && o.frame_back;
+    p.make.printed_keyhole = p.make.frame_back && o.printed_keyhole;
     p.make.combs = o.combs && !o.glued;
     p.make.printed_diffuser = o.printed_diffuser && o.backlit;
     if o.backlit {
@@ -458,6 +462,16 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         ));
         prints.push(("combs.3mf".to_owned(), ll_engine::combs::three_mf(&c)?));
         prints.push(("comb.stl".to_owned(), ll_engine::combs::stl(&c)));
+    }
+    if ll_engine::hanger::keyhole_printed(&p)
+        && ll_engine::export::frame_rings(&p, o.stock, o.thickness).is_some()
+    {
+        let (solid, bytes, words) = ll_engine::hanger::keyhole_insert()?;
+        report.push(format!(
+            "info: keyhole insert: printed in place of the hanger plates; {words}."
+        ));
+        prints.push(("keyhole.3mf".to_owned(), bytes));
+        prints.push(("keyhole.stl".to_owned(), ll_print::stl::stl(&solid)));
     }
     if p.make.printed_diffuser {
         if ll_engine::backlit::diffuser_printed(&p) {
@@ -1214,6 +1228,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--printed-keyhole" => {
+                o.printed_keyhole = true;
+                i += 1;
+                continue;
+            }
             "--no-offcuts" => {
                 o.no_offcuts = true;
                 i += 1;
@@ -1222,6 +1241,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
+    }
+    if o.printed_keyhole && !o.frame_back {
+        return Err("--printed-keyhole goes on the --frame-back panel".to_owned());
     }
     if o.printed_diffuser && !o.backlit {
         return Err("--printed-diffuser is for a --backlit piece".to_owned());
@@ -1366,6 +1388,38 @@ mod tests {
             assert!(ll_export::svg::lint::lint(&ll_export::svg::write::write(&s.doc)).is_empty());
         }
         assert!(out.total_time.starts_with("about"));
+    }
+
+    #[test]
+    fn a_printed_keyhole_insert_replaces_the_hanger_plates() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "2",
+            "--diameter",
+            "150",
+            "--frame-back",
+            "--printed-keyhole",
+        ]))
+        .unwrap();
+        let out = run(&o).unwrap();
+        let names: Vec<&str> = out.prints.iter().map(|p| p.0.as_str()).collect();
+        assert_eq!(names, ["keyhole.3mf", "keyhole.stl"]);
+        assert!(out.prints[0].1.starts_with(b"PK"));
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.starts_with("info: keyhole insert")),
+            "{:?}",
+            out.report
+        );
+        assert!(
+            out.assembly
+                .iter()
+                .any(|l| l.contains("printed keyhole insert"))
+        );
+        assert!(parse(&args(&["--printed-keyhole"])).is_err());
+        assert!(parse(&args(&["--ring-frame", "--printed-keyhole"])).is_err());
     }
 
     #[test]

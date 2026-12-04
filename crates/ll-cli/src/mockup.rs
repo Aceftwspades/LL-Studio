@@ -1,6 +1,9 @@
 //! `ll-cli mockup` (PLAN §9.1, M2c): a PNG mock-up of the assembled piece,
 //! rendered without a window: every part at its true place, wood-toned,
 //! lit from the upper left with soft shadows on the wall behind.
+//!
+//! With `--out FILE.glb` it writes the same parts as a binary glTF model
+//! instead (M4): flat colours, charred walls, no GPU needed.
 
 use crate::piece::Rules;
 use ll_engine::key::Lod;
@@ -55,7 +58,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
         let (name, val) = (args[i].as_str(), args.get(i + 1));
         match name {
             "--project" => o.project = Some(val.ok_or("--project needs a .llproj file")?.clone()),
-            "--out" => o.out = val.ok_or("--out needs a .png file")?.clone(),
+            "--out" => o.out = val.ok_or("--out needs a .png or .glb file")?.clone(),
             "--size" => {
                 let (w, h) = val
                     .and_then(|v| v.split_once('x'))
@@ -154,11 +157,104 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-/// Renders the mock-up: RGBA pixels and their size, and lines to print.
 /// A rendered mock-up: RGBA pixels, their size, lines to print.
 type Rendered = (Vec<u8>, [u32; 2], Vec<String>);
 
-pub(crate) fn run(o: &Options) -> Result<Rendered, String> {
+/// What a mock-up made.
+pub(crate) enum Made {
+    /// RGBA pixels and their size.
+    Png(Vec<u8>, [u32; 2]),
+    /// A binary glTF model.
+    Glb(Vec<u8>),
+}
+
+/// Whether `out` names a GLB model rather than a picture.
+fn wants_glb(out: &str) -> bool {
+    std::path::Path::new(out)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+}
+
+/// Laser-charred plywood edges, linear RGB.
+const CHAR: [f32; 3] = [0.035, 0.022, 0.014];
+
+/// `drawn`'s parts as a GLB: one mesh per slab and colour, caps in the
+/// part's colour and walls charred where the laser cut them (wood), the
+/// part's own colour otherwise; metres, y up, the front toward +z.
+fn glb_of(d: &ll_engine::scene::Drawn, instances: &[Instance]) -> Result<Vec<u8>, String> {
+    use ll_print::glb::{Material, Mesh, Node, glb};
+    use std::collections::BTreeMap;
+    let key = |c: [f32; 3]| c.map(f32::to_bits);
+    let mut materials: Vec<Material> = Vec::new();
+    let mut mat_of = BTreeMap::<([u32; 3], u8), usize>::new();
+    let mut material = |c: [f32; 3], finish: Finish| -> usize {
+        let kind = match finish {
+            Finish::Wood => 0,
+            Finish::Acrylic => 1,
+            _ => 2,
+        };
+        *mat_of.entry((key(c), kind)).or_insert_with(|| {
+            let (name, roughness) = match kind {
+                0 if c == CHAR => ("char", 0.95),
+                0 => ("wood", 0.8),
+                1 => ("acrylic", 0.3),
+                _ => ("pla", 0.5),
+            };
+            materials.push(Material {
+                name: format!("{name} {}", materials.len()),
+                rgba: [c[0], c[1], c[2], 1.0],
+                roughness,
+            });
+            materials.len() - 1
+        })
+    };
+    let mut meshes: Vec<Mesh> = Vec::new();
+    let mut mesh_of = BTreeMap::<(usize, usize, usize), usize>::new();
+    let mut nodes = Vec::with_capacity(instances.len());
+    for (k, (q, inst)) in d.parts.iter().zip(instances).enumerate() {
+        let cap = material(inst.color, inst.finish);
+        let wall = match inst.finish {
+            Finish::Wood => material(CHAR, Finish::Wood),
+            _ => cap,
+        };
+        let slab = &d.slabs[q.slab];
+        let m = *mesh_of.entry((q.slab, cap, wall)).or_insert_with(|| {
+            let all = slab.indices();
+            let caps = slab.cap.len() * 2;
+            let mut primitives = vec![(all[..caps].to_vec(), cap)];
+            if all.len() > caps {
+                primitives.push((all[caps..].to_vec(), wall));
+            }
+            meshes.push(Mesh {
+                name: format!("part {}", meshes.len()),
+                positions: slab
+                    .vertices
+                    .iter()
+                    .map(|v| v.p.map(|c| c / 1_000.0))
+                    .collect(),
+                normals: slab.vertices.iter().map(|v| v.n).collect(),
+                primitives,
+            });
+            meshes.len() - 1
+        });
+        let name = match q.role {
+            Role::Layer(i) => format!("layer {}", i + 1),
+            Role::Diffuser => "diffuser".to_owned(),
+            Role::Comb => format!("comb {k}"),
+            Role::Spacer => format!("spacer {k}"),
+            Role::FrameRing | Role::FrameLip | Role::FrameBack => format!("frame {k}"),
+        };
+        nodes.push(Node {
+            name,
+            mesh: m,
+            translation: q.at.map(|c| c / 1_000.0),
+        });
+    }
+    glb(&meshes, &materials, &nodes).map_err(|e| e.to_string())
+}
+
+/// Renders the mock-up (or builds its GLB model), with lines to print.
+pub(crate) fn run(o: &Options) -> Result<(Made, Vec<String>), String> {
     let piece: Piece = match (&o.project, &o.mandala) {
         (Some(path), _) => {
             let bytes =
@@ -230,6 +326,19 @@ pub(crate) fn run(o: &Options) -> Result<Rendered, String> {
             }
         })
         .collect();
+    let tri: usize = d.slabs.iter().map(ll_mesh::Slab::triangles).sum();
+    if wants_glb(&o.out) {
+        let bytes = glb_of(&d, &instances)?;
+        let lines = vec![format!(
+            "{} parts ({} layers), {} mm deep, {} triangles; a {} KB model.",
+            d.parts.len(),
+            n,
+            ll_export::svg::write::mm(sc.depth),
+            tri,
+            bytes.len().div_ceil(1_024)
+        )];
+        return Ok((Made::Glb(bytes), lines));
+    }
     let (device, queue) = ll_render::headless()
         .ok_or("no GPU found (on Linux without one, install mesa-vulkan-drivers for its software renderer)")?;
     let mut r = ll_render::Renderer::new(&device, 4_096);
@@ -238,7 +347,6 @@ pub(crate) fn run(o: &Options) -> Result<Rendered, String> {
     let (px, size) = r
         .still(&device, &queue, o.size, k, &o.view)
         .ok_or("the render failed")?;
-    let tri: usize = d.slabs.iter().map(ll_mesh::Slab::triangles).sum();
     let lines = vec![format!(
         "{} parts ({} layers), {} mm deep, {} triangles; {}×{} px from {}× supersampling.",
         d.parts.len(),
@@ -249,7 +357,7 @@ pub(crate) fn run(o: &Options) -> Result<Rendered, String> {
         size[1],
         k
     )];
-    Ok((px, size, lines))
+    Ok((Made::Png(px, size), lines))
 }
 
 /// A lamp shade's mock-up (PLAN §9.1: the wrapped shade and the light it
@@ -420,7 +528,9 @@ mod tests {
         .map(|s| (*s).to_owned())
         .collect();
         let o = parse(&args).unwrap();
-        let (px, size, lines) = run(&o).unwrap();
+        let (Made::Png(px, size), lines) = run(&o).unwrap() else {
+            panic!("a picture")
+        };
         assert_eq!(size, [160, 120]);
         assert_eq!(px.len(), 160 * 120 * 4);
         // The piece is there: not one flat colour.
@@ -432,5 +542,28 @@ mod tests {
         // 3 layers on 6 mm gaps of 3 mm discs: 3 × 3 + 2 × 6 = 21 mm deep.
         assert!(lines[0].contains("21 mm deep"), "{}", lines[0]);
         assert!(parse(&["--size".to_owned(), "9x9".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn a_glb_model_needs_no_gpu_and_holds_every_part() {
+        let args: Vec<String> = ["--layers", "3", "--diameter", "120", "--out", "x.GLB"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        let o = parse(&args).unwrap();
+        let (Made::Glb(b), lines) = run(&o).unwrap() else {
+            panic!("a model")
+        };
+        assert_eq!(&b[..4], b"glTF");
+        let jl = u32::from_le_bytes([b[12], b[13], b[14], b[15]]) as usize;
+        let json = std::str::from_utf8(&b[20..20 + jl]).unwrap();
+        for l in 1..=3 {
+            assert!(json.contains(&format!("\"name\":\"layer {l}\"")), "{json}");
+        }
+        assert!(json.contains("\"spacer "));
+        assert!(json.contains("\"name\":\"char "));
+        // The front layer sits 21 mm out, less its 3 mm: z = 0.018 m.
+        assert!(json.contains(",0.018]}"), "{json}");
+        assert!(lines[0].contains("21 mm deep"), "{}", lines[0]);
     }
 }

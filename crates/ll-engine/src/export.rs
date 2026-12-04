@@ -384,7 +384,9 @@ pub fn assembly_steps(
         steps.push(format!(
             "Frame: {} rings ({n} cut around the layers, {extra} on their own) and a front lip. Glue the rings in a flat stack under a board and weight. Once the stack of layers is done, set it into the frame from the front, back layer first and hang hole at the top, and glue the lip on top, its inner edge 3 mm over the front layer's rim. A few dots of glue where the back layer's edge meets the bottom ring hold the stack. {}",
             n + extra,
-            if frame_back(piece, true) {
+            if crate::hanger::keyhole_printed(piece) {
+                "Then glue the back panel onto the back ring, scored face out (it's cut mirrored, so it matches the frame once turned over) and its scored rectangle at the top. Glue the printed keyhole insert inside the rectangle with epoxy or CA (wood glue doesn't hold PETG), its flat face to the panel, keyhole out and the slot rising from the round hole. Hang it on a nail or screw whose head goes through the round hole and slides up the slot."
+            } else if frame_back(piece, true) {
                 "Then glue the back panel onto the back ring, scored face out (it's cut mirrored, so it matches the frame once turned over) and its scored rectangle at the top. Glue the pocket plate (the wide slot) inside the rectangle, then the keyhole plate on it, slots lined up and rising from the round hole. Hang it on a nail or screw whose head goes through the round hole and slides up the slot."
             } else {
                 "Hang it from the back layer's hang hole as before."
@@ -895,14 +897,35 @@ pub fn bom_woods(
                 Fab::Laser,
                 "frame back panel",
                 "1",
-                "glued to the back ring; the hanger plates' place scored at the top",
+                if crate::hanger::keyhole_printed(piece) {
+                    "glued to the back ring; the keyhole insert's place scored at the top"
+                } else {
+                    "glued to the back ring; the hanger plates' place scored at the top"
+                },
             ));
-            out.push(Line::new(
-                Fab::Laser,
-                "hanger plates (50 × 30 mm)",
-                "2",
-                "the keyhole plate and the pocket plate under it",
-            ));
+            if crate::hanger::keyhole_printed(piece) {
+                out.push(Line::new(
+                    Fab::Print,
+                    format!(
+                        "keyhole insert (50 × 30 × 6 mm), {}",
+                        ll_print::printer::PETG_HF_BLACK.name
+                    ),
+                    "1",
+                    match crate::hanger::keyhole_insert() {
+                        Ok((_, _, words)) => format!(
+                            "print keyhole.3mf keyhole face down, no supports; glue with epoxy or CA; {words}"
+                        ),
+                        Err(_) => "print keyhole.3mf keyhole face down, no supports; glue with epoxy or CA".to_owned(),
+                    },
+                ));
+            } else {
+                out.push(Line::new(
+                    Fab::Laser,
+                    "hanger plates (50 × 30 mm)",
+                    "2",
+                    "the keyhole plate and the pocket plate under it",
+                ));
+            }
             out.push(Line::new(
                 Fab::Buy,
                 "nail or screw for the wall",
@@ -1120,11 +1143,15 @@ const fn fence_box(d: i32) -> i32 {
 /// How far the frame's front lip overlaps the front layer's rim, µm.
 pub const FRAME_LIP: i32 = 3_000;
 
-/// A hanger plate's size, µm.
-pub const HANGER: (i32, i32) = (50_000, 30_000);
+/// A hanger plate's size, µm (the printed insert's too).
+pub const HANGER: (i32, i32) = ll_print::keyhole::SIZE;
 /// The keyhole: the head hole's diameter, the slot's length above it
-/// (centre to end) and its width on the outer plate and the inner.
-const KEYHOLE: (i32, i32, i32, i32) = (9_000, 10_000, 4_500, 9_500);
+/// (centre to end) and its width on the outer plate and the inner, as the
+/// printed insert has them.
+const KEYHOLE: (i32, i32, i32, i32) = {
+    use ll_print::keyhole::{HEAD, POCKET_WIDTH, SLOT_LENGTH, SLOT_WIDTH};
+    (HEAD, SLOT_LENGTH, SLOT_WIDTH, POCKET_WIDTH)
+};
 
 /// The frame's back panel and hanger plates (with the frame on and
 /// `make.frame_back`).
@@ -1150,7 +1177,7 @@ fn hanger_plate(k: u8) -> Result<Vec<Shape>, EvalError> {
     let plate = vec![rect_shape(-hw, -hh, hw, hh)];
     let (d, len, w_out, w_in) = KEYHOLE;
     let w = if k == 0 { w_out } else { w_in };
-    let head_y = hh - 6_000 - d / 2;
+    let head_y = hh - ll_print::keyhole::HEAD_FROM_TOP;
     let head = vec![vec![ll_core::flatten::flatten(
         &crate::pipeline::disc(Point::new(0, head_y), d / 2),
         TOL_FULL,
@@ -1587,11 +1614,11 @@ pub fn plan_sheets_woods(
         kinds.extend(std::iter::repeat_n(PartKind::FrameRing, extra));
         kinds.push(PartKind::FrameLip);
         if piece.make.frame_back {
-            kinds.extend([
-                PartKind::FrameBack,
-                PartKind::Hanger(0),
-                PartKind::Hanger(1),
-            ]);
+            kinds.push(PartKind::FrameBack);
+            // A printed keyhole insert takes the laser plates' place.
+            if !crate::hanger::keyhole_printed(piece) {
+                kinds.extend([PartKind::Hanger(0), PartKind::Hanger(1)]);
+            }
         }
     }
     let segments = if frame.is_some() {
@@ -2359,9 +2386,28 @@ mod nested_tests {
             b.iter().any(|l| l.contains("hanger plates"))
                 && b.iter().any(|l| l.contains("nail or screw"))
         );
+        // A printed keyhole insert takes the plates' place: no plates cut,
+        // a printed line instead, the back panel still scored for it.
+        let mut q = p.clone();
+        q.make.printed_keyhole = true;
+        let sheets = export_sheets(&q, &e, &acks, stock).unwrap().unwrap();
+        let parts: Vec<PartKind> = sheets.iter().flat_map(|s| s.parts.clone()).collect();
+        assert!(parts.contains(&PartKind::FrameBack));
+        assert!(!parts.iter().any(|k| matches!(k, PartKind::Hanger(_))));
+        let b = ll_export::bom::text(&bom(&q, &sheets, stock, 3_000, "Ply"));
+        assert!(!b.iter().any(|l| l.contains("hanger plates")));
+        assert!(
+            b.iter()
+                .any(|l| l.contains("keyhole insert") && l.contains("PETG")),
+            "{b:?}"
+        );
+        let steps = assembly_steps(&q, sheets.len(), stock, 3_000);
+        assert!(steps.iter().any(|l| l.contains("printed keyhole insert")));
         // Without the frame, no back panel.
         p.make.frame = false;
         assert!(!frame_back(&p, frame_rings(&p, stock, 3_000).is_some()));
+        q.make.frame = false;
+        assert!(!crate::hanger::keyhole_printed(&q));
     }
 
     #[test]

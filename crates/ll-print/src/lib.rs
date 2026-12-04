@@ -6,6 +6,8 @@
 //! - [`coupon`]: the print fit coupon's ply slots.
 //! - [`diffuser`]: flat printed diffusers and their thickness coupon.
 //! - [`estimate`]: grams and metres of filament, without slicing.
+//! - [`glb`]: binary glTF of the assembled piece, for 3D viewers.
+//! - [`keyhole`]: the frame back's printed keyhole insert.
 //! - [`printer`]: printer and filament built-ins (the X2D).
 //! - [`stl`]: binary STL, one solid per file (the last resort, PLAN §9.2
 //!   Exports 3).
@@ -16,6 +18,8 @@ pub mod comb;
 pub mod coupon;
 pub mod diffuser;
 pub mod estimate;
+pub mod glb;
+pub mod keyhole;
 pub mod printer;
 pub mod stl;
 pub mod threemf;

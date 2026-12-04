@@ -51,3 +51,12 @@ pub const PLA_BASIC_JADE_WHITE: Filament = Filament {
     colour: [0xFF, 0xFF, 0xFF, 0xFF],
     density: 1_240,
 };
+
+/// Bambu PETG HF, Black: for parts under load (PLAN §9.2: keyhole
+/// inserts are PETG; PLA creeps).
+pub const PETG_HF_BLACK: Filament = Filament {
+    name: "Bambu PETG HF Black",
+    kind: "PETG",
+    colour: [0x00, 0x00, 0x00, 0xFF],
+    density: 1_250,
+};
