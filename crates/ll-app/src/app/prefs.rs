@@ -1,11 +1,92 @@
 //! Preferences (UI_DESIGN §3.4 M2a shell): the export folder, the laser
-//! software, and the cutting-time correction from a timed sheet.
+//! software, the cutting-time correction from a timed sheet, and the 3D
+//! printer with what its coupons measured (M4).
 
 use super::App;
 use crate::io;
 use eframe::egui;
 
+/// A clearance or thickness typed in mm, within `range` µm.
+fn parse_um(text: &str, range: core::ops::RangeInclusive<i32>) -> Option<i32> {
+    let t = text.trim();
+    let (neg, digits) = t.strip_prefix('-').map_or((false, t), |d| (true, d));
+    let v = ll_model::calibration::parse_mm(digits).ok()?;
+    let v = if neg { -v } else { v };
+    range.contains(&v).then_some(v)
+}
+
 impl App {
+    /// The 3D printer and its coupon results.
+    fn printer_prefs(&mut self, ui: &mut egui::Ui) {
+        ui.strong("3D printer");
+        ui.horizontal(|ui| {
+            let l = ui.label("Printer").id;
+            let mut p = self
+                .shell
+                .printer
+                .clone()
+                .unwrap_or_else(|| "x2d".to_owned());
+            let before = p.clone();
+            egui::ComboBox::from_id_salt("pref_printer")
+                .selected_text(if p == "none" {
+                    "No printer"
+                } else {
+                    "Bambu Lab X2D"
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut p, "x2d".to_owned(), "Bambu Lab X2D");
+                    ui.selectable_value(&mut p, "none".to_owned(), "No printer");
+                })
+                .response
+                .labelled_by(l);
+            if p != before || self.shell.printer.is_none() {
+                self.shell.printer = Some(p);
+                io::save_shell(&self.shell);
+            }
+        });
+        if self.shell.printer.as_deref() == Some("none") {
+            return;
+        }
+        if self.prefs.comb_fit.is_empty() {
+            self.prefs.comb_fit =
+                ll_export::svg::write::mm(self.shell.comb_fit_um.unwrap_or(ll_print::comb::FIT));
+        }
+        if self.prefs.diffuser.is_empty() {
+            self.prefs.diffuser = ll_export::svg::write::mm(
+                self.shell
+                    .diffuser_um
+                    .unwrap_or(ll_print::diffuser::THICKNESS),
+            );
+        }
+        ui.horizontal(|ui| {
+            let l = ui.label("Comb fit, mm").id;
+            ui.add(egui::TextEdit::singleline(&mut self.prefs.comb_fit).desired_width(60.0))
+                .labelled_by(l)
+                .on_hover_text("From the print fit coupon (ll-cli print-coupon): the snuggest slot your ply goes all the way into without forcing. Its label is in hundredths of a mm: +10 is 0.10. Added to every comb slot");
+            let l = ui.label("Diffuser, mm").id;
+            ui.add(egui::TextEdit::singleline(&mut self.prefs.diffuser).desired_width(60.0))
+                .labelled_by(l)
+                .on_hover_text("From the diffuser thickness coupon (ll-cli print-coupon --diffuser): the thinnest square that hides every LED at 18 mm");
+            if ui.button("Save").clicked() {
+                let fit = parse_um(&self.prefs.comb_fit, -200..=1_000);
+                let dif = parse_um(&self.prefs.diffuser, 400..=2_000);
+                self.prefs.printer_result = match (fit, dif) {
+                    (Some(f), Some(d)) => {
+                        self.shell.comb_fit_um = Some(f);
+                        self.shell.diffuser_um = Some(d);
+                        io::save_shell(&self.shell);
+                        "Saved: new combs and diffusers use these.".to_owned()
+                    }
+                    (None, _) => "The comb fit is −0.2 to 1 mm, e.g. 0.1 or -0.05.".to_owned(),
+                    (_, None) => "The diffuser is 0.4 to 2 mm thick, e.g. 0.6.".to_owned(),
+                };
+            }
+        });
+        if !self.prefs.printer_result.is_empty() {
+            ui.label(&self.prefs.printer_result);
+        }
+    }
+
     pub(super) fn prefs_window(&mut self, ctx: &egui::Context) {
         if !self.prefs.open {
             return;
@@ -44,6 +125,8 @@ impl App {
                         io::save_shell(&self.shell);
                     }
                 });
+                ui.separator();
+                self.printer_prefs(ui);
                 ui.separator();
                 ui.strong("Cutting-time estimates");
                 let machine = self

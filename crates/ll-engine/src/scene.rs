@@ -173,7 +173,7 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
     }
     // Edge combs, or spacer stacks in every gap.
     if piece.make.combs && gap > 0 && n > 1 {
-        if let Ok(c) = crate::combs::combs(piece, None, &vec![t; n], ll_print::comb::FIT) {
+        if let Ok(c) = crate::combs::combs(piece, None, &vec![t; n], crate::combs::fit(piece)) {
             for (shape, z, thick) in crate::combs::scene_blocks(&c) {
                 let o = outlines.len();
                 outlines.push(Outline::Shapes(vec![shape]));

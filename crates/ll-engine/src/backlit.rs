@@ -95,18 +95,22 @@ pub fn diffuser_printed(piece: &Piece) -> bool {
         && h <= bed.1 - 2 * BED_MARGIN
 }
 
-/// The diffuser's thickness in the stack, µm: the printed panel's, or
-/// 3 mm acrylic.
+/// The diffuser's thickness in the stack, µm: the printed panel's (its
+/// recorded thickness from the coupon, 0.4–2 mm, else
+/// `ll_print::diffuser::THICKNESS`), or 3 mm acrylic.
 pub fn diffuser_thickness(piece: &Piece) -> i32 {
     if diffuser_printed(piece) {
-        ll_print::diffuser::THICKNESS
+        piece
+            .make
+            .diffuser_um
+            .filter(|t| (400..=2_000).contains(t))
+            .unwrap_or(ll_print::diffuser::THICKNESS)
     } else {
         3_000
     }
 }
 
-/// The printed diffuser: the outline, flat, `ll_print::diffuser::THICKNESS`
-/// thick, with its 3MF (in the middle of the X2D's plate, Jade White) and
+/// The printed diffuser: the outline, flat, [`diffuser_thickness`] thick, with its 3MF (in the middle of the X2D's plate, Jade White) and
 /// filament estimate in words.
 ///
 /// # Errors
@@ -124,7 +128,7 @@ pub fn printed_diffuser(piece: &Piece) -> Result<(ll_mesh::solid::Solid, Vec<u8>
     if area2(&ring) < 0 {
         ring.reverse();
     }
-    let solid = ll_print::diffuser::panel(vec![vec![ring]], ll_print::diffuser::THICKNESS)
+    let solid = ll_print::diffuser::panel(vec![vec![ring]], diffuser_thickness(piece))
         .map_err(|e| e.to_string())?;
     let white = ll_print::printer::PLA_BASIC_JADE_WHITE;
     let bed = ll_print::printer::X2D.bed;
@@ -238,6 +242,27 @@ mod tests {
             .find(|q| q.role == crate::scene::Role::Diffuser)
             .unwrap();
         assert_eq!((d.z, d.thick), (-18_000 - 800, 800));
+        // The thickness picked off the coupon is used everywhere: the
+        // printed panel, the scene, the steps. Out of range, the default.
+        let mut q = p.clone();
+        q.make.diffuser_um = Some(600);
+        assert_eq!(diffuser_thickness(&q), 600);
+        let (solid, _, _) = printed_diffuser(&q).unwrap();
+        assert_eq!(solid.bounds().1[2], 600);
+        let s = crate::scene::scene(&q, 3_000, (304_800, 304_800));
+        let d = s
+            .parts
+            .iter()
+            .find(|x| x.role == crate::scene::Role::Diffuser)
+            .unwrap();
+        assert_eq!(d.thick, 600);
+        assert!(
+            assembly_steps(&q, 1, (304_800, 304_800), 3_000)
+                .join("\n")
+                .contains("0.6 mm of white PLA")
+        );
+        q.make.diffuser_um = Some(5_000);
+        assert_eq!(diffuser_thickness(&q), 800);
         // 260 mm is too big for the X2D's 256 mm bed: acrylic it is.
         let mut big = mandala_piece(4, 260_000, 6_000, Wood::PLY);
         ll_gen::recipe::backlit(&mut big);

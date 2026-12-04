@@ -284,6 +284,16 @@ pub(crate) struct ShellState {
     /// How air assist is switched (for the Cut it steps): "manual", "auto" or "none".
     #[serde(default)]
     pub(crate) air_assist: Option<String>,
+    /// The 3D printer: "x2d" or "none" (None: not asked; printed parts are
+    /// offered).
+    #[serde(default)]
+    pub(crate) printer: Option<String>,
+    /// Comb slot clearance read off the print fit coupon, µm.
+    #[serde(default)]
+    pub(crate) comb_fit_um: Option<i32>,
+    /// Printed diffuser thickness picked off its coupon, µm.
+    #[serde(default)]
+    pub(crate) diffuser_um: Option<i32>,
 }
 
 fn shell_path() -> Option<PathBuf> {

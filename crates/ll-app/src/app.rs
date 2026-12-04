@@ -381,6 +381,10 @@ struct Prefs {
     estimated: String,
     actual: String,
     result: String,
+    /// The comb fit and diffuser thickness as typed, mm.
+    comb_fit: String,
+    diffuser: String,
+    printer_result: String,
 }
 
 impl App {
@@ -1236,7 +1240,7 @@ impl App {
             .filter(|(_, lod, _)| *lod == Lod::Full)
             .map(|(_, _, e)| &**e);
         let t = vec![self.thickness(); piece.layers.len()];
-        let c = match ll_engine::combs::combs(piece, eval, &t, ll_print::comb::FIT) {
+        let c = match ll_engine::combs::combs(piece, eval, &t, ll_engine::combs::fit(piece)) {
             Ok(c) => c,
             Err(e) => return format!(" No combs: {e}."),
         };
@@ -1881,6 +1885,8 @@ impl App {
         let glued = piece.assembly == ll_model::project::Assembly::Glued;
         let mut m = piece.make;
         let stacked = piece.layers.len() > 1;
+        // No printer: the printed parts aren't offered.
+        let printer = self.shell.printer.as_deref() != Some("none");
         if stacked {
             ui.checkbox(&mut m.labels, "Layer numbers")
                 .on_hover_text("Scored at the bottom of each rim, except the front (1 = back)");
@@ -1891,7 +1897,7 @@ impl App {
             if m.frame {
                 ui.checkbox(&mut m.frame_back, "Back panel and hanger")
                     .on_hover_text("A back panel glued to the frame's back ring, with a doubled keyhole hanger plate on it to hang the piece by");
-                if m.frame_back {
+                if m.frame_back && printer {
                     ui.checkbox(&mut m.printed_keyhole, "Printed keyhole insert")
                         .on_hover_text("One printed PETG keyhole insert instead of the two laser hanger plates. Export writes keyhole.3mf; glue it on with epoxy or CA");
                 } else {
@@ -1902,7 +1908,7 @@ impl App {
                 m.printed_keyhole = false;
             }
         }
-        if !glued && stacked {
+        if !glued && stacked && printer {
             let was = m.combs;
             ui.checkbox(&mut m.combs, "Edge combs (3D printed)")
                 .on_hover_text("Four printed combs hold the layers by their rims instead of spacer discs, each slot fitted to its layer. Export writes combs.3mf for Bambu Studio. Not with the stacked-ring frame, which goes where the combs stand");
@@ -1915,9 +1921,16 @@ impl App {
         } else {
             m.combs = false;
         }
-        if m.backlit {
+        if m.backlit && printer {
+            let t = ll_export::svg::write::mm(
+                self.shell
+                    .diffuser_um
+                    .unwrap_or(ll_print::diffuser::THICKNESS),
+            );
             ui.checkbox(&mut m.printed_diffuser, "Printed diffuser")
-                .on_hover_text("Print the diffuser in white PLA (0.8 mm, solid) instead of buying opal acrylic, where it fits the printer's bed. Export writes diffuser.3mf");
+                .on_hover_text(format!("Print the diffuser in white PLA ({t} mm, solid; set in Preferences from the thickness coupon) instead of buying opal acrylic, where it fits the printer's bed. Export writes diffuser.3mf"));
+        } else {
+            m.printed_diffuser = false;
         }
         if glued && stacked {
             ui.checkbox(&mut m.pins, "Registration pins")
@@ -1928,7 +1941,7 @@ impl App {
                 );
             ui.checkbox(&mut m.fence, "Outline fence")
                 .on_hover_text("An 8 mm ring cut around each layer behind the front: stack the rings on a board to hold the outline while gluing. A round piece too big for a whole ring on the sheet gets it in arcs, glued in courses like brickwork");
-            if m.fence {
+            if m.fence && printer {
                 ui.checkbox(&mut m.printed_jig, "Printed jig corners")
                     .on_hover_text("Where the piece is too big for a whole fence ring and isn't round, print 2 corners as tall as the courses instead of cutting a pair of corner locators per layer. Export writes jig.3mf");
             } else {
@@ -1947,6 +1960,14 @@ impl App {
             .response
             .on_hover_text("Printed on the assembly sheet: tunnel = dark back to light front, ombre = the reverse, alternate = dark and light by turns")
             .labelled_by(stain);
+        // The printer's measured fit and diffuser thickness (Preferences)
+        // are recorded in the piece, so its exports and 3D view use them.
+        if m.combs && self.shell.comb_fit_um.is_some() {
+            m.comb_fit_um = self.shell.comb_fit_um;
+        }
+        if m.printed_diffuser && self.shell.diffuser_um.is_some() {
+            m.diffuser_um = self.shell.diffuser_um;
+        }
         if m != piece.make {
             self.seq += 1;
             self.engine.send(Msg::Edit {

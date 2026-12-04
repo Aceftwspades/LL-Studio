@@ -369,7 +369,7 @@ pub fn assembly_steps(
         let diffuser = if crate::backlit::diffuser_printed(piece) {
             format!(
                 "the printed diffuser (diffuser.3mf: {} mm of white PLA, printed flat on the textured plate with every layer solid, one wall loop and no ironing)",
-                ll_export::svg::write::mm(ll_print::diffuser::THICKNESS)
+                ll_export::svg::write::mm(crate::backlit::diffuser_thickness(piece))
             )
         } else {
             "an opal (white) acrylic diffuser".to_owned()
@@ -990,7 +990,7 @@ pub fn bom_woods(
                 piece,
                 None,
                 &vec![thickness; piece.layers.len()],
-                ll_print::comb::FIT,
+                crate::combs::fit(piece),
             ) {
                 Ok(c) => format!(
                     "holds the layers by their edges; print combs.3mf flat; {}",
@@ -1075,7 +1075,7 @@ pub fn bom_woods(
             format!(
                 "diffuser, {}, {} mm",
                 ll_print::printer::PLA_BASIC_JADE_WHITE.name,
-                mm(ll_print::diffuser::THICKNESS)
+                mm(crate::backlit::diffuser_thickness(piece))
             ),
             "1",
             match crate::backlit::printed_diffuser(piece) {

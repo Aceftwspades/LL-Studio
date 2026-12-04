@@ -194,6 +194,14 @@ pub struct MakeOptions {
     /// in place of the laser pairs (PLAN §9.2). Not written when off.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     pub printed_jig: bool,
+    /// Clearance added to each comb slot, µm, as read off the print fit
+    /// coupon (None: the built-in 0.15 mm). Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comb_fit_um: Option<i32>,
+    /// The printed diffuser's thickness, µm, as picked off the thickness
+    /// coupon (None: the built-in 0.8 mm). Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diffuser_um: Option<i32>,
     /// Backlit: no solid back; a diffuser stands behind the back layer on
     /// spacer stacks and light comes through. Not written when off.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
@@ -224,6 +232,8 @@ impl Default for MakeOptions {
             printed_diffuser: false,
             printed_keyhole: false,
             printed_jig: false,
+            comb_fit_um: None,
+            diffuser_um: None,
         }
     }
 }

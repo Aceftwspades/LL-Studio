@@ -152,6 +152,17 @@ pub struct Combs {
     pub notes: Vec<String>,
 }
 
+/// The comb slots' clearance for `piece`, µm: its recorded fit (from the
+/// print fit coupon), else `ll_print::comb::FIT`.
+#[must_use]
+pub fn fit(piece: &Piece) -> i32 {
+    piece
+        .make
+        .comb_fit_um
+        .filter(|f| (-200..=1_000).contains(f))
+        .unwrap_or(ll_print::comb::FIT)
+}
+
 /// The combs for spaced `piece`, each slot its layer's measured
 /// `thickness` (back to front) plus `fit` µm (`ll_print::comb::FIT` until
 /// the print fit coupon is read). With `eval` (Full LOD), every layer is
@@ -475,5 +486,15 @@ mod tests {
             .evaluate(&lit, &profiles(), Lod::Full)
             .unwrap_or_else(|e| unreachable!("{e:?}"));
         assert_eq!(scores(&e), scores(&plain));
+    }
+
+    #[test]
+    fn the_recorded_fit_is_the_slots_clearance() {
+        let mut p = ll_gen::recipe::mandala_piece(3, 150_000, 6_000, ll_gen::recipe::Wood::PLY);
+        assert_eq!(fit(&p), ll_print::comb::FIT);
+        p.make.comb_fit_um = Some(50);
+        assert_eq!(fit(&p), 50);
+        p.make.comb_fit_um = Some(-500);
+        assert_eq!(fit(&p), ll_print::comb::FIT, "out of range");
     }
 }

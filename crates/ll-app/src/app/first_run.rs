@@ -6,7 +6,7 @@ use super::App;
 use crate::io;
 use eframe::egui;
 
-const STEPS: u8 = 5;
+const STEPS: u8 = 6;
 
 impl App {
     fn finish_first_run(&mut self) {
@@ -64,6 +64,14 @@ impl App {
                         ui.strong("Is laser mode on ($32=1)?");
                         ui.label("In LightBurn's Console type $$ and look for $32=1. If it says $32=0, type $32=1 and press Enter.");
                         ui.small("Why we ask: without laser mode a GRBL laser pauses at every corner, and lace over-burns there.");
+                    }
+                    5 => {
+                        ui.strong("A 3D printer?");
+                        let mut p = self.shell.printer.clone().unwrap_or_else(|| "x2d".to_owned());
+                        ui.radio_value(&mut p, "x2d".to_owned(), "Bambu Lab X2D");
+                        ui.radio_value(&mut p, "none".to_owned(), "No printer");
+                        self.shell.printer = Some(p);
+                        ui.small("Why we ask: with a printer, Make offers printed parts (edge combs, diffusers, keyhole inserts, jig corners) and Export writes 3MF files for Bambu Studio. Print the fit coupon (ll-cli print-coupon) first and enter what it measured in Preferences.");
                     }
                     _ => {
                         ui.strong("Your board");

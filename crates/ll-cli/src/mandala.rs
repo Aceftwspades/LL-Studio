@@ -106,6 +106,9 @@ pub(crate) struct Options {
     pub(crate) comb_fit: i32,
     /// `--comb-fit` was given (it needs `--combs`).
     pub(crate) comb_fit_given: bool,
+    /// `--diffuser-thickness MM`: the printed diffuser's thickness, picked
+    /// off the thickness coupon.
+    pub(crate) diffuser_thickness: Option<i32>,
     /// `--layer-material N=ID`: layers cut from another wood (layer number,
     /// 1 = back; 0 = the front), each on that wood's own sheets.
     pub(crate) layer_materials: Vec<(usize, String)>,
@@ -163,6 +166,7 @@ impl Default for Options {
             layer_thickness: Vec::new(),
             comb_fit: ll_print::comb::FIT,
             comb_fit_given: false,
+            diffuser_thickness: None,
             backlit: false,
             layer_materials: Vec::new(),
             regions: Vec::new(),
@@ -309,6 +313,10 @@ pub(crate) fn piece(o: &Options) -> Piece {
     p.make.frame_back = o.frame && o.frame_back;
     p.make.printed_keyhole = p.make.frame_back && o.printed_keyhole;
     p.make.printed_jig = o.fence && o.printed_jig;
+    if o.comb_fit_given {
+        p.make.comb_fit_um = Some(o.comb_fit);
+    }
+    p.make.diffuser_um = o.diffuser_thickness;
     p.make.combs = o.combs && !o.glued;
     p.make.printed_diffuser = o.printed_diffuser && o.backlit;
     if o.backlit {
@@ -1256,6 +1264,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--diffuser-thickness" => {
+                let t = crate::piece::um(val, "--diffuser-thickness")?;
+                if !(400..=2_000).contains(&t) {
+                    return Err("--diffuser-thickness must be 0.4 to 2 mm".to_owned());
+                }
+                o.diffuser_thickness = Some(t);
+            }
             "--printed-jig" => {
                 o.printed_jig = true;
                 i += 1;
@@ -1280,6 +1295,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     }
     if o.printed_keyhole && !o.frame_back {
         return Err("--printed-keyhole goes on the --frame-back panel".to_owned());
+    }
+    if o.diffuser_thickness.is_some() && !o.printed_diffuser {
+        return Err("--diffuser-thickness is for a --printed-diffuser".to_owned());
     }
     if o.printed_diffuser && !o.backlit {
         return Err("--printed-diffuser is for a --backlit piece".to_owned());
@@ -1493,6 +1511,43 @@ mod tests {
         );
         assert!(parse(&args(&["--printed-keyhole"])).is_err());
         assert!(parse(&args(&["--ring-frame", "--printed-keyhole"])).is_err());
+    }
+
+    #[test]
+    fn the_diffuser_thickness_picked_off_the_coupon_is_printed() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--backlit",
+            "--printed-diffuser",
+            "--diffuser-thickness",
+            "0.6",
+        ]))
+        .unwrap();
+        let out = run(&o).unwrap();
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.starts_with("info: diffuser: printed, 0.6 mm thick")),
+            "{:?}",
+            out.report
+        );
+        assert!(parse(&args(&["--backlit", "--diffuser-thickness", "0.6"])).is_err());
+        assert!(
+            parse(&args(&[
+                "--backlit",
+                "--printed-diffuser",
+                "--diffuser-thickness",
+                "3"
+            ]))
+            .is_err()
+        );
+        // The comb fit is recorded in the piece, for the BOM and the scene.
+        let (c, _) = parse(&args(&["--combs", "--comb-fit", "0.05"])).unwrap();
+        assert_eq!(piece(&c).make.comb_fit_um, Some(50));
     }
 
     #[test]
