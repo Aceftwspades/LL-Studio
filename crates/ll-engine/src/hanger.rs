@@ -35,9 +35,17 @@ pub fn keyhole_insert() -> Result<(Solid, Vec<u8>, String), String> {
     }])
     .map_err(|e| e.to_string())?;
     let e = ll_print::estimate::filament(&solid, 1, ll_print::estimate::STRUCTURAL, PETG_HF_BLACK);
+    let t = ll_print::estimate::plate_time(
+        &[(&solid, 1)],
+        ll_print::estimate::STRUCTURAL,
+        ll_print::estimate::X2D_STANDARD,
+    );
     let words = format!(
-        "about {:.0} g ({:.1} m) of {}, an estimate",
-        e.grams, e.metres, PETG_HF_BLACK.name
+        "about {:.0} g ({:.1} m) of {}, {}, an estimate",
+        e.grams,
+        e.metres,
+        PETG_HF_BLACK.name,
+        ll_print::estimate::time_words(t)
     );
     Ok((solid, bytes, words))
 }

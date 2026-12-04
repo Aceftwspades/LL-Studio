@@ -142,9 +142,17 @@ pub fn printed_diffuser(piece: &Piece) -> Result<(ll_mesh::solid::Solid, Vec<u8>
     }])
     .map_err(|e| e.to_string())?;
     let e = ll_print::estimate::filament(&solid, 1, ll_print::diffuser::SOLID, white);
+    let t = ll_print::estimate::plate_time(
+        &[(&solid, 1)],
+        ll_print::diffuser::SOLID,
+        ll_print::estimate::X2D_STANDARD,
+    );
     let words = format!(
-        "about {:.0} g ({:.1} m) of {}, an estimate",
-        e.grams, e.metres, white.name
+        "about {:.0} g ({:.1} m) of {}, {}, an estimate",
+        e.grams,
+        e.metres,
+        white.name,
+        ll_print::estimate::time_words(t)
     );
     Ok((solid, bytes, words))
 }

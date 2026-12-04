@@ -176,8 +176,14 @@ pub fn filament_words(j: &JigCorners) -> String {
         g += e.grams;
         m += e.metres;
     }
+    let t = ll_print::estimate::plate_time(
+        &[(&j.solids[0], 1), (&j.solids[1], 1)],
+        ll_print::estimate::STRUCTURAL,
+        ll_print::estimate::X2D_STANDARD,
+    );
     format!(
-        "about {g:.0} g ({m:.1} m) of {}, an estimate",
-        PLA_BASIC_BLACK.name
+        "about {g:.0} g ({m:.1} m) of {}, {}, an estimate",
+        PLA_BASIC_BLACK.name,
+        ll_print::estimate::time_words(t)
     )
 }

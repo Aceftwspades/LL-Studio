@@ -6,6 +6,11 @@
 //! (its horizontal faces × the top or bottom layers' depth), capped at the
 //! part's volume; the interior is what's left. Labelled an estimate: Bambu
 //! Studio's slice is authoritative.
+//!
+//! [`plate_time`] estimates the print time the same way (PLAN §9.2's
+//! perimeter-based time): every wall segment, every layer, each loop
+//! timed with trapezoidal acceleration; skin and infill as lines of the
+//! part's typical width; a fixed cost per layer change and per plate.
 
 use ll_mesh::solid::Solid;
 
@@ -79,6 +84,156 @@ pub fn filament(solid: &Solid, count: u32, process: Process, filament: Filament)
     }
 }
 
+/// A speed and the acceleration it's reached with, mm/s and mm/s².
+pub type Motion = (f64, f64);
+
+/// A printer's motion for a process.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Speeds {
+    /// Layer height, µm.
+    pub layer: i32,
+    /// The first layer's speed, mm/s.
+    pub first: f64,
+    /// The outer wall.
+    pub outer: Motion,
+    /// The inner walls.
+    pub inner: Motion,
+    /// Solid skin.
+    pub solid: Motion,
+    /// Sparse infill.
+    pub infill: Motion,
+    /// Each layer change, with its travel, retraction and wipe, s.
+    pub layer_change: f64,
+    /// Heating, levelling and purging before a plate, s (PLAN §9.2: ≈ 4
+    /// min).
+    pub heat_up: f64,
+}
+
+/// Bambu Studio's 0.20 mm Standard process for a 0.4 mm nozzle in PLA on
+/// the X1 and X2 series: outer wall 200 mm/s at 5000 mm/s², inner walls
+/// 300, solid infill 250 and sparse infill 270 at 10 000 mm/s², the first
+/// layer at 50 mm/s. Not yet checked against the X2D's own slice.
+pub const X2D_STANDARD: Speeds = Speeds {
+    layer: 200,
+    first: 50.0,
+    outer: (200.0, 5_000.0),
+    inner: (300.0, 10_000.0),
+    solid: (250.0, 10_000.0),
+    infill: (270.0, 10_000.0),
+    layer_change: 1.0,
+    heat_up: 240.0,
+};
+
+/// The time to move `len` mm from rest to rest at `(v, a)`, s.
+fn segment(len: f64, (v, a): Motion) -> f64 {
+    if len <= 0.0 {
+        0.0
+    } else if len >= v * v / a {
+        len / v + v / a
+    } else {
+        2.0 * libm::sqrt(len / a)
+    }
+}
+
+/// The seconds to print `count` copies of `solid`, layer changes and heat
+/// up aside: walls, skin and infill.
+#[must_use]
+pub fn part_time(solid: &Solid, count: u32, process: Process, speeds: Speeds) -> f64 {
+    let lh = f64::from(speeds.layer.max(50)) / 1_000.0;
+    let line = f64::from(process.line) / 1_000.0;
+    let (mut walls, mut horizontal, mut perimeter, mut top_z) = (0.0f64, 0.0f64, 0.0f64, 0i32);
+    for t in &solid.triangles {
+        let q = t.map(|i| solid.vertices[i as usize]);
+        top_z = top_z.max(q[0][2]).max(q[1][2]).max(q[2][2]);
+        let p = q.map(|v| v.map(|c| f64::from(c) / 1_000.0));
+        let u = [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+        let v = [p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2]];
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let (zmin, zmax) = (
+            p[0][2].min(p[1][2]).min(p[2][2]),
+            p[0][2].max(p[1][2]).max(p[2][2]),
+        );
+        if n[2].abs() > 1e-9 {
+            horizontal += n[2].abs() / 2.0;
+            continue;
+        }
+        let h = zmax - zmin;
+        if h <= 0.0 {
+            continue;
+        }
+        // A wall quad is two triangles, each of area len × h / 2: each
+        // claims half its segment's time on every layer it spans.
+        let len = libm::hypot(n[0], n[1]) / h;
+        perimeter += len / 2.0;
+        let layers = h / lh;
+        let mut per_layer = segment(len, speeds.outer);
+        for _ in 1..process.walls {
+            per_layer += segment(len, speeds.inner);
+        }
+        walls += layers * per_layer / 2.0;
+    }
+    #[expect(clippy::cast_precision_loss, reason = "µm³, far within f64's 2^53")]
+    let volume = (solid.volume6() as f64 / 6.0 / 1e9).max(0.0);
+    // Skin and infill run in lines about as long as the part is wide.
+    let area = horizontal / 2.0;
+    let width = if perimeter > 0.0 {
+        (2.0 * area / perimeter * core::f64::consts::SQRT_2).max(line)
+    } else {
+        line
+    };
+    let skin_mm3 = (horizontal * f64::from(process.skin) / 1_000.0).min(volume);
+    let wall_mm3 = (perimeter * f64::from(top_z) / 1_000.0 * f64::from(process.walls) * line)
+        .min(volume - skin_mm3);
+    let infill_mm3 = (volume - skin_mm3 - wall_mm3).max(0.0) * f64::from(process.infill) / 1_000.0;
+    let lines = |mm3: f64, m: Motion| mm3 / (line * lh) / width * segment(width, m);
+    let mut t = walls + lines(skin_mm3, speeds.solid) + lines(infill_mm3, speeds.infill);
+    // The first layer: its walls and skin at the first-layer speed, in
+    // place of their usual speed.
+    let first_len = perimeter * f64::from(process.walls) + area / line;
+    t += first_len / speeds.first - first_len / speeds.solid.0;
+    t.max(0.0) * f64::from(count)
+}
+
+/// The seconds to print a plate of `parts` (each a solid and its count):
+/// heat-up, the tallest part's layer changes, and every part.
+#[must_use]
+pub fn plate_time(parts: &[(&Solid, u32)], process: Process, speeds: Speeds) -> f64 {
+    let top = parts
+        .iter()
+        .map(|(s, _)| s.bounds().1[2])
+        .max()
+        .unwrap_or(0);
+    let layers = f64::from(top) / f64::from(speeds.layer.max(50));
+    speeds.heat_up
+        + layers * speeds.layer_change
+        + parts
+            .iter()
+            .map(|&(s, n)| part_time(s, n, process, speeds))
+            .sum::<f64>()
+}
+
+/// A time in words: "about 25 min" or "about 1 h 40 min", to 5 minutes
+/// past half an hour.
+#[must_use]
+pub fn time_words(seconds: f64) -> String {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "minutes"
+    )]
+    let min = libm::round(seconds.max(60.0) / 60.0) as u32;
+    let min = if min > 30 { min.div_ceil(5) * 5 } else { min };
+    if min < 60 {
+        format!("about {min} min to print")
+    } else {
+        format!("about {} h {} min to print", min / 60, min % 60)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,5 +291,24 @@ mod tests {
             PLA_BASIC_BLACK,
         );
         assert!((four.grams - 4.0 * thin.grams).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_cube_takes_minutes_and_a_tall_one_takes_longer() {
+        let c = block(20_000, 20_000, 20_000);
+        let t = plate_time(&[(&c, 1)], STRUCTURAL, X2D_STANDARD);
+        // Heat-up 4 min, 100 layer changes, walls, skin and infill: a few
+        // minutes on top. (Not yet compared with Bambu Studio's slice.)
+        assert!((420.0..900.0).contains(&t), "{t}");
+        let tall = block(20_000, 20_000, 40_000);
+        let t2 = plate_time(&[(&tall, 1)], STRUCTURAL, X2D_STANDARD);
+        assert!(t2 > t + 120.0, "{t2} vs {t}");
+        // Two on a plate share the heat-up and the layer changes.
+        let two = plate_time(&[(&c, 2)], STRUCTURAL, X2D_STANDARD);
+        assert!(two < 2.0 * t && two > t);
+        // Short segments are slower per mm than long ones.
+        assert!(segment(2.0, X2D_STANDARD.outer) / 2.0 > segment(50.0, X2D_STANDARD.outer) / 50.0);
+        assert_eq!(time_words(25.0 * 60.0), "about 25 min to print");
+        assert_eq!(time_words(98.0 * 60.0), "about 1 h 40 min to print");
     }
 }

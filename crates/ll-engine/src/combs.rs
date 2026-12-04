@@ -294,9 +294,17 @@ pub fn filament_words(c: &Combs) -> String {
     let n = u32::try_from(c.sites.len()).unwrap_or(0);
     let e =
         ll_print::estimate::filament(&c.comb.solid, n, ll_print::estimate::STRUCTURAL, c.filament);
+    let t = ll_print::estimate::plate_time(
+        &[(&c.comb.solid, n)],
+        ll_print::estimate::STRUCTURAL,
+        ll_print::estimate::X2D_STANDARD,
+    );
     format!(
-        "about {:.1} g ({:.1} m) of {}, an estimate",
-        e.grams, e.metres, c.filament.name
+        "about {:.1} g ({:.1} m) of {}, {}, an estimate",
+        e.grams,
+        e.metres,
+        c.filament.name,
+        ll_print::estimate::time_words(t)
     )
 }
 
