@@ -4,6 +4,7 @@
 //! never reads a clock, the filesystem or the environment.
 
 pub mod backlit;
+pub mod boxes;
 pub mod cache;
 pub mod coordinator;
 pub mod document;

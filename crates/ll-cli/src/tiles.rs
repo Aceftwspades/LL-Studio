@@ -15,6 +15,7 @@ pub(crate) struct PuzzleOpts {
     gap: i32,
     clearance: i32,
     tray: bool,
+    boxed: bool,
 }
 
 /// What to make.
@@ -60,6 +61,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
             gap: 2_000,
             clearance: 500,
             tray: true,
+            boxed: false,
         })
     };
     let mut edge_given = false;
@@ -117,6 +119,13 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
             }
             "--puzzle" => {
                 puzzle(&mut o);
+                i += 1;
+                continue;
+            }
+            "--box" => {
+                let mut q = puzzle(&mut o);
+                q.boxed = true;
+                o.puzzle = Some(q);
                 i += 1;
                 continue;
             }
@@ -210,6 +219,8 @@ pub(crate) fn run(o: &Options) -> Result<Made, String> {
             gap: q.gap,
             clearance: q.clearance,
             tray: q.tray,
+            boxed: q.boxed,
+            thickness: o.thickness,
             arcs: o.set.arcs,
             sheet: o.set.sheet,
             kerf,
@@ -245,6 +256,9 @@ mod tests {
         assert_eq!(m.files.len(), 1);
         assert!(m.files[0].1.contains("14 and up"));
         assert!(m.lines[0].contains("3 spare"), "{}", m.lines[0]);
+        let boxed = run(&parse(&args(&["--puzzle", "--box"])).unwrap()).unwrap();
+        assert!(boxed.sheets.iter().any(|(n, _)| n.contains("_box-")));
+        assert!(boxed.lines.iter().any(|l| l.contains("box sheets")));
         let o = parse(&args(&["--no-tray", "--tiling", "rhombs"])).unwrap();
         assert!(
             run(&o)

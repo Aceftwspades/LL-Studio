@@ -37,6 +37,7 @@ pub(super) struct TilesState {
     puzzle: bool,
     spares: u32,
     tray: bool,
+    boxed: bool,
     message: String,
     cache: Option<Cached>,
 }
@@ -57,6 +58,7 @@ impl Default for TilesState {
             puzzle: false,
             spares: 2,
             tray: true,
+            boxed: false,
             message: String::new(),
             cache: None,
         }
@@ -113,6 +115,8 @@ impl App {
             gap: 2_000,
             clearance: 500,
             tray: self.tiles.tray,
+            boxed: self.tiles.boxed,
+            thickness: self.thickness(),
             arcs: t.arcs,
             sheet: t.sheet,
             kerf: t.kerf,
@@ -205,6 +209,8 @@ impl App {
                             });
                             ui.checkbox(&mut s.tray, "Tray")
                                 .on_hover_text("A ring whose opening is the solution with 0.5 mm to spare, glued on a base; engraved NOT A TOY · 14+");
+                            ui.checkbox(&mut s.boxed, "Box")
+                                .on_hover_text("A finger-jointed box with a lift-off lid to keep the set in: it holds the tray with the spares on it (or the tiles loose); engraved NOT A TOY · 14+");
                         } else {
                             ui.checkbox(&mut s.two_woods, "Two woods")
                                 .on_hover_text("Cut the panel twice in two woods and swap one kind of tile between them");

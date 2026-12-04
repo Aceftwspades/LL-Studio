@@ -58,6 +58,10 @@ use ll_gen::tiles::{Tile, TileKind, Tiling, cover};
 
 /// Sheet margin, µm.
 const MARGIN: i32 = 5_000;
+/// The box's room round the tray (or the frame), each side, µm.
+const BOX_FIT: i32 = 1_000;
+/// The box's room above what it holds, µm.
+const BOX_HEADROOM: i32 = 2_000;
 /// The label.
 pub const LABEL: &str = "NOT A TOY · 14+";
 
@@ -84,6 +88,10 @@ pub struct Puzzle {
     pub clearance: i32,
     /// Make the tray (ring and base).
     pub tray: bool,
+    /// Make a finger-jointed box with a lid to keep the set in.
+    pub boxed: bool,
+    /// The boards' thickness (the tray's and the box's), µm.
+    pub thickness: i32,
     /// Score the matching arcs (Penrose tiles only).
     pub arcs: bool,
     /// The sheet.
@@ -855,6 +863,62 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
         sheets.push((format!("{:02}_puzzle_tray-ring.svg", k + 1), ring));
         sheets.push((format!("{:02}_puzzle_tray-base.svg", k + 2), base));
     }
+    // The box: the tray (the spares on it) or the tiles loose, inside.
+    let inside_box = if p.boxed {
+        let t = p.thickness;
+        let area = |q: &[P]| {
+            libm::fabs(
+                q.iter()
+                    .zip(q.iter().cycle().skip(1))
+                    .map(|(a, b)| a[0] * b[1] - b[0] * a[1])
+                    .sum::<f64>(),
+            ) / 2.0
+        };
+        let all: f64 = placed.iter().map(|q| area(&q.corners)).sum();
+        #[expect(clippy::cast_precision_loss, reason = "a few hundred tiles")]
+        let loose = if p.tray {
+            all * (placed.len() - solution.len()) as f64 / placed.len().max(1) as f64
+        } else {
+            all
+        };
+        let across = p.size + 2 * BOX_FIT;
+        // Loose tiles lie in layers, a quarter more than their area.
+        #[expect(clippy::cast_possible_truncation, reason = "a few layers")]
+        let layers = libm::ceil(1.25 * loose / (f64::from(across) * f64::from(across))) as i32;
+        let tall = (if p.tray { 2 * t } else { 0 } + layers * t + BOX_HEADROOM)
+            .max(t + crate::boxes::FINGERS_MIN * crate::boxes::FINGER_MIN);
+        let spec = crate::boxes::BoxSpec {
+            inner: (across, across, tall),
+            thickness: t,
+            lid: true,
+            lid_clearance: p.clearance,
+        };
+        let mut parts = crate::boxes::parts(&spec)?;
+        // The label on the lid, centred.
+        let cap = 5_000;
+        let l = ll_gen::text::line(LABEL, cap)?;
+        if let Some(lid) = parts.iter_mut().find(|q| q.name == "lid") {
+            let (dx, dy) = (lid.size.0 / 2 - l.width / 2, lid.size.1 / 2 + cap / 2);
+            lid.engrave = l
+                .shapes
+                .iter()
+                .flatten()
+                .filter_map(|r| {
+                    let pts: Vec<Point> =
+                        r.iter().map(|q| Point::new(q.x + dx, q.y + dy)).collect();
+                    ll_core::finalize::refit(&pts, true, 10)
+                })
+                .collect();
+        }
+        let docs = crate::boxes::sheets(&parts, p.kerf, p.sheet, MARGIN, p.gap.max(3_000))?;
+        let k = sheets.len();
+        for (i, d) in docs.into_iter().enumerate() {
+            sheets.push((format!("{:02}_puzzle_box-{}.svg", k + i + 1, i + 1), d));
+        }
+        Some((across, tall))
+    } else {
+        None
+    };
     #[expect(clippy::cast_possible_truncation, reason = "a length in µm")]
     let long_um = libm::round(long) as i32;
     let edge_word = match p.tiling {
@@ -888,19 +952,41 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
             mm(p.clearance)
         ));
     }
+    if let Some((across, tall)) = inside_box {
+        lines.push(format!(
+            "{}. Cut the box sheets; glue the four walls round the base, their fingers interlocking (the two long walls reach the corners). Glue the four lip strips under the lid as a frame, {} mm in from its edges (the long strips across the whole frame), so the lid drops in with {} mm to spare. Inside, the box is {} × {} mm and {} mm deep: {}.",
+            lines.len(),
+            mm(p.thickness + p.clearance),
+            mm(p.clearance),
+            mm(across),
+            mm(across),
+            mm(tall),
+            if p.tray {
+                "the tray, the spares on it"
+            } else {
+                "the tiles, loose"
+            }
+        ));
+    }
     let (card, page, scale) = card(p, &solution, &counts);
     lines.push(format!(
         "{}. Print the solution card (00_puzzle_solution_card.svg) on {page} at 100% (actual size){}.",
-        if p.tray { 3 } else { 2 },
+        lines.len(),
         if scale >= 1.0 {
             ": every tile fits its place on it".to_owned()
         } else {
             format!("; the drawing is {:.0}% of the puzzle, too big for Tabloid", scale * 100.0)
         }
     ));
-    lines.push(
-        "Not a toy: small parts. For ages 14 and up; the label is engraved on the tray.".to_owned(),
-    );
+    lines.push(format!(
+        "Not a toy: small parts. For ages 14 and up; the label is {}.",
+        match (p.tray, p.boxed) {
+            (true, true) => "engraved on the tray and the box's lid",
+            (true, false) => "engraved on the tray",
+            (false, true) => "engraved on the box's lid",
+            (false, false) => "on the solution card",
+        }
+    ));
     Ok(Made {
         sheets,
         card,
@@ -926,6 +1012,8 @@ mod tests {
             gap: 2_000,
             clearance: 500,
             tray: true,
+            boxed: false,
+            thickness: 3_000,
             arcs: true,
             sheet: (304_800, 304_800),
             kerf: 170,
@@ -1396,6 +1484,67 @@ mod tests {
         }
         assert_eq!(n, made.counts.iter().map(|c| c.2).sum::<usize>());
         assert!(made.counts.iter().all(|c| c.2 > 0));
+    }
+
+    #[test]
+    fn the_box_holds_the_tray_or_the_tiles_loose() {
+        for tray in [true, false] {
+            let p = Puzzle {
+                boxed: true,
+                tray,
+                ..set()
+            };
+            let made = puzzle(&p).unwrap();
+            let boxes: Vec<&(String, Document)> = made
+                .sheets
+                .iter()
+                .filter(|(n, _)| n.contains("_box-"))
+                .collect();
+            // The base, the lid, then the walls and the lip strips.
+            assert_eq!(boxes.len(), 3, "tray {tray}");
+            for (name, d) in &boxes {
+                assert!(lint(&write(d)).is_empty(), "{name}");
+            }
+            let released: usize = boxes
+                .iter()
+                .flat_map(|(_, d)| d.paths.iter().filter(|x| x.op == Op::Release))
+                .map(|x| x.contours.len())
+                .sum();
+            assert_eq!(released, 10);
+            // The label on the lid only.
+            let engraved: Vec<&str> = boxes
+                .iter()
+                .filter(|(_, d)| d.paths.iter().any(|x| x.op == Op::Engrave))
+                .map(|(n, _)| n.as_str())
+                .collect();
+            assert_eq!(engraved.len(), 1, "{engraved:?}");
+            let step = made
+                .lines
+                .iter()
+                .find(|l| l.contains("box sheets"))
+                .unwrap();
+            assert!(step.starts_with("3. ") == tray, "{step}");
+            assert!(step.contains("242 × 242 mm"), "{step}");
+            assert!(
+                step.contains(if tray { "the tray" } else { "loose" }),
+                "{step}"
+            );
+            assert!(
+                made.lines
+                    .iter()
+                    .any(|l| l.contains("Print the solution card")
+                        && l.starts_with(if tray { "4. " } else { "3. " }))
+            );
+            assert!(made.lines.last().unwrap().contains("box's lid"));
+        }
+        // No box, no box sheets.
+        assert!(
+            puzzle(&set())
+                .unwrap()
+                .sheets
+                .iter()
+                .all(|(n, _)| !n.contains("_box-"))
+        );
     }
 
     #[test]

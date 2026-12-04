@@ -229,7 +229,7 @@ USAGE:
     ll-cli tiles [--tiling kites|rhombs|hats|spectres] [--straight] [--shape circle|square]
                  [--size MM] [--edge MM] [--border MM] [--whole] [--arcs] [--two-woods]
                  [--material ID] [--thickness MM] [--sheet WxH] [--out-dir DIR]
-                 [--puzzle [--spares N] [--gap MM] [--clearance MM] [--no-tray]]
+                 [--puzzle [--spares N] [--gap MM] [--clearance MM] [--no-tray] [--box]]
                                         a wall-art panel of tiles that never repeat (Penrose's
                                         kites and darts or rhombs; hats, one shape and its
                                         mirror image; or spectres, one shape never mirrored,
@@ -247,7 +247,8 @@ USAGE:
                                         as their own lattices --gap apart (2 mm), a tray (a ring
                                         whose opening is the solution grown by --clearance, 0.5
                                         mm, on a base; --no-tray for none) engraved NOT A TOY ·
-                                        14+, and a solution card to print
+                                        14+, and a solution card to print; --box adds a
+                                        finger-jointed box with a lid to keep the set in
     ll-cli offcuts [clear | drop ID]    the saved offcuts (leftover sheet areas), or forget them
     ll-cli time-calibrate --estimated MIN --actual MIN [--machine ID]
                                         after timing a sheet: corrects every cutting-time estimate
