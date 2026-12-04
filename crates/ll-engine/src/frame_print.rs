@@ -46,7 +46,10 @@ pub fn frame_printed(piece: &Piece) -> bool {
 ///
 /// A circle is split into the fewest equal arcs that fit, the first cut
 /// at 45°; a rectangle at its corners, then each side that's still too
-/// long at its middle, until every piece fits.
+/// long at its middle, until every piece fits. A rectangle's piece may lie
+/// across the bed's diagonal, which saves cutting a straight side in the
+/// middle; a circle's pieces lie along x, so that they nest (a 300 mm
+/// circle's quarters share one plate, where its thirds would take two).
 #[must_use]
 pub fn cuts(piece: &Piece) -> Option<Vec<f64>> {
     use core::f64::consts::{FRAC_PI_4, PI, TAU};
@@ -70,9 +73,9 @@ pub fn cuts(piece: &Piece) -> Option<Vec<f64>> {
         outer.first()?.first()?.clone(),
         window.first()?.first()?.clone(),
     );
-    let fit = |cuts: &[f64]| -> Vec<bool> {
+    let fit = |cuts: &[f64], diagonal: bool| -> Vec<bool> {
         (0..cuts.len())
-            .map(|i| piece_fits(&outer, &window, cuts, i))
+            .map(|i| piece_fits(&outer, &window, cuts, i, diagonal))
             .collect()
     };
     match &piece.outline {
@@ -81,13 +84,13 @@ pub fn cuts(piece: &Piece) -> Option<Vec<f64>> {
             let step = TAU / n as f64;
             #[expect(clippy::cast_precision_loss, reason = "at most 16")]
             let c: Vec<f64> = (0..n).map(|k| FRAC_PI_4 + step * k as f64).collect();
-            fit(&c).iter().all(|&f| f).then_some(c)
+            fit(&c, false).iter().all(|&f| f).then_some(c)
         }),
         Outline::RoundedRect { w, h, .. } => {
             let a = libm::atan2(f64::from(h.get()), f64::from(w.get()));
             let mut c = vec![a, PI - a, PI + a, TAU - a];
             loop {
-                let ok = fit(&c);
+                let ok = fit(&c, true);
                 if ok.iter().all(|&f| f) {
                     return Some(c);
                 }
@@ -112,15 +115,17 @@ pub fn cuts(piece: &Piece) -> Option<Vec<f64>> {
 }
 
 /// Whether piece `i` of a frame split at `cuts` fits the bed when turned
-/// to lie along x: its outer edge between its cuts, plus the next lap,
-/// and the window's edge (the lip's inside) at both ends.
+/// to lie along x (or, with `diagonal`, across the bed's diagonal): its
+/// outer edge between its cuts, plus the next lap, and the window's edge
+/// (the lip's inside) at both ends.
 fn piece_fits(
     outer: &[ll_core::geom::Point],
     window: &[ll_core::geom::Point],
     cuts: &[f64],
     i: usize,
+    diagonal: bool,
 ) -> bool {
-    use core::f64::consts::{FRAC_PI_2, TAU};
+    use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
     use ll_print::frame::reach;
     let c0 = cuts[i];
     let c1 = cuts.get(i + 1).copied().unwrap_or(cuts[0] + TAU);
@@ -139,15 +144,22 @@ fn piece_fits(
             pts.push((r * libm::cos(a), r * libm::sin(a)));
         }
     }
-    let (c, s) = (libm::cos(turn), libm::sin(turn));
-    let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
-    for (x, y) in pts {
-        let (u, v) = (x * c - y * s, x * s + y * c);
-        lo = (lo.0.min(u), lo.1.min(v));
-        hi = (hi.0.max(u), hi.1.max(v));
-    }
     let room = f64::from(X2D.bed.0.min(X2D.bed.1) - 2 * BED_MARGIN);
-    hi.0 - lo.0 <= room && hi.1 - lo.1 <= room
+    // Along x, or across the bed's diagonal: the packer tries 45° turns
+    // too. The points are the outline's, not the meshed footprint's, so a
+    // diagonal fit keeps 1 mm in hand.
+    [(0.0, 0.0), (FRAC_PI_4, 1_000.0)][..if diagonal { 2 } else { 1 }]
+        .iter()
+        .any(|&(extra, slack)| {
+            let (c, s) = (libm::cos(turn + extra), libm::sin(turn + extra));
+            let (mut lo, mut hi) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+            for &(x, y) in &pts {
+                let (u, v) = (x * c - y * s, x * s + y * c);
+                lo = (lo.0.min(u), lo.1.min(v));
+                hi = (hi.0.max(u), hi.1.max(v));
+            }
+            hi.0 - lo.0 <= room - slack && hi.1 - lo.1 <= room - slack
+        })
 }
 
 /// The stack's depth, µm: every layer and every gap.
@@ -513,8 +525,9 @@ mod tests {
             );
             made.words
         };
-        // A 300 mm circle: 4 quarters (halves and thirds are too long),
-        // nested on one plate.
+        // A 300 mm circle: 4 quarters (halves and thirds are too long
+        // along x), nested on one plate. Thirds would fit across the
+        // diagonal, but only on 2 plates.
         let mut p = mandala_piece(3, 300_000, 6_000, Wood::PLY);
         p.make.printed_frame = true;
         let words = check(&p, 4, 1);
@@ -528,6 +541,18 @@ mod tests {
         };
         // 6 pieces on 2 plates.
         check(&p, 6, 2);
+        assert_eq!(print_check(&p, 3_000), Ok(None));
+        // A 250 × 150 rectangle: its 250 mm sides (about 286 mm with the
+        // walls and lap, over the 246 mm along x) lie across the bed's
+        // diagonal, so only the corners are cut: 4 pieces, not 6, and
+        // they share one plate.
+        p.outline = Outline::RoundedRect {
+            w: Um::new_checked(250_000).unwrap(),
+            h: Um::new_checked(150_000).unwrap(),
+            r: Um::new_checked(10_000).unwrap(),
+        };
+        let words = check(&p, 4, 1);
+        assert!(words.starts_with("4 pieces on one plate"), "{words}");
         assert_eq!(print_check(&p, 3_000), Ok(None));
         // Silhouettes aren't split.
         p.outline = Outline::Silhouette {
