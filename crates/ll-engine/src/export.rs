@@ -381,11 +381,12 @@ pub fn assembly_steps(
     }
     if let Some(extra) = frame_rings(piece, stock, thickness) {
         let n = piece.layers.len();
+        let insert = crate::hanger::glue_step();
         steps.push(format!(
             "Frame: {} rings ({n} cut around the layers, {extra} on their own) and a front lip. Glue the rings in a flat stack under a board and weight. Once the stack of layers is done, set it into the frame from the front, back layer first and hang hole at the top, and glue the lip on top, its inner edge 3 mm over the front layer's rim. A few dots of glue where the back layer's edge meets the bottom ring hold the stack. {}",
             n + extra,
             if crate::hanger::keyhole_printed(piece) {
-                "Then glue the back panel onto the back ring, scored face out (it's cut mirrored, so it matches the frame once turned over) and its scored rectangle at the top. Glue the printed keyhole insert inside the rectangle with epoxy or CA (wood glue doesn't hold PETG), its flat face to the panel, keyhole out and the slot rising from the round hole. Hang it on a nail or screw whose head goes through the round hole and slides up the slot."
+                insert.as_str()
             } else if frame_back(piece, true) {
                 "Then glue the back panel onto the back ring, scored face out (it's cut mirrored, so it matches the frame once turned over) and its scored rectangle at the top. Glue the pocket plate (the wide slot) inside the rectangle, then the keyhole plate on it, slots lined up and rising from the round hole. Hang it on a nail or screw whose head goes through the round hole and slides up the slot."
             } else {
@@ -514,7 +515,10 @@ fn assembly_steps_without_frame(
                     "1. Stand the combs with their slots up and push layer 1 (the back) into the first slot of each, the combs at the {} of the layer.",
                     join_words(&places)
                 ),
-                format!("2. Push layers 2 to {n} into the next slots in order, hang holes lined up at the top. A drop of glue in each slot makes it permanent; without glue the stack comes apart for cleaning."),
+                format!(
+                    "2. Push layers 2 to {n} into the next slots in order, hang holes lined up at the top. The combs hold by their slots; a drop of {} in each slot makes it permanent (not wood glue: it can't grip the printed comb), and without glue the stack comes apart for cleaning.",
+                    ll_model::join::adhesive(ll_model::join::Stuff::Pla, ll_model::join::Stuff::Wood)
+                ),
                 "3. Seal both faces of each layer equally before assembly.".to_owned(),
             ]
             .into_iter()
@@ -920,9 +924,13 @@ pub fn bom_woods(
                     "1",
                     match crate::hanger::keyhole_insert() {
                         Ok((_, _, words)) => format!(
-                            "print keyhole.3mf keyhole face down, no supports; glue with epoxy or CA; {words}"
+                            "print keyhole.3mf keyhole face down, no supports; glue with {}; {words}",
+                            crate::hanger::GLUE
                         ),
-                        Err(_) => "print keyhole.3mf keyhole face down, no supports; glue with epoxy or CA".to_owned(),
+                        Err(_) => format!(
+                            "print keyhole.3mf keyhole face down, no supports; glue with {}",
+                            crate::hanger::GLUE
+                        ),
                     },
                 ));
             } else {
@@ -1023,15 +1031,25 @@ pub fn bom_woods(
         "1",
         "seal the stock before cutting; let it cure 24 h",
     ));
-    if n > 1 {
+    let combs = piece.make.combs && piece.assembly != Assembly::Glued;
+    if n > 1 && combs {
+        // Printed comb ↔ ply: not wood glue (PLAN §9.2's join matrix).
+        out.push(Line::new(
+            Fab::Buy,
+            ll_model::join::adhesive(ll_model::join::Stuff::Pla, ll_model::join::Stuff::Wood),
+            "1",
+            "a drop in each comb slot, if the stack is to be permanent",
+        ));
+    }
+    if n > 1 && (!combs || piece.make.backlit) {
         out.push(Line::new(
             Fab::Buy,
             "wood glue (PVA)",
             "1",
             if piece.assembly == Assembly::Glued {
                 "small dots on the glue zones"
-            } else if piece.make.combs {
-                "a drop in each comb slot, if the stack is to be permanent"
+            } else if combs {
+                "the diffuser's spacer stacks"
             } else {
                 "the spacer stacks"
             },

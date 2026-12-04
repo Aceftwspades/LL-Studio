@@ -466,6 +466,16 @@ mod tests {
         let text = ll_export::bom::text(&lines).join("\n");
         assert!(text.contains("edge comb, Bambu PLA Basic Black"), "{text}");
         assert!(!text.contains("spacer disc"), "{text}");
+        // Printed comb ↔ ply: CA or epoxy, not wood glue.
+        assert!(
+            text.contains("CA or epoxy (a drop in each comb slot"),
+            "{text}"
+        );
+        assert!(!text.contains("wood glue"), "{text}");
+        assert!(
+            steps.contains("a drop of CA or epoxy in each slot"),
+            "{steps}"
+        );
         // The 3MF has the four combs.
         let bytes = three_mf(&c).unwrap_or_else(|e| unreachable!("{e}"));
         assert!(bytes.starts_with(b"PK"));
