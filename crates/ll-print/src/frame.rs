@@ -36,6 +36,14 @@ const TOL: i32 = 5;
 /// The clearance in a split frame's joints, µm: between the laps' faces
 /// and at each end, so the last piece drops in and CA has room.
 pub const JOINT: i32 = 200;
+/// The joint clearances [`split`] takes, µm.
+pub const JOINT_RANGE: core::ops::RangeInclusive<i32> = 50..=500;
+/// The joint coupon's clearances, µm.
+pub const JOINT_STEPS: [i32; 5] = [100, 150, 200, 250, 300];
+/// The joint coupon's pieces' height, µm.
+pub const COUPON_HEIGHT: i32 = 10_000;
+/// The joint coupon's pieces' length beyond the lap, µm.
+pub const COUPON_ARM: i32 = 25_000;
 /// The closing that joins a split piece's regions, µm.
 const SEAM: i32 = 5;
 /// A split frame's half-lap length along the wall, µm.
@@ -271,9 +279,20 @@ fn hole(c: Point, d: i32) -> Shape {
 ///
 /// # Errors
 /// When there are fewer than 2 cuts, they aren't increasing within one
-/// turn, two are closer than a lap, or [`frame`]'s errors.
-pub fn split(outline: &[Shape], depth: i32, cuts: &[f64]) -> Result<Vec<Piece>, String> {
+/// turn, two are closer than a lap, `joint` (the clearance, [`JOINT`] by
+/// default) is outside [`JOINT_RANGE`], or [`frame`]'s errors.
+pub fn split(
+    outline: &[Shape],
+    depth: i32,
+    cuts: &[f64],
+    joint: i32,
+) -> Result<Vec<Piece>, String> {
     use core::f64::consts::{FRAC_PI_2, TAU};
+    if !JOINT_RANGE.contains(&joint) {
+        return Err(format!(
+            "a joint clearance must be 0.05–0.5 mm, not {joint} µm"
+        ));
+    }
     if cuts.len() < 2 {
         return Err("a split frame needs at least 2 cuts".to_owned());
     }
@@ -283,8 +302,8 @@ pub fn split(outline: &[Shape], depth: i32, cuts: &[f64]) -> Result<Vec<Piece>, 
     let e = |e: ll_core::ops::OpError| e.to_string();
     let whole = slabs(outline, depth)?;
     let middle = offset(outline, FIT + WALL / 2, TOL).map_err(e)?;
-    let inner = offset(outline, FIT + WALL / 2 - JOINT / 2, TOL).map_err(e)?;
-    let outer = offset(outline, FIT + WALL / 2 + JOINT / 2, TOL).map_err(e)?;
+    let inner = offset(outline, FIT + WALL / 2 - joint / 2, TOL).map_err(e)?;
+    let outer = offset(outline, FIT + WALL / 2 + joint / 2, TOL).map_err(e)?;
     let ring = middle
         .first()
         .and_then(|s| s.first())
@@ -301,7 +320,7 @@ pub fn split(outline: &[Shape], depth: i32, cuts: &[f64]) -> Result<Vec<Piece>, 
     // Each cut's stations along the wall's middle: the cut, the end
     // clearance, the pin, the neighbour's lap end and the lap end.
     let lap = f64::from(LAP);
-    let joint = f64::from(JOINT);
+    let joint = f64::from(joint);
     let stations: Vec<[Station; 5]> = cuts
         .iter()
         .map(|&c| [0.0, joint, lap / 2.0, lap - joint, lap].map(|d| station(&ring, c, d)))
@@ -415,6 +434,111 @@ pub fn split(outline: &[Shape], depth: i32, cuts: &[f64]) -> Result<Vec<Piece>, 
     Ok(out)
 }
 
+/// One pair of the joint coupon: its clearance, and the two pieces,
+/// assembled (µm, y up, z = 0 on the plate).
+#[derive(Clone, Debug)]
+pub struct JointPair {
+    /// The clearance in the laps, µm.
+    pub clearance: i32,
+    /// The piece keeping the wall's outer half over the lap (y from the
+    /// middle up), x from 0.
+    pub outer: Solid,
+    /// The piece keeping the inner half, with the clearance in hundredths
+    /// pressed into its top.
+    pub inner: Solid,
+}
+
+/// The joint coupon: for each of [`JOINT_STEPS`], a straight stretch of
+/// split frame wall, [`WALL`] thick and [`COUPON_HEIGHT`] tall, cut at
+/// x = [`COUPON_ARM`] into two pieces joined by the split frame's half-lap
+/// and pin hole at that clearance. `text` gives a label's outlines and
+/// width (the coupons' Inter, 4 mm capitals).
+///
+/// # Errors
+/// When a label or a boolean or meshing fails.
+pub fn joint_coupon(
+    text: &dyn Fn(&str) -> crate::hardware::Label,
+) -> Result<Vec<JointPair>, String> {
+    let e = |e: ll_core::ops::OpError| e.to_string();
+    let rect = |x0: i32, y0: i32, x1: i32, y1: i32| -> Shape {
+        vec![vec![
+            Point::new(x0, y0),
+            Point::new(x1, y0),
+            Point::new(x1, y1),
+            Point::new(x0, y1),
+        ]]
+    };
+    let (cut, mid) = (COUPON_ARM, WALL / 2);
+    let relief = crate::comb::RELIEF;
+    let deboss = crate::hardware::DEBOSS;
+    let mut out = Vec::with_capacity(JOINT_STEPS.len());
+    for &c in &JOINT_STEPS {
+        let pin = hole(Point::new(cut + LAP / 2, mid), PIN_HOLE);
+        let outer = boolean(
+            &[
+                rect(0, 0, cut, WALL),
+                rect(cut - 1, mid + c / 2, cut + LAP - c, WALL),
+            ],
+            &[],
+            Bool::Union,
+        )
+        .map_err(e)?;
+        let outer = boolean(&outer, std::slice::from_ref(&pin), Bool::Difference).map_err(e)?;
+        let end = cut + LAP + COUPON_ARM;
+        let inner = boolean(
+            &[
+                rect(cut + c, 0, cut + LAP + 1, mid - c / 2),
+                rect(cut + LAP, 0, end, WALL),
+            ],
+            &[],
+            Bool::Union,
+        )
+        .map_err(e)?;
+        let inner = boolean(&inner, &[pin], Bool::Difference).map_err(e)?;
+        // The clearance in hundredths, in the inner piece's arm.
+        let (label, width) = text(&format!("{}", c / 10))?;
+        let (lx, ly) = (
+            cut + LAP + (COUPON_ARM - width) / 2,
+            (WALL - crate::hardware::CAP) / 2,
+        );
+        let label: Vec<Shape> = label
+            .iter()
+            .map(|s| {
+                s.iter()
+                    .map(|r| r.iter().map(|p| Point::new(p.x + lx, p.y + ly)).collect())
+                    .collect()
+            })
+            .collect();
+        let pressed = boolean(&inner, &label, Bool::Difference).map_err(e)?;
+        let stack = |shapes: Vec<Shape>, top: Option<Vec<Shape>>| -> Result<Solid, String> {
+            let mut slabs = vec![
+                SlabSpec {
+                    shapes: offset(&shapes, -relief.1, TOL).map_err(e)?,
+                    z0: 0,
+                    z1: relief.0,
+                },
+                SlabSpec {
+                    shapes: shapes.clone(),
+                    z0: relief.0,
+                    z1: COUPON_HEIGHT - deboss,
+                },
+            ];
+            slabs.push(SlabSpec {
+                shapes: top.unwrap_or(shapes),
+                z0: COUPON_HEIGHT - deboss,
+                z1: COUPON_HEIGHT,
+            });
+            slab_stack(&slabs).map_err(|e| e.to_string())
+        };
+        out.push(JointPair {
+            clearance: c,
+            outer: stack(outer, None)?,
+            inner: stack(inner, Some(pressed))?,
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,7 +599,7 @@ mod tests {
             0.3 + 2.0 * FRAC_PI_2,
             0.3 + 3.0 * FRAC_PI_2,
         ];
-        let pieces = split(&outline, 12_000, &cuts).unwrap();
+        let pieces = split(&outline, 12_000, &cuts, JOINT).unwrap();
         assert_eq!(pieces.len(), 4);
         let mut volume = 0;
         for p in &pieces {
@@ -522,7 +646,40 @@ mod tests {
         assert!(!probe(r_in + WALL / 4, past(cuts[1], LAP / 4)));
         assert!(!probe(r_mid, past(cuts[0], LAP / 2)));
         assert!(probe(r_mid, past(cuts[0], LAP + 2_000)));
-        assert!(split(&outline, 12_000, &[0.0]).is_err());
-        assert!(split(&outline, 12_000, &[0.0, 0.05]).is_err());
+        assert!(split(&outline, 12_000, &[0.0], JOINT).is_err());
+        assert!(split(&outline, 12_000, &[0.0, 0.05], JOINT).is_err());
+    }
+
+    #[test]
+    fn the_joint_coupon_pairs_lap_at_their_clearances() {
+        // A plain bar for every label: the label's place doesn't matter.
+        let text = |s: &str| {
+            let w = 2_000 * i32::try_from(s.len()).unwrap_or(1);
+            Ok((
+                vec![vec![vec![
+                    Point::new(0, 0),
+                    Point::new(w, 0),
+                    Point::new(w, 4_000),
+                    Point::new(0, 4_000),
+                ]]],
+                w,
+            ))
+        };
+        let pairs = joint_coupon(&text).unwrap();
+        assert_eq!(pairs.len(), JOINT_STEPS.len());
+        for p in &pairs {
+            assert!(p.outer.is_closed() && p.inner.is_closed());
+            let ((ol, oh), (il, ih)) = (p.outer.bounds(), p.inner.bounds());
+            // The outer piece's lap stops `clearance` short of the inner
+            // piece's full wall; the inner piece's lap starts `clearance`
+            // past the outer piece's.
+            assert_eq!(oh[0], COUPON_ARM + LAP - p.clearance);
+            assert_eq!(il[0], COUPON_ARM + p.clearance);
+            assert_eq!(
+                (ol[2], oh[2], il[2], ih[2]),
+                (0, COUPON_HEIGHT, 0, COUPON_HEIGHT)
+            );
+            assert_eq!((ol[1], oh[1], il[1], ih[1]), (0, WALL, 0, WALL));
+        }
     }
 }

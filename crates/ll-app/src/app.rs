@@ -384,6 +384,8 @@ struct Prefs {
     /// The comb fit and diffuser thickness as typed, mm.
     comb_fit: String,
     diffuser: String,
+    /// The split frame's joint clearance as typed, mm.
+    frame_joint: String,
     printer_result: String,
 }
 
@@ -2031,6 +2033,9 @@ impl App {
         }
         if m.printed_diffuser && self.shell.diffuser_um.is_some() {
             m.diffuser_um = self.shell.diffuser_um;
+        }
+        if m.printed_frame && self.shell.frame_joint_um.is_some() {
+            m.frame_joint_um = self.shell.frame_joint_um;
         }
         if m != piece.make {
             self.seq += 1;

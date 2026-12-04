@@ -106,7 +106,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -160,8 +160,10 @@ USAGE:
                                         around every layer, plain rings to the stack's depth, a lip;
                                         --frame-back adds a back panel and keyhole hanger plates,
                                         --printed-keyhole a printed PETG insert in their place);
-                                        --printed-frame prints the frame in one piece instead, for
-                                        pieces up to 229 mm (frame.3mf);
+                                        --printed-frame prints the frame instead: in one piece up
+                                        to 229 mm, bigger round or rectangular ones in pieces with
+                                        half-lap joints (--frame-joint 0.15 as read off
+                                        print-coupon --joints);
                                         --combs: 4 printed edge combs hold the layers by their rims
                                         instead of spacers (combs.3mf + comb.stl for the printer;
                                         --layer-thickness 3=3.2 fits a slot to a measured sheet,
@@ -214,7 +216,7 @@ USAGE:
                                         layers meet; --transparent for no wall or background
                                         (needs a GPU, or lavapipe on Linux); --out FILE.glb writes
                                         a 3D model instead (flat colours, charred edges; no GPU)
-    ll-cli print-coupon [--thickness MM] [--diffuser | --hardware | --bond] [--out-dir DIR]
+    ll-cli print-coupon [--thickness MM] [--diffuser | --hardware | --bond | --joints] [--out-dir DIR]
                                         the print fit coupon: 11 ply slots, the ply's thickness
                                         −0.1 to +0.4 mm, numbered in hundredths; print it, try a
                                         ply scrap in each, and give the snuggest to --comb-fit;
@@ -222,7 +224,8 @@ USAGE:
                                         up to the light; --hardware: magnet pockets (6x3, 8x3,
                                         10x2), M3 heat-set insert holes and 1.75 mm pin holes;
                                         --bond: PLA and PETG tabs fused, interlocked and
-                                        dovetailed, to pull apart by hand
+                                        dovetailed, to pull apart by hand; --joints: split frame
+                                        half-laps at 0.10–0.30 mm clearance, with pin holes
     ll-cli sign --text WORDS [--height MM] [--style cut|engrave] [--sheet WxH] [--material ID] [--out FILE]
                                         words on a plate with two hang holes: letters cut through
                                         as stencils (bridges hold each counter), capitals 40 mm,

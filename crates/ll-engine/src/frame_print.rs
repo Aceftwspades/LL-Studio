@@ -214,7 +214,7 @@ fn frame_slabs(piece: &Piece, thickness: i32) -> Result<Vec<ll_mesh::solid::Slab
     let outline = [plate_outline(piece)?];
     let d = depth(piece, thickness);
     Ok(match cuts(piece) {
-        Some(c) => ll_print::frame::split(&outline, d, &c)?
+        Some(c) => ll_print::frame::split(&outline, d, &c, joint(piece))?
             .into_iter()
             .flat_map(|p| p.slabs)
             .collect(),
@@ -239,7 +239,7 @@ pub fn printed_frame(piece: &Piece, thickness: i32) -> Result<PrintedFrame, Stri
     let d = depth(piece, thickness);
     // Each piece: its solid and footprint, both lying as split.
     let pieces: Vec<(Solid, Vec<ll_core::ops::Shape>)> = match cuts(piece) {
-        Some(c) => ll_print::frame::split(&outline, d, &c)?
+        Some(c) => ll_print::frame::split(&outline, d, &c, joint(piece))?
             .into_iter()
             .map(|p| (p.solid, p.footprint))
             .collect(),
@@ -364,6 +364,29 @@ pub fn printed_frame(piece: &Piece, thickness: i32) -> Result<PrintedFrame, Stri
         plates,
         solids,
         words,
+    })
+}
+
+/// The split frame's joint clearance for `piece`, µm: its recorded
+/// reading off the joint coupon, within `ll_print::frame::JOINT_RANGE`,
+/// else `ll_print::frame::JOINT`.
+#[must_use]
+pub fn joint(piece: &Piece) -> i32 {
+    piece
+        .make
+        .frame_joint_um
+        .filter(|j| ll_print::frame::JOINT_RANGE.contains(j))
+        .unwrap_or(ll_print::frame::JOINT)
+}
+
+/// The joint coupon (`ll_print::frame::joint_coupon`), labelled in
+/// Inter.
+///
+/// # Errors
+/// When a label or the solids can't be made.
+pub fn joint_coupon() -> Result<Vec<ll_print::frame::JointPair>, String> {
+    ll_print::frame::joint_coupon(&|s| {
+        ll_gen::text::line(s, ll_print::hardware::CAP).map(|l| (l.shapes, l.width))
     })
 }
 

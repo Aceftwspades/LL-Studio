@@ -294,6 +294,9 @@ pub(crate) struct ShellState {
     /// Printed diffuser thickness picked off its coupon, µm.
     #[serde(default)]
     pub(crate) diffuser_um: Option<i32>,
+    /// Split printed frame joint clearance read off the joint coupon, µm.
+    #[serde(default)]
+    pub(crate) frame_joint_um: Option<i32>,
 }
 
 fn shell_path() -> Option<PathBuf> {

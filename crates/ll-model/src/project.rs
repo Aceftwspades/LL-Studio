@@ -203,6 +203,10 @@ pub struct MakeOptions {
     /// 0.3 mm rib on each wall (PLAN §9.2). Not written when off.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     pub comb_ribs: bool,
+    /// The split printed frame's joint clearance, µm, as read off the joint
+    /// coupon (None: the built-in 0.2 mm). Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_joint_um: Option<i32>,
     /// Clearance added to each comb slot, µm, as read off the print fit
     /// coupon (None: the built-in 0.15 mm). Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,6 +247,7 @@ impl Default for MakeOptions {
             printed_jig: false,
             printed_frame: false,
             comb_ribs: false,
+            frame_joint_um: None,
             comb_fit_um: None,
             diffuser_um: None,
         }

@@ -94,6 +94,8 @@ pub(crate) struct Options {
     pub(crate) printed_jig: bool,
     /// `--printed-frame`: a one-piece printed frame.
     pub(crate) printed_frame: bool,
+    /// `--frame-joint`: the split printed frame's joint clearance, µm.
+    pub(crate) frame_joint: Option<i32>,
     /// `--backlit`: no back layer, a diffuser behind.
     pub(crate) backlit: bool,
     /// `--combs`: printed edge combs instead of spacer discs.
@@ -166,6 +168,7 @@ impl Default for Options {
             printed_keyhole: false,
             printed_jig: false,
             printed_frame: false,
+            frame_joint: None,
             combs: false,
             crush_ribs: false,
             printed_diffuser: false,
@@ -320,6 +323,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
     p.make.printed_keyhole = p.make.frame_back && o.printed_keyhole;
     p.make.printed_jig = o.fence && o.printed_jig;
     p.make.printed_frame = o.printed_frame;
+    p.make.frame_joint_um = o.frame_joint.filter(|_| o.printed_frame);
     if o.comb_fit_given {
         p.make.comb_fit_um = Some(o.comb_fit);
     }
@@ -1328,6 +1332,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--frame-joint" => {
+                let t = crate::piece::um(val, "--frame-joint")?;
+                if !ll_print::frame::JOINT_RANGE.contains(&t) {
+                    return Err("--frame-joint must be 0.05 to 0.5 mm".to_owned());
+                }
+                o.frame_joint = Some(t);
+            }
             "--printed-jig" => {
                 o.printed_jig = true;
                 i += 1;
@@ -1346,6 +1357,12 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
+    }
+    if o.frame_joint.is_some() && !o.printed_frame {
+        return Err(
+            "--frame-joint sets the split printed frame's joints: it needs --printed-frame"
+                .to_owned(),
+        );
     }
     if o.printed_frame && (o.frame || o.combs || o.backlit) {
         return Err(
@@ -1664,6 +1681,24 @@ mod tests {
         // The comb fit is recorded in the piece, for the BOM and the scene.
         let (c, _) = parse(&args(&["--combs", "--comb-fit", "0.05"])).unwrap();
         assert_eq!(piece(&c).make.comb_fit_um, Some(50));
+    }
+
+    #[test]
+    fn the_frame_joint_is_recorded_and_checked() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--printed-frame",
+            "--frame-joint",
+            "0.25",
+        ]))
+        .unwrap();
+        assert_eq!(piece(&o).make.frame_joint_um, Some(250));
+        assert!(parse(&args(&["--frame-joint", "0.25"])).is_err());
+        assert!(parse(&args(&["--printed-frame", "--frame-joint", "0.6"])).is_err());
     }
 
     #[test]

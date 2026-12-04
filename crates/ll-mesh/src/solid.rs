@@ -585,19 +585,33 @@ mod tests {
                 levels.sort_unstable();
                 levels.dedup();
                 let mut want: f64 = 0.0;
+                // Each boundary point is moved at most half a grid
+                // diagonal by the snap, so the area of a cross-section can
+                // change by at most its perimeter times that.
+                let mut slack: f64 = 1.0;
                 for w in levels.windows(2) {
                     let here: Vec<Shape> = slabs
                         .iter()
                         .filter(|s| s.z0 <= w[0] && s.z1 >= w[1])
                         .flat_map(|s| s.shapes.clone())
                         .collect();
-                    let a = total_area2(&boolean(&here, &[], Bool::Union).unwrap()) as f64 / 2.0;
+                    let union = boolean(&here, &[], Bool::Union).unwrap();
+                    let a = total_area2(&union) as f64 / 2.0;
+                    let perimeter: f64 = union
+                        .iter()
+                        .flatten()
+                        .flat_map(|r| r.iter().zip(r.iter().cycle().skip(1)))
+                        .map(|(p, q)| libm::hypot(f64::from(q.x - p.x), f64::from(q.y - p.y)))
+                        .sum();
                     want += a * f64::from(w[1] - w[0]);
+                    slack += perimeter * 7.1 * f64::from(w[1] - w[0]);
                 }
                 let got = s.volume6() as f64 / 6.0;
-                // Exact for rectangles; triangles' diagonals are noded on a
-                // 10 µm grid.
-                prop_assert!((got - want).abs() <= want * 2e-3 + 1.0, "{got} vs {want}");
+                // Exact for rectangles; where triangles' diagonals cross,
+                // the crossing is snapped to the 10 µm grid. A shallow
+                // crossing moves 5 µm across a long edge, 0.3% of a small
+                // shape, so the bound is the snap's, not a fraction.
+                prop_assert!((got - want).abs() <= slack, "{got} vs {want} (slack {slack})");
             }
         }
     }

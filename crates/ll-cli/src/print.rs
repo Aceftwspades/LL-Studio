@@ -15,6 +15,8 @@ pub(crate) struct Options {
     pub(crate) hardware: bool,
     /// `--bond`: the PLA–PETG bond-test coupon instead.
     pub(crate) bond: bool,
+    /// `--joints`: the split frame joint coupon instead.
+    pub(crate) joints: bool,
 }
 
 /// Parses `[--thickness MM] [--out-dir DIR]`.
@@ -25,6 +27,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
         diffuser: false,
         hardware: false,
         bond: false,
+        joints: false,
     };
     let mut i = 0;
     while i < args.len() {
@@ -47,6 +50,11 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
                 i += 1;
                 continue;
             }
+            "--joints" => {
+                o.joints = true;
+                i += 1;
+                continue;
+            }
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
@@ -59,15 +67,19 @@ type Files = Vec<(String, Vec<u8>)>;
 
 /// Builds the coupon: the files to write and what to say.
 pub(crate) fn run(o: &Options) -> Result<(Files, Vec<String>), String> {
-    if [o.diffuser, o.hardware, o.bond]
+    if [o.diffuser, o.hardware, o.bond, o.joints]
         .iter()
         .filter(|&&b| b)
         .count()
         > 1
     {
         return Err(
-            "--diffuser, --hardware and --bond are separate coupons: one at a time".to_owned(),
+            "--diffuser, --hardware, --bond and --joints are separate coupons: one at a time"
+                .to_owned(),
         );
+    }
+    if o.joints {
+        return joints();
     }
     if o.bond {
         return bond();
@@ -286,6 +298,89 @@ fn bond() -> Result<(Files, Vec<String>), String> {
     ))
 }
 
+/// The split frame joint coupon: a row per clearance, the two pieces
+/// of each pair side by side and apart.
+fn joints() -> Result<(Files, Vec<String>), String> {
+    use ll_print::frame::{COUPON_HEIGHT, LAP, WALL};
+    use ll_print::printer::{PLA_BASIC_BLACK, X2D};
+    let pairs = ll_engine::frame_print::joint_coupon()?;
+    let apart = 6_000;
+    let mut placed = Vec::new();
+    let mut y = 0;
+    for p in &pairs {
+        let (a, b) = p.outer.bounds();
+        let (c, d) = p.inner.bounds();
+        let label = ll_export::svg::write::mm(p.clearance);
+        placed.push((format!("joint {label} outer"), &p.outer, [-a[0], y - a[1]]));
+        let x = b[0] - a[0] + apart;
+        placed.push((
+            format!("joint {label} inner"),
+            &p.inner,
+            [x - c[0], y - c[1]],
+        ));
+        y += (b[1] - a[1]).max(d[1] - c[1]) + 8_000;
+    }
+    let (mut lo, mut hi) = ([i32::MAX; 2], [i32::MIN; 2]);
+    for (_, s, at) in &placed {
+        let (a, b) = s.bounds();
+        lo = [lo[0].min(a[0] + at[0]), lo[1].min(a[1] + at[1])];
+        hi = [hi[0].max(b[0] + at[0]), hi[1].max(b[1] + at[1])];
+    }
+    let mid = |l: i32, h: i32, bed: i32| (bed - (h - l)) / 2 - l;
+    let shift = [mid(lo[0], hi[0], X2D.bed.0), mid(lo[1], hi[1], X2D.bed.1)];
+    if hi[0] - lo[0] > X2D.bed.0 || hi[1] - lo[1] > X2D.bed.1 {
+        return Err("the joint coupon doesn't fit the bed".to_owned());
+    }
+    let parts: Vec<ll_print::Part<'_>> = placed
+        .iter()
+        .map(|(name, s, at)| ll_print::Part {
+            name: name.clone(),
+            solid: s,
+            material: PLA_BASIC_BLACK.name.to_owned(),
+            colour: PLA_BASIC_BLACK.colour,
+            at: [at[0] + shift[0], at[1] + shift[1], 0],
+        })
+        .collect();
+    let bytes = ll_print::threemf::three_mf(&parts).map_err(|e| e.to_string())?;
+    let solids: Vec<(&ll_mesh::solid::Solid, u32)> =
+        placed.iter().map(|(_, s, _)| (*s, 1)).collect();
+    let grams: f64 = solids
+        .iter()
+        .map(|(s, _)| {
+            ll_print::estimate::filament(s, 1, ll_print::estimate::STRUCTURAL, PLA_BASIC_BLACK)
+                .grams
+        })
+        .sum();
+    let t = ll_print::estimate::plate_time(
+        &solids,
+        ll_print::estimate::STRUCTURAL,
+        ll_print::estimate::X2D_STANDARD,
+    );
+    let mm = ll_export::svg::write::mm;
+    Ok((
+        vec![("joint_coupon.3mf".to_owned(), bytes)],
+        vec![
+            format!(
+                "Joint coupon (joint_coupon.3mf): {} pairs of split frame wall, {} mm thick and {} mm tall, each pair joined by the frame's {} mm half-lap at {} mm clearance (labelled in hundredths on the inner piece); about {:.0} g of {}, {}, an estimate.",
+                pairs.len(),
+                mm(WALL),
+                mm(COUPON_HEIGHT),
+                mm(LAP),
+                pairs
+                    .iter()
+                    .map(|p| mm(p.clearance))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                grams,
+                PLA_BASIC_BLACK.name,
+                ll_print::estimate::time_words(t)
+            ),
+            "Print it flat as it comes, elephant-foot compensation at 0, in the filament you'll print the frame in.".to_owned(),
+            "Drop each inner piece's lap onto its outer piece's lap from above and push a 1.75 mm filament pin through the hole they share. The snuggest pair that goes together by hand without forcing, pin and all, is the frame joint: give it to --frame-joint (15 is 0.15), or enter it once in Preferences, 3D printer, Frame joint.".to_owned(),
+        ],
+    ))
+}
+
 /// Runs the command, writing the files.
 pub(crate) fn main(args: &[String]) -> Result<(), String> {
     let o = parse(args)?;
@@ -356,5 +451,21 @@ mod tests {
         );
         assert!(lines[1].contains("interlocking"));
         assert!(run(&parse(&args(&["--bond", "--hardware"])).unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_joint_coupon() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (files, lines) = run(&parse(&args(&["--joints"])).unwrap()).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "joint_coupon.3mf");
+        assert!(files[0].1.starts_with(b"PK"));
+        assert!(
+            lines[0].contains("0.1, 0.15, 0.2, 0.25, 0.3 mm clearance"),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[2].contains("--frame-joint"));
+        assert!(run(&parse(&args(&["--joints", "--bond"])).unwrap()).is_err());
     }
 }
