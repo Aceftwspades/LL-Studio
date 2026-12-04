@@ -61,6 +61,8 @@ pub(crate) struct Options {
     /// `--pattern shape`: (expression, grown by µm) (None = not a shape;
     /// no expression = the default).
     pub(crate) shape: Option<(Option<String>, i32)>,
+    /// `--folk`: a folk paper-cut preset's name (a shape pattern).
+    pub(crate) folk: Option<String>,
     /// `--pattern flow`: scales following the outline, (pitch µm,
     /// stretch thousandths) when given.
     pub(crate) flow: Option<(Option<i32>, Option<u32>)>,
@@ -197,6 +199,7 @@ impl Default for Options {
             interference: None,
             level: None,
             shape: None,
+            folk: None,
             flow: None,
             penrose: false,
             sunflower: false,
@@ -322,6 +325,9 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         let mut params = vec![("level", len(*grow)?)];
         if let Some(e) = expr {
             params.push(("shape", ParamValue::Text(e.clone())));
+        }
+        if let Some(f) = &opts.folk {
+            params.push(("folk", ParamValue::Text(f.clone())));
         }
         let band = field_band("shape", params);
         p.layers = vec![Arc::new(Layer {
@@ -594,6 +600,9 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         Vec::new()
     };
     let mut report = notes;
+    if let Some(p) = opts.folk.as_deref().and_then(ll_gen::folk::preset) {
+        report.push(format!("Folk paper-cut `{}`: {}.", p.name, p.credit));
+    }
     let mut made = crate::piece::make_set(&p, &opts.rules, opts.thickness, |_| "", set)?;
     if !opts.names.is_empty() {
         engrave_names(&p, opts, &mut made)?;
@@ -854,6 +863,14 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
                 ll_gen::sdf::parse(v).map_err(|e| format!("--shape: {e}"))?;
                 o.shape.get_or_insert((None, 0)).0 = Some(v.trim().to_owned());
             }
+            "--folk" => {
+                let v = val.ok_or("--folk needs a preset")?;
+                let p = ll_gen::folk::preset(v.trim()).ok_or_else(|| {
+                    format!("--folk must be one of: {}", ll_gen::folk::NAMES.join(", "))
+                })?;
+                o.folk = Some(p.name.to_owned());
+                o.shape = Some(o.shape.take().unwrap_or((None, 0)));
+            }
             "--pitch" => {
                 let v = ll_model::units::Um::parse_mm(val.ok_or("--pitch needs mm")?)
                     .map_err(|_| "--pitch needs a length in mm")?
@@ -985,6 +1002,29 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
+    }
+    if o.folk.is_some() {
+        let other = args
+            .windows(2)
+            .any(|w| w[0] == "--pattern" && w[1] != "shape");
+        match &o.shape {
+            _ if other => {
+                return Err(
+                    "--folk is a shape pattern: leave out --pattern, or give --pattern shape"
+                        .to_owned(),
+                );
+            }
+            None => {
+                return Err(
+                    "--folk is a shape pattern: leave out --pattern, or give --pattern shape"
+                        .to_owned(),
+                );
+            }
+            Some((Some(_), _)) => {
+                return Err("--folk takes the place of --shape: give one or the other".to_owned());
+            }
+            Some((None, _)) => {}
+        }
     }
     if let Some((w, h, r)) = rect {
         // A rectangle filled to its frame (a jali or kumiko screen), as a
@@ -1494,6 +1534,45 @@ mod tests {
         let e = parse(&args(&["--pattern", "julia", "--julia", "0.285,0.01"])).unwrap_err();
         assert!(e.contains("dust"), "{e}");
         assert!(parse(&args(&["--julia", "bunny"])).is_err());
+    }
+
+    #[test]
+    fn folk_ornaments_cut_clean_and_credit_their_tradition() {
+        let args = |a: &[&str]| -> Vec<String> { a.iter().map(|s| (*s).to_owned()).collect() };
+        for name in ll_gen::folk::NAMES {
+            let (o, _) = parse(&args(&["--folk", name, "--diameter", "150"])).unwrap();
+            let out = run(&o).unwrap();
+            assert!(out.doc.is_some(), "{name}: {:?}", out.report);
+            assert!(
+                out.report[0].starts_with(&format!("Folk paper-cut `{name}`: after ")),
+                "{:?}",
+                out.report
+            );
+            assert!(
+                out.report[1..].iter().all(|l| l.starts_with("info")),
+                "{name}: {:?}",
+                out.report
+            );
+        }
+        let (o, _) = parse(&args(&[
+            "--folk",
+            "picado",
+            "--outline",
+            "rect",
+            "--width",
+            "200",
+            "--height",
+            "120",
+        ]))
+        .unwrap();
+        assert!(run(&o).unwrap().doc.is_some(), "a picado banner");
+        assert!(
+            parse(&args(&["--folk", "origami"]))
+                .unwrap_err()
+                .contains("lowicz")
+        );
+        assert!(parse(&args(&["--folk", "kurpie", "--shape", "circle(9)"])).is_err());
+        assert!(parse(&args(&["--folk", "kurpie", "--pattern", "web"])).is_err());
     }
 
     #[test]

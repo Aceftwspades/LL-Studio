@@ -728,9 +728,28 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx) -> Result<BandHoles, Fam
             })
         }
         "shape" => {
-            // A shape of your own keeps its mm; the default scales with
-            // the piece.
+            // A shape of your own keeps its mm; the default and a folk
+            // preset scale with the piece.
+            let folk = match band.params.get(&ParamKey("folk".to_owned())) {
+                None => None,
+                Some(ParamValue::Text(f)) => {
+                    Some(crate::folk::expression(f, d).ok_or_else(|| {
+                        bad(
+                            "folk",
+                            &format!("must be one of: {}", crate::folk::NAMES.join(", ")),
+                        )
+                    })?)
+                }
+                Some(_) => return Err(bad("folk", "needs a preset's name")),
+            };
             let text = match band.params.get(&ParamKey("shape".to_owned())) {
+                Some(_) if folk.is_some() => {
+                    return Err(bad(
+                        "folk",
+                        "takes the place of a shape: give one or the other",
+                    ));
+                }
+                None if folk.is_some() => folk.unwrap_or_default(),
                 None => format!(
                     "scale({}, {})",
                     f64::from(d) / 200_000.0,

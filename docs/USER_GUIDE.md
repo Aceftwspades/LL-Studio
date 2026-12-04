@@ -39,6 +39,7 @@ Everything here is checked against the cut files the tools write. Values marked 
   - **Chladni figures**: the patterns sand makes on a vibrating plate, a different figure on each layer, coarse at the front and finer behind, each turned 20° on. The nodal lines are the wood and the cells between them are cut; a closed nodal loop that would fall out is tied back with a short bar.
   - **Ripples**: waves from six point sources meeting, the same pattern on every layer, each cutting the crests to its own level, so the holes nest and the stack steps down into every crest like contour lines.
   - **Shape (SDF)**: a shape you write as a formula (below), cut on every layer and grown 5 mm more on each layer toward the front, so separate parts at the back merge toward the front. Type your own in a band's **shape** field in the Design panel.
+  - **Folk paper-cut**: a shape tunnel drawn after a folk paper-cut tradition, Łowicz to start. Pick another in a band's **folk** drop-down in the Design panel; hover over a name to see the tradition it follows. The presets are below.
   - **Julia tunnel**: a tunnel down onto a Julia set (the Douady rabbit to start). Each window is a level of the set's escape-time potential, smooth near the front and more and more like the set toward the back, and the back layer cuts the set's own pieces (the rabbit's ears). Pick another set by a band's **c** in the Design panel.
   - **Moiré**: 2–4 layers of fine bars, each offset from the one behind, so they beat into broad bands that sweep as you walk past; pick lines, rings, spokes or waves in the Design panel. Best with light behind (Backlit) or a contrasting wall.
   - **Vortex**: polygon windows turning layer by layer.
@@ -67,6 +68,16 @@ Everything here is checked against the cut files the tools write. Values marked 
 - combining: `union(a, b, …)`, `intersect(a, b, …)`, `subtract(a, b)` (a less b), `smooth(k, a, b, …)` (blended together over k mm), `ring(w, a)` (just a's outline, w wide);
 - placing: `move(x, y, a)`, `turn(degrees, a)`, `scale(s, a)`, `mirror(a)`, `polar(n, a)` (n copies round the centre), `grid(dx, dy, a)` (copies on a grid), `twist(degrees, a)` (turned that much more for every 10 mm out);
 - fields: `waves(k, spread, wavelength)`, `chladni(n, m)`.
+
+**Folk paper-cut presets (`--folk NAME`, on `ll-cli ornament` and `ll-cli mandala`).** Ready-made shapes, scaled to the piece, each credited to the tradition it follows (the credit is printed with the cut files):
+
+- `lowicz`: rings of leaves and dots round an eight-pointed star, after Łowicz wycinanki (central Poland), whose layered cuts suit a mandala;
+- `kurpie`: a leluja (tree of life) with hearts and dots, cut from one fold, after Kurpie wycinanki (north-east Poland);
+- `jianzhi`: a window flower of crescent moons, leaves and sawtooth triangles, after Chinese paper cutting;
+- `picado`: flowers and small stars on a square repeat, after Mexican papel picado banners; it fills any outline, so try `--outline rect --width 240 --height 160` for a banner;
+- `scherenschnitte`: a heart with tulips and smaller hearts, cut from one fold, after Swiss and German Scherenschnitte.
+
+They're drawn in the expression language below, so a preset can't be combined with `--shape`.
 
 For example `smooth(6, polar(6, move(44, 0, star(5, 20, 9))), circle(24))` (the default) or `twist(20, grid(24, 24, box(12, 12, 3)))`. Wood too thin is cut back to a wall and loose pieces are tied back with bars, so whatever you write cuts as one piece.
 

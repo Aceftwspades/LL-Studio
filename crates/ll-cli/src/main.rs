@@ -46,7 +46,7 @@ USAGE:
                     [--min-width MM] [--min-gap MM] [--accept-notes] [--out FILE]
                                         lace ornament (rim, petals, centre and hang hole), checked
                                         and kerf-compensated; defaults: 70 mm, 12 petals, 3 mm ply
-                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|doyle|dotfield|kumiko|hilbert|gosper|julia|chladni|interference|shape|flow|truchet|penrose] [--bands M,M,..] [--circles N] [--doyle P,Q] [--kumiko NAME] [--julia C] [--chladni N,M[,+]] [--sources K] [--level L] [--shape EXPR [--grow MM]] [--pitch MM] [--stretch X]
+                    [--pattern lace|web|flower|rosette|islamic|voronoi|sunflower|apollonian|doyle|dotfield|kumiko|hilbert|gosper|julia|chladni|interference|shape|flow|truchet|penrose] [--bands M,M,..] [--circles N] [--doyle P,Q] [--kumiko NAME] [--julia C] [--chladni N,M[,+]] [--sources K] [--level L] [--shape EXPR [--grow MM]] [--folk lowicz|kurpie|jianzhi|picado|scherenschnitte] [--pitch MM] [--stretch X]
                     [--tiling square|hex|octagon|cairo|triangle|trihex|dodeca|dodeca-tri|rhombitri|elongated|rhombille|deltoidal|kisrhombille|triakis|snub-square|snub-hex|tetrakis|prismatic|floret|hex-triangles|rhombitri-split|dodeca-rhombitri|elongated-squares|elongated-triangles] [--seed N] [--two-colour] [--bridges grid|corners]
                     [--copies N | --names CSV] [--sheet WxH] [--spokes N] [--rings N] [--twist DEG] [--wall MM]
                     [--generations N] [--fill petals|all]
@@ -105,7 +105,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence] [--ring-frame [--frame-back]] [--backlit] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]

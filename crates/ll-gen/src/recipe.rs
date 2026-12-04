@@ -992,6 +992,47 @@ pub fn shape_mandala(
         .collect()
 }
 
+/// A **folk paper-cut** tunnel ([`crate::folk`]): the preset `name`'s
+/// shape on every layer, as cut on the back and grown evenly toward the
+/// front, `grow` µm more on the front. The motifs are a few mm across, so
+/// [`shape_mandala`]'s 5 mm steps would shrink them away at the back and
+/// merge them at the front. None for an unknown preset.
+pub fn folk_mandala(
+    layers: u32,
+    wood: Wood,
+    first_id: u32,
+    name: &str,
+    grow: i32,
+) -> Option<Vec<LayerPlan>> {
+    crate::folk::preset(name)?;
+    let mut plans = shape_mandala(layers, wood, first_id, None, 0);
+    let last = i32::try_from(plans.len().saturating_sub(1))
+        .unwrap_or(1)
+        .max(1);
+    for (i, (_, bands)) in plans.iter_mut().enumerate() {
+        let level = grow * i32::try_from(i).unwrap_or(0) / last;
+        for b in bands {
+            let b = std::sync::Arc::make_mut(b);
+            b.params.insert(
+                ParamKey("folk".to_owned()),
+                ParamValue::Text(name.to_owned()),
+            );
+            b.params.insert(ParamKey("level".to_owned()), len(level));
+        }
+    }
+    Some(plans)
+}
+
+/// A folk paper-cut tunnel as a whole piece (spacer gap `gap` µm), the
+/// front grown 3 mm; none for an unknown preset.
+pub fn folk_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, name: &str) -> Option<Piece> {
+    Some(piece_from(
+        folk_mandala(layers, wood, 100, name, 3_000)?,
+        diameter,
+        gap,
+    ))
+}
+
 /// A shape tunnel as a whole piece (spacer gap `gap` µm), 5 mm a step.
 pub fn shape_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, expr: Option<&str>) -> Piece {
     piece_from(shape_mandala(layers, wood, 100, expr, 5_000), diameter, gap)

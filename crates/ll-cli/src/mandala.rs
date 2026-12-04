@@ -61,6 +61,8 @@ pub(crate) struct Options {
     /// `--style shape` (`--shape EXPR`): an SDF shape's iso-level windows,
     /// growing toward the front (None inside = the default shape).
     pub(crate) shape: Option<Option<String>>,
+    /// `--folk NAME`: a folk paper-cut preset, as a shape tunnel.
+    pub(crate) folk: Option<String>,
     /// `--style ripple` (`--sources K`): interference crests cut to a level
     /// per layer.
     pub(crate) ripple: Option<u32>,
@@ -127,6 +129,7 @@ impl Default for Options {
             chladni: false,
             ripple: None,
             shape: None,
+            folk: None,
             glued: false,
             fence: false,
             tabs: false,
@@ -226,7 +229,11 @@ pub(crate) fn piece(o: &Options) -> Piece {
     } else if o.opart {
         ll_gen::recipe::opart_piece(d, gap, wood)
     } else if let Some(expr) = &o.shape {
-        ll_gen::recipe::shape_piece(o.layers, d, gap, wood, expr.as_deref())
+        // `parse` checked the preset's name.
+        o.folk
+            .as_deref()
+            .and_then(|f| ll_gen::recipe::folk_piece(o.layers, d, gap, wood, f))
+            .unwrap_or_else(|| ll_gen::recipe::shape_piece(o.layers, d, gap, wood, expr.as_deref()))
     } else if o.chladni {
         ll_gen::recipe::chladni_piece(o.layers, d, gap, wood)
     } else if let Some(k) = o.ripple {
@@ -361,6 +368,9 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         .map_err(|e| e.to_string())?;
     let n = p.layers.len();
     let mut report = machine_notes;
+    if let Some(p) = o.folk.as_deref().and_then(ll_gen::folk::preset) {
+        report.push(format!("Folk paper-cut `{}`: {}.", p.name, p.credit));
+    }
     for (i, layer) in eval.layers.iter().enumerate() {
         let name = format!("layer {} of {n}", i + 1);
         for failure in &layer.geom.layer().failures {
@@ -655,6 +665,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "Julia tunnel"
             } else if o.chladni {
                 "Chladni stack"
+            } else if o.folk.is_some() {
+                "folk paper-cut tunnel"
             } else if o.shape.is_some() {
                 "shape tunnel"
             } else if o.ripple.is_some() {
@@ -952,6 +964,20 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 (o.opart, o.bokeh, o.chladni) = (false, false, false);
                 o.shape = Some(Some(v.trim().to_owned()));
             }
+            "--folk" => {
+                let v = val.ok_or("--folk needs a preset")?;
+                let p = ll_gen::folk::preset(v.trim()).ok_or_else(|| {
+                    format!("--folk must be one of: {}", ll_gen::folk::NAMES.join(", "))
+                })?;
+                // A folk preset is the shape style.
+                (o.vortex, o.aligned, o.rosette, o.islamic, o.voronoi) =
+                    (false, false, false, false, false);
+                (o.sunflower, o.guilloche, o.apollonian, o.doyle) = (false, false, false, false);
+                (o.kumiko, o.moire, o.fractal, o.julia, o.ripple) = (None, None, None, None, None);
+                (o.opart, o.bokeh, o.chladni) = (false, false, false);
+                o.shape = Some(o.shape.take().flatten());
+                o.folk = Some(p.name.to_owned());
+            }
             "--sources" => {
                 let k = val
                     .and_then(|v| v.parse().ok())
@@ -1165,6 +1191,19 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
         o.diameter = w.min(h);
     } else if !(120_000..=290_000).contains(&o.diameter) {
         return Err("--diameter must be between 120 and 290 mm".to_owned());
+    }
+    if o.folk.is_some() {
+        match &o.shape {
+            None => {
+                return Err(
+                    "--folk is a shape tunnel: leave out --style, or give --style shape".to_owned(),
+                );
+            }
+            Some(Some(_)) => {
+                return Err("--folk takes the place of --shape: give one or the other".to_owned());
+            }
+            Some(None) => {}
+        }
     }
     Ok((o, dir))
 }
@@ -1683,6 +1722,55 @@ mod tests {
             "{:?}",
             out.report
         );
+    }
+
+    #[test]
+    fn folk_tunnels_cut_clean_and_credit_their_tradition() {
+        use ll_model::project::{ParamKey, ParamValue};
+        let args = |a: &[&str]| -> Vec<String> { a.iter().map(|s| (*s).to_owned()).collect() };
+        for name in ll_gen::folk::NAMES {
+            let (o, _) = parse(&args(&[
+                "--folk",
+                name,
+                "--layers",
+                "4",
+                "--diameter",
+                "200",
+            ]))
+            .unwrap();
+            let p = piece(&o);
+            assert_eq!(p.layers.len(), 4);
+            // As drawn at the back, grown evenly to 3 mm at the front.
+            let levels: Vec<_> = p
+                .layers
+                .iter()
+                .map(|l| l.bands[0].params.get(&ParamKey("level".into())).cloned())
+                .collect();
+            let um = |v: i64| {
+                Some(ParamValue::Len(
+                    ll_model::units::Um::new_checked(v).unwrap(),
+                ))
+            };
+            assert_eq!(levels, [um(0), um(1_000), um(2_000), um(3_000)]);
+            assert!(p.layers.iter().all(|l| {
+                l.bands[0].params.get(&ParamKey("folk".into()))
+                    == Some(&ParamValue::Text(name.to_owned()))
+            }));
+            let out = run(&o).unwrap();
+            assert!(
+                out.report[0].starts_with(&format!("Folk paper-cut `{name}`: after ")),
+                "{:?}",
+                out.report
+            );
+            assert!(
+                out.report[1..].iter().all(|l| l.starts_with("info")),
+                "{name}: {:?}",
+                out.report
+            );
+        }
+        assert!(parse(&args(&["--folk", "picado", "--style", "julia"])).is_err());
+        assert!(parse(&args(&["--folk", "picado", "--shape", "circle(9)"])).is_err());
+        assert!(parse(&args(&["--style", "shape", "--folk", "jianzhi"])).is_ok());
     }
 
     #[test]

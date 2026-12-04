@@ -123,6 +123,8 @@ enum Style {
     Ripple,
     /// An SDF shape's iso-level windows, growing toward the front.
     Shape,
+    /// A folk paper-cut preset's windows, growing toward the front.
+    Folk,
 }
 
 impl Style {
@@ -148,6 +150,7 @@ impl Style {
             Style::Chladni => "Chladni figures",
             Style::Ripple => "Ripples",
             Style::Shape => "Shape (SDF)",
+            Style::Folk => "Folk paper-cut",
         }
     }
 }
@@ -217,6 +220,8 @@ fn new_document_shaped(
         Style::Chladni => ll_gen::recipe::chladni_piece(layers, d, gap, wood),
         Style::Ripple => ll_gen::recipe::ripple_piece(layers, d, gap, wood, 6),
         Style::Shape => ll_gen::recipe::shape_piece(layers, d, gap, wood, None),
+        Style::Folk => ll_gen::recipe::folk_piece(layers, d, gap, wood, "lowicz")
+            .unwrap_or_else(|| ll_gen::recipe::shape_piece(layers, d, gap, wood, None)),
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
@@ -1342,6 +1347,7 @@ impl App {
                         Style::Chladni,
                         Style::Ripple,
                         Style::Shape,
+                        Style::Folk,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,
@@ -1904,6 +1910,7 @@ impl App {
                     ("truchet", "bridges") => &["grid", "corners"],
                     ("kumiko", "pattern") => &ll_gen::kumiko::Pattern::NAMES,
                     ("islamic", "tiling") => &ll_gen::islamic::Tiling::NAMES,
+                    ("shape", "folk") => &ll_gen::folk::NAMES,
                     ("moire", "form") => &["lines", "rings", "spokes", "waves"],
                     ("fractal", "kind") => &["carpet", "triangle"],
                     ("julia", "c") => &ll_gen::julia::NAMES,
@@ -1934,12 +1941,22 @@ impl App {
                         .selected_text(t.clone())
                         .show_ui(ui, |ui| {
                             for o in options {
-                                if ui.selectable_label(t == o, *o).clicked() {
+                                let r = ui.selectable_label(t == o, *o);
+                                // A folk preset credits its tradition.
+                                let r = match ll_gen::folk::preset(o) {
+                                    Some(p) if key.0 == "folk" => r.on_hover_text(p.credit),
+                                    _ => r,
+                                };
+                                if r.clicked() {
                                     pick = Some(ParamValue::Text((*o).to_owned()));
                                 }
                             }
                         })
                         .response;
+                    let r = match ll_gen::folk::preset(t) {
+                        Some(p) if key.0 == "folk" => r.on_hover_text(p.credit),
+                        _ => r,
+                    };
                     resp_value = pick.filter(|p| p != value);
                     r
                 }
