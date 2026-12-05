@@ -90,6 +90,9 @@ pub(crate) struct Options {
     pub(crate) frame_back: bool,
     /// `--printed-keyhole`: a printed keyhole insert for the back panel.
     pub(crate) printed_keyhole: bool,
+    /// `--bambu-project`: every 3MF as a Bambu project, each part on its
+    /// own filament slot.
+    pub(crate) bambu_project: bool,
     /// `--printed-jig`: printed jig corners in place of corner locators.
     pub(crate) printed_jig: bool,
     /// `--printed-frame`: a one-piece printed frame.
@@ -170,6 +173,7 @@ impl Default for Options {
             frame: false,
             frame_back: false,
             printed_keyhole: false,
+            bambu_project: false,
             printed_jig: false,
             printed_frame: false,
             frame_joint: None,
@@ -632,6 +636,9 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 ll_print::printer::X2D.name
             ));
         }
+    }
+    if o.bambu_project {
+        bambu_projects(&mut prints, &mut report)?;
     }
     let acks: BTreeSet<IssueId> = if o.rules.accept_notes {
         eval.issues
@@ -1423,6 +1430,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--bambu-project" => {
+                o.bambu_project = true;
+                i += 1;
+                continue;
+            }
             "--no-offcuts" => {
                 o.no_offcuts = true;
                 i += 1;
@@ -1573,6 +1585,32 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     Ok((o, dir))
 }
 
+/// Every 3MF in `prints` turned into a Bambu project (`ll_print::bambu`),
+/// with a report line naming each file's filament slots.
+///
+/// # Errors
+/// When one isn't one of our own 3MF files (a bug).
+fn bambu_projects(
+    prints: &mut [(String, Vec<u8>)],
+    report: &mut Vec<String>,
+) -> Result<(), String> {
+    for (name, bytes) in prints.iter_mut().filter(|(n, _)| n.ends_with(".3mf")) {
+        let (project, slots) = ll_print::bambu::project(bytes)?;
+        *bytes = project;
+        report.push(format!(
+            "info: {name}: a Bambu project (laid out as Bambu Studio {} saves one; not yet checked by opening it there); {}.",
+            ll_print::bambu::STUDIO_VERSION,
+            slots
+                .iter()
+                .zip(1..)
+                .map(|(s, k)| format!("filament {k}: {}", s.name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1658,6 +1696,45 @@ mod tests {
         );
         assert!(parse(&args(&["--printed-frame", "--ring-frame"])).is_err());
         assert!(parse(&args(&["--printed-frame", "--combs"])).is_ok());
+    }
+
+    #[test]
+    fn bambu_projects_replace_the_generic_files() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--printed-frame",
+            "--combs",
+            "--bambu-project",
+        ]))
+        .unwrap();
+        let out = run(&o).unwrap();
+        let threes: Vec<&(String, Vec<u8>)> = out
+            .prints
+            .iter()
+            .filter(|p| p.0.ends_with(".3mf"))
+            .collect();
+        assert_eq!(
+            threes.len(),
+            2,
+            "{:?}",
+            out.prints.iter().map(|p| &p.0).collect::<Vec<_>>()
+        );
+        for (name, bytes) in threes {
+            // A project already can't be read back as a generic file.
+            assert!(ll_print::bambu::project(bytes).is_err(), "{name}");
+            assert!(
+                out.report
+                    .iter()
+                    .any(|l| l.starts_with(&format!("info: {name}: a Bambu project"))
+                        && l.ends_with("filament 1: Bambu PLA Basic Black.")),
+                "{:?}",
+                out.report
+            );
+        }
     }
 
     #[test]
