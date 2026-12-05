@@ -2241,6 +2241,7 @@ dependencies = [
  "ll-print",
  "ll-render",
  "png",
+ "zip",
 ]
 
 [[package]]
@@ -2314,6 +2315,7 @@ dependencies = [
  "ron",
  "roxmltree",
  "serde",
+ "serde_json",
  "symphonia",
  "symphonia-opus",
  "thiserror 2.0.21",
@@ -2350,6 +2352,8 @@ dependencies = [
  "libm",
  "ll-core",
  "ll-mesh",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "zip",
 ]

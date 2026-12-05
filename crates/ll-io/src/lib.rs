@@ -6,6 +6,7 @@
 pub mod atomic;
 #[cfg(feature = "audio")]
 pub mod audio;
+pub mod bambu;
 pub mod offcuts;
 pub mod project_file;
 pub mod recovery;

@@ -3,6 +3,8 @@
 //! writes the files.
 //!
 //! - [`bambu`]: a Bambu project 3MF made from a generic one (Exports 1).
+//! - [`bambu_settings`]: a Bambu project's settings, resolved from Bambu
+//!   Studio's system presets.
 //! - [`bond`]: the bond-test coupon's PLA and PETG tab pairs.
 //! - [`comb`]: edge combs that hold a spaced stack by its edge.
 //! - [`coupon`]: the print fit coupon's ply slots.
@@ -22,6 +24,7 @@
 //!   coloured parts in one file (Exports 2).
 
 pub mod bambu;
+pub mod bambu_settings;
 pub mod bond;
 pub mod comb;
 pub mod coupon;

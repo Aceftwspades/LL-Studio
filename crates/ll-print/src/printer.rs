@@ -17,6 +17,13 @@ pub struct Printer {
     pub bed: (i32, i32),
     /// The usable width when a plate uses both nozzles, µm.
     pub both_nozzles_width: i32,
+    /// Bambu Studio's system printer preset.
+    pub preset: &'static str,
+    /// Bambu Studio's system print (process) preset we print with.
+    pub process: &'static str,
+    /// What Bambu Studio appends to a filament line's name to name its
+    /// system filament preset for this printer and nozzle.
+    pub filament_suffix: &'static str,
 }
 
 /// Bambu Lab X2D. The bed sizes are checked against Bambu Studio's own
@@ -29,6 +36,9 @@ pub const X2D: Printer = Printer {
     name: "Bambu Lab X2D",
     bed: (256_000, 256_000),
     both_nozzles_width: 235_500,
+    preset: "Bambu Lab X2D 0.4 nozzle",
+    process: "0.20mm Standard @BBL X2D",
+    filament_suffix: "@BBL X2D 0.4 nozzle",
 };
 
 /// A filament: a line and colour.
@@ -38,6 +48,9 @@ pub struct Filament {
     pub name: &'static str,
     /// Material type (`PLA`, `PETG`, ...).
     pub kind: &'static str,
+    /// The filament line, as Bambu Studio's system presets name it
+    /// (`Bambu PLA Basic`); with a printer's `filament_suffix`, its preset.
+    pub line: &'static str,
     /// Colour, RGBA.
     pub colour: [u8; 4],
     /// Density, mg/cm³: Bambu Studio's system preset's
@@ -49,6 +62,7 @@ pub struct Filament {
 pub const PLA_BASIC_BLACK: Filament = Filament {
     name: "Bambu PLA Basic Black",
     kind: "PLA",
+    line: "Bambu PLA Basic",
     colour: [0x00, 0x00, 0x00, 0xFF],
     density: 1_260,
 };
@@ -57,6 +71,7 @@ pub const PLA_BASIC_BLACK: Filament = Filament {
 pub const PLA_BASIC_JADE_WHITE: Filament = Filament {
     name: "Bambu PLA Basic Jade White",
     kind: "PLA",
+    line: "Bambu PLA Basic",
     colour: [0xFF, 0xFF, 0xFF, 0xFF],
     density: 1_260,
 };
@@ -66,6 +81,25 @@ pub const PLA_BASIC_JADE_WHITE: Filament = Filament {
 pub const PETG_HF_BLACK: Filament = Filament {
     name: "Bambu PETG HF Black",
     kind: "PETG",
+    line: "Bambu PETG HF",
     colour: [0x00, 0x00, 0x00, 0xFF],
     density: 1_280,
 };
+
+/// The built-in filaments.
+pub const FILAMENTS: [Filament; 3] = [PLA_BASIC_BLACK, PLA_BASIC_JADE_WHITE, PETG_HF_BLACK];
+
+impl Filament {
+    /// The built-in filament named `name`.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        FILAMENTS.into_iter().find(|f| f.name == name)
+    }
+
+    /// Its Bambu Studio system preset for `printer`
+    /// (`Bambu PLA Basic @BBL X2D 0.4 nozzle`).
+    #[must_use]
+    pub fn preset(&self, printer: &Printer) -> String {
+        format!("{} {}", self.line, printer.filament_suffix)
+    }
+}

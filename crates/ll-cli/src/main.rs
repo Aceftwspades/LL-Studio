@@ -106,7 +106,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]]] [--filament-price NAME=PRICE]... [--bambu-project] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]]] [--filament-price NAME=PRICE]... [--bambu-project [--bambu-profiles DIR]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -172,9 +172,10 @@ USAGE:
                                         to each wall, for sheets that vary; with --printed-frame
                                         the combs stand in notches in its walls, open at the
                                         front where its lip holds the front layer: no glue);
-                                        --bambu-project writes each 3MF as a Bambu Studio project,
-                                        every part named and on its own filament slot (laid out as
-                                        Bambu Studio 02.09.01.70 saves one; not yet confirmed there);
+                                        --bambu-project writes each 3MF as a Bambu Studio project
+                                        for the X2D, its settings read from your Bambu Studio's
+                                        presets (--bambu-profiles: the folder holding BBL.json, if
+                                        not where Bambu Studio keeps them);
                                         --filament-price \"Bambu PLA Basic=19.99\" prices a filament
                                         line per kg (or one colour, by its full name), so the BOM's
                                         filament lines give the cost; repeat it for each line;

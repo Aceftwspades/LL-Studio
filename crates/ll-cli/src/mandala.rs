@@ -93,6 +93,9 @@ pub(crate) struct Options {
     /// `--bambu-project`: every 3MF as a Bambu project, each part on its
     /// own filament slot.
     pub(crate) bambu_project: bool,
+    /// `--bambu-profiles DIR`: where Bambu Studio's presets are (a folder
+    /// holding `BBL.json`), when not where Bambu Studio keeps them.
+    pub(crate) bambu_profiles: Option<String>,
     /// `--printed-jig`: printed jig corners in place of corner locators.
     pub(crate) printed_jig: bool,
     /// `--printed-frame`: a one-piece printed frame.
@@ -174,6 +177,7 @@ impl Default for Options {
             frame_back: false,
             printed_keyhole: false,
             bambu_project: false,
+            bambu_profiles: None,
             printed_jig: false,
             printed_frame: false,
             frame_joint: None,
@@ -638,7 +642,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         }
     }
     if o.bambu_project {
-        bambu_projects(&mut prints, &mut report)?;
+        bambu_projects(&mut prints, &mut report, o.bambu_profiles.as_deref())?;
     }
     let acks: BTreeSet<IssueId> = if o.rules.accept_notes {
         eval.issues
@@ -1048,6 +1052,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--min-gap" => o.rules.min_gap = Some(um(val, name)?),
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
             "--sheet" => o.stock = sheet(val)?,
+            "--bambu-profiles" => {
+                o.bambu_profiles = Some(val.ok_or("--bambu-profiles needs a folder")?.to_owned());
+            }
             "--grain" => crate::piece::grain(&mut o.rules, val)?,
             "--software" => crate::piece::software(&mut o.rules, val)?,
             "--outline-svg" => {
@@ -1468,6 +1475,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     if o.printed_jig && !(o.fence && o.glued) {
         return Err("--printed-jig goes with --fence on a glued piece".to_owned());
     }
+    if o.bambu_profiles.is_some() && !o.bambu_project {
+        return Err("--bambu-profiles goes with --bambu-project".to_owned());
+    }
     if o.printed_keyhole && !o.frame_back {
         return Err("--printed-keyhole goes on the --frame-back panel".to_owned());
     }
@@ -1586,26 +1596,65 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
 }
 
 /// Every 3MF in `prints` turned into a Bambu project (`ll_print::bambu`),
-/// with a report line naming each file's filament slots.
+/// its settings resolved from Bambu Studio's own presets (in `profiles`,
+/// else where Bambu Studio keeps them), with a report line naming each
+/// file's presets.
 ///
 /// # Errors
-/// When one isn't one of our own 3MF files (a bug).
+/// When Bambu Studio's presets aren't found or lack one we need, or a file
+/// uses a filament that isn't built in.
 fn bambu_projects(
     prints: &mut [(String, Vec<u8>)],
     report: &mut Vec<String>,
+    profiles: Option<&str>,
 ) -> Result<(), String> {
+    use ll_print::bambu_settings::{Kind, Slot, project_settings};
+    use ll_print::printer::{Filament, X2D};
+    let dirs = profiles.map_or_else(ll_io::bambu::default_dirs, |p| vec![p.into()]);
+    let presets = ll_io::bambu::Presets::find(&dirs).ok_or_else(|| {
+        format!(
+            "--bambu-project reads Bambu Studio's own presets, and found none in {}: install Bambu Studio, or give --bambu-profiles the folder that holds BBL.json",
+            dirs.iter()
+                .map(|d| d.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })?;
+    let read = |k: Kind, n: &str| presets.read(k.folder(), n);
     for (name, bytes) in prints.iter_mut().filter(|(n, _)| n.ends_with(".3mf")) {
-        let (project, slots) = ll_print::bambu::project(bytes)?;
+        let slots = ll_print::bambu::slots(bytes)?
+            .iter()
+            .map(|s| {
+                let f = Filament::named(&s.name)
+                    .ok_or_else(|| format!("{name}: no Bambu preset for {:?}", s.name))?;
+                Ok(Slot {
+                    preset: f.preset(&X2D),
+                    colour: f.colour,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let settings = project_settings(
+            &read,
+            X2D.preset,
+            X2D.process,
+            &slots,
+            ll_print::bambu::STUDIO_VERSION,
+        )
+        .map_err(|e| format!("{name}: {e}"))?;
+        let (project, _) = ll_print::bambu::project(bytes, Some(&settings))?;
         *bytes = project;
         report.push(format!(
-            "info: {name}: a Bambu project (laid out as Bambu Studio {} saves one; not yet checked by opening it there); {}.",
-            ll_print::bambu::STUDIO_VERSION,
+            "info: {name}: a Bambu Studio project for the {} with \"{}\" and {} (presets {} from {}).",
+            X2D.preset,
+            X2D.process,
             slots
                 .iter()
                 .zip(1..)
-                .map(|(s, k)| format!("filament {k}: {}", s.name))
+                .map(|(s, k)| format!("filament {k} \"{}\"", s.preset))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
+            presets.version(),
+            presets.dirs().first().map_or(String::new(), |d| d.display().to_string())
         ));
     }
     Ok(())
@@ -1698,9 +1747,42 @@ mod tests {
         assert!(parse(&args(&["--printed-frame", "--combs"])).is_ok());
     }
 
+    /// A folder of presets in Bambu Studio's layout, for the X2D, its
+    /// standard print profile and the built-in filaments (small stand-ins,
+    /// not Bambu's own).
+    #[expect(clippy::disallowed_methods, reason = "writes a test preset folder")]
+    fn bambu_profiles(name: &str) -> std::path::PathBuf {
+        use ll_print::printer::{FILAMENTS, X2D};
+        let d = std::env::temp_dir().join(format!("ll-cli-bambu-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let put = |rel: &str, text: &str| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        put("BBL.json", r#"{"version":"test"}"#);
+        put(
+            &format!("BBL/machine/{}.json", X2D.preset),
+            r#"{"printable_height":"261","printer_extruder_variant":["Direct Drive Standard","Bowden Standard"],"nozzle_diameter":["0.4","0.4"]}"#,
+        );
+        put(
+            &format!("BBL/process/{}.json", X2D.process),
+            r#"{"layer_height":"0.2"}"#,
+        );
+        for f in FILAMENTS {
+            put(
+                &format!("BBL/filament/{}.json", f.preset(&X2D)),
+                r#"{"filament_id":"GFA00","nozzle_temperature":["220"]}"#,
+            );
+        }
+        d
+    }
+
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "removes its test preset folder")]
     fn bambu_projects_replace_the_generic_files() {
         let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let dir = bambu_profiles("replace");
         let (o, _) = parse(&args(&[
             "--layers",
             "3",
@@ -1709,6 +1791,8 @@ mod tests {
             "--printed-frame",
             "--combs",
             "--bambu-project",
+            "--bambu-profiles",
+            dir.to_str().unwrap(),
         ]))
         .unwrap();
         let out = run(&o).unwrap();
@@ -1717,24 +1801,45 @@ mod tests {
             .iter()
             .filter(|p| p.0.ends_with(".3mf"))
             .collect();
-        assert_eq!(
-            threes.len(),
-            2,
-            "{:?}",
-            out.prints.iter().map(|p| &p.0).collect::<Vec<_>>()
-        );
+        assert_eq!(threes.len(), 2);
         for (name, bytes) in threes {
             // A project already can't be read back as a generic file.
-            assert!(ll_print::bambu::project(bytes).is_err(), "{name}");
+            assert!(ll_print::bambu::slots(bytes).is_err(), "{name}");
+            let mut a = zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).unwrap();
+            let mut s = String::new();
+            std::io::Read::read_to_string(
+                &mut a.by_name("Metadata/project_settings.config").unwrap(),
+                &mut s,
+            )
+            .unwrap();
             assert!(
-                out.report
-                    .iter()
-                    .any(|l| l.starts_with(&format!("info: {name}: a Bambu project"))
-                        && l.ends_with("filament 1: Bambu PLA Basic Black.")),
+                s.contains("\"printer_settings_id\": \"Bambu Lab X2D 0.4 nozzle\""),
+                "{s}"
+            );
+            assert!(s.contains("\"Bambu PLA Basic @BBL X2D 0.4 nozzle\""), "{s}");
+            assert!(
+                out.report.iter().any(|l| l.starts_with(&format!(
+                    "info: {name}: a Bambu Studio project for the Bambu Lab X2D 0.4 nozzle with \"0.20mm Standard @BBL X2D\" and filament 1 \"Bambu PLA Basic @BBL X2D 0.4 nozzle\""
+                ))),
                 "{:?}",
                 out.report
             );
         }
+        // Without Bambu Studio's presets: refused, saying where it looked.
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--combs",
+            "--bambu-project",
+            "--bambu-profiles",
+            "/nonexistent/presets",
+        ]))
+        .unwrap();
+        let e = run(&o).err().unwrap_or_default();
+        assert!(e.contains("found none in /nonexistent/presets"), "{e}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
