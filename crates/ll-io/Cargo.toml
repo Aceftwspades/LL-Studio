@@ -14,7 +14,7 @@ ll-model.workspace = true
 ron = "0.12.3"
 roxmltree = "=0.21.2"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 symphonia = { version = "=0.6.1", default-features = false, features = ["aac", "isomp4", "mp3", "ogg", "pcm", "wav"], optional = true }
 symphonia-opus = { version = "=0.1.3", optional = true }
 thiserror = "2.0.21"

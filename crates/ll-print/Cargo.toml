@@ -12,7 +12,7 @@ libm = "=0.2.16"
 ll-core.workspace = true
 ll-mesh.workspace = true
 serde = "1.0.229"
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 thiserror = "2.0.21"
 zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
