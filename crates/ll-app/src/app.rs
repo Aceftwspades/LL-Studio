@@ -342,6 +342,9 @@ pub(crate) struct App {
     confirm_home: bool,
     /// Stain plan preset for the assembly sheet (`tunnel`, `ombre`, `alternate`).
     finish: Option<&'static str>,
+    /// The printed parts' filament as typed (Make), and what came of it.
+    print_filament: Option<String>,
+    print_filament_result: String,
     /// Canvas mode.
     view: View,
     /// The 2D view the D key goes back to from 3D.
@@ -464,6 +467,8 @@ impl App {
             open_text: String::new(),
             confirm_home: false,
             finish: None,
+            print_filament: None,
+            print_filament_result: String::new(),
             view: View::Stack,
             view_2d: View::Stack,
             mockup_on_export: false,
@@ -2035,6 +2040,34 @@ impl App {
                     .on_hover_text("Where the piece is too big for a whole fence ring and isn't round, print 2 corners as tall as the courses instead of cutting a pair of corner locators per layer. Export writes jig.3mf");
             } else {
                 m.printed_jig = false;
+            }
+        }
+        if printer && (m.combs || m.printed_frame || m.printed_jig) {
+            let now = ll_engine::filament::structural(piece).name.to_string();
+            let text = self.print_filament.get_or_insert_with(|| now.clone());
+            let l = ui.label("Printed parts filament").id;
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(text)
+                        .desired_width(200.0)
+                        .hint_text("PLA Basic Jade White"),
+                )
+                .labelled_by(l)
+                .on_hover_text("The filament and colour the combs, printed frame and jig corners print in: Bambu PLA Basic Black, Bambu PLA Basic Jade White or Bambu PETG HF Black, or any colour in your Bambu Studio's catalogue by its name (PLA Matte Ash Gray). The BOM, estimates, steps and 3MF follow it");
+                if ui.button("Use").clicked() {
+                    match io::pick_filament(text) {
+                        Ok(f) => {
+                            self.print_filament_result = format!("Printing in {}.", f.name);
+                            *text = f.name.to_string();
+                            m.print_filament = (f != ll_print::printer::PLA_BASIC_BLACK)
+                                .then(|| ll_engine::filament::record(&f));
+                        }
+                        Err(e) => self.print_filament_result = format!("{e}."),
+                    }
+                }
+            });
+            if !self.print_filament_result.is_empty() {
+                ui.label(&self.print_filament_result);
             }
         }
         let stain = ui.label("Stain plan").id;

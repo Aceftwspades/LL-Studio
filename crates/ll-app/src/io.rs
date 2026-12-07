@@ -172,6 +172,25 @@ pub(crate) fn save_offcuts(
 }
 
 /// Reads a file's bytes (audio to import).
+/// The filament `name` names: a built-in one, or else a colour from the
+/// installed Bambu Studio's catalogue (`PLA Basic Jade White`).
+pub(crate) fn pick_filament(name: &str) -> Result<ll_print::printer::Filament, String> {
+    use ll_print::printer::Filament;
+    if let Some(f) = Filament::named(name.trim()) {
+        return Ok(f);
+    }
+    let presets = ll_io::bambu::Presets::find(&ll_io::bambu::default_dirs()).ok_or(
+        "Bambu's colours come from Bambu Studio, and its presets weren't found on this computer; the built-in filaments are Bambu PLA Basic Black, Bambu PLA Basic Jade White and Bambu PETG HF Black",
+    )?;
+    let text = presets
+        .read("filament", "filaments_color_codes")?
+        .ok_or("Bambu Studio's presets have no filament colour catalogue")?;
+    let c = ll_print::catalogue::parse(&text)?;
+    ll_print::catalogue::find(&c, name)
+        .map(Filament::from_catalogue)
+        .ok_or_else(|| format!("Bambu's catalogue has no filament {:?}", name.trim()))
+}
+
 pub(crate) fn read_bytes(path: &str) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("couldn't read {path}: {e}"))
 }
@@ -413,6 +432,14 @@ impl ShellState {
 mod tests {
     use super::*;
     use ll_model::profiles::LaserSoftware;
+
+    #[test]
+    fn a_built_in_filament_is_picked_without_bambu_studio() {
+        assert_eq!(
+            pick_filament(" Bambu PETG HF Black ").map(|f| f.name.to_string()),
+            Ok("Bambu PETG HF Black".to_owned())
+        );
+    }
 
     #[test]
     fn older_shell_files_keep_their_k40_choice() {
