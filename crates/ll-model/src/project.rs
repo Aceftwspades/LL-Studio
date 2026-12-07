@@ -157,7 +157,7 @@ pub struct Layer {
 }
 
 /// Make-workspace options (UI §4.5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MakeOptions {
     /// Registration pins in hidden areas.
     pub pins: bool,
@@ -233,6 +233,27 @@ pub struct MakeOptions {
     /// when off.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     pub printed_diffuser: bool,
+    /// The filament the printed structural parts (edge combs, printed
+    /// frame, jig corners) are printed in, picked from Bambu's catalogue
+    /// (None: Bambu PLA Basic Black). Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print_filament: Option<PrintFilament>,
+}
+
+/// A filament picked for printed parts (PLAN §9.2's catalogue).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintFilament {
+    /// Its name: `Bambu PLA Basic Jade White`.
+    pub name: String,
+    /// Its line, as Bambu Studio's system presets name it: `Bambu PLA
+    /// Basic`.
+    pub line: String,
+    /// Its material type: `PLA`.
+    pub kind: String,
+    /// Its colour, RGBA.
+    pub colour: [u8; 4],
+    /// Its density, mg/cm³.
+    pub density: u32,
 }
 
 impl Default for MakeOptions {
@@ -256,6 +277,7 @@ impl Default for MakeOptions {
             insert_hole_um: None,
             comb_fit_um: None,
             diffuser_um: None,
+            print_filament: None,
         }
     }
 }

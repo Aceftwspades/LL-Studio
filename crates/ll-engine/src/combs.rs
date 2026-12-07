@@ -238,7 +238,7 @@ pub fn combs(
     Ok(Combs {
         comb,
         sites,
-        filament: PLA_BASIC_BLACK,
+        filament: crate::filament::structural(piece),
         printer,
         notes,
     })
@@ -264,7 +264,7 @@ pub fn three_mf(c: &Combs) -> Result<Vec<u8>, String> {
         .map(|(s, k)| ll_print::Part {
             name: format!("comb_{}", s.name),
             solid: &c.comb.solid,
-            material: c.filament.name.to_owned(),
+            material: c.filament.name.to_string(),
             colour: c.filament.colour,
             at: [x0, y0 + k * (c.comb.height + PLATE_GAP), 0],
         })
@@ -306,7 +306,7 @@ pub fn fit_coupon_3mf(c: &ll_print::coupon::Coupon) -> Result<Vec<u8>, String> {
     ll_print::threemf::three_mf(&[ll_print::Part {
         name: "fit_coupon_ply_slots".to_owned(),
         solid: &c.solid,
-        material: PLA_BASIC_BLACK.name.to_owned(),
+        material: PLA_BASIC_BLACK.name.to_string(),
         colour: PLA_BASIC_BLACK.colour,
         at: [(bed.0 - c.size.0) / 2, (bed.1 - c.size.1) / 2, 0],
     }])
@@ -318,8 +318,12 @@ pub fn fit_coupon_3mf(c: &ll_print::coupon::Coupon) -> Result<Vec<u8>, String> {
 #[must_use]
 pub fn filament_words(c: &Combs) -> String {
     let n = u32::try_from(c.sites.len()).unwrap_or(0);
-    let e =
-        ll_print::estimate::filament(&c.comb.solid, n, ll_print::estimate::STRUCTURAL, c.filament);
+    let e = ll_print::estimate::filament(
+        &c.comb.solid,
+        n,
+        ll_print::estimate::STRUCTURAL,
+        &c.filament,
+    );
     let t = ll_print::estimate::plate_time(
         &[(&c.comb.solid, n)],
         ll_print::estimate::STRUCTURAL,
@@ -495,7 +499,7 @@ mod tests {
             &c.comb.solid,
             4,
             ll_print::estimate::STRUCTURAL,
-            ll_print::printer::PLA_BASIC_BLACK,
+            &ll_print::printer::PLA_BASIC_BLACK,
         )
         .grams;
         let line = lines

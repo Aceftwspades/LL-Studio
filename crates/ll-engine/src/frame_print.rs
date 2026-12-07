@@ -11,7 +11,7 @@ use ll_core::flatten::{area2, flatten};
 use ll_mesh::solid::Solid;
 use ll_model::join::{Stuff, adhesive};
 use ll_model::project::{Assembly, Outline, Piece};
-use ll_print::printer::{PLA_BASIC_BLACK, X2D};
+use ll_print::printer::X2D;
 
 /// Room left round a printed part on the bed, µm.
 const BED_MARGIN: i32 = 5_000;
@@ -466,6 +466,7 @@ pub fn printed_frame(
     }
     let outline = [plate_outline(piece)?];
     let d = frame_depth(piece, thickness);
+    let filament = crate::filament::structural(piece);
     // Each piece: its solid and footprint, both lying as split.
     let extras = extras(piece, stock, thickness)?;
     let pieces: Vec<(Solid, Vec<ll_core::ops::Shape>)> = match cuts(piece) {
@@ -529,8 +530,8 @@ pub fn printed_frame(
             .map(|&k| ll_print::Part {
                 name: name(k),
                 solid: &solids[k],
-                material: PLA_BASIC_BLACK.name.to_owned(),
-                colour: PLA_BASIC_BLACK.colour,
+                material: filament.name.to_string(),
+                colour: filament.colour,
                 at: [place[k].at.0 + shift[0], place[k].at.1 + shift[1], 0],
             })
             .collect();
@@ -568,8 +569,7 @@ pub fn printed_frame(
             .map(|(s, _)| (s, 1))
             .collect();
         for (s, _) in &on {
-            let e =
-                ll_print::estimate::filament(s, 1, ll_print::estimate::STRUCTURAL, PLA_BASIC_BLACK);
+            let e = ll_print::estimate::filament(s, 1, ll_print::estimate::STRUCTURAL, &filament);
             grams += e.grams;
             metres += e.metres;
         }
@@ -586,7 +586,7 @@ pub fn printed_frame(
     };
     let words = format!(
         "{lead}about {grams:.0} g ({metres:.1} m) of {}, {}, an estimate",
-        PLA_BASIC_BLACK.name,
+        filament.name,
         ll_print::estimate::time_words(secs)
     );
     Ok(PrintedFrame {

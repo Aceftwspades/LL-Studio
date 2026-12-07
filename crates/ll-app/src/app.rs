@@ -1942,7 +1942,7 @@ impl App {
         ui.strong("Make");
         let piece = &self.doc.project.piece;
         let glued = piece.assembly == ll_model::project::Assembly::Glued;
-        let mut m = piece.make;
+        let mut m = piece.make.clone();
         let stacked = piece.layers.len() > 1;
         // No printer: the printed parts aren't offered.
         let printer = self.shell.printer.as_deref() != Some("none");

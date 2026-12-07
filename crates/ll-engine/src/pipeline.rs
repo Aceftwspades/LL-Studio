@@ -2475,7 +2475,7 @@ mod key_completeness {
                 Box::new(|pc, _| {
                     pc.make = MakeOptions {
                         labels: false,
-                        ..pc.make
+                        ..pc.make.clone()
                     };
                 }),
                 on(
@@ -2494,7 +2494,7 @@ mod key_completeness {
                     pc.make = MakeOptions {
                         pins: !pc.make.pins,
                         glue_map: !pc.make.glue_map,
-                        ..pc.make
+                        ..pc.make.clone()
                     };
                     pc.next_id += 7;
                 }),

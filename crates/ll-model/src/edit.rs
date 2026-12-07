@@ -258,7 +258,7 @@ pub fn apply(p: &Arc<Project>, edit: &Edit) -> Result<Applied, EditError> {
             Ok(())
         })?,
         Edit::SetMake(m) => with_piece(p, |piece| {
-            piece.make = *m;
+            piece.make = m.clone();
             Ok(())
         })?,
         Edit::SetStock { layer, stock } => {

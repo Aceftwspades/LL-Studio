@@ -145,7 +145,7 @@ pub fn printed_diffuser(piece: &Piece) -> Result<(ll_mesh::solid::Solid, Vec<u8>
     let bytes = ll_print::threemf::three_mf(&[ll_print::Part {
         name: "diffuser".to_owned(),
         solid: &solid,
-        material: white.name.to_owned(),
+        material: white.name.to_string(),
         colour: white.colour,
         at: [
             (bed.0 - (hi[0] - lo[0])) / 2 - lo[0],
@@ -154,7 +154,7 @@ pub fn printed_diffuser(piece: &Piece) -> Result<(ll_mesh::solid::Solid, Vec<u8>
         ],
     }])
     .map_err(|e| e.to_string())?;
-    let e = ll_print::estimate::filament(&solid, 1, ll_print::diffuser::SOLID, white);
+    let e = ll_print::estimate::filament(&solid, 1, ll_print::diffuser::SOLID, &white);
     let t = ll_print::estimate::plate_time(
         &[(&solid, 1)],
         ll_print::diffuser::SOLID,

@@ -41,7 +41,7 @@ pub fn keyhole_insert() -> Result<(Solid, Vec<u8>, String), String> {
     let bytes = ll_print::threemf::three_mf(&[ll_print::Part {
         name: "keyhole insert".to_owned(),
         solid: &solid,
-        material: PETG_HF_BLACK.name.to_owned(),
+        material: PETG_HF_BLACK.name.to_string(),
         colour: PETG_HF_BLACK.colour,
         at: [
             (X2D.bed.0 - (hi[0] - lo[0])) / 2 - lo[0],
@@ -50,7 +50,7 @@ pub fn keyhole_insert() -> Result<(Solid, Vec<u8>, String), String> {
         ],
     }])
     .map_err(|e| e.to_string())?;
-    let e = ll_print::estimate::filament(&solid, 1, ll_print::estimate::STRUCTURAL, PETG_HF_BLACK);
+    let e = ll_print::estimate::filament(&solid, 1, ll_print::estimate::STRUCTURAL, &PETG_HF_BLACK);
     let t = ll_print::estimate::plate_time(
         &[(&solid, 1)],
         ll_print::estimate::STRUCTURAL,

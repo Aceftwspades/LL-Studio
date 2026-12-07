@@ -8,6 +8,8 @@
 //! Studio 02.09.01.70 resolves them: PLA Basic 1.26, PETG HF 1.28 g/cm³
 //! (Generic PLA is 1.24, Generic PETG 1.27).
 
+use std::borrow::Cow;
+
 /// A printer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Printer {
@@ -42,15 +44,15 @@ pub const X2D: Printer = Printer {
 };
 
 /// A filament: a line and colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Filament {
     /// Name, as Bambu Studio shows it.
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     /// Material type (`PLA`, `PETG`, ...).
-    pub kind: &'static str,
+    pub kind: Cow<'static, str>,
     /// The filament line, as Bambu Studio's system presets name it
     /// (`Bambu PLA Basic`); with a printer's `filament_suffix`, its preset.
-    pub line: &'static str,
+    pub line: Cow<'static, str>,
     /// Colour, RGBA.
     pub colour: [u8; 4],
     /// Density, mg/cm³: Bambu Studio's system preset's
@@ -60,18 +62,18 @@ pub struct Filament {
 
 /// Bambu PLA Basic, Black: the default for structural parts.
 pub const PLA_BASIC_BLACK: Filament = Filament {
-    name: "Bambu PLA Basic Black",
-    kind: "PLA",
-    line: "Bambu PLA Basic",
+    name: Cow::Borrowed("Bambu PLA Basic Black"),
+    kind: Cow::Borrowed("PLA"),
+    line: Cow::Borrowed("Bambu PLA Basic"),
     colour: [0x00, 0x00, 0x00, 0xFF],
     density: 1_260,
 };
 
 /// Bambu PLA Basic, Jade White.
 pub const PLA_BASIC_JADE_WHITE: Filament = Filament {
-    name: "Bambu PLA Basic Jade White",
-    kind: "PLA",
-    line: "Bambu PLA Basic",
+    name: Cow::Borrowed("Bambu PLA Basic Jade White"),
+    kind: Cow::Borrowed("PLA"),
+    line: Cow::Borrowed("Bambu PLA Basic"),
     colour: [0xFF, 0xFF, 0xFF, 0xFF],
     density: 1_260,
 };
@@ -79,9 +81,9 @@ pub const PLA_BASIC_JADE_WHITE: Filament = Filament {
 /// Bambu PETG HF, Black: for parts under load (PLAN §9.2: keyhole
 /// inserts are PETG; PLA creeps).
 pub const PETG_HF_BLACK: Filament = Filament {
-    name: "Bambu PETG HF Black",
-    kind: "PETG",
-    line: "Bambu PETG HF",
+    name: Cow::Borrowed("Bambu PETG HF Black"),
+    kind: Cow::Borrowed("PETG"),
+    line: Cow::Borrowed("Bambu PETG HF"),
     colour: [0x00, 0x00, 0x00, 0xFF],
     density: 1_280,
 };
@@ -89,11 +91,52 @@ pub const PETG_HF_BLACK: Filament = Filament {
 /// The built-in filaments.
 pub const FILAMENTS: [Filament; 3] = [PLA_BASIC_BLACK, PLA_BASIC_JADE_WHITE, PETG_HF_BLACK];
 
+/// A filament's density by material type when no preset gives one,
+/// mg/cm³ (PLAN §9.2's table; Bambu's PLA Basic and PETG HF are a touch
+/// denser).
+#[must_use]
+pub fn density_of(kind: &str) -> u32 {
+    match kind {
+        "PETG" => 1_270,
+        "ASA" => 1_070,
+        "ABS" => 1_040,
+        "PC" => 1_200,
+        "TPU" => 1_210,
+        "PA" => 1_140,
+        _ => 1_240,
+    }
+}
+
 impl Filament {
     /// The built-in filament named `name`.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         FILAMENTS.into_iter().find(|f| f.name == name)
+    }
+
+    /// A catalogue colour as a filament: its line's built-in density if
+    /// one of ours is that line, else its type's ([`density_of`]); a
+    /// gradient or multi-colour spool takes its first colour.
+    #[must_use]
+    pub fn from_catalogue(c: &crate::catalogue::Colour) -> Self {
+        let line = c.preset_line();
+        let kind = c
+            .line
+            .split([' ', '-'])
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let density = FILAMENTS
+            .iter()
+            .find(|f| f.line == line)
+            .map_or_else(|| density_of(&kind), |f| f.density);
+        Self {
+            name: Cow::Owned(c.full_name()),
+            kind: Cow::Owned(kind),
+            line: Cow::Owned(line),
+            colour: c.rgba.first().copied().unwrap_or([0, 0, 0, 0xFF]),
+            density,
+        }
     }
 
     /// Its Bambu Studio system preset for `printer`

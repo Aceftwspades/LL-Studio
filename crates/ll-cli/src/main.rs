@@ -6,6 +6,7 @@
 mod bendfit;
 mod catalog;
 mod coupon;
+mod filaments;
 mod inlay;
 mod mockup;
 mod sign;
@@ -106,7 +107,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]]] [--filament-price NAME=PRICE]... [--bambu-project [--bambu-profiles DIR]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]]] [--filament-price NAME=PRICE]... [--print-filament NAME] [--bambu-project [--bambu-profiles DIR]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -172,6 +173,8 @@ USAGE:
                                         to each wall, for sheets that vary; with --printed-frame
                                         the combs stand in notches in its walls, open at the
                                         front where its lip holds the front layer: no glue);
+                                        --print-filament prints the combs, frame and jig corners in
+                                        another Bambu filament (`ll-cli filaments` lists them);
                                         --bambu-project writes each 3MF as a Bambu Studio project
                                         for the X2D, its settings read from your Bambu Studio's
                                         presets (--bambu-profiles: the folder holding BBL.json, if
@@ -225,6 +228,9 @@ USAGE:
                                         layers meet; --transparent for no wall or background
                                         (needs a GPU, or lavapipe on Linux); --out FILE.glb writes
                                         a 3D model instead (flat colours, charred edges; no GPU)
+    ll-cli filaments [--bambu-profiles DIR] [WORDS]
+                                        Bambu's filament colours, from your Bambu Studio, those
+                                        whose names hold every word (e.g. `filaments basic white`)
     ll-cli print-coupon [--thickness MM] [--diffuser | --hardware | --bond | --joints] [--out-dir DIR]
                                         the print fit coupon: 11 ply slots, the ply's thickness
                                         −0.1 to +0.4 mm, numbered in hundredths; print it, try a
@@ -1085,6 +1091,18 @@ fn run(args: &[String]) -> ExitCode {
                 }
             },
             Err(e) => usage(&e),
+        },
+        [a, rest @ ..] if a == "filaments" => match filaments::main(rest) {
+            Ok(lines) => {
+                for l in &lines {
+                    out::line(l);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                out::err_line(&format!("error: {e}"));
+                ExitCode::FAILURE
+            }
         },
         [a, rest @ ..] if a == "print-coupon" => match print::main(rest) {
             Ok(()) => ExitCode::SUCCESS,

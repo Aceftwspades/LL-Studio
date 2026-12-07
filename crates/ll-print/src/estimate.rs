@@ -53,7 +53,7 @@ pub struct Estimate {
 /// The filament for `count` copies of `solid` printed with `process` in
 /// `filament`.
 #[must_use]
-pub fn filament(solid: &Solid, count: u32, process: Process, filament: Filament) -> Estimate {
+pub fn filament(solid: &Solid, count: u32, process: Process, filament: &Filament) -> Estimate {
     let (mut vertical, mut horizontal) = (0.0f64, 0.0f64);
     for t in &solid.triangles {
         let p = t.map(|i| solid.vertices[i as usize].map(f64::from));
@@ -327,7 +327,7 @@ mod tests {
             &block(20_000, 20_000, 2_000),
             1,
             STRUCTURAL,
-            PLA_BASIC_BLACK,
+            &PLA_BASIC_BLACK,
         );
         let solid_g = 0.8 * 1.26; // 800 mm³ at 1.26 g/cm³
         assert!((thin.grams - solid_g).abs() < 1e-9, "{}", thin.grams);
@@ -339,7 +339,7 @@ mod tests {
             &block(50_000, 50_000, 50_000),
             1,
             STRUCTURAL,
-            PLA_BASIC_BLACK,
+            &PLA_BASIC_BLACK,
         );
         let mm3 = 13_400.0 + (125_000.0 - 13_400.0) * 0.15;
         assert!(
@@ -352,7 +352,7 @@ mod tests {
             &block(20_000, 20_000, 2_000),
             4,
             STRUCTURAL,
-            PLA_BASIC_BLACK,
+            &PLA_BASIC_BLACK,
         );
         assert!((four.grams - 4.0 * thin.grams).abs() < 1e-9);
     }
@@ -388,21 +388,21 @@ mod tests {
         t.add(PETG_HF_BLACK, e(4.0));
         t.add(PLA_BASIC_BLACK, e(5.0));
         t.add(PLA_BASIC_JADE_WHITE, e(2.0));
-        let names: Vec<&str> = t.0.iter().map(|(f, _)| f.name).collect();
+        let names: Vec<&str> = t.0.iter().map(|(f, _)| &*f.name).collect();
         assert_eq!(
             names,
             [
-                PLA_BASIC_BLACK.name,
-                PETG_HF_BLACK.name,
-                PLA_BASIC_JADE_WHITE.name
+                &*PLA_BASIC_BLACK.name,
+                &*PETG_HF_BLACK.name,
+                &*PLA_BASIC_JADE_WHITE.name
             ]
         );
         assert!((t.0[0].1.grams - 15.0).abs() < 1e-12 && (t.0[0].1.metres - 5.0).abs() < 1e-12);
 
         let p = parse_prices("Bambu PLA Basic=20; Bambu PLA Basic Black = 18.5\nOther=3").unwrap();
-        assert_eq!(price_for(&p, PLA_BASIC_BLACK.name), Some(18.5));
-        assert_eq!(price_for(&p, PLA_BASIC_JADE_WHITE.name), Some(20.0));
-        assert_eq!(price_for(&p, PETG_HF_BLACK.name), None);
+        assert_eq!(price_for(&p, &PLA_BASIC_BLACK.name), Some(18.5));
+        assert_eq!(price_for(&p, &PLA_BASIC_JADE_WHITE.name), Some(20.0));
+        assert_eq!(price_for(&p, &PETG_HF_BLACK.name), None);
         assert_eq!(parse_prices("").unwrap(), []);
         assert_eq!(parse_prices("A=1; A=2").unwrap(), [("A".to_owned(), 2.0)]);
         for bad in ["Bambu PLA", "=3", "A=cheap", "A=-1", "A=2000"] {

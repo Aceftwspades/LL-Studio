@@ -96,6 +96,9 @@ pub(crate) struct Options {
     /// `--bambu-profiles DIR`: where Bambu Studio's presets are (a folder
     /// holding `BBL.json`), when not where Bambu Studio keeps them.
     pub(crate) bambu_profiles: Option<String>,
+    /// `--print-filament NAME`: the filament for the printed structural
+    /// parts (combs, frame, jig corners).
+    pub(crate) print_filament: Option<String>,
     /// `--printed-jig`: printed jig corners in place of corner locators.
     pub(crate) printed_jig: bool,
     /// `--printed-frame`: a one-piece printed frame.
@@ -178,6 +181,7 @@ impl Default for Options {
             printed_keyhole: false,
             bambu_project: false,
             bambu_profiles: None,
+            print_filament: None,
             printed_jig: false,
             printed_frame: false,
             frame_joint: None,
@@ -338,6 +342,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
         .insert_hole
         .filter(|_| p.make.frame_back && o.printed_frame);
     p.make.printed_keyhole = p.make.frame_back && o.printed_keyhole;
+
     p.make.printed_jig = o.fence && o.printed_jig;
     p.make.printed_frame = o.printed_frame;
     p.make.frame_joint_um = o.frame_joint.filter(|_| o.printed_frame);
@@ -421,7 +426,11 @@ pub(crate) fn wood_of_layers(
 /// Evaluates, reports, gates and nests the mandala.
 pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     let machine_notes = crate::piece::machine_check(&o.rules, o.stock)?;
-    let p = piece(o);
+    let mut p = piece(o);
+    if let Some(name) = &o.print_filament {
+        let f = crate::filaments::pick(name, o.bambu_profiles.as_deref())?;
+        p.make.print_filament = Some(ll_engine::filament::record(&f));
+    }
     let others = other_woods(o)?;
     let wood_of = wood_of_layers(o, p.layers.len(), &others)?;
     // Checked with the strictest rules of every wood used.
@@ -642,7 +651,12 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         }
     }
     if o.bambu_project {
-        bambu_projects(&mut prints, &mut report, o.bambu_profiles.as_deref())?;
+        bambu_projects(
+            &mut prints,
+            &mut report,
+            o.bambu_profiles.as_deref(),
+            &ll_engine::filament::structural(&p),
+        )?;
     }
     let acks: BTreeSet<IssueId> = if o.rules.accept_notes {
         eval.issues
@@ -1052,6 +1066,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--min-gap" => o.rules.min_gap = Some(um(val, name)?),
             "--material" => o.rules.material = val.ok_or("--material needs an id")?.clone(),
             "--sheet" => o.stock = sheet(val)?,
+            "--print-filament" => {
+                o.print_filament = Some(val.ok_or("--print-filament needs a filament")?.to_owned());
+            }
             "--bambu-profiles" => {
                 o.bambu_profiles = Some(val.ok_or("--bambu-profiles needs a folder")?.to_owned());
             }
@@ -1475,8 +1492,8 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     if o.printed_jig && !(o.fence && o.glued) {
         return Err("--printed-jig goes with --fence on a glued piece".to_owned());
     }
-    if o.bambu_profiles.is_some() && !o.bambu_project {
-        return Err("--bambu-profiles goes with --bambu-project".to_owned());
+    if o.bambu_profiles.is_some() && !o.bambu_project && o.print_filament.is_none() {
+        return Err("--bambu-profiles goes with --bambu-project or --print-filament".to_owned());
     }
     if o.printed_keyhole && !o.frame_back {
         return Err("--printed-keyhole goes on the --frame-back panel".to_owned());
@@ -1607,6 +1624,7 @@ fn bambu_projects(
     prints: &mut [(String, Vec<u8>)],
     report: &mut Vec<String>,
     profiles: Option<&str>,
+    structural: &ll_print::printer::Filament,
 ) -> Result<(), String> {
     use ll_print::bambu_settings::{Kind, Slot, project_settings};
     use ll_print::printer::{Filament, X2D};
@@ -1626,6 +1644,7 @@ fn bambu_projects(
             .iter()
             .map(|s| {
                 let f = Filament::named(&s.name)
+                    .or_else(|| (structural.name == s.name).then(|| structural.clone()))
                     .ok_or_else(|| format!("{name}: no Bambu preset for {:?}", s.name))?;
                 Ok(Slot {
                     preset: f.preset(&X2D),
@@ -1775,7 +1794,92 @@ mod tests {
                 r#"{"filament_id":"GFA00","nozzle_temperature":["220"]}"#,
             );
         }
+        put(
+            "BBL/filament/Bambu PLA Matte @BBL X2D 0.4 nozzle.json",
+            r#"{"filament_id":"GFA01","nozzle_temperature":["220"]}"#,
+        );
+        put(
+            "BBL/filament/filaments_color_codes.json",
+            r##"{"data":[{"fila_color_code":"11102","fila_id":"GFA01","fila_type":"PLA Matte","fila_color_name":{"en":"Ash Gray"},"fila_color":["#9B9EA0FF"]}]}"##,
+        );
         d
+    }
+
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "removes its test preset folder")]
+    fn a_catalogue_filament_prints_the_structural_parts() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let dir = bambu_profiles("pick");
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--printed-frame",
+            "--combs",
+            "--print-filament",
+            "pla matte ash gray",
+            "--bambu-project",
+            "--bambu-profiles",
+            dir.to_str().unwrap(),
+        ]))
+        .unwrap();
+        let out = run(&o).unwrap();
+        // The combs and the frame in it, the BOM and the steps.
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.starts_with("info: combs:") && l.contains("of Bambu PLA Matte Ash Gray")),
+            "{:?}",
+            out.report
+        );
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.contains("filament 1 \"Bambu PLA Matte @BBL X2D 0.4 nozzle\"")),
+            "{:?}",
+            out.report
+        );
+        let bom = out.assembly.join("\n");
+        assert!(bom.contains("edge comb, Bambu PLA Matte Ash Gray"), "{bom}");
+        assert!(
+            bom.contains("1.75 mm filament, Bambu PLA Matte Ash Gray"),
+            "{bom}"
+        );
+        assert!(!bom.contains("PLA Basic Black"), "{bom}");
+        assert!(
+            out.assembly
+                .iter()
+                .any(|l| l.contains("flat in Bambu PLA Matte Ash Gray")),
+            "{:?}",
+            out.assembly
+        );
+        // The project's filament is the colour picked.
+        let combs = &out.prints.iter().find(|p| p.0 == "combs.3mf").unwrap().1;
+        let mut a = zip::ZipArchive::new(std::io::Cursor::new(combs.as_slice())).unwrap();
+        let mut s = String::new();
+        std::io::Read::read_to_string(
+            &mut a.by_name("Metadata/project_settings.config").unwrap(),
+            &mut s,
+        )
+        .unwrap();
+        assert!(s.contains("\"#9B9EA0\""), "{s}");
+        // A name that's neither built in nor in the catalogue.
+        let (bad, _) = parse(&args(&[
+            "--combs",
+            "--print-filament",
+            "PLA Basic Plaid",
+            "--bambu-profiles",
+            dir.to_str().unwrap(),
+        ]))
+        .unwrap();
+        assert!(
+            run(&bad)
+                .err()
+                .unwrap_or_default()
+                .contains("no filament \"PLA Basic Plaid\"")
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

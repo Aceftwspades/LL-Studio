@@ -511,7 +511,7 @@ fn assembly_steps_without_frame(
                 format!(
                     "Combs: print {} edge combs (combs.3mf) flat in {}, Bambu Studio's elephant-foot compensation at 0 (the combs allow for it). Each slot fits its own layer{} and every finger holds the {} mm gap.",
                     sites.len(),
-                    ll_print::printer::PLA_BASIC_BLACK.name,
+                    crate::filament::structural(piece).name,
                     if piece.make.comb_ribs {
                         ", with a crush rib on each wall that gives as the layer goes in (a sheet up to 0.3 mm thinner or thicker than its slot still holds),"
                     } else {
@@ -877,7 +877,7 @@ pub fn bom_priced(
     prices: &[(String, f64)],
 ) -> Vec<ll_export::bom::Line> {
     use ll_print::estimate::{STRUCTURAL, filament};
-    use ll_print::printer::{PLA_BASIC_BLACK, PLA_BASIC_JADE_WHITE};
+    use ll_print::printer::PLA_BASIC_JADE_WHITE;
     let mut tally = ll_print::estimate::Tally::default();
     let material = woods.first().map_or("", String::as_str);
     use ll_export::bom::{Fab, Line};
@@ -967,17 +967,13 @@ pub fn bom_priced(
     if let Ok(Some(j)) = crate::jig::jig_corners(piece, stock, thickness) {
         for solid in &j.solids {
             tally.add(
-                PLA_BASIC_BLACK,
-                filament(solid, 1, STRUCTURAL, PLA_BASIC_BLACK),
+                j.filament.clone(),
+                filament(solid, 1, STRUCTURAL, &j.filament),
             );
         }
         out.push(Line::new(
             Fab::Print,
-            format!(
-                "jig corner ({} mm tall), {}",
-                mm(j.height),
-                ll_print::printer::PLA_BASIC_BLACK.name
-            ),
+            format!("jig corner ({} mm tall), {}", mm(j.height), j.filament.name),
             "2",
             format!(
                 "the gluing jig: print jig.3mf upright, no supports; {}",
@@ -987,10 +983,11 @@ pub fn bom_priced(
     }
     if crate::frame_print::frame_printed(piece) {
         let made = crate::frame_print::printed_frame(piece, stock, thickness).ok();
+        let structural = crate::filament::structural(piece);
         for solid in made.iter().flat_map(|f| &f.solids) {
             tally.add(
-                PLA_BASIC_BLACK,
-                filament(solid, 1, STRUCTURAL, PLA_BASIC_BLACK),
+                structural.clone(),
+                filament(solid, 1, STRUCTURAL, &structural),
             );
         }
         let words = made
@@ -1018,7 +1015,7 @@ pub fn bom_priced(
                 } else {
                     ""
                 },
-                ll_print::printer::PLA_BASIC_BLACK.name
+                structural.name
             ),
             n.to_string(),
             format!("print {files} front face down, no supports{words}"),
@@ -1086,7 +1083,7 @@ pub fn bom_priced(
     if piece.make.combs && matches!(piece.assembly, Assembly::Spaced { .. }) && n > 1 {
         out.push(Line::new(
             Fab::Print,
-            format!("edge comb, {}", ll_print::printer::PLA_BASIC_BLACK.name),
+            format!("edge comb, {}", crate::filament::structural(piece).name),
             crate::combs::sites(&piece.outline).len().to_string(),
             match crate::combs::combs(
                 piece,
@@ -1097,8 +1094,8 @@ pub fn bom_priced(
                 Ok(c) => {
                     let n = u32::try_from(c.sites.len()).unwrap_or(0);
                     tally.add(
-                        c.filament,
-                        filament(&c.comb.solid, n, STRUCTURAL, c.filament),
+                        c.filament.clone(),
+                        filament(&c.comb.solid, n, STRUCTURAL, &c.filament),
                     );
                     format!(
                         "holds the layers by their edges; print combs.3mf flat; {}",
@@ -1201,7 +1198,7 @@ pub fn bom_priced(
                 Ok((solid, _, words)) => {
                     tally.add(
                         PLA_BASIC_JADE_WHITE,
-                        filament(&solid, 1, ll_print::diffuser::SOLID, PLA_BASIC_JADE_WHITE),
+                        filament(&solid, 1, ll_print::diffuser::SOLID, &PLA_BASIC_JADE_WHITE),
                     );
                     format!("print diffuser.3mf flat, solid; {words}")
                 }
@@ -1234,7 +1231,7 @@ pub fn bom_priced(
         ));
     }
     for (f, e) in &tally.0 {
-        let cost = ll_print::estimate::price_for(prices, f.name).map_or_else(String::new, |p| {
+        let cost = ll_print::estimate::price_for(prices, &f.name).map_or_else(String::new, |p| {
             format!("; about {:.2} at {p:.2} a kg", e.grams / 1_000.0 * p)
         });
         out.push(Line::new(
@@ -1295,7 +1292,7 @@ fn back_panel_lines(
                 Ok((solid, _, words)) => {
                     tally.add(
                         PETG_HF_BLACK,
-                        filament(&solid, 1, STRUCTURAL, PETG_HF_BLACK),
+                        filament(&solid, 1, STRUCTURAL, &PETG_HF_BLACK),
                     );
                     format!(
                         "print keyhole.3mf keyhole face down, no supports; glue with {}; {words}",

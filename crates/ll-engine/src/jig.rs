@@ -8,7 +8,7 @@ use ll_core::geom::Point;
 use ll_core::ops::{Bool, Shape, boolean, offset, total_area2};
 use ll_mesh::solid::Solid;
 use ll_model::project::Piece;
-use ll_print::printer::{PLA_BASIC_BLACK, X2D};
+use ll_print::printer::X2D;
 
 /// Room left round printed parts on the bed, and between the two corners,
 /// µm.
@@ -25,6 +25,8 @@ pub struct JigCorners {
     pub height: i32,
     /// The print check, when it finds something.
     pub check: Option<String>,
+    /// The filament they're printed in (the piece's structural filament).
+    pub filament: ll_print::printer::Filament,
 }
 
 /// Cut-file shapes (y down) as plate shapes (y up): the same outline seen
@@ -138,10 +140,11 @@ pub fn jig_corners(
         at: [at, at],
         height,
         check,
+        filament: crate::filament::structural(piece),
     }))
 }
 
-/// The corners' 3MF: both on one plate, PLA Basic Black.
+/// The corners' 3MF: both on one plate, in their filament.
 ///
 /// # Errors
 /// When writing fails (a bug).
@@ -154,8 +157,8 @@ pub fn three_mf(j: &JigCorners) -> Result<Vec<u8>, String> {
         .map(|(k, (solid, at))| ll_print::Part {
             name: format!("jig corner {}", k + 1),
             solid,
-            material: PLA_BASIC_BLACK.name.to_owned(),
-            colour: PLA_BASIC_BLACK.colour,
+            material: j.filament.name.to_string(),
+            colour: j.filament.colour,
             at,
         })
         .collect();
@@ -178,7 +181,7 @@ pub fn stl(j: &JigCorners) -> Vec<u8> {
 pub fn filament_words(j: &JigCorners) -> String {
     let (mut g, mut m) = (0.0, 0.0);
     for s in &j.solids {
-        let e = ll_print::estimate::filament(s, 1, ll_print::estimate::STRUCTURAL, PLA_BASIC_BLACK);
+        let e = ll_print::estimate::filament(s, 1, ll_print::estimate::STRUCTURAL, &j.filament);
         g += e.grams;
         m += e.metres;
     }
@@ -189,7 +192,7 @@ pub fn filament_words(j: &JigCorners) -> String {
     );
     format!(
         "about {g:.0} g ({m:.1} m) of {}, {}, an estimate",
-        PLA_BASIC_BLACK.name,
+        j.filament.name,
         ll_print::estimate::time_words(t)
     )
 }

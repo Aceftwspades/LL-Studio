@@ -115,7 +115,7 @@ pub(crate) fn run(o: &Options) -> Result<(Files, Vec<String>), String> {
                 &c.solid,
                 1,
                 ll_print::estimate::STRUCTURAL,
-                ll_print::printer::PLA_BASIC_BLACK
+                &ll_print::printer::PLA_BASIC_BLACK
             )
             .grams
         ),
@@ -140,7 +140,7 @@ fn diffuser() -> Result<(Files, Vec<String>), String> {
         .map(|(((_, s), name), k)| ll_print::Part {
             name: name.clone(),
             solid: s,
-            material: white.name.to_owned(),
+            material: white.name.to_string(),
             colour: white.colour,
             // Four 30 mm squares 5 mm apart, in the middle of the plate.
             at: [60_500 + k * 35_000, 113_000, 0],
@@ -164,13 +164,13 @@ fn hardware() -> Result<(Files, Vec<String>), String> {
     let bytes = ll_print::threemf::three_mf(&[ll_print::Part {
         name: "fit_coupon_hardware".to_owned(),
         solid: &c.solid,
-        material: pla.name.to_owned(),
+        material: pla.name.to_string(),
         colour: pla.colour,
         at: [(x2d.bed.0 - c.size.0) / 2, (x2d.bed.1 - c.size.1) / 2, 0],
     }])
     .map_err(|e| e.to_string())?;
     let mm = ll_export::svg::write::mm;
-    let e = ll_print::estimate::filament(&c.solid, 1, ll_print::estimate::STRUCTURAL, pla);
+    let e = ll_print::estimate::filament(&c.solid, 1, ll_print::estimate::STRUCTURAL, &pla);
     let t = ll_print::estimate::plate_time(
         &[(&c.solid, 1)],
         ll_print::estimate::STRUCTURAL,
@@ -228,7 +228,7 @@ fn bond() -> Result<(Files, Vec<String>), String> {
         .map(|(name, s, f, at)| ll_print::Part {
             name: (*name).to_owned(),
             solid: s,
-            material: f.name.to_owned(),
+            material: f.name.to_string(),
             colour: f.colour,
             at: [at.0 + shift.0, at.1 + shift.1, 0],
         })
@@ -245,23 +245,23 @@ fn bond() -> Result<(Files, Vec<String>), String> {
         ll_print::Part {
             name: "INTERLOCK PLA".to_owned(),
             solid: &lap_pla,
-            material: PLA_BASIC_JADE_WHITE.name.to_owned(),
+            material: PLA_BASIC_JADE_WHITE.name.to_string(),
             colour: PLA_BASIC_JADE_WHITE.colour,
             at,
         },
         ll_print::Part {
             name: "INTERLOCK PETG".to_owned(),
             solid: &lap_petg,
-            material: PETG_HF_BLACK.name.to_owned(),
+            material: PETG_HF_BLACK.name.to_string(),
             colour: PETG_HF_BLACK.colour,
             at,
         },
     ])
     .map_err(|e| e.to_string())?;
-    let grams = |solids: &[&ll_mesh::solid::Solid], f| {
+    let grams = |solids: &[&ll_mesh::solid::Solid], f: ll_print::printer::Filament| {
         solids
             .iter()
-            .map(|s| ll_print::estimate::filament(s, 1, ll_print::estimate::STRUCTURAL, f).grams)
+            .map(|s| ll_print::estimate::filament(s, 1, ll_print::estimate::STRUCTURAL, &f).grams)
             .sum::<f64>()
     };
     let t = ll_print::estimate::plate_time(
@@ -336,7 +336,7 @@ fn joints() -> Result<(Files, Vec<String>), String> {
         .map(|(name, s, at)| ll_print::Part {
             name: name.clone(),
             solid: s,
-            material: PLA_BASIC_BLACK.name.to_owned(),
+            material: PLA_BASIC_BLACK.name.to_string(),
             colour: PLA_BASIC_BLACK.colour,
             at: [at[0] + shift[0], at[1] + shift[1], 0],
         })
@@ -347,7 +347,7 @@ fn joints() -> Result<(Files, Vec<String>), String> {
     let grams: f64 = solids
         .iter()
         .map(|(s, _)| {
-            ll_print::estimate::filament(s, 1, ll_print::estimate::STRUCTURAL, PLA_BASIC_BLACK)
+            ll_print::estimate::filament(s, 1, ll_print::estimate::STRUCTURAL, &PLA_BASIC_BLACK)
                 .grams
         })
         .sum();

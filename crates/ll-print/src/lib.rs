@@ -6,6 +6,7 @@
 //! - [`bambu_settings`]: a Bambu project's settings, resolved from Bambu
 //!   Studio's system presets.
 //! - [`bond`]: the bond-test coupon's PLA and PETG tab pairs.
+//! - [`catalogue`]: Bambu's filament colour catalogue, by name.
 //! - [`comb`]: edge combs that hold a spaced stack by its edge.
 //! - [`coupon`]: the print fit coupon's ply slots.
 //! - [`dfm`]: what a slicer can't print well (thin walls, narrow gaps).
@@ -26,6 +27,7 @@
 pub mod bambu;
 pub mod bambu_settings;
 pub mod bond;
+pub mod catalogue;
 pub mod comb;
 pub mod coupon;
 pub mod dfm;
