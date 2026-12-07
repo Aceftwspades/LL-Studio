@@ -103,24 +103,87 @@ fn crossing_pixel(a: Point, b: Point, c: Point, d: Point) -> Option<Pixel> {
     Some((coord(a.x, b.x), coord(a.y, b.y)))
 }
 
-/// Does segment `ab` meet the closed square of pixel `px`?
+/// Does segment `ab` meet pixel `px`? Pixels are half-open squares,
+/// `[c − h, c + h)` on each axis, as [`pixel_of`] assigns points, so a point
+/// on the line between two pixels belongs to exactly one of them. (With
+/// closed squares a segment lying along that line met both rows, and the
+/// order it took them in depended on its direction, so the same segment
+/// walked both ways zigzagged into crossing edges.)
 fn hits(a: Point, b: Point, px: Pixel) -> bool {
     let c = centre(px);
     let h = GRID / 2;
-    let (x0, x1, y0, y1) = (c.x - h, c.x + h, c.y - h, c.y + h);
-    if a.x.max(b.x) < x0 || a.x.min(b.x) > x1 || a.y.max(b.y) < y0 || a.y.min(b.y) > y1 {
-        return false;
+    let (x0, x1, y0, y1) = (
+        i128::from(c.x - h),
+        i128::from(c.x + h),
+        i128::from(c.y - h),
+        i128::from(c.y + h),
+    );
+    let (ax, ay) = (i128::from(a.x), i128::from(a.y));
+    let (dx, dy) = (i128::from(b.x) - ax, i128::from(b.y) - ay);
+    // The points a + t·d, t in [0, 1], with lo ≤ x < hi and lo ≤ y < hi.
+    // Each bound gives t a bound, t = num / den with den > 0; track the
+    // greatest lower and least upper bound, each closed or open.
+    #[derive(Clone, Copy)]
+    struct Bound {
+        num: i128,
+        den: i128,
+        open: bool,
     }
-    let s: Vec<i128> = [
-        Point::new(x0, y0),
-        Point::new(x1, y0),
-        Point::new(x1, y1),
-        Point::new(x0, y1),
-    ]
-    .iter()
-    .map(|&q| orient(a, b, q).signum())
-    .collect();
-    !(s.iter().all(|&v| v > 0) || s.iter().all(|&v| v < 0))
+    let less = |p: Bound, q: Bound| p.num * q.den < q.num * p.den;
+    let mut lo = Bound {
+        num: 0,
+        den: 1,
+        open: false,
+    };
+    let mut hi = Bound {
+        num: 1,
+        den: 1,
+        open: false,
+    };
+    for (start, d, min, max) in [(ax, dx, x0, x1), (ay, dy, y0, y1)] {
+        if d == 0 {
+            if start < min || start >= max {
+                return false;
+            }
+            continue;
+        }
+        // start + t·d ≥ min (closed) and start + t·d < max (open).
+        let (t_min, t_max) = if d > 0 {
+            (
+                Bound {
+                    num: min - start,
+                    den: d,
+                    open: false,
+                },
+                Bound {
+                    num: max - start,
+                    den: d,
+                    open: true,
+                },
+            )
+        } else {
+            (
+                Bound {
+                    num: start - max,
+                    den: -d,
+                    open: true,
+                },
+                Bound {
+                    num: start - min,
+                    den: -d,
+                    open: false,
+                },
+            )
+        };
+        // d > 0: t ≥ t_min, t < t_max; d < 0: t > t_min (from max), t ≤ t_max.
+        if less(lo, t_min) || (!less(t_min, lo) && t_min.open) {
+            lo = t_min;
+        }
+        if less(t_max, hi) || (!less(hi, t_max) && t_max.open) {
+            hi = t_max;
+        }
+    }
+    less(lo, hi) || (!less(hi, lo) && !lo.open && !hi.open)
 }
 
 /// A static spatial index: items registered in every bucket their box
@@ -519,6 +582,32 @@ mod tests {
             3,
             "the near-duplicate corner is one vertex: {ends:?}"
         );
+    }
+
+    #[test]
+    fn a_segment_along_a_pixel_edge_takes_one_row_either_way() {
+        // Found by the arrange fuzz target: clustering moves endpoints onto
+        // y = 65525, the line between two rows of pixels. Paths 0 and 2 are
+        // then one segment, walked both ways; with closed pixels it met
+        // both rows, and each direction zigzagged across them differently,
+        // so the two walks crossed.
+        let paths = [
+            line(0, (65_282, 65_532), (65_345, 65_531)),
+            line(1, (65_283, 65_516), (65_323, 65_533)),
+            line(2, (65_343, 65_525), (65_277, 65_534)),
+            line(3, (65_275, 65_525), (65_349, 65_515)),
+        ];
+        assert_planar(&node(&paths));
+        // A pixel holds its lower and left edges, not its upper and right.
+        assert!(hits(Point::new(0, 5), Point::new(20, 5), (1, 1)));
+        assert!(!hits(Point::new(0, 5), Point::new(20, 5), (1, 0)));
+        assert!(hits(Point::new(5, -20), Point::new(5, 20), (1, 0)));
+        assert!(!hits(Point::new(5, -20), Point::new(5, 20), (0, 0)));
+        // A segment ending on a pixel's upper edge doesn't meet it; one
+        // through its lower-left corner does.
+        assert!(!hits(Point::new(10, 30), Point::new(10, 15), (1, 1)));
+        assert!(hits(Point::new(0, 0), Point::new(10, 10), (1, 1)));
+        assert!(!hits(Point::new(20, 0), Point::new(30, -10), (1, 1)));
     }
 
     #[test]
