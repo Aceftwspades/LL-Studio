@@ -46,6 +46,8 @@ pub enum Role {
     Comb,
     /// The one-piece printed frame: its walls and its lip.
     PrintedFrame,
+    /// A ring of LED strip in a gap, on its edge, facing in.
+    LedStrip,
 }
 
 /// A part's shape, µm, centred like the layers.
@@ -341,6 +343,42 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
             }
         }
     }
+    // LED rings: each a band of strip on its edge in its gap, centred, on
+    // the frame wall's inside face (or round the comb spines), facing in.
+    let framed = piece.make.frame || crate::frame_print::frame_printed(piece);
+    let face = if framed || !piece.make.combs {
+        ll_print::frame::FIT
+    } else {
+        ll_print::comb::SPINE + ll_print::frame::FIT
+    };
+    for r in &piece.make.led_rings {
+        let (Some(st), Ok(g)) = (r.strip(), usize::try_from(r.gap)) else {
+            continue;
+        };
+        let Some(&depth) = gaps.get(g) else {
+            continue;
+        };
+        // On the wall the strip's back is against the face; round the
+        // spines it wraps their outside.
+        let (inner, outer) = if framed || !piece.make.combs {
+            (face - st.height, face)
+        } else {
+            (face, face + st.height)
+        };
+        if let (Some(a), Some(b)) = (grown(piece, outer), grown(piece, inner)) {
+            let band = boolean(&a, &b, Bool::Difference).unwrap_or_default();
+            let thick = st.width.min(depth);
+            parts.push(Part {
+                role: Role::LedStrip,
+                outline: outlines.len(),
+                at: (0, 0),
+                z: z_of(g) + t + (depth - thick) / 2,
+                thick,
+                grain: (0, 0),
+            });
+            outlines.push(Outline::Shapes(band));
+        }
+    }
     grain_from_plan(piece, t, stock, wood_of, &mut parts);
     Scene {
         outlines,
@@ -421,7 +459,7 @@ fn grain_from_plan(
             },
             Role::FrameLip => lip,
             Role::FrameBack => back,
-            Role::Diffuser | Role::Comb | Role::PrintedFrame => Some((0, 0)),
+            Role::Diffuser | Role::Comb | Role::PrintedFrame | Role::LedStrip => Some((0, 0)),
         };
         part.grain = at.unwrap_or_else(|| spare.next().unwrap_or((0, 0)));
     }
@@ -539,6 +577,32 @@ mod tests {
         // An unset or zero entry takes the assembly's gap.
         p.gaps = vec![Um::ZERO, Um::new_checked(9_000).unwrap()];
         assert_eq!(p.gap_list(), [6_000, 9_000, 6_000]);
+    }
+
+    #[test]
+    fn an_led_ring_shows_in_its_gap() {
+        let gap = Um::new_checked(6_000).unwrap();
+        let mut p = piece(3, Assembly::Spaced { gap });
+        p.gaps = vec![Um::new_checked(12_000).unwrap()];
+        p.make.led_rings = vec![ll_model::led::Ring {
+            gap: 0,
+            strip: "btf-ws2812b-eco-60-ip30".to_owned(),
+            width_um: None,
+        }];
+        let s = scene(&p, 3_000, (304_800, 304_800));
+        let leds: Vec<&Part> = s
+            .parts
+            .iter()
+            .filter(|q| q.role == Role::LedStrip)
+            .collect();
+        assert_eq!(leds.len(), 1);
+        // The 10 mm strip centred in the 12 mm gap behind layer 2.
+        assert_eq!((leds[0].z, leds[0].thick), (3_000 + 1_000, 10_000));
+        // A band the strip's height deep, just inside the wall's face.
+        let Outline::Shapes(band) = &s.outlines[leds[0].outline] else {
+            unreachable!()
+        };
+        assert!(!band.is_empty());
     }
 
     #[test]

@@ -84,6 +84,8 @@ pub(super) fn instances(
                     Finish::Wood,
                 ),
                 Role::Diffuser => ([0.86, 0.86, 0.84], None, Finish::Acrylic),
+                // The LEDs' face: a warm white band.
+                Role::LedStrip => ([0.95, 0.9, 0.78], None, Finish::Plain),
                 // Black PLA (sRGB #000000 reads as a hole; a print's sheen
                 // is a little lighter).
                 Role::Comb | Role::PrintedFrame => ([0.05, 0.05, 0.05], None, Finish::Plain),
