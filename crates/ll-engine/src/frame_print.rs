@@ -65,28 +65,87 @@ fn plate_sites(piece: &Piece) -> Vec<(ll_core::geom::Point, (f64, f64))> {
         .collect()
 }
 
-/// The notches for `piece`'s edge combs in its printed frame's walls
-/// (plate coordinates, y up): at each comb site, from inside the outline
-/// out past the comb's spine, the comb's thickness wide, each with
-/// `ll_print::frame::NOTCH_FIT` all round. Empty without combs.
+/// The LED wires' channel in the printed frame's wall, µm: its width, and
+/// how far it goes into the wall past the frame's fit.
+pub const WIRE_CHANNEL: (i32, i32) = (4_000, 2_500);
+/// The hole in the screwed-on back panel over the wire channel, µm.
+pub const WIRE_HOLE: i32 = 5_000;
+
+/// A notch in the printed frame's walls, above the lip: where it stands on
+/// the outline (plate, y up), its outward direction, half its width and
+/// how far out it reaches, µm.
+#[derive(Clone, Copy, Debug)]
+struct Notch {
+    at: ll_core::geom::Point,
+    dir: (f64, f64),
+    half: i32,
+    out: i32,
+}
+
+/// Whether `piece`'s printed frame carries a wire channel: it has LED
+/// rings in its gaps.
+#[must_use]
+pub fn has_wire_channel(piece: &Piece) -> bool {
+    matches!(piece.assembly, Assembly::Spaced { .. }) && !piece.make.led_rings.is_empty()
+}
+
+/// The wire channel's place on the plate (y up): the bottom of the
+/// outline, straight down from its middle, and the outward direction.
+#[must_use]
+pub fn wire_channel_at(piece: &Piece) -> Option<(ll_core::geom::Point, (f64, f64))> {
+    if !has_wire_channel(piece) {
+        return None;
+    }
+    let ring = plate_outline(piece).ok()?.into_iter().next()?;
+    let r = ll_print::frame::reach(&ring, -core::f64::consts::FRAC_PI_2);
+    #[expect(clippy::cast_possible_truncation, reason = "within the piece")]
+    let y = -(libm::round(r) as i32);
+    Some((ll_core::geom::Point::new(0, y), (0.0, -1.0)))
+}
+
+/// Every notch in `piece`'s printed frame's walls: one per edge comb, and
+/// the LED wires' channel.
+fn wall_notches(piece: &Piece) -> Vec<Notch> {
+    use ll_print::comb::{SPINE, THICKNESS};
+    use ll_print::frame::{FIT, NOTCH_FIT};
+    let mut out = Vec::new();
+    if with_combs(piece) {
+        out.extend(plate_sites(piece).into_iter().map(|(at, dir)| Notch {
+            at,
+            dir,
+            half: THICKNESS / 2 + NOTCH_FIT,
+            out: SPINE + NOTCH_FIT,
+        }));
+    }
+    if let Some((at, dir)) = wire_channel_at(piece) {
+        out.push(Notch {
+            at,
+            dir,
+            half: WIRE_CHANNEL.0 / 2,
+            out: FIT + WIRE_CHANNEL.1,
+        });
+    }
+    out
+}
+
+/// The notches in `piece`'s printed frame's walls (plate coordinates, y
+/// up): at each comb site, from inside the outline out past the comb's
+/// spine, the comb's thickness wide, each with
+/// `ll_print::frame::NOTCH_FIT` all round; and with LED rings, the wires'
+/// channel ([`WIRE_CHANNEL`]) at the bottom.
 #[must_use]
 pub fn notches(piece: &Piece) -> Vec<ll_core::ops::Shape> {
-    use ll_print::comb::{SPINE, THICKNESS};
-    use ll_print::frame::NOTCH_FIT;
-    if !with_combs(piece) {
-        return Vec::new();
-    }
-    let w = f64::from(THICKNESS / 2 + NOTCH_FIT);
-    let (s0, s1) = (-1_000.0, f64::from(SPINE + NOTCH_FIT));
-    plate_sites(piece)
+    wall_notches(piece)
         .into_iter()
-        .map(|(at, (dx, dy))| {
+        .map(|n| {
+            let (dx, dy) = n.dir;
             let (px, py) = (-dy, dx);
+            let (s0, s1, w) = (-1_000.0, f64::from(n.out), f64::from(n.half));
             #[expect(clippy::cast_possible_truncation, reason = "within the piece")]
             let pt = |s: f64, t: f64| {
                 ll_core::geom::Point::new(
-                    libm::round(f64::from(at.x) + dx * s + px * t) as i32,
-                    libm::round(f64::from(at.y) + dy * s + py * t) as i32,
+                    libm::round(f64::from(n.at.x) + dx * s + px * t) as i32,
+                    libm::round(f64::from(n.at.y) + dy * s + py * t) as i32,
                 )
             };
             let mut ring = vec![pt(s0, -w), pt(s1, -w), pt(s1, w), pt(s0, w)];
@@ -100,18 +159,14 @@ pub fn notches(piece: &Piece) -> Vec<ll_core::ops::Shape> {
 
 /// The notches' centres on the plate, for keeping insert pockets clear.
 fn notch_centres(piece: &Piece) -> Vec<ll_core::geom::Point> {
-    use ll_print::comb::SPINE;
-    if !with_combs(piece) {
-        return Vec::new();
-    }
-    let mid = f64::from(SPINE) / 2.0;
     #[expect(clippy::cast_possible_truncation, reason = "within the piece")]
-    plate_sites(piece)
+    wall_notches(piece)
         .into_iter()
-        .map(|(at, (dx, dy))| {
+        .map(|n| {
+            let mid = f64::from(n.out) / 2.0;
             ll_core::geom::Point::new(
-                libm::round(f64::from(at.x) + dx * mid) as i32,
-                libm::round(f64::from(at.y) + dy * mid) as i32,
+                libm::round(f64::from(n.at.x) + n.dir.0 * mid) as i32,
+                libm::round(f64::from(n.at.y) + n.dir.1 * mid) as i32,
             )
         })
         .collect()
@@ -128,7 +183,8 @@ fn joints_clear_of_combs(piece: &Piece, middle: &[ll_core::geom::Point], cuts: &
             + ll_print::frame::JOINT_RANGE.end()
             + 2_000,
     );
-    plate_sites(piece).iter().all(|(at, _)| {
+    wall_notches(piece).iter().all(|n| {
+        let at = n.at;
         let a = libm::atan2(f64::from(at.y), f64::from(at.x));
         let r = ll_print::frame::reach(middle, a).max(1.0);
         let (w, lap) = (half / r, f64::from(ll_print::frame::LAP) / r);
@@ -185,7 +241,7 @@ pub fn cuts(piece: &Piece) -> Option<Vec<f64>> {
             .map(|i| piece_fits(&outer, &window, cuts, i, diagonal))
             .collect()
     };
-    let combs = with_combs(piece);
+    let combs = !wall_notches(piece).is_empty();
     let clear = |cuts: &[f64]| !combs || joints_clear_of_combs(piece, &middle, cuts);
     match &piece.outline {
         Outline::Circle { .. } => (2..=MAX_PIECES).find_map(|n| {
@@ -763,6 +819,43 @@ mod tests {
         // With combs, the combs stand in its walls.
         p.make.combs = true;
         assert!(frame_printed(&p));
+    }
+
+    #[test]
+    fn led_rings_get_a_wire_channel_at_the_bottom_of_the_frame() {
+        let mut p = mandala_piece(3, 150_000, 6_000, Wood::PLY);
+        p.make.printed_frame = true;
+        p.make.combs = true;
+        p.make.frame_back = true;
+        assert!(wire_channel_at(&p).is_none());
+        p.make.led_rings = vec![ll_model::led::Ring {
+            gap: 0,
+            strip: "btf-ws2812b-eco-60-ip30".to_owned(),
+            width_um: None,
+        }];
+        // Straight down from the middle, on the 150 mm circle.
+        let (at, dir) = wire_channel_at(&p).unwrap();
+        assert_eq!((at.x, dir), (0, (0.0, -1.0)));
+        assert!((at.y + 75_000).abs() <= 10, "{at:?}");
+        // Four comb notches and the channel; the frame still meshes.
+        assert_eq!(notches(&p).len(), 5);
+        let slabs = frame_slabs(&p, STOCK12, 3_000).unwrap();
+        assert!(ll_mesh::solid::slab_stack(&slabs).unwrap().is_closed());
+        // The screws keep clear of the channel too.
+        let pockets = pockets(&p, STOCK12, 3_000).unwrap().unwrap();
+        let mid = 75_000 + ll_print::frame::FIT + WIRE_CHANNEL.1 / 2;
+        for q in &pockets.at {
+            let d = libm::hypot(f64::from(q.x), f64::from(q.y + mid));
+            assert!(d >= f64::from(ll_print::frame::POCKET_CLEAR), "{q:?}");
+        }
+        // A 260 mm frame in pieces keeps its joints off the channel.
+        let mut big = mandala_piece(3, 260_000, 6_000, Wood::PLY);
+        big.make.printed_frame = true;
+        big.make.led_rings = p.make.led_rings.clone();
+        assert!(cuts(&big).is_some());
+        assert!(printed_frame(&big, STOCK12, 3_000).is_ok());
+        let step = step(&p, STOCK12, 3_000);
+        assert!(!step.is_empty());
     }
 
     #[test]

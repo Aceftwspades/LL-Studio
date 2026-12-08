@@ -474,8 +474,13 @@ fn led_step(piece: &Piece) -> Option<String> {
         return None;
     }
     Some(format!(
-        "LEDs: each ring is a strip about {} mm long, stuck on its edge round the inside of the frame wall (or round the comb spines), LEDs facing in, before the layer in front of it goes on; lead its wires out between the comb or spacer and the wall to the back. Rings: {}.",
+        "LEDs: each ring is a strip about {} mm long, stuck on its edge round the inside of the frame wall (or round the comb spines), LEDs facing in, before the layer in front of it goes on; {} Rings: {}.",
         ll_export::svg::write::mm(ring_length(piece)),
+        if crate::frame_print::frame_printed(piece) {
+            "start and end each ring at the bottom, where the printed frame's wall has a channel for the wires, and run every ring's wires down the channel to the back (the back panel has a hole over it)."
+        } else {
+            "lead its wires out between the comb or spacer and the wall to the back."
+        },
         join_words(&rings.iter().map(String::as_str).collect::<Vec<_>>())
     ))
 }
@@ -1602,8 +1607,13 @@ pub const SCREW_HOLE: i32 = 3_400;
 
 /// A screw hole about `c`: 32 sides, flats on the circle.
 fn screw_hole(c: Point) -> Shape {
+    round_hole(c, SCREW_HOLE)
+}
+
+/// A hole `d` µm across about `c`: 32 sides, flats on the circle.
+fn round_hole(c: Point, d: i32) -> Shape {
     let n = 32;
-    let r = f64::from(SCREW_HOLE) / 2.0 / libm::cos(core::f64::consts::PI / f64::from(n));
+    let r = f64::from(d) / 2.0 / libm::cos(core::f64::consts::PI / f64::from(n));
     vec![
         (0..n)
             .map(|k| {
@@ -2418,12 +2428,22 @@ pub fn export_sheets_woods(
             let Ok(pockets) = crate::frame_print::pockets(piece, stock, s.thickness) else {
                 return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
             };
-            let holes: Vec<Shape> = pockets
+            let mut holes: Vec<Shape> = pockets
                 .map(|p| p.at)
                 .unwrap_or_default()
                 .iter()
                 .map(|q| screw_hole(Point::new(-q.x, -q.y)))
                 .collect();
+            // The LED wires' way out, over the frame's wire channel.
+            if let Some((at, dir)) = crate::frame_print::wire_channel_at(piece) {
+                let mid = f64::from(ll_print::frame::FIT + crate::frame_print::WIRE_CHANNEL.1 / 2);
+                #[expect(clippy::cast_possible_truncation, reason = "within the piece")]
+                let c = Point::new(
+                    -(f64::from(at.x) + dir.0 * mid).round() as i32,
+                    -(f64::from(at.y) + dir.1 * mid).round() as i32,
+                );
+                holes.push(round_hole(c, crate::frame_print::WIRE_HOLE));
+            }
             outer = boolean(&outer, &holes, Bool::Difference)?;
         }
         let (hw, hh) = (HANGER.0 / 2, HANGER.1 / 2);
