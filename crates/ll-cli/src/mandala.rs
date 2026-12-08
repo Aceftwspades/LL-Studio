@@ -2238,6 +2238,13 @@ mod tests {
         let a = out.assembly.join("\n");
         assert!(a.contains("LED strip, 12.5 mm wide"), "{a}");
         assert!(a.contains("LED strip, BTF-LIGHTING WS2812B ECO"), "{a}");
+        // BTF's 11 W/m over one 471 mm ring is 5.2 W, ~1 A at 5 V: a 2 A
+        // supply leaves a fifth over. The custom strip's power isn't known.
+        assert!(
+            a.contains("5 V power supply for the LEDs, 2 A or more"),
+            "{a}"
+        );
+        assert!(a.contains("up to 5 W (1.0 A) at full white"), "{a}");
         assert!(parse(&args(&["--led-ring", "1=ws9999"])).is_err());
         assert!(parse(&args(&["--led-ring", "1=60mm"])).is_err());
         assert!(parse(&args(&["--led-clearance", "11"])).is_err());

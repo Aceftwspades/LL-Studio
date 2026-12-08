@@ -411,6 +411,23 @@ pub fn assembly_steps(
     steps
 }
 
+/// The smallest common supply rating, A, that gives `watts` at `volts` with
+/// a fifth to spare.
+#[must_use]
+pub fn led_supply_amps(watts: f64, volts: u32) -> u32 {
+    const SIZES: [u32; 12] = [1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 40];
+    let need = watts * 1.2 / f64::from(volts.max(1));
+    SIZES
+        .into_iter()
+        .find(|&a| f64::from(a) >= need)
+        .unwrap_or_else(|| {
+            #[expect(clippy::cast_possible_truncation, reason = "a supply's amps")]
+            #[expect(clippy::cast_sign_loss, reason = "positive")]
+            let a = libm::ceil(need) as u32;
+            a
+        })
+}
+
 /// The length of one LED ring round the piece's outline, µm.
 #[must_use]
 pub fn ring_length(piece: &Piece) -> i32 {
@@ -801,6 +818,17 @@ mod tests {
     use crate::pipeline::tests::{profiles, stack_piece};
     use ll_export::svg::lint::lint;
     use ll_export::svg::write::write;
+
+    #[test]
+    fn an_led_supply_leaves_a_fifth_over() {
+        // 20.7 W at 5 V is 4.1 A, 5.0 A with a fifth over: a 5 A supply.
+        assert_eq!(led_supply_amps(20.7, 5), 5);
+        // Just over a size goes up one.
+        assert_eq!(led_supply_amps(21.0, 5), 6);
+        assert_eq!(led_supply_amps(30.0, 12), 3);
+        // Past the common sizes, whole amps.
+        assert_eq!(led_supply_amps(300.0, 5), 72);
+    }
 
     #[test]
     fn the_stack_exports_and_lints() {
@@ -1234,6 +1262,22 @@ pub fn bom_priced(
         }
     }
     let ring = ring_length(piece);
+    // Power at full white, per supply voltage: (volts, watts, all known).
+    let mut power: Vec<(u32, f64, bool)> = Vec::new();
+    for (s, k) in &strips {
+        let metres = f64::from(ring) * f64::from(u32::try_from(*k).unwrap_or(0)) / 1_000_000.0;
+        if s.volts == 0 {
+            continue;
+        }
+        let w = metres * f64::from(s.watts_per_metre);
+        match power.iter_mut().find(|p| p.0 == s.volts) {
+            Some(p) => {
+                p.1 += w;
+                p.2 &= s.watts_per_metre > 0;
+            }
+            None => power.push((s.volts, w, s.watts_per_metre > 0)),
+        }
+    }
     for (s, k) in strips {
         let total = ring * i32::try_from(k).unwrap_or(0);
         let name = if s.id == "custom" {
@@ -1254,6 +1298,27 @@ pub fn bom_priced(
                 "{k} ring{} of {} mm, one per gap it lights{volts}; buy a little over to cut at the marks",
                 if k == 1 { "" } else { "s" },
                 mm(ring),
+            ),
+        ));
+    }
+    for (volts, watts, known) in power {
+        if !known || watts <= 0.0 {
+            out.push(Line::new(
+                Fab::Buy,
+                format!("{volts} V power supply for the LEDs"),
+                "1",
+                "size it from the strip's watts per metre (not listed for this strip) times its length, plus a fifth",
+            ));
+            continue;
+        }
+        let amps = led_supply_amps(watts, volts);
+        out.push(Line::new(
+            Fab::Buy,
+            format!("{volts} V power supply for the LEDs, {amps} A or more"),
+            "1",
+            format!(
+                "the rings draw up to {watts:.0} W ({:.1} A) at full white, and this leaves a fifth over; feed each ring from the supply, and set WLED's (or your controller's) current limit to the supply's",
+                watts / f64::from(volts)
             ),
         ));
     }
