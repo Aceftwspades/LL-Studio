@@ -2131,10 +2131,19 @@ impl App {
                             if ui.selectable_label(now.is_none(), "no LEDs").clicked() {
                                 m.led_rings.retain(|r| r.gap != k32);
                             }
+                            // Grouped by line: the name up to its first comma.
+                            let mut last = "";
                             for st in ll_model::led::STRIPS {
+                                let (line, rest) =
+                                    st.name.split_once(", ").unwrap_or((st.name, ""));
+                                if line != last {
+                                    ui.separator();
+                                    ui.strong(line);
+                                    last = line;
+                                }
                                 if ui
-                                    .selectable_label(now.as_deref() == Some(st.id), st.id)
-                                    .on_hover_text(st.name)
+                                    .selectable_label(now.as_deref() == Some(st.id), rest)
+                                    .on_hover_text(format!("{} ({}); {}", st.name, st.id, st.note))
                                     .clicked()
                                 {
                                     m.led_rings.retain(|r| r.gap != k32);
@@ -2150,10 +2159,56 @@ impl App {
                                     }
                                 }
                             }
+                            ui.separator();
+                            let custom = ring.as_ref().is_some_and(|r| r.width_um.is_some());
+                            if ui
+                                .selectable_label(custom, "Another strip, by its width")
+                                .clicked()
+                                && !custom
+                            {
+                                m.led_rings.retain(|r| r.gap != k32);
+                                m.led_rings.push(ll_model::led::Ring {
+                                    gap: k32,
+                                    strip: "custom".to_owned(),
+                                    width_um: Some(10_000),
+                                });
+                                m.led_rings.sort_by_key(|r| r.gap);
+                                if *depth < 10_000 + 2 * clearance {
+                                    *depth = 10_000 + 2 * clearance;
+                                    changed = true;
+                                }
+                            }
                         })
                         .response
                         .labelled_by(row)
                         .on_hover_text(format!("LED ring in gap {}", k + 1));
+                    // A strip given by its width: the width, 2–40 mm.
+                    if let Some(r) = m
+                        .led_rings
+                        .iter_mut()
+                        .find(|r| r.gap == k32 && r.width_um.is_some())
+                    {
+                        let mut w = f64::from(r.width_um.unwrap_or(10_000)) / 1_000.0;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut w)
+                                    .speed(0.1)
+                                    .range(2.0..=40.0)
+                                    .suffix(" mm wide"),
+                            )
+                            .labelled_by(row)
+                            .changed()
+                        {
+                            #[expect(clippy::cast_possible_truncation, reason = "2–40 mm")]
+                            let um = (w * 1_000.0).round() as i32;
+                            r.width_um = Some(um);
+                            let need = um + 2 * clearance;
+                            if *depth < need {
+                                *depth = need;
+                                changed = true;
+                            }
+                        }
+                    }
                     if let Some(st) = ring.as_ref().and_then(ll_model::led::Ring::strip)
                         && *depth < st.gap_with(clearance)
                     {
