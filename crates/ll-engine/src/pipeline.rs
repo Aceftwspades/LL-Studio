@@ -1716,7 +1716,7 @@ impl Evaluator {
                 };
                 // d_ij: the gaps between plus the sheets in between (0 when glued).
                 let between = i32::try_from(j - i - 1).unwrap_or(0);
-                let depth = gap.map_or(0, |g| g * (between + 1) + s.thickness * between);
+                let depth = gap.map_or(0, |_| piece.gaps_between(i, j) + s.thickness * between);
                 if let Some(e) = self.need(
                     w,
                     Scope::Pair(i, j),
@@ -1954,6 +1954,7 @@ pub(crate) mod tests {
         Piece {
             form: Form::ShadowBox,
             assembly: Assembly::Spaced { gap: um(gap) },
+            gaps: Vec::new(),
             outline: Outline::Circle {
                 diameter: um(spec.diameter),
             },

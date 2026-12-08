@@ -284,11 +284,7 @@ fn piece_fits(
 #[must_use]
 pub fn depth(piece: &Piece, thickness: i32) -> i32 {
     let n = i32::try_from(piece.layers.len()).unwrap_or(0);
-    let gap = match piece.assembly {
-        Assembly::Spaced { gap } => gap.get(),
-        Assembly::Glued => 0,
-    };
-    n * thickness + (n - 1).max(0) * gap
+    n * thickness + piece.gap_list().iter().sum::<i32>()
 }
 
 /// The printed frame's walls' depth, µm: the stack's; with edge combs,

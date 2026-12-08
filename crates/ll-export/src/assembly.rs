@@ -92,7 +92,7 @@ pub struct Sheet {
 }
 
 /// The stack seen from the side, for the diagram: µm.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Side {
     /// Layers.
     pub layers: u32,
@@ -100,6 +100,9 @@ pub struct Side {
     pub thickness: i32,
     /// The gap between layers (0: glued).
     pub gap: i32,
+    /// Gaps of their own, back to front (gap `k` between layers `k + 1`
+    /// and `k + 2`, numbered from the back); a missing entry takes `gap`.
+    pub gaps: Vec<i32>,
     /// A diffuser this far behind the back layer (backlit), if any.
     pub diffuser: Option<i32>,
 }
@@ -109,8 +112,17 @@ pub struct Side {
 fn side_svg(s: &Side) -> String {
     let px = |um: i32| f64::from(um) / 1000.0 * 6.0; // 6 px per mm
     let n = s.layers.max(1);
+    // The gap below layer `number` (numbered from the back, 1 = back).
+    let gap_below = |number: u32| {
+        let k = usize::try_from(number.saturating_sub(2)).unwrap_or(0);
+        if s.gap == 0 {
+            0
+        } else {
+            s.gaps.get(k).copied().unwrap_or(s.gap)
+        }
+    };
     let depth = i32::try_from(n).unwrap_or(1) * s.thickness
-        + i32::try_from(n - 1).unwrap_or(0) * s.gap
+        + (2..=n).map(gap_below).sum::<i32>()
         + s.diffuser.unwrap_or(0);
     let (w, h) = (420.0, px(depth) + 24.0);
     let mut o = format!(
@@ -134,15 +146,16 @@ fn side_svg(s: &Side) -> String {
             },
         );
         y += px(s.thickness);
-        if k + 1 < n && s.gap > 0 {
+        let gap = gap_below(number);
+        if k + 1 < n && gap > 0 {
             for x in [95.0, 330.0] {
                 let _ = write!(
                     o,
                     "<rect x=\"{x}\" y=\"{y:.1}\" width=\"14\" height=\"{:.1}\" fill=\"#e2cba8\" stroke=\"#7a5a3a\" stroke-dasharray=\"2 2\"/>",
-                    px(s.gap)
+                    px(gap)
                 );
             }
-            y += px(s.gap);
+            y += px(gap);
         }
     }
     if let Some(d) = s.diffuser {
@@ -501,6 +514,7 @@ mod tests {
                 layers: 3,
                 thickness: 3_000,
                 gap: 6_000,
+                gaps: Vec::new(),
                 diffuser: Some(18_000),
             }),
             solid_wood: true,

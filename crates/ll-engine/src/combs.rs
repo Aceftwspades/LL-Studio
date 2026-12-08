@@ -196,6 +196,7 @@ pub fn combs(
         // In a printed frame the lip holds the front layer and the combs
         // stand on it.
         open_front: crate::frame_print::frame_printed(piece),
+        gaps: piece.gap_list(),
         ..CombSpec::new(thickness.to_vec(), gap.get())
     };
     let comb = comb(&spec).map_err(|e| e.to_string())?;

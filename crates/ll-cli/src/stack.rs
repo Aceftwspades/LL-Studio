@@ -80,6 +80,7 @@ pub(crate) fn piece(opts: &Options) -> Result<Piece, String> {
         assembly: Assembly::Spaced {
             gap: um(opts.gap())?,
         },
+        gaps: Vec::new(),
         outline: Outline::Circle {
             diameter: um(s.diameter)?,
         },

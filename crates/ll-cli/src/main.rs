@@ -107,7 +107,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]]] [--filament-price NAME=PRICE]... [--print-filament NAME] [--bambu-project [--bambu-profiles DIR]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]]] [--filament-price NAME=PRICE]... [--layer-gap N=MM]... [--led-ring N=STRIP]... [--print-filament NAME] [--bambu-project [--bambu-profiles DIR]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -173,6 +173,10 @@ USAGE:
                                         to each wall, for sheets that vary; with --printed-frame
                                         the combs stand in notches in its walls, open at the
                                         front where its lip holds the front layer: no glue);
+                                        --layer-gap 1=12 sets one gap's depth (1 = between the back
+                                        two layers); --led-ring 1=ws2812b-60 (or all=cob-8mm) puts a
+                                        ring of LEDs in a gap and makes it deep enough for the strip
+                                        (`ll-cli led-strips` lists them);
                                         --print-filament prints the combs, frame and jig corners in
                                         another Bambu filament (`ll-cli filaments` lists them);
                                         --bambu-project writes each 3MF as a Bambu Studio project
@@ -228,6 +232,7 @@ USAGE:
                                         layers meet; --transparent for no wall or background
                                         (needs a GPU, or lavapipe on Linux); --out FILE.glb writes
                                         a 3D model instead (flat colours, charred edges; no GPU)
+    ll-cli led-strips                   the LED strip presets for rings of LEDs in a piece's gaps
     ll-cli filaments [--bambu-profiles DIR] [WORDS]
                                         Bambu's filament colours, from your Bambu Studio, those
                                         whose names hold every word (e.g. `filaments basic white`)
@@ -1092,6 +1097,20 @@ fn run(args: &[String]) -> ExitCode {
             },
             Err(e) => usage(&e),
         },
+        [a] if a == "led-strips" => {
+            for st in ll_model::led::STRIPS {
+                out::line(&format!(
+                    "{:<14} {}; a ring needs a {} mm gap",
+                    st.id,
+                    st.name,
+                    ll_export::svg::write::mm(st.gap())
+                ));
+            }
+            out::line(
+                "Give one to `mandala --led-ring N=ID` (N: the gap, 1 = between the back two layers; `all` for every gap). Widths are nominal: measure your strip, and give the gap with --layer-gap N=MM if it's tight.",
+            );
+            ExitCode::SUCCESS
+        }
         [a, rest @ ..] if a == "filaments" => match filaments::main(rest) {
             Ok(lines) => {
                 for l in &lines {

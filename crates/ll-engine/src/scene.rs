@@ -91,16 +91,32 @@ pub struct Scene {
 
 /// The real gap between spaced layers: whole spacer discs of `thickness`,
 /// or with edge combs the gap itself (the combs' fingers are printed to it).
+/// The assembly's gap; [`real_gaps`] gives each gap's own.
 #[must_use]
 pub fn real_gap(piece: &Piece, thickness: i32) -> i32 {
     match piece.assembly {
-        Assembly::Spaced { gap } if piece.make.combs && piece.layers.len() > 1 => gap.get(),
-        Assembly::Spaced { gap } if piece.layers.len() > 1 && thickness > 0 => {
-            let per = (gap.get() + thickness - 1) / thickness;
-            per * thickness
-        }
+        Assembly::Spaced { gap } if piece.layers.len() > 1 => real(piece, gap.get(), thickness),
         _ => 0,
     }
+}
+
+/// `gap` as built: itself with combs, else whole spacer discs.
+fn real(piece: &Piece, gap: i32, thickness: i32) -> i32 {
+    if piece.make.combs || thickness <= 0 {
+        gap
+    } else {
+        (gap + thickness - 1) / thickness * thickness
+    }
+}
+
+/// Every gap as built, back to front (none when glued or single-layer).
+#[must_use]
+pub fn real_gaps(piece: &Piece, thickness: i32) -> Vec<i32> {
+    piece
+        .gap_list()
+        .into_iter()
+        .map(|g| real(piece, g, thickness))
+        .collect()
 }
 
 /// The piece's outline grown by `by` (negative shrinks), as material.
@@ -127,7 +143,10 @@ pub fn scene(piece: &Piece, thickness: i32, stock: (i32, i32)) -> Scene {
 pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[usize]) -> Scene {
     let t = thickness.max(1);
     let n = piece.layers.len();
-    let gap = real_gap(piece, t);
+    let gaps = real_gaps(piece, t);
+    let gap = gaps.iter().copied().max().unwrap_or(0);
+    // Layer i's back face: the layers and gaps behind it.
+    let z_of = |i: usize| i32::try_from(i).unwrap_or(0) * t + gaps.iter().take(i).sum::<i32>();
     let mut outlines: Vec<Outline> = (0..n).map(Outline::Layer).collect();
     let mut parts = Vec::new();
     let mut back = 0;
@@ -163,7 +182,7 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
         }
     }
     for i in 0..n {
-        let z = i32::try_from(i).unwrap_or(0) * (t + gap);
+        let z = z_of(i);
         parts.push(Part {
             role: Role::Layer(i),
             outline: i,
@@ -192,10 +211,10 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
     } else if gap > 0 && n > 1 {
         let disc = outlines.len();
         outlines.push(Outline::Shapes(spacer_shape()));
-        for g in 0..n - 1 {
-            let z0 = i32::try_from(g).unwrap_or(0) * (t + gap) + t;
+        for (g, &depth) in gaps.iter().enumerate() {
+            let z0 = z_of(g) + t;
             for c in spacer_centres(&piece.outline) {
-                for k in 0..gap / t {
+                for k in 0..depth / t {
                     parts.push(Part {
                         role: Role::Spacer,
                         outline: disc,
@@ -208,8 +227,7 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
             }
         }
     }
-    let n32 = i32::try_from(n).unwrap_or(0);
-    let front = n32 * t + (n32 - 1).max(0) * gap;
+    let front = z_of(n.saturating_sub(1)) + t;
     let mut top = front;
     for p in parts.iter().filter(|p| p.role == Role::Comb) {
         back = back.min(p.z);
@@ -489,6 +507,38 @@ mod tests {
         let mut p = ll_gen::recipe::mandala_piece(n, 200_000, 6_000, ll_gen::recipe::Wood::PLY);
         p.assembly = assembly;
         p
+    }
+
+    #[test]
+    fn each_gap_can_have_its_own_depth() {
+        // 4 layers of 3 mm: a 12 mm gap at the back (an LED ring), then
+        // two 6 mm gaps (2 discs each).
+        let gap = Um::new_checked(6_000).unwrap();
+        let mut p = piece(4, Assembly::Spaced { gap });
+        p.gaps = vec![Um::new_checked(12_000).unwrap()];
+        assert_eq!(p.gap_list(), [12_000, 6_000, 6_000]);
+        assert_eq!(real_gaps(&p, 3_000), [12_000, 6_000, 6_000]);
+        let s = scene(&p, 3_000, (304_800, 304_800));
+        let z: Vec<i32> = (0..4)
+            .map(|i| {
+                s.parts
+                    .iter()
+                    .find(|q| q.role == Role::Layer(i))
+                    .map_or(-1, |q| q.z)
+            })
+            .collect();
+        assert_eq!(z, [0, 15_000, 24_000, 33_000]);
+        // 4 stacks of 4 discs behind, 2 in the others.
+        let discs = s.parts.iter().filter(|q| q.role == Role::Spacer).count();
+        assert_eq!(discs, 4 * (4 + 2 + 2));
+        assert_eq!(s.front, 36_000);
+        // The frame's depth and the reveal's depths follow.
+        assert_eq!(crate::frame_print::depth(&p, 3_000), 36_000);
+        assert_eq!(p.gaps_between(0, 3), 24_000);
+        assert_eq!(p.gaps_between(1, 2), 6_000);
+        // An unset or zero entry takes the assembly's gap.
+        p.gaps = vec![Um::ZERO, Um::new_checked(9_000).unwrap()];
+        assert_eq!(p.gap_list(), [6_000, 9_000, 6_000]);
     }
 
     #[test]

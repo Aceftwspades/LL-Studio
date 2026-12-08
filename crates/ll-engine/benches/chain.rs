@@ -59,6 +59,7 @@ fn stack(front_twist: i64) -> Piece {
     Piece {
         form: Form::ShadowBox,
         assembly: Assembly::Spaced { gap: um(6_000) },
+        gaps: Vec::new(),
         outline: Outline::Circle {
             diameter: um(260_000),
         },

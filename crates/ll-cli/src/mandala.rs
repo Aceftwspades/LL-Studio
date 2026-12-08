@@ -120,6 +120,12 @@ pub(crate) struct Options {
     /// `--layer-thickness N=MM`: a layer's sheet measured thicker or
     /// thinner than `--thickness` (its comb slots fit it).
     pub(crate) layer_thickness: Vec<(usize, i32)>,
+    /// `--layer-gap N=MM`: gap N (1: between layers 1 and 2, the back
+    /// two) at its own depth.
+    pub(crate) layer_gaps: Vec<(usize, i32)>,
+    /// `--led-ring N=STRIP` (or `all=STRIP`): a ring of LEDs in gap N
+    /// (0: every gap), its depth fitted to the strip unless given.
+    pub(crate) led_rings: Vec<(usize, String)>,
     /// `--comb-fit MM`: clearance added to each comb slot, read off the
     /// print fit coupon (default `ll_print::comb::FIT`).
     pub(crate) comb_fit: i32,
@@ -191,6 +197,8 @@ impl Default for Options {
             crush_ribs: false,
             printed_diffuser: false,
             layer_thickness: Vec::new(),
+            layer_gaps: Vec::new(),
+            led_rings: Vec::new(),
             comb_fit: ll_print::comb::FIT,
             comb_fit_given: false,
             diffuser_thickness: None,
@@ -427,6 +435,7 @@ pub(crate) fn wood_of_layers(
 pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     let machine_notes = crate::piece::machine_check(&o.rules, o.stock)?;
     let mut p = piece(o);
+    let gap_notes = apply_gaps(&mut p, o)?;
     if let Some(name) = &o.print_filament {
         let f = crate::filaments::pick(name, o.bambu_profiles.as_deref())?;
         p.make.print_filament = Some(ll_engine::filament::record(&f));
@@ -443,6 +452,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         .map_err(|e| e.to_string())?;
     let n = p.layers.len();
     let mut report = machine_notes;
+    report.extend(gap_notes);
     if let Some(p) = o.folk.as_deref().and_then(ll_gen::folk::preset) {
         report.push(format!("Folk paper-cut `{}`: {}.", p.name, p.credit));
     }
@@ -1408,6 +1418,39 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 let t = crate::piece::um(Some(&mm.to_owned()), "--layer-thickness")?;
                 o.layer_thickness.push((n, t));
             }
+            "--layer-gap" => {
+                let v = val.ok_or("--layer-gap needs N=MM, e.g. 1=12")?;
+                let (n, mm) = v
+                    .split_once('=')
+                    .ok_or("--layer-gap needs N=MM, e.g. 1=12")?;
+                let n = n.parse::<usize>().ok().filter(|&k| k >= 1).ok_or(
+                    "--layer-gap: N is a gap number (1 = between layers 1 and 2, the back two)",
+                )?;
+                let g = crate::piece::um(Some(&mm.to_owned()), "--layer-gap")?;
+                if !(1_000..=100_000).contains(&g) {
+                    return Err("--layer-gap: a gap is 1–100 mm".to_owned());
+                }
+                o.layer_gaps.push((n, g));
+            }
+            "--led-ring" => {
+                let v = val.ok_or("--led-ring needs N=STRIP, e.g. 1=ws2812b-60 or all=cob-8mm")?;
+                let (n, id) = v
+                    .split_once('=')
+                    .ok_or("--led-ring needs N=STRIP, e.g. 1=ws2812b-60 or all=cob-8mm")?;
+                let n = if n == "all" {
+                    0
+                } else {
+                    n.parse::<usize>().ok().filter(|&k| k >= 1).ok_or(
+                        "--led-ring: N is a gap number (1 = between layers 1 and 2) or `all`",
+                    )?
+                };
+                if ll_model::led::strip(id).is_none() {
+                    return Err(format!(
+                        "--led-ring: no strip {id:?}; `ll-cli led-strips` lists them"
+                    ));
+                }
+                o.led_rings.push((n, id.trim().to_lowercase()));
+            }
             "--ring-frame" => {
                 o.frame = true;
                 i += 1;
@@ -1610,6 +1653,99 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
         }
     }
     Ok((o, dir))
+}
+
+/// `o`'s gap depths and LED rings on `p`, and what came of them as report
+/// lines. A ring's gap is made deep enough for its strip unless
+/// `--layer-gap` gives it, when a gap too shallow is warned of.
+///
+/// # Errors
+/// A gap number past the stack, or gaps or rings on a glued piece.
+fn apply_gaps(p: &mut Piece, o: &Options) -> Result<Vec<String>, String> {
+    use ll_model::units::Um;
+    if o.layer_gaps.is_empty() && o.led_rings.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ll_model::project::Assembly::Spaced { gap } = p.assembly else {
+        return Err("--layer-gap and --led-ring are for spaced pieces".to_owned());
+    };
+    let gaps = p.layers.len().saturating_sub(1);
+    let check = |k: usize, flag: &str| {
+        if k > gaps {
+            Err(format!(
+                "{flag}: there is no gap {k}; a {}-layer piece has gaps 1 to {gaps}",
+                p.layers.len()
+            ))
+        } else {
+            Ok(k - 1)
+        }
+    };
+    let mut depth: Vec<i32> = vec![0; gaps];
+    for &(k, g) in &o.layer_gaps {
+        depth[check(k, "--layer-gap")?] = g;
+    }
+    let mut notes = Vec::new();
+    let mut rings = Vec::new();
+    for (k, id) in &o.led_rings {
+        let strip = ll_model::led::strip(id).ok_or_else(|| format!("no strip {id:?}"))?;
+        let at: Vec<usize> = if *k == 0 {
+            (0..gaps).collect()
+        } else {
+            vec![check(*k, "--led-ring")?]
+        };
+        for g in at {
+            let given = o.layer_gaps.iter().any(|&(n, _)| n == g + 1);
+            if !given {
+                depth[g] = depth[g].max(strip.gap()).max(gap.get());
+            } else if depth[g] < strip.gap() {
+                notes.push(format!(
+                    "warning: LEDs: gap {} is {} mm, but a ring of {} needs {} mm (the {} mm strip and 1 mm each side).",
+                    g + 1,
+                    ll_export::svg::write::mm(depth[g]),
+                    strip.id,
+                    ll_export::svg::write::mm(strip.gap()),
+                    ll_export::svg::write::mm(strip.width)
+                ));
+            }
+            rings.retain(|r: &ll_model::led::Ring| r.gap != u32::try_from(g).unwrap_or(0));
+            rings.push(ll_model::led::Ring {
+                gap: u32::try_from(g).unwrap_or(0),
+                strip: strip.id.to_owned(),
+            });
+        }
+    }
+    rings.sort_by_key(|r| r.gap);
+    p.gaps = depth
+        .iter()
+        .map(|&g| Um::new_checked(i64::from(g)).unwrap_or(Um::ZERO))
+        .collect();
+    if p.gaps.iter().all(|g| g.get() == 0) {
+        p.gaps.clear();
+    }
+    p.make.led_rings = rings;
+    notes.push(format!(
+        "info: gaps: {} mm, back to front{}.",
+        p.gap_list()
+            .iter()
+            .map(|&g| ll_export::svg::write::mm(g))
+            .collect::<Vec<_>>()
+            .join(", "),
+        if p.make.led_rings.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; LED rings in gap{} {}",
+                if p.make.led_rings.len() == 1 { "" } else { "s" },
+                p.make
+                    .led_rings
+                    .iter()
+                    .map(|r| format!("{} ({})", r.gap + 1, r.strip))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    ));
+    Ok(notes)
 }
 
 /// Every 3MF in `prints` turned into a Bambu project (`ll_print::bambu`),
@@ -1944,6 +2080,98 @@ mod tests {
         let e = run(&o).err().unwrap_or_default();
         assert!(e.contains("found none in /nonexistent/presets"), "{e}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn led_rings_deepen_their_gaps_and_join_the_bom() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "4",
+            "--diameter",
+            "200",
+            "--combs",
+            "--printed-frame",
+            "--led-ring",
+            "1=ws2812b-60",
+            "--led-ring",
+            "3=cob-8mm",
+            "--accept-notes",
+        ]))
+        .unwrap();
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().any(|l| l
+                == "info: gaps: 12, 6, 10 mm, back to front; LED rings in gaps 1 (ws2812b-60), 3 (cob-8mm)."),
+            "{:?}",
+            out.report
+        );
+        // The combs hold each gap: 3 + 4 × 3.15 + 11.85 + 5.85 + 9.85 mm.
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.contains("4 edge combs, 43.15 × 8 mm")),
+            "{:?}",
+            out.report
+        );
+        let a = out.assembly.join("\n");
+        assert!(
+            a.contains("every finger holds its own gap (12, 6, 10 mm, back to front)"),
+            "{a}"
+        );
+        assert!(
+            a.contains("LED strip, WS2812B addressable RGB, 60 LEDs/m, 10 mm"),
+            "{a}"
+        );
+        assert!(
+            a.contains("LED strip, COB single colour (no dots), 12 V, 8 mm"),
+            "{a}"
+        );
+        assert!(
+            a.contains("between layers 1 and 2 (a 12 mm gap for its 10 mm strip)"),
+            "{a}"
+        );
+        assert!(
+            a.contains("between layers 3 and 4 (a 10 mm gap for its 8 mm strip)"),
+            "{a}"
+        );
+        // A gap given too shallow for its ring is warned of; all=, every gap.
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--layer-gap",
+            "1=8",
+            "--led-ring",
+            "all=ws2812b-60",
+            "--accept-notes",
+        ]))
+        .unwrap();
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().any(|l| l
+                .starts_with("warning: LEDs: gap 1 is 8 mm, but a ring of ws2812b-60 needs 12 mm")),
+            "{:?}",
+            out.report
+        );
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.starts_with("info: gaps: 8, 12 mm")),
+            "{:?}",
+            out.report
+        );
+        // Past the stack, a glued piece, an unknown strip: refused.
+        for bad in [
+            &["--layers", "3", "--led-ring", "3=cob-5mm"][..],
+            &["--layers", "3", "--assembly", "glued", "--layer-gap", "1=9"][..],
+        ] {
+            let (o, _) = parse(&args(bad)).unwrap();
+            assert!(run(&o).is_err(), "{bad:?}");
+        }
+        assert!(parse(&args(&["--led-ring", "1=ws9999"])).is_err());
+        assert!(parse(&args(&["--layer-gap", "1=200"])).is_err());
     }
 
     #[test]

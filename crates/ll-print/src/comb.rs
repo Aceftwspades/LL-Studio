@@ -65,6 +65,9 @@ pub struct CombSpec {
     pub layers: Vec<i32>,
     /// The gap between neighbouring layers, µm.
     pub gap: i32,
+    /// Gaps of their own, back to front (gap `k` between layers `k` and
+    /// `k + 1`); a missing entry takes [`CombSpec::gap`] (empty by default).
+    pub gaps: Vec<i32>,
     /// Clearance added to each slot, µm ([`FIT`] by default).
     pub fit: i32,
     /// How far the fingers reach into the stack, µm ([`DEPTH`] by default).
@@ -83,6 +86,7 @@ impl CombSpec {
         Self {
             layers,
             gap,
+            gaps: Vec::new(),
             fit: FIT,
             depth: DEPTH,
             ribs: false,
@@ -158,13 +162,18 @@ pub fn comb(spec: &CombSpec) -> Result<Comb, CombError> {
     if !(2 * CHAMFER + 500 + rib_room..=20_000).contains(&spec.depth) {
         return Err(CombError::Range("the finger depth must be 1.5–20 mm"));
     }
-    if spec.layers.len() > 1 && !(0..=100_000).contains(&spec.gap) {
+    let gap_of = |k: usize| spec.gaps.get(k).copied().unwrap_or(spec.gap);
+    let n_gaps = spec.layers.len().saturating_sub(1);
+    if (0..n_gaps).any(|k| !(0..=100_000).contains(&gap_of(k))) {
         return Err(CombError::Range("the gap must be 0–100 mm"));
     }
     // A ribbed slot is `RIB` wider.
     let extra = if spec.ribs { RIB } else { 0 };
-    let finger = spec.gap - spec.fit - extra;
-    if spec.layers.len() > 1 && finger < FINGER_MIN {
+    // Each finger between two layers holds their gap.
+    let fingers_between: Vec<i32> = (0..n_gaps).map(|k| gap_of(k) - spec.fit - extra).collect();
+    if let Some(&finger) = fingers_between.iter().min()
+        && finger < FINGER_MIN
+    {
         return Err(CombError::Thin {
             finger,
             need: FINGER_MIN + spec.fit + extra,
@@ -176,7 +185,7 @@ pub fn comb(spec: &CombSpec) -> Result<Comb, CombError> {
     let mut x = END;
     for (i, &t) in spec.layers.iter().enumerate() {
         if i > 0 {
-            x += finger;
+            x += fingers_between[i - 1];
         }
         slots.push((x, x + t + spec.fit + extra));
         x += t + spec.fit + extra;
@@ -419,5 +428,28 @@ mod tests {
         assert_eq!((lo, hi), ([0, 0, 0], [open.length, open.height, THICKNESS]));
         let found = crate::dfm::check(&[vec![open.profile]], crate::dfm::X2D_04, (0, 1)).unwrap();
         assert_eq!(found, vec![]);
+    }
+
+    #[test]
+    fn each_finger_holds_its_own_gap() {
+        let k = comb(&CombSpec {
+            gaps: vec![12_000],
+            ..CombSpec::new(vec![3_000; 3], 6_000)
+        })
+        .unwrap();
+        assert!(k.solid.is_closed());
+        // Layer 1 sits 12 mm behind layer 2, layer 2 6 mm behind layer 3.
+        assert_eq!(k.layer_x[1] - (k.layer_x[0] + 3_000), 12_000);
+        assert_eq!(k.layer_x[2] - (k.layer_x[1] + 3_000), 6_000);
+        let even = comb(&CombSpec::new(vec![3_000; 3], 6_000)).unwrap();
+        assert_eq!(k.length - even.length, 6_000);
+        // The narrowest finger decides whether it prints.
+        assert!(matches!(
+            comb(&CombSpec {
+                gaps: vec![12_000, 3_000],
+                ..CombSpec::new(vec![3_000; 3], 6_000)
+            }),
+            Err(CombError::Thin { finger: 2_850, .. })
+        ));
     }
 }

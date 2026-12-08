@@ -2070,6 +2070,100 @@ impl App {
                 ui.label(&self.print_filament_result);
             }
         }
+        // Each gap's depth and its LED ring, if any.
+        let mut new_gaps: Option<Vec<i32>> = None;
+        if let ll_model::project::Assembly::Spaced { gap } = piece.assembly
+            && piece.layers.len() > 1
+        {
+            ui.label("Gaps and LED rings").on_hover_text("Each gap between two layers, back to front, at its own depth, and a ring of LEDs in it if you like: a strip stuck on its edge round the inside of the frame wall or the comb spines, facing in. Picking a strip makes its gap deep enough for it (its width and 1 mm each side). Widths are nominal: measure yours");
+            let mut gaps = piece.gap_list();
+            let mut changed = false;
+            for (k, depth) in gaps.iter_mut().enumerate() {
+                let k32 = u32::try_from(k).unwrap_or(0);
+                ui.horizontal(|ui| {
+                    let row = ui.label(format!("{}–{}", k + 1, k + 2)).id;
+                    let mut mm = f64::from(*depth) / 1_000.0;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut mm)
+                                .speed(0.5)
+                                .range(1.0..=100.0)
+                                .suffix(" mm"),
+                        )
+                        .labelled_by(row)
+                        .changed()
+                    {
+                        #[expect(clippy::cast_possible_truncation, reason = "1–100 mm")]
+                        let um = (mm * 1_000.0).round() as i32;
+                        *depth = um;
+                        changed = true;
+                    }
+                    let now = m
+                        .led_rings
+                        .iter()
+                        .find(|r| r.gap == k32)
+                        .map(|r| r.strip.clone());
+                    egui::ComboBox::from_id_salt(("led_ring", k))
+                        .selected_text(now.as_deref().unwrap_or("no LEDs"))
+                        .show_ui(ui, |ui| {
+                            if ui.selectable_label(now.is_none(), "no LEDs").clicked() {
+                                m.led_rings.retain(|r| r.gap != k32);
+                            }
+                            for st in ll_model::led::STRIPS {
+                                if ui
+                                    .selectable_label(now.as_deref() == Some(st.id), st.id)
+                                    .on_hover_text(st.name)
+                                    .clicked()
+                                {
+                                    m.led_rings.retain(|r| r.gap != k32);
+                                    m.led_rings.push(ll_model::led::Ring {
+                                        gap: k32,
+                                        strip: st.id.to_owned(),
+                                    });
+                                    m.led_rings.sort_by_key(|r| r.gap);
+                                    if *depth < st.gap() {
+                                        *depth = st.gap();
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        })
+                        .response
+                        .labelled_by(row)
+                        .on_hover_text(format!("LED ring in gap {}", k + 1));
+                    if let Some(st) = now.as_deref().and_then(ll_model::led::strip)
+                        && *depth < st.gap()
+                    {
+                        ui.label(format!(
+                            "too shallow: needs {} mm",
+                            ll_export::svg::write::mm(st.gap())
+                        ));
+                    }
+                });
+            }
+            if changed {
+                new_gaps = Some(
+                    gaps.iter()
+                        .map(|&g| if g == gap.get() { 0 } else { g })
+                        .collect(),
+                );
+            }
+        }
+        if let Some(g) = new_gaps {
+            let mut list: Vec<Um> = g
+                .into_iter()
+                .map(|v| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO))
+                .collect();
+            if list.iter().all(|u| u.get() == 0) {
+                list.clear();
+            }
+            self.seq += 1;
+            self.engine.send(Msg::Edit {
+                seq: self.seq,
+                edit: Edit::SetGaps(list),
+                gesture: None,
+            });
+        }
         let stain = ui.label("Stain plan").id;
         egui::ComboBox::from_id_salt("finish")
             .selected_text(self.finish.unwrap_or("none"))

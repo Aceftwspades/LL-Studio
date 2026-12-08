@@ -1254,6 +1254,7 @@ fn piece_from(plan: Vec<LayerPlan>, diameter: i32, gap: i32) -> Piece {
     Piece {
         form: Form::ShadowBox,
         assembly: Assembly::Spaced { gap: um(gap) },
+        gaps: Vec::new(),
         outline: Outline::Circle {
             diameter: um(diameter),
         },

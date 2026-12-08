@@ -69,21 +69,28 @@ pub struct Layout {
     pub layer_at: Vec<(i32, i32)>,
     /// Centre of each spacer part.
     pub spacer_at: Vec<(i32, i32)>,
-    /// Spacers stacked per gap.
+    /// Spacers stacked per gap (the assembly's gap).
     pub spacers_per_gap: u32,
+    /// Spacers stacked in each gap, back to front.
+    pub spacers_by_gap: Vec<u32>,
 }
 
 /// The layout for `piece` on stock `thickness` µm thick.
 pub fn layout(piece: &Piece, thickness: i32) -> Option<Layout> {
     let (w, h) = piece.outline.size();
     let n = i32::try_from(piece.layers.len()).ok()?;
+    let discs = |gap: i32| u32::try_from((gap + thickness - 1) / thickness).unwrap_or(0);
+    let spaced = n > 1 && thickness > 0 && !piece.make.combs;
     let per_gap = match piece.assembly {
-        Assembly::Spaced { gap } if n > 1 && thickness > 0 && !piece.make.combs => {
-            u32::try_from((gap.get() + thickness - 1) / thickness).ok()?
-        }
+        Assembly::Spaced { gap } if spaced => discs(gap.get()),
         _ => 0,
     };
-    let count = i32::try_from(per_gap).ok()? * 4 * (n - 1).max(0);
+    let by_gap: Vec<u32> = if spaced {
+        piece.gap_list().into_iter().map(discs).collect()
+    } else {
+        Vec::new()
+    };
+    let count = 4 * i32::try_from(by_gap.iter().sum::<u32>()).ok()?;
     let s = SPACER.0;
     let row = count * (s + SPACER_SPACING) - SPACER_SPACING;
     let width = (MARGIN * (n + 1) + n * w).max(2 * MARGIN + row);
@@ -99,6 +106,7 @@ pub fn layout(piece: &Piece, thickness: i32) -> Option<Layout> {
             .map(|i| (MARGIN + s / 2 + i * (s + SPACER_SPACING), row_y))
             .collect(),
         spacers_per_gap: per_gap,
+        spacers_by_gap: by_gap,
     })
 }
 
@@ -397,7 +405,58 @@ pub fn assembly_steps(
             }
         ));
     }
+    if let Some(l) = led_step(piece) {
+        steps.push(l);
+    }
     steps
+}
+
+/// The length of one LED ring round the piece's outline, µm.
+#[must_use]
+pub fn ring_length(piece: &Piece) -> i32 {
+    let Some(c) = crate::pipeline::outline_contour(&piece.outline) else {
+        return 0;
+    };
+    let pts = flatten(&c, TOL_FULL);
+    let len: f64 = pts
+        .iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(a, b)| libm::hypot(f64::from(b.x - a.x), f64::from(b.y - a.y)))
+        .sum();
+    #[expect(clippy::cast_possible_truncation, reason = "a piece's outline")]
+    let len = libm::ceil(len) as i32;
+    len
+}
+
+/// The assembly step for the piece's LED rings, if it has any.
+fn led_step(piece: &Piece) -> Option<String> {
+    let n = piece.layers.len();
+    let rings: Vec<String> = piece
+        .make
+        .led_rings
+        .iter()
+        .filter(|r| usize::try_from(r.gap).is_ok_and(|g| g + 1 < n))
+        .filter_map(|r| {
+            let s = ll_model::led::strip(&r.strip)?;
+            let g = usize::try_from(r.gap).ok()?;
+            Some(format!(
+                "{} between layers {} and {} (a {} mm gap for its {} mm strip)",
+                s.name,
+                g + 1,
+                g + 2,
+                ll_export::svg::write::mm(piece.gap(g).unwrap_or(0)),
+                ll_export::svg::write::mm(s.width)
+            ))
+        })
+        .collect();
+    if rings.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "LEDs: each ring is a strip about {} mm long, stuck on its edge round the inside of the frame wall (or round the comb spines), LEDs facing in, before the layer in front of it goes on; lead its wires out between the comb or spacer and the wall to the back. Rings: {}.",
+        ll_export::svg::write::mm(ring_length(piece)),
+        join_words(&rings.iter().map(String::as_str).collect::<Vec<_>>())
+    ))
 }
 
 fn assembly_steps_without_frame(
@@ -509,7 +568,7 @@ fn assembly_steps_without_frame(
                 cut,
                 hold,
                 format!(
-                    "Combs: print {} edge combs (combs.3mf) flat in {}, Bambu Studio's elephant-foot compensation at 0 (the combs allow for it). Each slot fits its own layer{} and every finger holds the {} mm gap.",
+                    "Combs: print {} edge combs (combs.3mf) flat in {}, Bambu Studio's elephant-foot compensation at 0 (the combs allow for it). Each slot fits its own layer{} and every finger holds {}.",
                     sites.len(),
                     crate::filament::structural(piece).name,
                     if piece.make.comb_ribs {
@@ -517,7 +576,17 @@ fn assembly_steps_without_frame(
                     } else {
                         ""
                     },
-                    mm(gap.get())
+                    {
+                        let g = piece.gap_list();
+                        if g.windows(2).all(|w| w[0] == w[1]) {
+                            format!("the {} mm gap", mm(g.first().copied().unwrap_or(gap.get())))
+                        } else {
+                            format!(
+                                "its own gap ({} mm, back to front)",
+                                g.iter().map(|&x| mm(x)).collect::<Vec<_>>().join(", ")
+                            )
+                        }
+                    }
                 ),
                 if piece.make.tabs { TAB_STEP.to_owned() } else { String::new() },
                 if in_frame {
@@ -554,16 +623,38 @@ fn assembly_steps_without_frame(
             .collect()
         }
         Assembly::Spaced { gap } => {
-            let per = layout(piece, thickness).map_or(0, |l| l.spacers_per_gap);
+            let by_gap = layout(piece, thickness).map_or_else(Vec::new, |l| l.spacers_by_gap);
             let gaps = n.saturating_sub(1);
+            let total: u32 = 4 * by_gap.iter().sum::<u32>();
+            let spacers = if by_gap.windows(2).all(|w| w[0] == w[1]) {
+                let per = by_gap.first().copied().unwrap_or(0);
+                format!(
+                    "Spacers: {total} discs = 4 stacks of {per} per gap × {gaps} gaps ({} mm each).",
+                    mm(piece.gap(0).unwrap_or(gap.get()))
+                )
+            } else {
+                let each: Vec<String> = by_gap
+                    .iter()
+                    .zip(piece.gap_list())
+                    .enumerate()
+                    .map(|(k, (per, g))| {
+                        format!(
+                            "4 stacks of {per} between layers {} and {} ({} mm)",
+                            k + 1,
+                            k + 2,
+                            mm(g)
+                        )
+                    })
+                    .collect();
+                format!(
+                    "Spacers: {total} discs: {}.",
+                    join_words(&each.iter().map(String::as_str).collect::<Vec<_>>())
+                )
+            };
             vec![
                 cut,
                 hold,
-                format!(
-                    "Spacers: {} discs = 4 stacks of {per} per gap × {gaps} gaps ({} mm each).",
-                    4 * per as usize * gaps,
-                    mm(gap.get())
-                ),
+                spacers,
                 if piece.make.tabs { TAB_STEP.to_owned() } else { String::new() },
                 "1. Each layer except the front has its number scored at the bottom of its rim (1 = back). Start with layer 1 face up and glue a stack of spacers on each scored circle.".to_owned(),
                 format!("2. Add layers 2 to {n} in order, hang holes lined up at the top; glue spacers on each layer's scored circles before the next."),
@@ -1123,6 +1214,33 @@ pub fn bom_priced(
             "on the scored crosses while cutting",
         ));
     }
+    // LED strip by type: every ring of it, round the outline.
+    let mut strips: Vec<(ll_model::led::Strip, usize)> = Vec::new();
+    for r in &piece.make.led_rings {
+        if let Some(s) = ll_model::led::strip(&r.strip)
+            && usize::try_from(r.gap).is_ok_and(|g| g + 1 < n)
+        {
+            match strips.iter_mut().find(|(x, _)| x.id == s.id) {
+                Some((_, k)) => *k += 1,
+                None => strips.push((s, 1)),
+            }
+        }
+    }
+    let ring = ring_length(piece);
+    for (s, k) in strips {
+        let total = ring * i32::try_from(k).unwrap_or(0);
+        out.push(Line::new(
+            Fab::Buy,
+            format!("LED strip, {}", s.name),
+            format!("{:.2} m", f64::from(total) / 1_000_000.0),
+            format!(
+                "{k} ring{} of {} mm, one per gap it lights, {} V; buy a little over to cut at the marks",
+                if k == 1 { "" } else { "s" },
+                mm(ring),
+                s.volts
+            ),
+        ));
+    }
     out.push(Line::new(
         Fab::Buy,
         "clear sealer (spray lacquer or shellac)",
@@ -1332,6 +1450,7 @@ pub fn side(piece: &Piece, thickness: i32) -> Option<ll_export::assembly::Side> 
             Assembly::Spaced { gap } => gap.get(),
             Assembly::Glued => 0,
         },
+        gaps: piece.gap_list(),
         diffuser: piece.make.backlit.then_some(crate::backlit::DIFFUSER_GAP),
     })
 }
@@ -1462,10 +1581,7 @@ pub fn frame_rings(piece: &Piece, stock: (i32, i32), thickness: i32) -> Option<u
         return None;
     }
     let n = i32::try_from(piece.layers.len()).ok()?;
-    let gaps = match piece.assembly {
-        Assembly::Spaced { gap } => (n - 1) * gap.get(),
-        Assembly::Glued => 0,
-    };
+    let gaps = piece.gap_list().iter().sum::<i32>();
     let rings = (n * thickness + gaps + thickness - 1) / thickness;
     usize::try_from(rings - n).ok()
 }

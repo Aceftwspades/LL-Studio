@@ -81,6 +81,9 @@ pub enum Edit {
     SetOutline(Outline),
     /// Make options.
     SetMake(MakeOptions),
+    /// Each gap's own depth, back to front (`Piece::gaps`; empty: all the
+    /// assembly's).
+    SetGaps(Vec<crate::units::Um>),
     /// Stock for one layer.
     SetStock {
         /// Layer.
@@ -261,6 +264,10 @@ pub fn apply(p: &Arc<Project>, edit: &Edit) -> Result<Applied, EditError> {
             piece.make = m.clone();
             Ok(())
         })?,
+        Edit::SetGaps(g) => with_piece(p, |piece| {
+            piece.gaps.clone_from(g);
+            Ok(())
+        })?,
         Edit::SetStock { layer, stock } => {
             layer_index(&p.piece, *layer)?;
             let mut setup = (*p.setup).clone();
@@ -331,6 +338,7 @@ pub(crate) mod tests {
                 assembly: Assembly::Spaced {
                     gap: Um::new_checked(6_000).unwrap(),
                 },
+                gaps: Vec::new(),
                 outline: Outline::Circle {
                     diameter: Um::new_checked(200_000).unwrap(),
                 },

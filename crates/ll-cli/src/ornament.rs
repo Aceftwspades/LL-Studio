@@ -279,6 +279,7 @@ pub(crate) fn piece(spec: &LaceSpec) -> Result<Piece, String> {
     Ok(Piece {
         form: Form::Ornament,
         assembly: Assembly::Glued,
+        gaps: Vec::new(),
         outline: Outline::Circle {
             diameter: Um::new_checked(i64::from(spec.diameter)).map_err(|e| e.to_string())?,
         },

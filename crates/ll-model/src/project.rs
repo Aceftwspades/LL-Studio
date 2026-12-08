@@ -238,6 +238,12 @@ pub struct MakeOptions {
     /// (None: Bambu PLA Basic Black). Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub print_filament: Option<PrintFilament>,
+    /// Rings of LEDs in the gaps (PLAN §9.2's room for LEDs): which gap
+    /// and which strip. The gaps' depths are the piece's own
+    /// (`Piece::gaps`); these say what goes in them. Not written when
+    /// empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub led_rings: Vec<crate::led::Ring>,
 }
 
 /// A filament picked for printed parts (PLAN §9.2's catalogue).
@@ -278,6 +284,7 @@ impl Default for MakeOptions {
             comb_fit_um: None,
             diffuser_um: None,
             print_filament: None,
+            led_rings: Vec::new(),
         }
     }
 }
@@ -298,6 +305,12 @@ pub struct Piece {
     pub form: Form,
     /// Assembly.
     pub assembly: Assembly,
+    /// A spaced piece's gaps where they differ from the assembly's, back to
+    /// front: gap `k` lies between layers `k` and `k + 1` (layer 0 the
+    /// back); a missing or zero entry takes the assembly's gap. Room for an
+    /// LED strip, for one. Not written when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<Um>,
     /// Outline.
     pub outline: Outline,
     /// Layers, back (index 0) to front.
@@ -308,6 +321,39 @@ pub struct Piece {
     pub locks: BTreeSet<LockTarget>,
     /// Next id to allocate for layers and bands (ids are never reused).
     pub next_id: u32,
+}
+
+impl Piece {
+    /// The gap between layers `k` and `k + 1` (0: behind the back layer's
+    /// front face), µm: its own depth if it has one, else the assembly's;
+    /// `None` when glued.
+    #[must_use]
+    pub fn gap(&self, k: usize) -> Option<i32> {
+        match self.assembly {
+            Assembly::Glued => None,
+            Assembly::Spaced { gap } => Some(
+                self.gaps
+                    .get(k)
+                    .map(|g| g.get())
+                    .filter(|&g| g > 0)
+                    .unwrap_or_else(|| gap.get()),
+            ),
+        }
+    }
+
+    /// Every gap, back to front (none when glued or single-layer), µm.
+    #[must_use]
+    pub fn gap_list(&self) -> Vec<i32> {
+        (0..self.layers.len().saturating_sub(1))
+            .filter_map(|k| self.gap(k))
+            .collect()
+    }
+
+    /// The gaps between layers `i` and `j` (`i < j`), summed, µm.
+    #[must_use]
+    pub fn gaps_between(&self, i: usize, j: usize) -> i32 {
+        (i..j).filter_map(|k| self.gap(k)).sum()
+    }
 }
 
 /// Machine, stock and laser software for this project.
