@@ -233,7 +233,8 @@ USAGE:
                                         layers meet; --transparent for no wall or background
                                         (needs a GPU, or lavapipe on Linux); --out FILE.glb writes
                                         a 3D model instead (flat colours, charred edges; no GPU)
-    ll-cli led-strips                   the LED strip presets for rings of LEDs in a piece's gaps
+    ll-cli led-strips [WORDS]           the LED strip presets for rings of LEDs in a piece's gaps,
+                                        those whose names hold every word (e.g. `led-strips btf eco`)
     ll-cli filaments [--bambu-profiles DIR] [WORDS]
                                         Bambu's filament colours, from your Bambu Studio, those
                                         whose names hold every word (e.g. `filaments basic white`)
@@ -1098,18 +1099,33 @@ fn run(args: &[String]) -> ExitCode {
             },
             Err(e) => usage(&e),
         },
-        [a] if a == "led-strips" => {
+        [a, words @ ..] if a == "led-strips" => {
+            let words: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+            let mut n = 0;
             for st in ll_model::led::STRIPS {
+                let hay = format!("{} {}", st.id, st.name).to_lowercase();
+                if !words.iter().all(|w| hay.contains(w.as_str())) {
+                    continue;
+                }
+                n += 1;
+                let power = if st.watts_per_metre > 0 {
+                    format!(", up to {} W/m", st.watts_per_metre)
+                } else {
+                    String::new()
+                };
                 out::line(&format!(
-                    "{:<14} {}; a ring needs a {} mm gap",
+                    "{:<26} {}; {} V{power}; a ring needs a {} mm gap ({})",
                     st.id,
                     st.name,
-                    ll_export::svg::write::mm(st.gap())
+                    st.volts,
+                    ll_export::svg::write::mm(st.gap()),
+                    st.note
                 ));
             }
-            out::line(
-                "Give one to `mandala --led-ring N=ID` (N: the gap, 1 = between the back two layers; `all` for every gap). Widths are nominal: measure your strip, and give the gap with --layer-gap N=MM if it's tight.",
-            );
+            out::line(&format!(
+                "{n} strip{}. Give one to `mandala --led-ring N=ID` (N: the gap, 1 = between the back two layers; `all` for every gap), or a strip's width (N=12.5mm). Widths are as listed: measure your strip, and give the gap with --layer-gap N=MM if it's tight.",
+                if n == 1 { "" } else { "s" }
+            ));
             ExitCode::SUCCESS
         }
         [a, rest @ ..] if a == "filaments" => match filaments::main(rest) {

@@ -2222,7 +2222,7 @@ mod tests {
             "--led-clearance",
             "2",
             "--led-ring",
-            "1=btf-ws2812b-eco-60",
+            "1=btf-ws2812b-eco-60-ip30",
             "--led-ring",
             "2=12.5mm",
             "--accept-notes",
@@ -2231,7 +2231,7 @@ mod tests {
         let out = run(&o).unwrap();
         assert!(
             out.report.iter().any(|l| l
-                == "info: gaps: 14, 16.5 mm, back to front; LED rings in gaps 1 (btf-ws2812b-eco-60), 2 (12.5 mm strip)."),
+                == "info: gaps: 14, 16.5 mm, back to front; LED rings in gaps 1 (btf-ws2812b-eco-60-ip30), 2 (12.5 mm strip)."),
             "{:?}",
             out.report
         );
