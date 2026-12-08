@@ -2076,6 +2076,28 @@ impl App {
             && piece.layers.len() > 1
         {
             ui.label("Gaps and LED rings").on_hover_text("Each gap between two layers, back to front, at its own depth, and a ring of LEDs in it if you like: a strip stuck on its edge round the inside of the frame wall or the comb spines, facing in. Picking a strip makes its gap deep enough for it (its width and 1 mm each side). Widths are nominal: measure yours");
+            let mut clear = f64::from(m.led_clearance()) / 1_000.0;
+            ui.horizontal(|ui| {
+                let l = ui.label("LED clearance").id;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut clear)
+                            .speed(0.1)
+                            .range(0.0..=10.0)
+                            .suffix(" mm"),
+                    )
+                    .labelled_by(l)
+                    .on_hover_text(
+                        "Room left either side of a strip in its gap (1 mm unless you change it)",
+                    )
+                    .changed()
+                {
+                    #[expect(clippy::cast_possible_truncation, reason = "0–10 mm")]
+                    let um = (clear * 1_000.0).round() as i32;
+                    m.led_clearance_um = Some(um);
+                }
+            });
+            let clearance = m.led_clearance();
             let mut gaps = piece.gap_list();
             let mut changed = false;
             for (k, depth) in gaps.iter_mut().enumerate() {
@@ -2098,11 +2120,11 @@ impl App {
                         *depth = um;
                         changed = true;
                     }
-                    let now = m
-                        .led_rings
-                        .iter()
-                        .find(|r| r.gap == k32)
-                        .map(|r| r.strip.clone());
+                    let ring = m.led_rings.iter().find(|r| r.gap == k32).cloned();
+                    let now = ring.as_ref().map(|r| match r.width_um {
+                        Some(w) => format!("{} mm strip", ll_export::svg::write::mm(w)),
+                        None => r.strip.clone(),
+                    });
                     egui::ComboBox::from_id_salt(("led_ring", k))
                         .selected_text(now.as_deref().unwrap_or("no LEDs"))
                         .show_ui(ui, |ui| {
@@ -2119,10 +2141,11 @@ impl App {
                                     m.led_rings.push(ll_model::led::Ring {
                                         gap: k32,
                                         strip: st.id.to_owned(),
+                                        width_um: None,
                                     });
                                     m.led_rings.sort_by_key(|r| r.gap);
-                                    if *depth < st.gap() {
-                                        *depth = st.gap();
+                                    if *depth < st.gap_with(clearance) {
+                                        *depth = st.gap_with(clearance);
                                         changed = true;
                                     }
                                 }
@@ -2131,12 +2154,12 @@ impl App {
                         .response
                         .labelled_by(row)
                         .on_hover_text(format!("LED ring in gap {}", k + 1));
-                    if let Some(st) = now.as_deref().and_then(ll_model::led::strip)
-                        && *depth < st.gap()
+                    if let Some(st) = ring.as_ref().and_then(ll_model::led::Ring::strip)
+                        && *depth < st.gap_with(clearance)
                     {
                         ui.label(format!(
                             "too shallow: needs {} mm",
-                            ll_export::svg::write::mm(st.gap())
+                            ll_export::svg::write::mm(st.gap_with(clearance))
                         ));
                     }
                 });

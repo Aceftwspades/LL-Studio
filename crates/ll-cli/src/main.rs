@@ -107,7 +107,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]]] [--filament-price NAME=PRICE]... [--layer-gap N=MM]... [--led-ring N=STRIP]... [--print-filament NAME] [--bambu-project [--bambu-profiles DIR]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]]] [--filament-price NAME=PRICE]... [--layer-gap N=MM]... [--led-ring N=STRIP|WIDTH]... [--led-clearance MM] [--print-filament NAME] [--bambu-project [--bambu-profiles DIR]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -176,7 +176,8 @@ USAGE:
                                         --layer-gap 1=12 sets one gap's depth (1 = between the back
                                         two layers); --led-ring 1=ws2812b-60 (or all=cob-8mm) puts a
                                         ring of LEDs in a gap and makes it deep enough for the strip
-                                        (`ll-cli led-strips` lists them);
+                                        (`ll-cli led-strips` lists them; or N=12.5mm, a strip's width),
+                                        --led-clearance 2 leaves 2 mm either side instead of 1;
                                         --print-filament prints the combs, frame and jig corners in
                                         another Bambu filament (`ll-cli filaments` lists them);
                                         --bambu-project writes each 3MF as a Bambu Studio project

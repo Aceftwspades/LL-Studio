@@ -126,6 +126,8 @@ pub(crate) struct Options {
     /// `--led-ring N=STRIP` (or `all=STRIP`): a ring of LEDs in gap N
     /// (0: every gap), its depth fitted to the strip unless given.
     pub(crate) led_rings: Vec<(usize, String)>,
+    /// `--led-clearance MM`: room either side of a strip in its gap.
+    pub(crate) led_clearance: Option<i32>,
     /// `--comb-fit MM`: clearance added to each comb slot, read off the
     /// print fit coupon (default `ll_print::comb::FIT`).
     pub(crate) comb_fit: i32,
@@ -199,6 +201,7 @@ impl Default for Options {
             layer_thickness: Vec::new(),
             layer_gaps: Vec::new(),
             led_rings: Vec::new(),
+            led_clearance: None,
             comb_fit: ll_print::comb::FIT,
             comb_fit_given: false,
             diffuser_thickness: None,
@@ -1444,12 +1447,19 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                         "--led-ring: N is a gap number (1 = between layers 1 and 2) or `all`",
                     )?
                 };
-                if ll_model::led::strip(id).is_none() {
+                if ll_model::led::strip(id).is_none() && custom_width(id).is_none() {
                     return Err(format!(
-                        "--led-ring: no strip {id:?}; `ll-cli led-strips` lists them"
+                        "--led-ring: no strip {id:?}; give a preset (`ll-cli led-strips` lists them) or the strip's width, e.g. 12.5mm (2–40 mm)"
                     ));
                 }
                 o.led_rings.push((n, id.trim().to_lowercase()));
+            }
+            "--led-clearance" => {
+                let c = crate::piece::um(val, "--led-clearance")?;
+                if !ll_model::led::CLEARANCE_RANGE.contains(&c) {
+                    return Err("--led-clearance is 0–10 mm".to_owned());
+                }
+                o.led_clearance = Some(c);
             }
             "--ring-frame" => {
                 o.frame = true;
@@ -1655,6 +1665,15 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     Ok((o, dir))
 }
 
+/// A custom strip's width from `--led-ring N=WIDTH`: `12.5mm` or `12.5`,
+/// µm, within `led::WIDTH_RANGE`.
+fn custom_width(s: &str) -> Option<i32> {
+    let mm: f64 = s.trim().trim_end_matches("mm").trim().parse().ok()?;
+    #[expect(clippy::cast_possible_truncation, reason = "checked range below")]
+    let um = (mm * 1_000.0).round() as i32;
+    ll_model::led::WIDTH_RANGE.contains(&um).then_some(um)
+}
+
 /// `o`'s gap depths and LED rings on `p`, and what came of them as report
 /// lines. A ring's gap is made deep enough for its strip unless
 /// `--layer-gap` gives it, when a gap too shallow is warned of.
@@ -1664,6 +1683,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
 fn apply_gaps(p: &mut Piece, o: &Options) -> Result<Vec<String>, String> {
     use ll_model::units::Um;
     if o.layer_gaps.is_empty() && o.led_rings.is_empty() {
+        if o.led_clearance.is_some() {
+            return Err("--led-clearance goes with --led-ring".to_owned());
+        }
         return Ok(Vec::new());
     }
     let ll_model::project::Assembly::Spaced { gap } = p.assembly else {
@@ -1686,8 +1708,24 @@ fn apply_gaps(p: &mut Piece, o: &Options) -> Result<Vec<String>, String> {
     }
     let mut notes = Vec::new();
     let mut rings = Vec::new();
+    if let Some(c) = o.led_clearance {
+        p.make.led_clearance_um = Some(c);
+    }
+    let clearance = p.make.led_clearance();
     for (k, id) in &o.led_rings {
-        let strip = ll_model::led::strip(id).ok_or_else(|| format!("no strip {id:?}"))?;
+        let ring = |gap: u32| match ll_model::led::strip(id) {
+            Some(st) => ll_model::led::Ring {
+                gap,
+                strip: st.id.to_owned(),
+                width_um: None,
+            },
+            None => ll_model::led::Ring {
+                gap,
+                strip: "custom".to_owned(),
+                width_um: custom_width(id),
+            },
+        };
+        let strip = ring(0).strip().ok_or_else(|| format!("no strip {id:?}"))?;
         let at: Vec<usize> = if *k == 0 {
             (0..gaps).collect()
         } else {
@@ -1695,23 +1733,23 @@ fn apply_gaps(p: &mut Piece, o: &Options) -> Result<Vec<String>, String> {
         };
         for g in at {
             let given = o.layer_gaps.iter().any(|&(n, _)| n == g + 1);
+            let need = strip.gap_with(clearance);
             if !given {
-                depth[g] = depth[g].max(strip.gap()).max(gap.get());
-            } else if depth[g] < strip.gap() {
+                depth[g] = depth[g].max(need).max(gap.get());
+            } else if depth[g] < need {
                 notes.push(format!(
-                    "warning: LEDs: gap {} is {} mm, but a ring of {} needs {} mm (the {} mm strip and 1 mm each side).",
+                    "warning: LEDs: gap {} is {} mm, but a ring of {} needs {} mm (the {} mm strip and {} mm each side).",
                     g + 1,
                     ll_export::svg::write::mm(depth[g]),
-                    strip.id,
-                    ll_export::svg::write::mm(strip.gap()),
-                    ll_export::svg::write::mm(strip.width)
+                    if strip.id == "custom" { "strip" } else { strip.id },
+                    ll_export::svg::write::mm(need),
+                    ll_export::svg::write::mm(strip.width),
+                    ll_export::svg::write::mm(clearance)
                 ));
             }
-            rings.retain(|r: &ll_model::led::Ring| r.gap != u32::try_from(g).unwrap_or(0));
-            rings.push(ll_model::led::Ring {
-                gap: u32::try_from(g).unwrap_or(0),
-                strip: strip.id.to_owned(),
-            });
+            let g32 = u32::try_from(g).unwrap_or(0);
+            rings.retain(|r: &ll_model::led::Ring| r.gap != g32);
+            rings.push(ring(g32));
         }
     }
     rings.sort_by_key(|r| r.gap);
@@ -1739,7 +1777,11 @@ fn apply_gaps(p: &mut Piece, o: &Options) -> Result<Vec<String>, String> {
                 p.make
                     .led_rings
                     .iter()
-                    .map(|r| format!("{} ({})", r.gap + 1, r.strip))
+                    .map(|r| match r.width_um {
+                        Some(w) =>
+                            format!("{} ({} mm strip)", r.gap + 1, ll_export::svg::write::mm(w)),
+                        None => format!("{} ({})", r.gap + 1, r.strip),
+                    })
                     .collect::<Vec<_>>()
                     .join(", ")
             )
@@ -2170,7 +2212,35 @@ mod tests {
             let (o, _) = parse(&args(bad)).unwrap();
             assert!(run(&o).is_err(), "{bad:?}");
         }
+        // The clearance is the piece's, and a strip not in the presets goes
+        // in by its width; the owner's BTF strip is a preset.
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--led-clearance",
+            "2",
+            "--led-ring",
+            "1=btf-ws2812b-eco-60",
+            "--led-ring",
+            "2=12.5mm",
+            "--accept-notes",
+        ]))
+        .unwrap();
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().any(|l| l
+                == "info: gaps: 14, 16.5 mm, back to front; LED rings in gaps 1 (btf-ws2812b-eco-60), 2 (12.5 mm strip)."),
+            "{:?}",
+            out.report
+        );
+        let a = out.assembly.join("\n");
+        assert!(a.contains("LED strip, 12.5 mm wide"), "{a}");
+        assert!(a.contains("LED strip, BTF-LIGHTING WS2812B ECO"), "{a}");
         assert!(parse(&args(&["--led-ring", "1=ws9999"])).is_err());
+        assert!(parse(&args(&["--led-ring", "1=60mm"])).is_err());
+        assert!(parse(&args(&["--led-clearance", "11"])).is_err());
         assert!(parse(&args(&["--layer-gap", "1=200"])).is_err());
     }
 

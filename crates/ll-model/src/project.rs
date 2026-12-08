@@ -244,6 +244,20 @@ pub struct MakeOptions {
     /// empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub led_rings: Vec<crate::led::Ring>,
+    /// Room either side of an LED strip in its gap, µm (None: 1 mm,
+    /// `led::CLEARANCE`). Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub led_clearance_um: Option<i32>,
+}
+
+impl MakeOptions {
+    /// Room either side of an LED strip in its gap, µm.
+    #[must_use]
+    pub fn led_clearance(&self) -> i32 {
+        self.led_clearance_um
+            .filter(|c| crate::led::CLEARANCE_RANGE.contains(c))
+            .unwrap_or(crate::led::CLEARANCE)
+    }
 }
 
 /// A filament picked for printed parts (PLAN §9.2's catalogue).
@@ -285,6 +299,7 @@ impl Default for MakeOptions {
             diffuser_um: None,
             print_filament: None,
             led_rings: Vec::new(),
+            led_clearance_um: None,
         }
     }
 }

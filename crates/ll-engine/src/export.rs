@@ -437,11 +437,15 @@ fn led_step(piece: &Piece) -> Option<String> {
         .iter()
         .filter(|r| usize::try_from(r.gap).is_ok_and(|g| g + 1 < n))
         .filter_map(|r| {
-            let s = ll_model::led::strip(&r.strip)?;
+            let s = r.strip()?;
             let g = usize::try_from(r.gap).ok()?;
             Some(format!(
                 "{} between layers {} and {} (a {} mm gap for its {} mm strip)",
-                s.name,
+                if r.width_um.is_some() {
+                    "a strip"
+                } else {
+                    s.name
+                },
                 g + 1,
                 g + 2,
                 ll_export::svg::write::mm(piece.gap(g).unwrap_or(0)),
@@ -1217,10 +1221,13 @@ pub fn bom_priced(
     // LED strip by type: every ring of it, round the outline.
     let mut strips: Vec<(ll_model::led::Strip, usize)> = Vec::new();
     for r in &piece.make.led_rings {
-        if let Some(s) = ll_model::led::strip(&r.strip)
+        if let Some(s) = r.strip()
             && usize::try_from(r.gap).is_ok_and(|g| g + 1 < n)
         {
-            match strips.iter_mut().find(|(x, _)| x.id == s.id) {
+            match strips
+                .iter_mut()
+                .find(|(x, _)| x.id == s.id && x.width == s.width)
+            {
                 Some((_, k)) => *k += 1,
                 None => strips.push((s, 1)),
             }
@@ -1229,15 +1236,24 @@ pub fn bom_priced(
     let ring = ring_length(piece);
     for (s, k) in strips {
         let total = ring * i32::try_from(k).unwrap_or(0);
+        let name = if s.id == "custom" {
+            format!("LED strip, {} mm wide", mm(s.width))
+        } else {
+            format!("LED strip, {}", s.name)
+        };
+        let volts = if s.volts > 0 {
+            format!(", {} V", s.volts)
+        } else {
+            String::new()
+        };
         out.push(Line::new(
             Fab::Buy,
-            format!("LED strip, {}", s.name),
+            name,
             format!("{:.2} m", f64::from(total) / 1_000_000.0),
             format!(
-                "{k} ring{} of {} mm, one per gap it lights, {} V; buy a little over to cut at the marks",
+                "{k} ring{} of {} mm, one per gap it lights{volts}; buy a little over to cut at the marks",
                 if k == 1 { "" } else { "s" },
                 mm(ring),
-                s.volts
             ),
         ));
     }
