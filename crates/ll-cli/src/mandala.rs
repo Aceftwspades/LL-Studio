@@ -746,6 +746,33 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     } else if o.backlight.is_some() {
         report.push("warning: light board: no strip run fits inside this outline.".to_owned());
     }
+    // WLED setup for every LED ring and the light board.
+    let leds = ll_engine::wled::setup(&p, o.thickness);
+    let (wled, wled_notes) = ll_engine::wled::files(&leds);
+    if !wled.is_empty() {
+        let pixels: u32 = leds.rings.iter().map(ll_engine::wled::Ring::pixels).sum();
+        report.push(format!(
+            "info: WLED: {}{}; wled/README.txt says what to set.",
+            if leds.rings.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "{} ring(s), {pixels} pixels on one data line",
+                    leds.rings.len()
+                )
+            },
+            leds.board.as_ref().map_or(String::new(), |b| format!(
+                "{}light board as a {} × {} 2D matrix",
+                if leds.rings.is_empty() { "" } else { "; " },
+                b.width,
+                b.height
+            ))
+        ));
+    }
+    for n in wled_notes {
+        report.push(format!("warning: WLED: {n}."));
+    }
+    prints.extend(wled);
     let acks: BTreeSet<IssueId> = if o.rules.accept_notes {
         eval.issues
             .iter()
@@ -2373,6 +2400,24 @@ mod tests {
             "{a}"
         );
         assert!(a.contains("up to 5 W (1.0 A) at full white"), "{a}");
+        // WLED: the BTF ring on one data line; the custom one set up by hand.
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.starts_with("info: WLED: 1 ring(s), ")),
+            "{:?}",
+            out.report
+        );
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.starts_with("warning: WLED: Gap 2") && l.contains("by hand")),
+            "{:?}",
+            out.report
+        );
+        let names: Vec<&str> = out.prints.iter().map(|p| p.0.as_str()).collect();
+        assert!(names.contains(&"wled/presets.json"), "{names:?}");
+        assert!(names.contains(&"wled/README.txt"), "{names:?}");
         assert!(parse(&args(&["--led-ring", "1=ws9999"])).is_err());
         assert!(parse(&args(&["--led-ring", "1=60mm"])).is_err());
         assert!(parse(&args(&["--led-clearance", "11"])).is_err());
@@ -2417,6 +2462,16 @@ mod tests {
         assert!(a.contains("5 V power supply for the light board"), "{a}");
         assert!(!a.contains("LED panel, strip grid or light box"), "{a}");
         assert!(a.contains("so one data line feeds all"), "{a}");
+        // WLED: the board as a 2D matrix with its gaps file.
+        let names: Vec<&str> = out.prints.iter().map(|p| p.0.as_str()).collect();
+        assert!(names.contains(&"wled/2d-gaps.json"), "{names:?}");
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.starts_with("info: WLED: light board as a ")),
+            "{:?}",
+            out.report
+        );
         // Not without --backlit, and not a strip without LEDs per metre.
         assert!(parse(&args(&["--backlight", "btf-ws2812b-eco-60-ip30"])).is_err());
         assert!(parse(&args(&["--backlit", "--backlight", "nope"])).is_err());

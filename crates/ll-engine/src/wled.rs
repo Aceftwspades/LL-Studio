@@ -1,0 +1,813 @@
+//! WLED setup for a piece's LEDs (PLAN §5.2): what to type into WLED's LED
+//! Preferences, a presets file with a segment per ring, the light board as
+//! a WLED 2D matrix with its gaps file, and every LED's place for the
+//! owner's wled-effects-studio.
+//!
+//! - **Order:** one data line runs from the back to the front: the light
+//!   board first (WLED's 2D matrix has to start at LED 0), then the
+//!   edge-lit back's ring, the gap rings from the back gap forward, and
+//!   the front wash last. A ring starts at the bottom, where the printed
+//!   frame's wire channel is, and runs clockwise as seen from the front.
+//! - **Pixels**, not LEDs, are what WLED counts (a WS2811 chip drives 3
+//!   LEDs, cut a pixel at a time); a ring is as many whole pixels as fit
+//!   round it.
+//! - **Two controllers** when a piece has both a light board and rings:
+//!   WLED maps the LEDs after a 2D matrix as if the matrix had no gaps,
+//!   so rings behind a light board that doesn't fill its rectangle would
+//!   land on the wrong LEDs. The board gets its own files in `board/`.
+//! - **Power:** pixels × mA per pixel at full white (PLAN §5.3; from the
+//!   maker's watts where the strip lists them), one supply per voltage
+//!   sized as the bill of materials sizes it, and the limit set to the
+//!   supply.
+//! - Files hold no GPIO pins (they depend on the board) and the cfg file
+//!   is a **hint**, not one to upload: WLED replaces its whole config with
+//!   an uploaded one.
+
+use crate::frame_print::{back_bay, back_wash, frame_printed, front_wash, wash_bay};
+use crate::pipeline::{TOL_FULL, outline_contour};
+use crate::scene::real_gaps;
+use core::fmt::Write as _;
+use ll_core::flatten::{area2, flatten};
+use ll_core::geom::Point;
+use ll_core::ops::offset;
+use ll_model::led::{Pixels, Strip};
+use ll_model::project::Piece;
+
+/// The most segments WLED keeps on an ESP32.
+pub const MAX_SEGMENTS: usize = 32;
+
+/// The colour every segment starts in: a warm white.
+const WARM: [u32; 3] = [255, 160, 70];
+
+/// One ring of LEDs on the data line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ring {
+    /// What it is, in words ("Gap 2 (layers 2–3)").
+    pub name: String,
+    /// Its strip.
+    pub strip: Strip,
+    /// Its pixels.
+    pub px: Pixels,
+    /// Each pixel's centre, in wiring order: x right, y down (design
+    /// coordinates), z behind the front layer's face, µm.
+    pub points: Vec<[f64; 3]>,
+}
+
+impl Ring {
+    /// Its pixels.
+    #[must_use]
+    pub fn pixels(&self) -> u32 {
+        u32::try_from(self.points.len()).unwrap_or(u32::MAX)
+    }
+}
+
+/// The light board as a WLED 2D matrix.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Board {
+    /// Its strip.
+    pub strip: Strip,
+    /// Its pixels.
+    pub px: Pixels,
+    /// Columns.
+    pub width: u32,
+    /// Rows.
+    pub height: u32,
+    /// Row-major over width × height: 1 where an LED is, −1 where none is
+    /// (WLED's `2d-gaps.json`).
+    pub gaps: Vec<i32>,
+    /// Each LED's centre, in wiring order, as for [`Ring::points`].
+    pub points: Vec<[f64; 3]>,
+    /// Each LED's (column, row), in wiring order.
+    pub cells: Vec<(u32, u32)>,
+}
+
+/// A piece's LEDs as WLED sees them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Setup {
+    /// The rings, in wiring order.
+    pub rings: Vec<Ring>,
+    /// The light board, if any.
+    pub board: Option<Board>,
+    /// LEDs left out, and why.
+    pub skipped: Vec<String>,
+}
+
+/// The outline grown by `by`, as one ring of points clockwise on screen
+/// (y down), starting where it crosses x = 0 at the bottom.
+fn loop_at(piece: &Piece, by: i32) -> Option<Vec<Point>> {
+    let c = outline_contour(&piece.outline)?;
+    let mut o = flatten(&c, TOL_FULL);
+    if area2(&o) < 0 {
+        o.reverse();
+    }
+    let grown = offset(&[vec![o]], by, TOL_FULL).ok()?;
+    let mut ring = grown
+        .into_iter()
+        .flatten()
+        .max_by_key(|r| area2(r).unsigned_abs())?;
+    if area2(&ring) < 0 {
+        ring.reverse();
+    }
+    // Where it crosses x = 0 lowest down (largest y).
+    let n = ring.len();
+    let mut best: Option<(usize, Point)> = None;
+    for k in 0..n {
+        let (a, b) = (ring[k], ring[(k + 1) % n]);
+        if (a.x <= 0) != (b.x <= 0) {
+            let t = f64::from(-a.x) / f64::from(b.x - a.x);
+            #[expect(clippy::cast_possible_truncation, reason = "within the piece")]
+            let y = libm::round(f64::from(a.y) + t * f64::from(b.y - a.y)) as i32;
+            if best.is_none_or(|(_, p)| y > p.y) {
+                best = Some((k, Point::new(0, y)));
+            }
+        }
+    }
+    let Some((k, at)) = best else {
+        return Some(ring);
+    };
+    let mut out = vec![at];
+    out.extend(ring[k + 1..].iter().copied());
+    out.extend(ring[..=k].iter().copied());
+    out.dedup();
+    Some(out)
+}
+
+/// Pixel centres round the closed loop `ring`, `pitch` µm apart, as many
+/// whole pixels as fit, the first half a pitch from the start.
+fn along(ring: &[Point], pitch: f64, z: f64) -> Vec<[f64; 3]> {
+    let n = ring.len();
+    let seg = |k: usize| (ring[k], ring[(k + 1) % n]);
+    let len: f64 = (0..n)
+        .map(|k| {
+            let (a, b) = seg(k);
+            libm::hypot(f64::from(b.x - a.x), f64::from(b.y - a.y))
+        })
+        .sum();
+    if pitch <= 0.0 || n < 2 {
+        return Vec::new();
+    }
+    #[expect(clippy::cast_possible_truncation, reason = "pixels in a ring")]
+    #[expect(clippy::cast_sign_loss, reason = "positive")]
+    let count = libm::floor(len / pitch) as usize;
+    let mut out = Vec::with_capacity(count);
+    let (mut k, mut done) = (0, 0.0);
+    for i in 0..count {
+        #[expect(clippy::cast_precision_loss, reason = "pixels in a ring")]
+        let want = (i as f64 + 0.5) * pitch;
+        loop {
+            let (a, b) = seg(k);
+            let l = libm::hypot(f64::from(b.x - a.x), f64::from(b.y - a.y));
+            if want <= done + l || k + 1 == n {
+                let t = if l > 0.0 { (want - done) / l } else { 0.0 };
+                out.push([
+                    f64::from(a.x) + t * f64::from(b.x - a.x),
+                    f64::from(a.y) + t * f64::from(b.y - a.y),
+                    z,
+                ]);
+                break;
+            }
+            done += l;
+            k += 1;
+        }
+    }
+    out
+}
+
+/// A pixel's pitch along `s`, µm (0 when it lists no LEDs per metre).
+fn pixel_pitch(s: &Strip, px: &Pixels) -> f64 {
+    if s.per_metre == 0 {
+        return 0.0;
+    }
+    1_000_000.0 * f64::from(px.leds_per_pixel) / f64::from(s.per_metre)
+}
+
+/// The piece's LEDs for WLED, its layers cut from `thickness` µm stock.
+#[must_use]
+pub fn setup(piece: &Piece, thickness: i32) -> Setup {
+    use ll_print::frame::FIT;
+    let t = thickness.max(1);
+    let n = piece.layers.len();
+    let gaps = real_gaps(piece, t);
+    // Scene depths: layer i's back face, and the front layer's face.
+    let z_of = |i: usize| i32::try_from(i).unwrap_or(0) * t + gaps.iter().take(i).sum::<i32>();
+    let front = z_of(n.saturating_sub(1)) + t;
+    let mut out = Setup::default();
+    let ring = |name: String, s: Strip, by: i32, z: i32, out: &mut Setup| {
+        let Some(px) = s.pixels() else {
+            out.skipped.push(format!(
+                "{name}: {} isn't a strip WLED drives a pixel at a time (or its pixels per metre aren't known); set it up by hand",
+                if s.id == "custom" { "a custom strip" } else { s.name }
+            ));
+            return;
+        };
+        let Some(lp) = loop_at(piece, by) else {
+            return;
+        };
+        let points = along(&lp, pixel_pitch(&s, &px), f64::from(front - z));
+        if !points.is_empty() {
+            out.rings.push(Ring {
+                name,
+                strip: s,
+                px,
+                points,
+            });
+        }
+    };
+    if let Some(s) = back_wash(piece) {
+        let bay = back_bay(piece);
+        ring(
+            "Edge-lit back".to_owned(),
+            s,
+            FIT - s.height / 2,
+            -bay / 2,
+            &mut out,
+        );
+    }
+    let framed = piece.make.frame || frame_printed(piece);
+    let mut by_gap: Vec<&ll_model::led::Ring> = piece.make.led_rings.iter().collect();
+    by_gap.sort_by_key(|r| r.gap);
+    for r in by_gap {
+        let (Some(s), Ok(g)) = (r.strip(), usize::try_from(r.gap)) else {
+            continue;
+        };
+        let Some(&depth) = gaps.get(g) else {
+            continue;
+        };
+        let by = if framed || !piece.make.combs {
+            FIT - s.height / 2
+        } else {
+            ll_print::comb::SPINE + FIT + s.height / 2
+        };
+        ring(
+            format!("Gap {} (layers {}–{})", g + 1, g + 1, g + 2),
+            s,
+            by,
+            z_of(g) + t + depth / 2,
+            &mut out,
+        );
+    }
+    if let Some(s) = front_wash(piece) {
+        ring(
+            "Front wash".to_owned(),
+            s,
+            FIT - s.height / 2,
+            front + wash_bay(piece) / 2,
+            &mut out,
+        );
+    }
+    if let Some(m) = crate::backlight::of(piece) {
+        match board(piece, &m, t, front) {
+            Ok(b) => out.board = Some(b),
+            Err(why) => out.skipped.push(format!("Light board: {why}")),
+        }
+    }
+    out
+}
+
+/// The light board's LEDs as a WLED 2D matrix: one column per LED pitch,
+/// one row per run row, first LED top left as seen from the front, rows
+/// serpentine, and −1 wherever the shape leaves no LED.
+fn board(piece: &Piece, m: &crate::backlight::Matrix, t: i32, front: i32) -> Result<Board, String> {
+    let px = m
+        .strip
+        .pixels()
+        .ok_or("its strip isn't one WLED drives a pixel at a time")?;
+    if px.leds_per_pixel != 1 {
+        return Err(format!(
+            "{} drives {} LEDs a chip, and the board's runs are laid out by LED; set it up by hand",
+            px.chip, px.leds_per_pixel
+        ));
+    }
+    // Depth: as the scene stacks it behind the diffuser.
+    let per = (crate::backlit::DIFFUSER_GAP + t - 1) / t;
+    let back = -per * t - crate::backlit::diffuser_thickness(piece);
+    let bay = (m.distance + t - 1) / t;
+    let z = back - bay * t + m.strip.height / 2;
+    let lp = f64::from(m.led_pitch);
+    let mut centres: Vec<(f64, i32)> = Vec::new();
+    for r in &m.runs {
+        let dir = if r.to >= r.from { 1.0 } else { -1.0 };
+        for i in 0..r.leds {
+            centres.push((f64::from(r.from) + dir * (f64::from(i) + 0.5) * lp, r.y));
+        }
+    }
+    let xmin = centres.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+    let ymin = m.runs.iter().map(|r| r.y).min().ok_or("no runs")?;
+    // The matrix module numbers rows from its own first row, which may hold
+    // no run; WLED's serpentine runs row 0 left to right, so a board whose
+    // first run goes right to left gets an empty row on top.
+    let extra = u32::from(m.runs.first().is_some_and(|r| r.to < r.from));
+    let cells: Vec<(u32, u32)> = centres
+        .iter()
+        .map(|&(x, y)| {
+            #[expect(clippy::cast_possible_truncation, reason = "columns on a board")]
+            #[expect(clippy::cast_sign_loss, reason = "from the leftmost")]
+            let col = libm::round((x - xmin) / lp) as u32;
+            let row = u32::try_from((y - ymin) / m.pitch.max(1)).unwrap_or(0) + extra;
+            (col, row)
+        })
+        .collect();
+    let width = cells.iter().map(|c| c.0).max().unwrap_or(0) + 1;
+    let height = cells.iter().map(|c| c.1).max().unwrap_or(0) + 1;
+    if !(2..=255).contains(&width) || !(2..=255).contains(&height) {
+        return Err(format!(
+            "a {width} × {height} matrix is one WLED won't set up (each side 2 to 255)"
+        ));
+    }
+    let size = usize::try_from(width * height).map_err(|e| e.to_string())?;
+    let mut gaps = vec![-1; size];
+    for &(c, r) in &cells {
+        let k = usize::try_from(r * width + c).map_err(|e| e.to_string())?;
+        if gaps[k] == 1 {
+            return Err("two LEDs fall in one cell".to_owned());
+        }
+        gaps[k] = 1;
+    }
+    let points = centres
+        .iter()
+        .map(|&(x, y)| [x, f64::from(y), f64::from(front - z)])
+        .collect();
+    Ok(Board {
+        strip: m.strip,
+        px,
+        width,
+        height,
+        gaps,
+        points,
+        cells,
+    })
+}
+
+/// `s` as a JSON string.
+fn json_str(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// A segment's colours.
+fn colours(px: &Pixels) -> String {
+    if px.rgbw {
+        "[[0,0,0,255],[0,0,0,0],[0,0,0,0]]".to_owned()
+    } else {
+        format!("[[{},{},{}],[0,0,0],[0,0,0]]", WARM[0], WARM[1], WARM[2])
+    }
+}
+
+/// A presets file holding one preset, "1", of `segs`.
+fn presets(name: &str, segs: &[String]) -> String {
+    format!(
+        "{{\"0\":{{}},\"1\":{{\"n\":{},\"on\":true,\"bri\":128,\"transition\":7,\"mainseg\":0,\"seg\":[\n{}\n]}}}}\n",
+        json_str(name),
+        segs.join(",\n")
+    )
+}
+
+/// One WLED output: consecutive rings on the same chip and voltage.
+struct Output {
+    start: u32,
+    len: u32,
+    px: Pixels,
+    volts: u32,
+}
+
+/// The supply, mA, for `ma` drawn at `volts` (the bill of materials'
+/// sizes, with a fifth to spare).
+fn supply_ma(ma: u64, volts: u32) -> u64 {
+    #[expect(clippy::cast_precision_loss, reason = "a strip's current")]
+    let watts = ma as f64 / 1000.0 * f64::from(volts);
+    u64::from(crate::export::led_supply_amps(watts, volts)) * 1000
+}
+
+/// The cfg hint: `hw.led` with the total, the current limit and each
+/// output (no pins), plus `matrix` for a board.
+fn cfg_hint(outputs: &[Output], matrix: Option<&Board>) -> (String, Vec<String>) {
+    let total: u32 = outputs.iter().map(|o| o.len).sum();
+    // Each voltage's draw and its supply.
+    let mut volts: Vec<(u32, u64)> = Vec::new();
+    for o in outputs {
+        let ma = u64::from(o.len) * u64::from(o.px.ma_per_pixel);
+        match volts.iter_mut().find(|v| v.0 == o.volts) {
+            Some(v) => v.1 += ma,
+            None => volts.push((o.volts, ma)),
+        }
+    }
+    let supplies: Vec<(u32, u64, u64)> = volts
+        .iter()
+        .map(|&(v, ma)| (v, ma, supply_ma(ma, v)))
+        .collect();
+    let maxpwr: u64 = supplies.iter().map(|s| s.2).sum::<u64>().min(65_000);
+    let ledma = outputs.first().map_or(55, |o| o.px.ma_per_pixel);
+    let same = outputs.iter().all(|o| o.px.ma_per_pixel == ledma);
+    let mut ins = Vec::new();
+    let mut words = Vec::new();
+    for (k, o) in outputs.iter().enumerate() {
+        let (_, draw, supply) = supplies
+            .iter()
+            .copied()
+            .find(|s| s.0 == o.volts)
+            .unwrap_or((o.volts, 1, 0));
+        let own = u64::from(o.len) * u64::from(o.px.ma_per_pixel);
+        let share = (supply * own / draw.max(1)).min(65_000);
+        ins.push(format!(
+            "{{\"start\":{},\"len\":{},\"type\":{},\"order\":0,\"rev\":false,\"skip\":0,\"ledma\":{},\"maxpwr\":{share}}}",
+            o.start, o.len, o.px.wled_type, o.px.ma_per_pixel
+        ));
+        words.push(format!(
+            "LED output {}: {} ({}), start {}, length {}, colour order GRB, {} mA per LED, any free GPIO.",
+            k + 1,
+            o.px.chip,
+            if o.px.wled_type == 30 {
+                "WLED's \"SK6812/WS2814 RGBW\""
+            } else {
+                "WLED's \"WS281x\""
+            },
+            o.start,
+            o.len,
+            o.px.ma_per_pixel
+        ));
+    }
+    for (v, ma, supply) in &supplies {
+        #[expect(clippy::cast_precision_loss, reason = "a strip's current")]
+        let a = *ma as f64 / 1000.0;
+        words.push(format!(
+            "{v} V: up to {a:.1} A at full white; a {} A supply, and WLED's maximum current set to {} mA{}.",
+            supply / 1000,
+            supply,
+            if supplies.len() > 1 {
+                " for this voltage's outputs (use the per-output limiter)"
+            } else {
+                ""
+            }
+        ));
+    }
+    let matrix_json = matrix.map_or(String::new(), |b| {
+        format!(
+            ",\"matrix\":{{\"mpc\":1,\"panels\":[{{\"w\":{},\"h\":{},\"x\":0,\"y\":0,\"b\":false,\"r\":false,\"v\":false,\"s\":true}}]}}",
+            b.width, b.height
+        )
+    });
+    let json = format!(
+        "{{\"hw\":{{\"led\":{{\"total\":{total},\"maxpwr\":{maxpwr},\"ledma\":{},\"ins\":[\n{}\n]{matrix_json}}}}}}}\n",
+        if same { ledma } else { 255 },
+        ins.join(",\n")
+    );
+    (json, words)
+}
+
+/// The LED positions for the owner's wled-effects-studio: a JSON list of
+/// `{x, y, z, i}` in LED pitches (its units), x right, y away from the
+/// viewer (into the piece), z up, centred, in wiring order.
+fn points_json(points: &[[f64; 3]], unit: f64) -> String {
+    let n = points.len().max(1);
+    #[expect(clippy::cast_precision_loss, reason = "LEDs in a piece")]
+    let mean = |k: usize| points.iter().map(|p| p[k]).sum::<f64>() / n as f64;
+    let (cx, cy) = (mean(0), mean(1));
+    let rows: Vec<String> = points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            format!(
+                "{{\"x\":{:.3},\"y\":{:.3},\"z\":{:.3},\"i\":{i}}}",
+                (p[0] - cx) / unit,
+                p[2] / unit,
+                -(p[1] - cy) / unit
+            )
+        })
+        .collect();
+    format!("[\n{}\n]\n", rows.join(",\n"))
+}
+
+/// The files for `setup` (paths under `wled/`) and what they say, or none
+/// when the piece has no LEDs WLED can drive.
+#[must_use]
+pub fn files(setup: &Setup) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
+    let mut files = Vec::new();
+    let mut notes = setup.skipped.clone();
+    let ring_dir = "wled/";
+    let board_dir = if setup.rings.is_empty() {
+        "wled/"
+    } else {
+        "wled/board/"
+    };
+    if !setup.rings.is_empty() {
+        let mut outputs: Vec<Output> = Vec::new();
+        let mut segs = Vec::new();
+        let mut start = 0;
+        let mut all = Vec::new();
+        for (k, r) in setup.rings.iter().enumerate() {
+            let len = r.pixels();
+            segs.push(format!(
+                "{{\"id\":{k},\"n\":{},\"start\":{start},\"stop\":{},\"grp\":1,\"spc\":0,\"of\":0,\"on\":true,\"rev\":false,\"fx\":0,\"col\":{}}}",
+                json_str(&r.name),
+                start + len,
+                colours(&r.px)
+            ));
+            match outputs.last_mut() {
+                Some(o) if o.px == r.px && o.volts == r.strip.volts => o.len += len,
+                _ => outputs.push(Output {
+                    start,
+                    len,
+                    px: r.px,
+                    volts: r.strip.volts,
+                }),
+            }
+            all.extend(r.points.iter().copied());
+            start += len;
+        }
+        if segs.len() > MAX_SEGMENTS {
+            notes.push(format!(
+                "{} rings is more segments than WLED keeps on an ESP32 ({MAX_SEGMENTS}); the presets file has them all, but WLED drops the rest",
+                segs.len()
+            ));
+        }
+        let (cfg, words) = cfg_hint(&outputs, None);
+        let unit = setup
+            .rings
+            .iter()
+            .map(|r| pixel_pitch(&r.strip, &r.px))
+            .fold(f64::INFINITY, f64::min);
+        let mut readme = String::from(
+            "WLED setup for this piece's LED rings (LL Studio)\n\n\
+             One data line, back to front; each ring starts at the bottom (the wire channel) and runs clockwise as seen from the front.\n\n",
+        );
+        for r in &setup.rings {
+            let _ = writeln!(
+                readme,
+                "- {}: {} pixels of {}",
+                r.name,
+                r.pixels(),
+                r.strip.name
+            );
+        }
+        readme.push_str("\nLED Preferences (WLED's Config > LED Preferences):\n");
+        for w in &words {
+            let _ = writeln!(readme, "- {w}");
+        }
+        readme.push_str(
+            "\nThen Config > Security & Updates > Restore presets: presets.json (one preset, a segment per ring; it replaces the presets you have).\n\
+             cfg_hint.json is the same settings in WLED's own form, to compare with yours: don't upload it, WLED would replace its whole config (Wi-Fi too) with it.\n\
+             leds.json is every pixel's place, for wled-effects-studio's points import (units: LED pitches; y runs into the piece).\n",
+        );
+        files.push((
+            format!("{ring_dir}presets.json"),
+            presets("LL Studio layers", &segs).into_bytes(),
+        ));
+        files.push((format!("{ring_dir}cfg_hint.json"), cfg.into_bytes()));
+        files.push((
+            format!("{ring_dir}leds.json"),
+            points_json(&all, unit).into_bytes(),
+        ));
+        files.push((format!("{ring_dir}README.txt"), readme.into_bytes()));
+    }
+    if let Some(b) = &setup.board {
+        let len = u32::try_from(b.points.len()).unwrap_or(u32::MAX);
+        let outputs = [Output {
+            start: 0,
+            len,
+            px: b.px,
+            volts: b.strip.volts,
+        }];
+        let (cfg, words) = cfg_hint(&outputs, Some(b));
+        let seg = format!(
+            "{{\"id\":0,\"n\":\"Light board\",\"start\":0,\"stop\":{},\"startY\":0,\"stopY\":{},\"grp\":1,\"spc\":0,\"of\":0,\"on\":true,\"rev\":false,\"fx\":0,\"col\":{}}}",
+            b.width,
+            b.height,
+            colours(&b.px)
+        );
+        let gaps: Vec<String> = b.gaps.iter().map(i32::to_string).collect();
+        let mut readme = format!(
+            "WLED setup for this piece's light board (LL Studio)\n\n\
+             {} LEDs of {} in a {} × {} matrix: the first LED top left as seen from the front, rows, serpentine.\n",
+            len, b.strip.name, b.width, b.height
+        );
+        if !setup.rings.is_empty() {
+            readme.push_str(
+                "This board needs its own WLED controller: WLED maps LEDs after a 2D matrix as if the matrix had no gaps, so the rings can't follow it on one line.\n",
+            );
+        }
+        readme.push_str("\nLED Preferences:\n");
+        for w in &words {
+            let _ = writeln!(readme, "- {w}");
+        }
+        let _ = write!(
+            readme,
+            "- 2D Configuration: 2D Matrix, 1 panel, {} wide × {} high, first LED top left, horizontal, serpentine.\n\n\
+             Upload 2d-gaps.json at http://<your WLED>/edit (it marks the matrix cells with no LED; WLED ignores it unless it has exactly {} numbers), then restart WLED.\n\
+             Then Config > Security & Updates > Restore presets: presets.json (one preset, the whole board as one segment).\n\
+             cfg_hint.json is the same settings in WLED's own form, to compare with yours or for wled-effects-studio's 2D import: don't upload it to WLED.\n\
+             leds.json is every LED's place, for wled-effects-studio's points import.\n",
+            b.width,
+            b.height,
+            b.gaps.len()
+        );
+        files.push((
+            format!("{board_dir}presets.json"),
+            presets("LL Studio light board", &[seg]).into_bytes(),
+        ));
+        files.push((format!("{board_dir}cfg_hint.json"), cfg.into_bytes()));
+        files.push((
+            format!("{board_dir}2d-gaps.json"),
+            format!("[{}]\n", gaps.join(",")).into_bytes(),
+        ));
+        files.push((
+            format!("{board_dir}leds.json"),
+            points_json(&b.points, pixel_pitch(&b.strip, &b.px)).into_bytes(),
+        ));
+        files.push((format!("{board_dir}README.txt"), readme.into_bytes()));
+        if !setup.rings.is_empty() {
+            notes.push(
+                "the light board needs its own WLED controller (wled/board/): WLED can't follow a gapped 2D matrix with more LEDs on the same line".to_owned(),
+            );
+        }
+    }
+    (files, notes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ll_gen::recipe::{Wood, mandala_piece};
+    use ll_model::led::Ring as LedRing;
+
+    fn piece() -> Piece {
+        let mut p = mandala_piece(4, 200_000, 12_000, Wood::PLY);
+        p.make.led_rings = vec![
+            LedRing {
+                gap: 1,
+                strip: "btf-ws2812b-eco-60-ip30".to_owned(),
+                width_um: None,
+            },
+            LedRing {
+                gap: 0,
+                strip: "btf-ws2812b-eco-60-ip30".to_owned(),
+                width_um: None,
+            },
+        ];
+        p
+    }
+
+    /// WLED's own walk (WS2812FX::setUpMatrix, as the owner's
+    /// `matrix2d.layout()` ports it): for each cell, the LED there.
+    fn wled_table(w: u32, h: u32, serpentine: bool, gaps: &[i32]) -> Vec<i64> {
+        let size = (w * h) as usize;
+        let gaps = (gaps.len() >= size).then_some(gaps);
+        let mut table = vec![-1; size];
+        let mut pix = 0;
+        for j in 0..h {
+            for i in 0..w {
+                let mut x = i;
+                if serpentine && j % 2 == 1 {
+                    x = w - x - 1;
+                }
+                let index = (j * w + x) as usize;
+                let g = gaps.map(|g| g[index]);
+                if g.is_none_or(|g| g > 0) {
+                    table[index] = pix;
+                }
+                if g.is_none_or(|g| g >= 0) {
+                    pix += 1;
+                }
+            }
+        }
+        table
+    }
+
+    #[test]
+    fn rings_run_back_to_front_in_whole_pixels_from_the_bottom() {
+        let p = piece();
+        let s = setup(&p, 3_000);
+        assert_eq!(s.rings.len(), 2);
+        assert_eq!(s.rings[0].name, "Gap 1 (layers 1–2)");
+        assert_eq!(s.rings[1].name, "Gap 2 (layers 2–3)");
+        // The back gap is deeper behind the front.
+        assert!(s.rings[0].points[0][2] > s.rings[1].points[0][2]);
+        for r in &s.rings {
+            // 60/m: a pixel every 16.67 mm, as many as fit round the ring.
+            let len = crate::export::ring_length(&p);
+            let n = r.pixels();
+            assert!(
+                n > 0 && f64::from(n) * 16_666.0 < f64::from(len) + 40_000.0,
+                "{n} {len}"
+            );
+            // Starts at the bottom middle (y down), then heads left.
+            let [x0, y0, _] = r.points[0];
+            assert!(x0 < 0.0 && x0 > -17_000.0, "{x0}");
+            assert!(y0 > 90_000.0, "{y0}");
+            assert!(r.points[3][0] < x0);
+            // Neighbours a pitch apart.
+            let [a, b] = [r.points[5], r.points[6]];
+            let d = libm::hypot(b[0] - a[0], b[1] - a[1]);
+            assert!((d - 16_666.7).abs() < 150.0, "{d}");
+        }
+    }
+
+    #[test]
+    fn segments_stop_where_the_next_starts() {
+        let s = setup(&piece(), 3_000);
+        let (files, notes) = files(&s);
+        assert!(notes.is_empty(), "{notes:?}");
+        let get = |name: &str| {
+            files
+                .iter()
+                .find(|f| f.0 == name)
+                .map(|f| String::from_utf8_lossy(&f.1).into_owned())
+                .unwrap_or_default()
+        };
+        let pre = get("wled/presets.json");
+        let (a, b) = (s.rings[0].pixels(), s.rings[1].pixels());
+        assert!(pre.contains(&format!("\"start\":0,\"stop\":{a},")), "{pre}");
+        assert!(
+            pre.contains(&format!("\"start\":{a},\"stop\":{},", a + b)),
+            "{pre}"
+        );
+        assert!(pre.starts_with("{\"0\":{},\"1\":{"), "{pre}");
+        let cfg = get("wled/cfg_hint.json");
+        assert!(cfg.contains(&format!("\"total\":{}", a + b)), "{cfg}");
+        // One output (same chip), BTF's 11 W/m as 37 mA a pixel, a 5 V
+        // supply in whole amps.
+        assert_eq!(cfg.matches("\"type\":22").count(), 1, "{cfg}");
+        assert!(cfg.contains("\"ledma\":37"), "{cfg}");
+        let leds = get("wled/leds.json");
+        assert_eq!(leds.matches("\"i\":").count(), (a + b) as usize);
+        assert!(get("wled/README.txt").contains("Restore presets"));
+    }
+
+    #[test]
+    fn a_light_board_is_a_wled_matrix_its_gaps_the_whole_rectangle() {
+        let mut p = mandala_piece(4, 200_000, 12_000, Wood::PLY);
+        p.make.backlit = true;
+        p.make.backlight_strip = Some("btf-ws2812b-eco-60-ip30".to_owned());
+        let s = setup(&p, 3_000);
+        let b = s.board.as_ref().unwrap_or_else(|| unreachable!());
+        let m = crate::backlight::of(&p).unwrap_or_else(|| unreachable!());
+        assert_eq!(b.points.len(), m.leds() as usize);
+        assert_eq!(b.gaps.len(), (b.width * b.height) as usize);
+        assert_eq!(
+            b.gaps.iter().filter(|&&g| g == 1).count(),
+            m.leds() as usize
+        );
+        // WLED's walk over the gaps puts LED k where the wiring has it.
+        let table = wled_table(b.width, b.height, true, &b.gaps);
+        for (k, &(c, r)) in b.cells.iter().enumerate() {
+            assert_eq!(
+                Some(table[(r * b.width + c) as usize]),
+                i64::try_from(k).ok(),
+                "LED {k} at {c},{r}"
+            );
+        }
+        let (files, _) = files(&s);
+        let gaps = files
+            .iter()
+            .find(|f| f.0 == "wled/2d-gaps.json")
+            .map(|f| String::from_utf8_lossy(&f.1).into_owned())
+            .unwrap_or_default();
+        assert_eq!(
+            gaps.trim().trim_matches(['[', ']']).split(',').count(),
+            b.gaps.len()
+        );
+        let cfg = files
+            .iter()
+            .find(|f| f.0 == "wled/cfg_hint.json")
+            .map(|f| String::from_utf8_lossy(&f.1).into_owned())
+            .unwrap_or_default();
+        assert!(
+            cfg.contains(&format!("\"w\":{},\"h\":{}", b.width, b.height)),
+            "{cfg}"
+        );
+    }
+
+    #[test]
+    fn a_board_with_rings_goes_on_its_own_controller() {
+        let mut p = piece();
+        p.make.backlit = true;
+        p.make.backlight_strip = Some("btf-ws2812b-eco-60-ip30".to_owned());
+        let (files, notes) = files(&setup(&p, 3_000));
+        assert!(files.iter().any(|f| f.0 == "wled/board/2d-gaps.json"));
+        assert!(files.iter().any(|f| f.0 == "wled/presets.json"));
+        assert!(notes.iter().any(|n| n.contains("own WLED controller")));
+    }
+
+    #[test]
+    fn strips_wled_cant_count_are_left_out_with_a_reason() {
+        let mut p = piece();
+        p.make.led_rings[0].strip = "cob-5mm".to_owned();
+        let s = setup(&p, 3_000);
+        assert_eq!(s.rings.len(), 1);
+        assert!(
+            s.skipped.iter().any(|w| w.contains("by hand")),
+            "{:?}",
+            s.skipped
+        );
+    }
+}

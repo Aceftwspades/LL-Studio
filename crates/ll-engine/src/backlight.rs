@@ -5,8 +5,9 @@
 //! - **Runs** are horizontal, one LED pitch apart (or the strip's width and
 //!   2 mm, if that's more), and keep [`MARGIN`] inside the outline. Each
 //!   run is a whole number of LEDs (WS2812B-type strip cuts at every LED),
-//!   centred where the row crosses the shape; a shape that a row crosses
-//!   more than once gets a run per crossing.
+//!   on one column grid for every row (so the board is a square matrix, as
+//!   WLED's 2D effects assume); a shape that a row crosses more than once
+//!   gets a run per crossing.
 //! - **Order:** the runs are wired one after the next, top to bottom, each
 //!   the other way to the one before (serpentine), so one data line feeds
 //!   them all.
@@ -131,40 +132,63 @@ pub fn matrix(piece: &Piece, strip: &Strip) -> Option<Matrix> {
     // Rows centred on the shape.
     let rows = (hi - lo) / pitch + 1;
     let y0 = lo + ((hi - lo) - (rows - 1) * pitch) / 2;
-    let mut runs = Vec::new();
-    for k in 0..rows {
-        let y = y0 + k * pitch;
-        let xs = crossings(&rings, y);
-        let mut row: Vec<Run> = xs
-            .chunks_exact(2)
-            .filter_map(|w| {
-                let len = w[1] - w[0];
-                #[expect(clippy::cast_possible_truncation, reason = "LEDs in a row")]
-                #[expect(clippy::cast_sign_loss, reason = "positive")]
-                let leds = libm::floor(len / f64::from(led_pitch)) as u32;
-                if leds == 0 {
-                    return None;
-                }
-                let run = i32::try_from(leds).ok()? * led_pitch;
-                #[expect(clippy::cast_possible_truncation, reason = "within the piece")]
-                let from = libm::round((w[0] + w[1]) / 2.0) as i32 - run / 2;
-                Some(Run {
-                    y,
-                    from,
-                    to: from + run,
-                    leds,
+    let lp = f64::from(led_pitch);
+    let rows_x: Vec<(i32, Vec<f64>)> = (0..rows)
+        .map(|k| {
+            let y = y0 + k * pitch;
+            (y, crossings(&rings, y))
+        })
+        .collect();
+    // LED centres on one column grid for every row, so the board is a
+    // square matrix (WLED's 2D effects assume one): a pitch apart from
+    // `phase` (a fraction of a pitch), whole LEDs inside each crossing.
+    let place = |phase: f64| -> Vec<Run> {
+        let mut runs = Vec::new();
+        for (k, (y, xs)) in rows_x.iter().enumerate() {
+            let mut row: Vec<Run> = xs
+                .chunks_exact(2)
+                .filter_map(|w| {
+                    // Centre j at (j + phase) · pitch; its LED from half a
+                    // pitch before to half after.
+                    let first = libm::ceil(w[0] / lp + 0.5 - phase);
+                    let last = libm::floor(w[1] / lp - 0.5 - phase);
+                    if last < first {
+                        return None;
+                    }
+                    #[expect(clippy::cast_possible_truncation, reason = "LEDs in a row")]
+                    #[expect(clippy::cast_sign_loss, reason = "positive")]
+                    let leds = (last - first) as u32 + 1;
+                    #[expect(clippy::cast_possible_truncation, reason = "within the piece")]
+                    let from = libm::round((first + phase - 0.5) * lp) as i32;
+                    let run = i32::try_from(leds).ok()? * led_pitch;
+                    Some(Run {
+                        y: *y,
+                        from,
+                        to: from + run,
+                        leds,
+                    })
                 })
-            })
-            .collect();
-        // Serpentine: every other row right to left.
-        if k % 2 == 1 {
-            row.reverse();
-            for r in &mut row {
-                core::mem::swap(&mut r.from, &mut r.to);
+                .collect();
+            // Serpentine: every other row right to left.
+            if k % 2 == 1 {
+                row.reverse();
+                for r in &mut row {
+                    core::mem::swap(&mut r.from, &mut r.to);
+                }
             }
+            runs.extend(row);
         }
-        runs.extend(row);
-    }
+        runs
+    };
+    // The grid's offset that fits the most LEDs, of 16 tried (the first
+    // of equals, so a symmetric shape keeps LEDs either side of the middle).
+    let runs =
+        (0..16)
+            .map(|k| place(0.5 + f64::from(k) / 16.0))
+            .fold(Vec::new(), |best: Vec<Run>, r| {
+                let n = |v: &[Run]| v.iter().map(|r| r.leds).sum::<u32>();
+                if n(&r) > n(&best) { r } else { best }
+            });
     if runs.is_empty() {
         return None;
     }
@@ -262,6 +286,13 @@ mod tests {
         // About π (89 mm)² / pitch² LEDs, less the ends rounded down.
         let n = m.leds();
         assert!((80..=95).contains(&n), "{n}");
+        // Every run's LEDs on one column grid: their edges a whole number
+        // of pitches from the first run's.
+        let x0 = m.runs[0].from.min(m.runs[0].to);
+        for run in &m.runs {
+            let off = (run.from.min(run.to) - x0).rem_euclid(16_666);
+            assert!(off <= 1 || off >= 16_665, "{run:?} {off}");
+        }
         // 11 W/m.
         assert!((m.watts() - f64::from(m.length()) / 1e6 * 11.0).abs() < 1e-9);
         let doc = board(&p, &m, crate::pipeline::Kerf::uniform(150)).unwrap();

@@ -109,10 +109,15 @@ pub(crate) fn write_text(dir: &str, name: &str, text: &str) -> Result<String, St
     Ok(path.display().to_string())
 }
 
-/// Writes a binary file (a 3MF or STL); returns the path written.
+/// Writes a binary file (a 3MF or STL); returns the path written. `name`
+/// may hold folders (`wled/board/presets.json`), made as needed.
 pub(crate) fn write_bytes(dir: &str, name: &str, bytes: &[u8]) -> Result<String, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("couldn't create {dir}: {e}"))?;
     let path = PathBuf::from(dir).join(name);
+    let folder = path
+        .parent()
+        .map_or_else(|| PathBuf::from(dir), PathBuf::from);
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| format!("couldn't create {}: {e}", folder.display()))?;
     write_atomic(&path, bytes).map_err(|e| e.to_string())?;
     Ok(path.display().to_string())
 }

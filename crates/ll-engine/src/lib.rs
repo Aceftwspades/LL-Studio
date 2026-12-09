@@ -29,3 +29,4 @@ pub mod soundwave;
 pub mod stages;
 pub mod starmap;
 pub mod tiles;
+pub mod wled;

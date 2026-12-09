@@ -49,6 +49,62 @@ impl Strip {
     pub const fn gap_with(&self, clearance: i32) -> i32 {
         self.width + 2 * clearance
     }
+
+    /// How the strip's LEDs are driven, as WLED counts them, or `None` for
+    /// a strip that isn't addressable (5050, 2835, COB), one whose pixel
+    /// grouping isn't known (FCOB), or a custom one.
+    #[must_use]
+    pub fn pixels(&self) -> Option<Pixels> {
+        let id = self.id;
+        if id.contains("fcob") {
+            return None;
+        }
+        let (chip, leds_per_pixel, ma, wled_type, rgbw) = if id.contains("ws2812b") {
+            ("WS2812B", 1, 55, 22, false)
+        } else if id.contains("ws2815") {
+            ("WS2815", 1, 12, 22, false)
+        } else if id.contains("ws2811") {
+            ("WS2811", 3, 60, 22, false)
+        } else if id.contains("sk6812-rgbw") {
+            ("SK6812 RGBW", 1, 80, 30, true)
+        } else {
+            return None;
+        };
+        // The maker's watts, where listed, over its pixels per metre (so
+        // WLED's limit and the bill of materials' supply agree); else the
+        // chip's.
+        let ma = if self.watts_per_metre > 0 && self.per_metre > 0 && self.volts > 0 {
+            (self.watts_per_metre * 1000 * leds_per_pixel).div_ceil(self.per_metre * self.volts)
+        } else {
+            ma
+        };
+        Some(Pixels {
+            chip,
+            leds_per_pixel,
+            ma_per_pixel: ma,
+            wled_type,
+            rgbw,
+        })
+    }
+}
+
+/// An addressable strip's pixels (PLAN §5.3): what WLED counts, powers and
+/// segments by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pixels {
+    /// The chip, in words.
+    pub chip: &'static str,
+    /// LEDs one chip drives (WS2811: 3, cut a pixel at a time).
+    pub leds_per_pixel: u32,
+    /// Most current a pixel draws at full white, mA (WLED's LED current
+    /// setting): from the strip's listed watts per metre where it has them,
+    /// else by chip: 55 for 5 V WS2812B (WLED's default), 12 for WS2815,
+    /// 60 for a 12 V WS2811 pixel, 80 for SK6812 RGBW.
+    pub ma_per_pixel: u32,
+    /// WLED's LED type number (22: WS281x, 30: SK6812 RGBW).
+    pub wled_type: u32,
+    /// Has a white channel.
+    pub rgbw: bool,
 }
 
 /// The clearances a piece may take, µm.
@@ -666,6 +722,20 @@ mod tests {
         assert_eq!(s.gap(), 12_000);
         assert_eq!(strip("cob-5mm").map(|s| s.gap()), Some(7_000));
         assert!(strip("ws9999").is_none());
+        // Pixels as WLED counts them.
+        let px = |id: &str| strip(id).and_then(|s| s.pixels());
+        // BTF's 11 W/m over 60 pixels at 5 V; a generic strip lists none.
+        assert_eq!(
+            px("btf-ws2812b-eco-60-ip30").map(|p| p.ma_per_pixel),
+            Some(37)
+        );
+        assert_eq!(px("ws2812b-60").map(|p| p.ma_per_pixel), Some(55));
+        assert_eq!(px("btf-ws2811-60-ip30").map(|p| p.leds_per_pixel), Some(3));
+        assert_eq!(px("btf-sk6812-rgbw-60-ip30").map(|p| p.wled_type), Some(30));
+        assert_eq!(px("ws2815-60").map(|p| p.ma_per_pixel), Some(12));
+        assert!(px("btf-fcob-ws2811-180-ip30").is_none());
+        assert!(px("cob-5mm").is_none());
+        assert!(px("5050-rgb").is_none());
         assert_eq!(s.gap_with(2_500), 15_000);
         // The owner's strip, and a BTF line in a tube, 144/m (the wider
         // of its listed widths).

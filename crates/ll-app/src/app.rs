@@ -1276,6 +1276,7 @@ impl App {
         combs_msg.push_str(&self.write_jig());
         combs_msg.push_str(&self.write_frame());
         combs_msg.push_str(&self.write_light_board());
+        combs_msg.push_str(&self.write_wled());
         let (used, added) = io::save_offcuts(&kept, &self.material, self.thickness());
         let offcut_msg = match (used, added) {
             (0, 0) => String::new(),
@@ -1391,6 +1392,25 @@ impl App {
             ),
             Err(e) => format!(" The light board couldn't be written: {e}."),
         }
+    }
+
+    /// With LED rings or a light board, writes the WLED setup in `wled/`.
+    fn write_wled(&self) -> String {
+        let leds = ll_engine::wled::setup(&self.doc.project.piece, self.thickness());
+        let (files, notes) = ll_engine::wled::files(&leds);
+        if files.is_empty() {
+            return String::new();
+        }
+        for (name, bytes) in &files {
+            if let Err(e) = io::write_bytes(&self.export_dir, name, bytes) {
+                return format!(" The WLED setup couldn't be written: {e}.");
+            }
+        }
+        let mut msg = " WLED setup in wled/ (README.txt says what to set).".to_owned();
+        for n in notes {
+            msg.push_str(&format!(" WLED: {n}."));
+        }
+        msg
     }
 
     fn write_jig(&self) -> String {
