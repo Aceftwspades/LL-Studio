@@ -203,6 +203,9 @@ pub fn combs(
             0 => ll_print::comb::END,
             bay => bay,
         },
+        // An edge-lit back's bay: the back finger reaches across it to the
+        // back panel.
+        back_end: ll_print::comb::END + crate::frame_print::back_bay(piece),
         gaps: piece.gap_list(),
         ..CombSpec::new(thickness.to_vec(), gap.get())
     };

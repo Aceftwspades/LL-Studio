@@ -87,7 +87,9 @@ struct Notch {
 #[must_use]
 pub fn has_wire_channel(piece: &Piece) -> bool {
     matches!(piece.assembly, Assembly::Spaced { .. })
-        && (!piece.make.led_rings.is_empty() || piece.make.front_wash.is_some())
+        && (!piece.make.led_rings.is_empty()
+            || piece.make.front_wash.is_some()
+            || piece.make.back_wash.is_some())
 }
 
 /// The wire channel's place on the plate (y up): the bottom of the
@@ -350,8 +352,9 @@ pub fn depth(piece: &Piece, thickness: i32) -> i32 {
 #[must_use]
 pub fn frame_depth(piece: &Piece, thickness: i32) -> i32 {
     let d = depth(piece, thickness);
+    let bays = wash_bay(piece) + back_bay(piece);
     if !with_combs(piece) {
-        return d + wash_bay(piece);
+        return d + bays;
     }
     crate::combs::combs(
         piece,
@@ -519,6 +522,25 @@ pub fn front_wash(piece: &Piece) -> Option<ll_model::led::Strip> {
         .as_ref()
         .and_then(ll_model::led::Ring::strip)
         .filter(|_| frame_printed(piece))
+}
+
+/// The edge-lit back's strip: a ring in a bay behind the back layer, on
+/// the printed frame's walls, when asked for on a printed frame.
+#[must_use]
+pub fn back_wash(piece: &Piece) -> Option<ll_model::led::Strip> {
+    piece
+        .make
+        .back_wash
+        .as_ref()
+        .and_then(ll_model::led::Ring::strip)
+        .filter(|_| frame_printed(piece))
+}
+
+/// The edge-lit back's bay, µm: its strip's width and the LED clearance
+/// either side (0 without one).
+#[must_use]
+pub fn back_bay(piece: &Piece) -> i32 {
+    back_wash(piece).map_or(0, |s| s.gap_with(piece.make.led_clearance()))
 }
 
 /// The front wash's bay, µm: its strip's width and the LED clearance either
@@ -813,6 +835,14 @@ pub fn step(piece: &Piece, stock: (i32, i32), thickness: i32) -> String {
             mm(bay)
         )
     });
+    let back = back_wash(piece).map_or_else(String::new, |st| {
+        format!(
+            " Edge-lit back: paint or stain the back panel's inner face white (it reflects the light back through the lace). Stick the back ring, {} (about {} mm), on its edge round the inside of the walls in the {} mm bay behind the back layer, LEDs facing in, its ends at the bottom by the wire channel, before the panel goes on.",
+            st.name,
+            mm(crate::export::ring_length(piece)),
+            mm(back_bay(piece))
+        )
+    });
     let (drop_in, walls) = if combs && bay > 0 {
         (
             format!(
@@ -857,6 +887,7 @@ pub fn step(piece: &Piece, stock: (i32, i32), thickness: i32) -> String {
             ),
         )
     };
+    let walls = format!("{walls}{back}");
     if let Ok(Some(p)) = pockets(piece, stock, thickness) {
         let k = p.at.len();
         let screw = screw_length(thickness).map_or_else(

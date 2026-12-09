@@ -123,6 +123,9 @@ pub(crate) struct Options {
     /// `--front-wash STRIP|WIDTH`: a ring of strip in a bay in front of
     /// the front layer, under the printed frame's lip.
     pub(crate) front_wash: Option<String>,
+    /// `--back-wash STRIP|WIDTH`: an edge-lit back, a ring of strip in a
+    /// bay behind the back layer.
+    pub(crate) back_wash: Option<String>,
     /// `--layer-thickness N=MM`: a layer's sheet measured thicker or
     /// thinner than `--thickness` (its comb slots fit it).
     pub(crate) layer_thickness: Vec<(usize, i32)>,
@@ -206,6 +209,7 @@ impl Default for Options {
             printed_diffuser: false,
             backlight: None,
             front_wash: None,
+            back_wash: None,
             layer_thickness: Vec::new(),
             layer_gaps: Vec::new(),
             led_rings: Vec::new(),
@@ -362,21 +366,8 @@ pub(crate) fn piece(o: &Options) -> Piece {
         .filter(|_| p.make.frame_back && o.printed_frame);
     p.make.printed_keyhole = p.make.frame_back && o.printed_keyhole;
     p.make.backlight_strip = o.backlight.clone().filter(|_| o.backlit);
-    p.make.front_wash = o
-        .front_wash
-        .as_deref()
-        .map(|id| match ll_model::led::strip(id) {
-            Some(st) => ll_model::led::Ring {
-                gap: 0,
-                strip: st.id.to_owned(),
-                width_um: None,
-            },
-            None => ll_model::led::Ring {
-                gap: 0,
-                strip: "custom".to_owned(),
-                width_um: custom_width(id),
-            },
-        });
+    p.make.front_wash = o.front_wash.as_deref().map(wash_ring);
+    p.make.back_wash = o.back_wash.as_deref().map(wash_ring);
 
     p.make.printed_jig = o.fence && o.printed_jig;
     p.make.printed_frame = o.printed_frame;
@@ -702,6 +693,20 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             o.bambu_profiles.as_deref(),
             &ll_engine::filament::structural(&p),
         )?;
+    }
+    if let Some(st) = ll_engine::frame_print::back_wash(&p) {
+        report.push(format!(
+            "info: edge-lit back: a {} mm strip in a {} mm bay behind the back layer, lighting {}.",
+            ll_export::svg::write::mm(st.width),
+            ll_export::svg::write::mm(ll_engine::frame_print::back_bay(&p)),
+            if ll_engine::frame_print::screwed_back(&p, o.stock, o.thickness) {
+                "the back panel's whitened face"
+            } else {
+                "the wall behind (no back panel: add --frame-back to light a white panel instead)"
+            }
+        ));
+    } else if o.back_wash.is_some() {
+        report.push("warning: edge-lit back: this piece gets no printed frame, so there are no walls for the ring.".to_owned());
     }
     if let Some(st) = ll_engine::frame_print::front_wash(&p) {
         report.push(format!(
@@ -1462,6 +1467,15 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--back-wash" => {
+                let id = val.ok_or("--back-wash needs a strip, e.g. btf-ws2812b-eco-60-ip30, or its width, e.g. 10mm")?;
+                if ll_model::led::strip(id).is_none() && custom_width(id).is_none() {
+                    return Err(format!(
+                        "--back-wash: no strip {id:?}; give a preset (`ll-cli led-strips`) or the strip's width, e.g. 10mm"
+                    ));
+                }
+                o.back_wash = Some(id.trim().to_lowercase());
+            }
             "--front-wash" => {
                 let id = val.ok_or("--front-wash needs a strip, e.g. btf-ws2812b-eco-60-ip30, or its width, e.g. 10mm")?;
                 if ll_model::led::strip(id).is_none() && custom_width(id).is_none() {
@@ -1643,6 +1657,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     if o.diffuser_thickness.is_some() && !o.printed_diffuser {
         return Err("--diffuser-thickness is for a --printed-diffuser".to_owned());
     }
+    if o.back_wash.is_some() && !o.printed_frame {
+        return Err("--back-wash goes on a --printed-frame's walls".to_owned());
+    }
     if o.front_wash.is_some() && !o.printed_frame {
         return Err("--front-wash goes under a --printed-frame's lip".to_owned());
     }
@@ -1758,6 +1775,22 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
         }
     }
     Ok((o, dir))
+}
+
+/// A wash's ring (its gap unused): a preset strip, or one by its width.
+fn wash_ring(id: &str) -> ll_model::led::Ring {
+    match ll_model::led::strip(id) {
+        Some(st) => ll_model::led::Ring {
+            gap: 0,
+            strip: st.id.to_owned(),
+            width_um: None,
+        },
+        None => ll_model::led::Ring {
+            gap: 0,
+            strip: "custom".to_owned(),
+            width_um: custom_width(id),
+        },
+    }
 }
 
 /// A custom strip's width from `--led-ring N=WIDTH`: `12.5mm` or `12.5`,
@@ -2457,6 +2490,57 @@ mod tests {
             out.report
         );
         assert!(parse(&args(&["--front-wash", "cob-8mm"])).is_err());
+    }
+
+    #[test]
+    fn an_edge_lit_back_lights_the_back_panel_from_a_bay() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let run_with = |extra: &[&str]| {
+            let mut a = vec![
+                "--layers",
+                "3",
+                "--diameter",
+                "150",
+                "--printed-frame",
+                "--frame-back",
+                "--back-wash",
+                "btf-ws2812b-eco-60-ip30",
+                "--accept-notes",
+            ];
+            a.extend_from_slice(extra);
+            run(&parse(&args(&a)).unwrap().0).unwrap()
+        };
+        // On the lip: the stack's 21 mm and the 12 mm bay.
+        let out = run_with(&[]);
+        assert!(
+            out.report.iter().any(|l| l
+                == "info: edge-lit back: a 10 mm strip in a 12 mm bay behind the back layer, lighting the back panel's whitened face."),
+            "{:?}",
+            out.report
+        );
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.contains("printed in one piece, 33 mm deep"))
+        );
+        let a = out.assembly.join("\n");
+        assert!(a.contains("white paint or primer"), "{a}");
+        assert!(a.contains("Stick the back ring"), "{a}");
+        // With combs: their back fingers cross the bay, 3 + 12 mm.
+        let out = run_with(&["--combs"]);
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.contains("4 edge combs, 36.15 × 8 mm")),
+            "{:?}",
+            out.report
+        );
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.contains("printed in one piece, 36.35 mm deep"))
+        );
+        assert!(parse(&args(&["--back-wash", "cob-8mm"])).is_err());
     }
 
     #[test]

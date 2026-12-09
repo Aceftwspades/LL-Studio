@@ -1287,7 +1287,10 @@ pub fn bom_priced(
             }
         }
     }
-    if let Some(s) = crate::frame_print::front_wash(piece) {
+    for s in crate::frame_print::front_wash(piece)
+        .into_iter()
+        .chain(crate::frame_print::back_wash(piece))
+    {
         match strips
             .iter_mut()
             .find(|(x, _)| x.id == s.id && x.width == s.width)
@@ -1355,6 +1358,18 @@ pub fn bom_priced(
                 "the rings draw up to {watts:.0} W ({:.1} A) at full white, and this leaves a fifth over; feed each ring from the supply, and set WLED's (or your controller's) current limit to the supply's",
                 watts / f64::from(volts)
             ),
+        ));
+    }
+    if crate::frame_print::back_wash(piece).is_some() {
+        out.push(Line::new(
+            Fab::Buy,
+            "white paint or primer",
+            "1",
+            if crate::frame_print::screwed_back(piece, stock, thickness) {
+                "the back panel's inner face, which the edge-lit back's ring lights"
+            } else {
+                "the wall behind the piece lights instead without a back panel; paint nothing, or add --frame-back"
+            },
         ));
     }
     if let Some(m) = crate::backlight::of(piece) {

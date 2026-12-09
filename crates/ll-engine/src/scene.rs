@@ -396,6 +396,22 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
             if !pads.is_empty() {
                 items.push((pads, front, bay));
             }
+            // The edge-lit back's strip in its bay behind the back layer.
+            if let Some(st) = crate::frame_print::back_wash(piece)
+                && let (Some(a), Some(b)) = (grown(piece, FIT), grown(piece, FIT - st.height))
+            {
+                let back_bay = crate::frame_print::back_bay(piece);
+                let band = boolean(&a, &b, Bool::Difference).unwrap_or_default();
+                parts.push(Part {
+                    role: Role::LedStrip,
+                    outline: outlines.len(),
+                    at: (0, 0),
+                    z: -back_bay + (back_bay - st.width) / 2,
+                    thick: st.width,
+                    grain: (0, 0),
+                });
+                outlines.push(Outline::Shapes(band));
+            }
             // The wash's strip in its bay, on the wall's face, facing in.
             if let Some(st) = crate::frame_print::front_wash(piece)
                 && let (Some(a), Some(b)) = (grown(piece, FIT), grown(piece, FIT - st.height))

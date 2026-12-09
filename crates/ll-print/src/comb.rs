@@ -81,6 +81,10 @@ pub struct CombSpec {
     /// default; longer to hold the front layer off a frame's lip, with an
     /// LED strip in the space).
     pub front_end: i32,
+    /// The back end finger's length along the stack, µm ([`END`] by
+    /// default; longer to reach a back panel past an LED bay behind the
+    /// back layer).
+    pub back_end: i32,
 }
 
 impl CombSpec {
@@ -96,6 +100,7 @@ impl CombSpec {
             ribs: false,
             open_front: false,
             front_end: END,
+            back_end: END,
         }
     }
 }
@@ -187,7 +192,10 @@ pub fn comb(spec: &CombSpec) -> Result<Comb, CombError> {
     let (d, c) = (spec.depth, CHAMFER);
     // Slots along x.
     let mut slots = Vec::with_capacity(spec.layers.len());
-    let mut x = END;
+    if !(END..=60_000).contains(&spec.back_end) {
+        return Err(CombError::Range("the back end must be 3–60 mm"));
+    }
+    let mut x = spec.back_end;
     for (i, &t) in spec.layers.iter().enumerate() {
         if i > 0 {
             x += fingers_between[i - 1];

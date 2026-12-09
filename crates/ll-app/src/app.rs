@@ -397,6 +397,51 @@ struct Prefs {
     prices_result: String,
 }
 
+/// A labelled pick of an LED strip (or none) for a wash ring, the strips
+/// grouped by line.
+fn strip_picker(
+    ui: &mut egui::Ui,
+    label: &str,
+    ring: &mut Option<ll_model::led::Ring>,
+    hover: &str,
+) {
+    let l = ui.label(label).id;
+    let now = ring.as_ref().map(|r| match r.width_um {
+        Some(w) => format!("{} mm strip", ll_export::svg::write::mm(w)),
+        None => r.strip.clone(),
+    });
+    egui::ComboBox::from_id_salt(label)
+        .selected_text(now.as_deref().unwrap_or("none"))
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(now.is_none(), "none").clicked() {
+                *ring = None;
+            }
+            let mut last = "";
+            for st in ll_model::led::STRIPS {
+                let (line, rest) = st.name.split_once(", ").unwrap_or((st.name, ""));
+                if line != last {
+                    ui.separator();
+                    ui.strong(line);
+                    last = line;
+                }
+                if ui
+                    .selectable_label(now.as_deref() == Some(st.id), rest)
+                    .on_hover_text(st.id)
+                    .clicked()
+                {
+                    *ring = Some(ll_model::led::Ring {
+                        gap: 0,
+                        strip: st.id.to_owned(),
+                        width_um: None,
+                    });
+                }
+            }
+        })
+        .response
+        .labelled_by(l)
+        .on_hover_text(hover);
+}
+
 /// A printed part's print check after its line in the export summary.
 fn check_words(check: Result<Option<String>, String>) -> String {
     match check {
@@ -2128,45 +2173,24 @@ impl App {
                 ui.label(&self.print_filament_result);
             }
         }
-        // The front wash: a strip under the printed frame's lip.
+        // The washes: a strip under the printed frame's lip, and one in a
+        // bay behind the back layer.
         if m.printed_frame {
-            let l = ui.label("Front wash").id;
-            let now = m.front_wash.as_ref().map(|r| match r.width_um {
-                Some(w) => format!("{} mm strip", ll_export::svg::write::mm(w)),
-                None => r.strip.clone(),
-            });
-            egui::ComboBox::from_id_salt("front_wash")
-                .selected_text(now.as_deref().unwrap_or("none"))
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(now.is_none(), "none").clicked() {
-                        m.front_wash = None;
-                    }
-                    let mut last = "";
-                    for st in ll_model::led::STRIPS {
-                        let (line, rest) = st.name.split_once(", ").unwrap_or((st.name, ""));
-                        if line != last {
-                            ui.separator();
-                            ui.strong(line);
-                            last = line;
-                        }
-                        if ui
-                            .selectable_label(now.as_deref() == Some(st.id), rest)
-                            .on_hover_text(st.id)
-                            .clicked()
-                        {
-                            m.front_wash = Some(ll_model::led::Ring {
-                                gap: 0,
-                                strip: st.id.to_owned(),
-                                width_um: None,
-                            });
-                        }
-                    }
-                })
-                .response
-                .labelled_by(l)
-                .on_hover_text("A ring of LED strip in a bay in front of the front layer, under the printed frame's lip, facing in, so its light washes across the front face. The bay is the strip's width and the LED clearance either side; the lip widens to hide a tall strip; the front layer stands off the lip on 6 pads, or on the combs' long front fingers");
+            strip_picker(
+                ui,
+                "Front wash",
+                &mut m.front_wash,
+                "A ring of LED strip in a bay in front of the front layer, under the printed frame's lip, facing in, so its light washes across the front face. The bay is the strip's width and the LED clearance either side; the lip widens to hide a tall strip; the front layer stands off the lip on 6 pads, or on the combs' long front fingers",
+            );
+            strip_picker(
+                ui,
+                "Edge-lit back",
+                &mut m.back_wash,
+                "A ring of LED strip in a bay behind the back layer, on the printed frame's walls, facing in, lighting the back panel's whitened face so the glow comes back through the lace. The frame gets deeper by the bay; the combs' back fingers reach across it to the panel",
+            );
         } else {
             m.front_wash = None;
+            m.back_wash = None;
         }
         // Each gap's depth and its LED ring, if any.
         let mut new_gaps: Option<Vec<i32>> = None;
