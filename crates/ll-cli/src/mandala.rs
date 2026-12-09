@@ -120,6 +120,9 @@ pub(crate) struct Options {
     /// `--backlight STRIP`: a light board of this strip behind a backlit
     /// piece's diffuser.
     pub(crate) backlight: Option<String>,
+    /// `--front-wash STRIP|WIDTH`: a ring of strip in a bay in front of
+    /// the front layer, under the printed frame's lip.
+    pub(crate) front_wash: Option<String>,
     /// `--layer-thickness N=MM`: a layer's sheet measured thicker or
     /// thinner than `--thickness` (its comb slots fit it).
     pub(crate) layer_thickness: Vec<(usize, i32)>,
@@ -202,6 +205,7 @@ impl Default for Options {
             crush_ribs: false,
             printed_diffuser: false,
             backlight: None,
+            front_wash: None,
             layer_thickness: Vec::new(),
             layer_gaps: Vec::new(),
             led_rings: Vec::new(),
@@ -358,6 +362,21 @@ pub(crate) fn piece(o: &Options) -> Piece {
         .filter(|_| p.make.frame_back && o.printed_frame);
     p.make.printed_keyhole = p.make.frame_back && o.printed_keyhole;
     p.make.backlight_strip = o.backlight.clone().filter(|_| o.backlit);
+    p.make.front_wash = o
+        .front_wash
+        .as_deref()
+        .map(|id| match ll_model::led::strip(id) {
+            Some(st) => ll_model::led::Ring {
+                gap: 0,
+                strip: st.id.to_owned(),
+                width_um: None,
+            },
+            None => ll_model::led::Ring {
+                gap: 0,
+                strip: "custom".to_owned(),
+                width_um: custom_width(id),
+            },
+        });
 
     p.make.printed_jig = o.fence && o.printed_jig;
     p.make.printed_frame = o.printed_frame;
@@ -523,10 +542,18 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                     ll_export::svg::write::mm(walls)
                 ));
             } else {
-                report.push(format!(
-                    "info: combs: open at the front, standing in notches in the printed frame's walls on its lip, which holds the front layer; {} mm of play behind them.",
-                    ll_export::svg::write::mm(walls - c.comb.length)
-                ));
+                report.push(if ll_engine::frame_print::front_wash(&p).is_some() {
+                    format!(
+                        "info: combs: standing in notches in the printed frame's walls on its lip, their front fingers {} mm long to hold the front layer off it for the front wash; {} mm of play behind them.",
+                        ll_export::svg::write::mm(ll_engine::frame_print::wash_bay(&p)),
+                        ll_export::svg::write::mm(walls - c.comb.length)
+                    )
+                } else {
+                    format!(
+                        "info: combs: open at the front, standing in notches in the printed frame's walls on its lip, which holds the front layer; {} mm of play behind them.",
+                        ll_export::svg::write::mm(walls - c.comb.length)
+                    )
+                });
             }
         }
         report.push(format!(
@@ -675,6 +702,21 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             o.bambu_profiles.as_deref(),
             &ll_engine::filament::structural(&p),
         )?;
+    }
+    if let Some(st) = ll_engine::frame_print::front_wash(&p) {
+        report.push(format!(
+            "info: front wash: a {} mm strip in a {} mm bay in front of the front layer, under a {} mm lip{}.",
+            ll_export::svg::write::mm(st.width),
+            ll_export::svg::write::mm(ll_engine::frame_print::wash_bay(&p)),
+            ll_export::svg::write::mm(ll_engine::frame_print::lip_overlap(&p)),
+            if p.make.combs {
+                ", the combs' front fingers holding the front layer off the lip"
+            } else {
+                ", the front layer on 6 pads"
+            }
+        ));
+    } else if o.front_wash.is_some() {
+        report.push("warning: front wash: this piece gets no printed frame, so there's no lip to wash under.".to_owned());
     }
     if let Some(m) = ll_engine::backlight::of(&p) {
         let doc = ll_engine::backlight::board(&p, &m, own.kerf())?;
@@ -1420,6 +1462,15 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--front-wash" => {
+                let id = val.ok_or("--front-wash needs a strip, e.g. btf-ws2812b-eco-60-ip30, or its width, e.g. 10mm")?;
+                if ll_model::led::strip(id).is_none() && custom_width(id).is_none() {
+                    return Err(format!(
+                        "--front-wash: no strip {id:?}; give a preset (`ll-cli led-strips`) or the strip's width, e.g. 10mm"
+                    ));
+                }
+                o.front_wash = Some(id.trim().to_lowercase());
+            }
             "--backlight" => {
                 let id = val.ok_or("--backlight needs a strip, e.g. btf-ws2812b-eco-60-ip30")?;
                 let st = ll_model::led::strip(id).ok_or_else(|| {
@@ -1591,6 +1642,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     }
     if o.diffuser_thickness.is_some() && !o.printed_diffuser {
         return Err("--diffuser-thickness is for a --printed-diffuser".to_owned());
+    }
+    if o.front_wash.is_some() && !o.printed_frame {
+        return Err("--front-wash goes under a --printed-frame's lip".to_owned());
     }
     if o.backlight.is_some() && !o.backlit {
         return Err("--backlight puts a light board behind a --backlit piece".to_owned());
@@ -2333,6 +2387,76 @@ mod tests {
         // Not without --backlit, and not a strip without LEDs per metre.
         assert!(parse(&args(&["--backlight", "btf-ws2812b-eco-60-ip30"])).is_err());
         assert!(parse(&args(&["--backlit", "--backlight", "nope"])).is_err());
+    }
+
+    #[test]
+    fn a_front_wash_lights_across_the_front_layer_from_under_the_lip() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        // On pads: the frame is the stack and the 12 mm bay deep.
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--printed-frame",
+            "--frame-back",
+            "--front-wash",
+            "btf-ws2812b-eco-60-ip30",
+            "--accept-notes",
+        ]))
+        .unwrap();
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().any(|l| l
+                == "info: front wash: a 10 mm strip in a 12 mm bay in front of the front layer, under a 3 mm lip, the front layer on 6 pads."),
+            "{:?}",
+            out.report
+        );
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.contains("printed in one piece, 33 mm deep"))
+        );
+        let a = out.assembly.join("\n");
+        assert!(
+            a.contains("stick the front wash, BTF-LIGHTING WS2812B ECO"),
+            "{a}"
+        );
+        assert!(
+            a.contains("rests on the 6 pads standing 12 mm on the lip"),
+            "{a}"
+        );
+        assert!(a.contains("1 ring of 471.28 mm"), "{a}");
+        // With combs: their front fingers are the bay long.
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--printed-frame",
+            "--combs",
+            "--front-wash",
+            "12.5mm",
+            "--accept-notes",
+        ]))
+        .unwrap();
+        let out = run(&o).unwrap();
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.contains("their front fingers 14.5 mm long")),
+            "{:?}",
+            out.report
+        );
+        // 3 + 3 × 3.15 + 2 × 5.85 + 14.5 mm.
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.contains("4 edge combs, 38.65 × 8 mm")),
+            "{:?}",
+            out.report
+        );
+        assert!(parse(&args(&["--front-wash", "cob-8mm"])).is_err());
     }
 
     #[test]

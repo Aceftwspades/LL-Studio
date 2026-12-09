@@ -67,13 +67,25 @@ pub fn frame(outline: &[Shape], depth: i32) -> Result<Solid, String> {
 /// # Errors
 /// As [`frame`], bar meshing.
 pub fn slabs(outline: &[Shape], depth: i32) -> Result<Vec<SlabSpec>, String> {
+    slabs_with(outline, depth, OVERLAP)
+}
+
+/// [`slabs`] with the lip reaching `overlap` µm over the front layer's rim
+/// (more than [`OVERLAP`] hides an LED strip under it).
+///
+/// # Errors
+/// As [`slabs`], or an overlap outside 1–20 mm.
+pub fn slabs_with(outline: &[Shape], depth: i32, overlap: i32) -> Result<Vec<SlabSpec>, String> {
+    if !(1_000..=20_000).contains(&overlap) {
+        return Err(format!("a lip must overlap 1–20 mm, not {overlap} µm"));
+    }
     if !(1_000..=250_000).contains(&depth) {
         return Err(format!("a frame must be 1–250 mm deep, not {depth} µm"));
     }
     let e = |e: ll_core::ops::OpError| e.to_string();
     let outer = offset(outline, FIT + WALL, TOL).map_err(e)?;
     let slot = offset(outline, FIT, TOL).map_err(e)?;
-    let window = offset(outline, -OVERLAP, TOL).map_err(e)?;
+    let window = offset(outline, -overlap, TOL).map_err(e)?;
     let walls = boolean(&outer, &slot, Bool::Difference).map_err(e)?;
     let lip = boolean(&outer, &window, Bool::Difference).map_err(e)?;
     let relief = crate::comb::RELIEF;
@@ -201,6 +213,58 @@ pub struct Extras {
     pub pockets: Option<Pockets>,
     /// The edge combs' notches ([`notched`]).
     pub notches: Vec<Shape>,
+    /// Pads standing on the lip, holding the front layer off it (for an
+    /// LED strip in front of it), and their height ([`padded`]).
+    pub pads: Vec<Shape>,
+    /// The pads' height, µm.
+    pub pad_height: i32,
+    /// The lip's overlap over the front layer's rim (None: [`OVERLAP`]).
+    pub overlap: Option<i32>,
+}
+
+/// `whole` (a frame's slabs, bottom up) with `pads` standing `height` µm
+/// on the lip, joined to the walls: the walls' slab is split there and the
+/// pads added below.
+///
+/// # Errors
+/// When a boolean fails or the pads are taller than the walls.
+pub fn padded(whole: Vec<SlabSpec>, pads: &[Shape], height: i32) -> Result<Vec<SlabSpec>, String> {
+    if pads.is_empty() || height <= 0 {
+        return Ok(whole);
+    }
+    let mut out = Vec::with_capacity(whole.len() + 1);
+    let mut done = false;
+    for s in whole {
+        if !done && s.z0 == LIP {
+            if s.z1 - s.z0 <= height {
+                return Err("pads taller than the walls".to_owned());
+            }
+            let low = boolean(&s.shapes, pads, Bool::Union).map_err(|e| e.to_string())?;
+            out.push(SlabSpec {
+                shapes: low,
+                z0: s.z0,
+                z1: s.z0 + height,
+            });
+            out.push(SlabSpec {
+                shapes: s.shapes,
+                z0: s.z0 + height,
+                z1: s.z1,
+            });
+            done = true;
+        } else {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
+/// A frame's slabs with all of `x`: its lip's overlap, notches, pads and
+/// pockets.
+///
+/// # Errors
+/// As [`slabs_with`] and [`dressed`].
+pub fn built(outline: &[Shape], depth: i32, x: &Extras) -> Result<Vec<SlabSpec>, String> {
+    dressed(slabs_with(outline, depth, x.overlap.unwrap_or(OVERLAP))?, x)
 }
 
 /// `whole` with `x`'s notches and pockets.
@@ -208,7 +272,7 @@ pub struct Extras {
 /// # Errors
 /// As [`notched`] and [`pocketed`].
 pub fn dressed(whole: Vec<SlabSpec>, x: &Extras) -> Result<Vec<SlabSpec>, String> {
-    let s = notched(whole, &x.notches)?;
+    let s = padded(notched(whole, &x.notches)?, &x.pads, x.pad_height)?;
     match &x.pockets {
         Some(p) => pocketed(s, p),
         None => Ok(s),
@@ -503,7 +567,7 @@ pub fn split_with(
         return Err("the cuts must increase within one turn".to_owned());
     }
     let e = |e: ll_core::ops::OpError| e.to_string();
-    let whole = dressed(slabs(outline, depth)?, extras)?;
+    let whole = built(outline, depth, extras)?;
     let middle = offset(outline, FIT + WALL / 2, TOL).map_err(e)?;
     let inner = offset(outline, FIT + WALL / 2 - joint / 2, TOL).map_err(e)?;
     let outer = offset(outline, FIT + WALL / 2 + joint / 2, TOL).map_err(e)?;
@@ -946,7 +1010,7 @@ mod tests {
             JOINT,
             &Extras {
                 pockets: Some(p6),
-                notches: Vec::new(),
+                ..Extras::default()
             },
         )
         .unwrap();

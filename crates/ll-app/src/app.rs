@@ -2128,6 +2128,46 @@ impl App {
                 ui.label(&self.print_filament_result);
             }
         }
+        // The front wash: a strip under the printed frame's lip.
+        if m.printed_frame {
+            let l = ui.label("Front wash").id;
+            let now = m.front_wash.as_ref().map(|r| match r.width_um {
+                Some(w) => format!("{} mm strip", ll_export::svg::write::mm(w)),
+                None => r.strip.clone(),
+            });
+            egui::ComboBox::from_id_salt("front_wash")
+                .selected_text(now.as_deref().unwrap_or("none"))
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(now.is_none(), "none").clicked() {
+                        m.front_wash = None;
+                    }
+                    let mut last = "";
+                    for st in ll_model::led::STRIPS {
+                        let (line, rest) = st.name.split_once(", ").unwrap_or((st.name, ""));
+                        if line != last {
+                            ui.separator();
+                            ui.strong(line);
+                            last = line;
+                        }
+                        if ui
+                            .selectable_label(now.as_deref() == Some(st.id), rest)
+                            .on_hover_text(st.id)
+                            .clicked()
+                        {
+                            m.front_wash = Some(ll_model::led::Ring {
+                                gap: 0,
+                                strip: st.id.to_owned(),
+                                width_um: None,
+                            });
+                        }
+                    }
+                })
+                .response
+                .labelled_by(l)
+                .on_hover_text("A ring of LED strip in a bay in front of the front layer, under the printed frame's lip, facing in, so its light washes across the front face. The bay is the strip's width and the LED clearance either side; the lip widens to hide a tall strip; the front layer stands off the lip on 6 pads, or on the combs' long front fingers");
+        } else {
+            m.front_wash = None;
+        }
         // Each gap's depth and its LED ring, if any.
         let mut new_gaps: Option<Vec<i32>> = None;
         if let ll_model::project::Assembly::Spaced { gap } = piece.assembly

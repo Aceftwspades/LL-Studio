@@ -253,6 +253,11 @@ pub struct MakeOptions {
     /// when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backlight_strip: Option<String>,
+    /// Front-lit wash: a ring of LED strip in a bay in front of the front
+    /// layer, under the printed frame's lip, washing light across the
+    /// front face (its `gap` is unused). Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front_wash: Option<crate::led::Ring>,
 }
 
 impl MakeOptions {
@@ -306,6 +311,7 @@ impl Default for MakeOptions {
             led_rings: Vec::new(),
             led_clearance_um: None,
             backlight_strip: None,
+            front_wash: None,
         }
     }
 }

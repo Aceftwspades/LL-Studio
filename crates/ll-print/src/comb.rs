@@ -77,6 +77,10 @@ pub struct CombSpec {
     /// No front end finger: the front slot opens at the comb's front end
     /// (off by default).
     pub open_front: bool,
+    /// The front end finger's length along the stack, µm ([`END`] by
+    /// default; longer to hold the front layer off a frame's lip, with an
+    /// LED strip in the space).
+    pub front_end: i32,
 }
 
 impl CombSpec {
@@ -91,6 +95,7 @@ impl CombSpec {
             depth: DEPTH,
             ribs: false,
             open_front: false,
+            front_end: END,
         }
     }
 }
@@ -190,7 +195,14 @@ pub fn comb(spec: &CombSpec) -> Result<Comb, CombError> {
         slots.push((x, x + t + spec.fit + extra));
         x += t + spec.fit + extra;
     }
-    let length = if spec.open_front { x } else { x + END };
+    if !(END..=60_000).contains(&spec.front_end) {
+        return Err(CombError::Range("the front end must be 3–60 mm"));
+    }
+    let length = if spec.open_front {
+        x
+    } else {
+        x + spec.front_end
+    };
     let height = d + SPINE;
     // Fingers: from each slot's end to the next slot's start, with the ends.
     let mut fingers = Vec::with_capacity(slots.len() + 1);

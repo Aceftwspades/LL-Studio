@@ -83,10 +83,11 @@ struct Notch {
 }
 
 /// Whether `piece`'s printed frame carries a wire channel: it has LED
-/// rings in its gaps.
+/// rings in its gaps, or a front wash.
 #[must_use]
 pub fn has_wire_channel(piece: &Piece) -> bool {
-    matches!(piece.assembly, Assembly::Spaced { .. }) && !piece.make.led_rings.is_empty()
+    matches!(piece.assembly, Assembly::Spaced { .. })
+        && (!piece.make.led_rings.is_empty() || piece.make.front_wash.is_some())
 }
 
 /// The wire channel's place on the plate (y up): the bottom of the
@@ -350,7 +351,7 @@ pub fn depth(piece: &Piece, thickness: i32) -> i32 {
 pub fn frame_depth(piece: &Piece, thickness: i32) -> i32 {
     let d = depth(piece, thickness);
     if !with_combs(piece) {
-        return d;
+        return d + wash_bay(piece);
     }
     crate::combs::combs(
         piece,
@@ -483,20 +484,107 @@ fn frame_slabs(
             .into_iter()
             .flat_map(|p| p.slabs)
             .collect(),
-        None => ll_print::frame::dressed(ll_print::frame::slabs(&outline, d)?, &extras)?,
+        None => ll_print::frame::built(&outline, d, &extras)?,
     })
 }
 
-/// The frame's insert pockets and comb notches.
+/// The frame's insert pockets, comb notches, and for a front wash its
+/// wider lip and (without combs) the pads holding the front layer.
 fn extras(
     piece: &Piece,
     stock: (i32, i32),
     thickness: i32,
 ) -> Result<ll_print::frame::Extras, String> {
+    let bay = wash_bay(piece);
     Ok(ll_print::frame::Extras {
         pockets: pockets(piece, stock, thickness)?,
         notches: notches(piece),
+        pads: if bay > 0 && !with_combs(piece) {
+            wash_pads(piece)?
+        } else {
+            Vec::new()
+        },
+        pad_height: bay,
+        overlap: (bay > 0).then(|| lip_overlap(piece)),
     })
+}
+
+/// The front wash's strip: a ring in a bay in front of the front layer,
+/// under the printed frame's lip, when asked for on a printed frame.
+#[must_use]
+pub fn front_wash(piece: &Piece) -> Option<ll_model::led::Strip> {
+    piece
+        .make
+        .front_wash
+        .as_ref()
+        .and_then(ll_model::led::Ring::strip)
+        .filter(|_| frame_printed(piece))
+}
+
+/// The front wash's bay, µm: its strip's width and the LED clearance either
+/// side (0 without a wash).
+#[must_use]
+pub fn wash_bay(piece: &Piece) -> i32 {
+    front_wash(piece).map_or(0, |s| s.gap_with(piece.make.led_clearance()))
+}
+
+/// The lip's overlap over the front layer's rim, µm: enough to hide a
+/// front wash's strip (its height and 1 mm, less the frame's fit), never
+/// less than `ll_print::frame::OVERLAP`.
+#[must_use]
+pub fn lip_overlap(piece: &Piece) -> i32 {
+    use ll_print::frame::{FIT, OVERLAP};
+    front_wash(piece).map_or(OVERLAP, |s| OVERLAP.max(s.height + 1_000 - FIT))
+}
+
+/// How many pads hold the front layer off the lip without combs.
+pub const WASH_PADS: u32 = 6;
+/// A pad's width along the wall, µm.
+pub const PAD_WIDTH: i32 = 4_000;
+
+/// [`wash_pads`] for the 3D view (plate coordinates; none on error).
+#[must_use]
+pub fn wash_pad_shapes(piece: &Piece) -> Vec<ll_core::ops::Shape> {
+    wash_pads(piece).unwrap_or_default()
+}
+
+/// The pads on the lip that hold the front layer a front wash's bay off it
+/// (plate coordinates, y up): [`WASH_PADS`] round the outline from 0°,
+/// 60° apart (clear of the wire channel at the bottom), each from the lip's
+/// inner edge to the wall, [`PAD_WIDTH`] wide.
+///
+/// # Errors
+/// When the outline can't be drawn.
+fn wash_pads(piece: &Piece) -> Result<Vec<ll_core::ops::Shape>, String> {
+    let ring = plate_outline(piece)?
+        .into_iter()
+        .next()
+        .ok_or("the outline is empty")?;
+    let (s0, s1) = (
+        -f64::from(lip_overlap(piece)),
+        f64::from(ll_print::frame::FIT + 1_000),
+    );
+    let w = f64::from(PAD_WIDTH / 2);
+    Ok((0..WASH_PADS)
+        .map(|k| {
+            let a = core::f64::consts::TAU * f64::from(k) / f64::from(WASH_PADS);
+            let r = ll_print::frame::reach(&ring, a);
+            let (dx, dy) = (libm::cos(a), libm::sin(a));
+            let (px, py) = (-dy, dx);
+            #[expect(clippy::cast_possible_truncation, reason = "within the piece")]
+            let pt = |s: f64, t: f64| {
+                ll_core::geom::Point::new(
+                    libm::round(dx * (r + s) + px * t) as i32,
+                    libm::round(dy * (r + s) + py * t) as i32,
+                )
+            };
+            let mut ring = vec![pt(s0, -w), pt(s1, -w), pt(s1, w), pt(s0, w)];
+            if area2(&ring) < 0 {
+                ring.reverse();
+            }
+            vec![ring]
+        })
+        .collect())
 }
 
 /// The printed frame's files: the whole frame on one plate, or a split
@@ -527,7 +615,7 @@ pub fn printed_frame(
             .map(|p| (p.solid, p.footprint))
             .collect(),
         None => {
-            let slabs = ll_print::frame::dressed(ll_print::frame::slabs(&outline, d)?, &extras)?;
+            let slabs = ll_print::frame::built(&outline, d, &extras)?;
             let solid = ll_mesh::solid::slab_stack(&slabs).map_err(|e| e.to_string())?;
             vec![(solid, slabs[1].shapes.clone())]
         }
@@ -716,7 +804,39 @@ pub fn step(piece: &Piece, stock: (i32, i32), thickness: i32) -> String {
             .to_owned()
     };
     let layers = piece.layers.len();
-    let (drop_in, walls) = if combs {
+    let bay = wash_bay(piece);
+    let wash = front_wash(piece).map_or_else(String::new, |st| {
+        format!(
+            "before the stack goes in, stick the front wash, {} (a ring about {} mm long), on its edge round the inside of the walls just above the lip, LEDs facing in, its ends at the bottom by the wire channel; it lights across the front layer from the {} mm bay between it and the lip. Then ",
+            st.name,
+            mm(crate::export::ring_length(piece)),
+            mm(bay)
+        )
+    });
+    let (drop_in, walls) = if combs && bay > 0 {
+        (
+            format!(
+                "{wash}push all {layers} layers into the combs' slots (each comb's long front finger, {} mm, holds the front layer off the lip), and lower the combs and layers in, each comb down its notch until it stands on the lip.",
+                mm(bay)
+            ),
+            format!(
+                "The walls are {} mm deep: the combs' length and {} mm to spare.",
+                mm(frame_depth(piece, thickness)),
+                mm(COMB_PLAY)
+            ),
+        )
+    } else if bay > 0 {
+        (
+            format!(
+                "{wash}drop the finished stack in from the back, front layer first, so the front layer's rim rests on the {WASH_PADS} pads standing {} mm on the lip.",
+                mm(bay)
+            ),
+            format!(
+                "The walls are {} mm deep, the stack's depth and the bay.",
+                mm(frame_depth(piece, thickness))
+            ),
+        )
+    } else if combs {
         (
             format!(
                 "lay the front layer (layer {layers}) face down in it, its rim on the 3 mm lip and its hang hole at the top. Then lift the combs with layers 1 to {} in them by the back layer and lower them in, each comb down its notch in the walls, until its open front slot takes the front layer's rim and the comb stands on the lip.",
@@ -765,6 +885,12 @@ pub fn step(piece: &Piece, stock: (i32, i32), thickness: i32) -> String {
         return format!(
             "{join} {drop_in} {walls} The notches stop the combs moving sideways or out; to keep them from sliding out of the back, put a dot of {} where each comb's back end meets its notch, or add the back panel (--frame-back), whose screws hold them with no glue. Hang it from the back layer's hang hole.",
             adhesive(Stuff::Pla, Stuff::Pla)
+        );
+    }
+    if bay > 0 {
+        return format!(
+            "{join} {drop_in} Fix the back layer's edge to the walls with a few dots of {} (wood glue can't grip the print). {walls} Hang it from the back layer's hang hole.",
+            adhesive(Stuff::Pla, Stuff::Wood),
         );
     }
     format!(
@@ -819,6 +945,48 @@ mod tests {
         // With combs, the combs stand in its walls.
         p.make.combs = true;
         assert!(frame_printed(&p));
+    }
+
+    #[test]
+    fn a_front_wash_raises_the_front_layer_off_the_lip() {
+        let mut p = mandala_piece(3, 150_000, 6_000, Wood::PLY);
+        p.make.printed_frame = true;
+        p.make.front_wash = Some(ll_model::led::Ring {
+            gap: 0,
+            strip: "btf-ws2812b-eco-60-ip67".to_owned(),
+            width_um: None,
+        });
+        // A 12 mm strip in a tube, 3.85 mm tall: a 14 mm bay, and the lip
+        // over the rim by 4.65 mm to hide it.
+        assert_eq!(wash_bay(&p), 14_000);
+        assert_eq!(lip_overlap(&p), 4_650);
+        assert_eq!(frame_depth(&p, 3_000), 21_000 + 14_000);
+        // The pads stand on the lip; the frame meshes, and there's a wire
+        // channel for the strip.
+        let slabs = frame_slabs(&p, STOCK12, 3_000).unwrap();
+        assert!(
+            slabs
+                .iter()
+                .any(|s| s.z0 == ll_print::frame::LIP && s.z1 == ll_print::frame::LIP + 14_000)
+        );
+        assert!(ll_mesh::solid::slab_stack(&slabs).unwrap().is_closed());
+        assert!(wire_channel_at(&p).is_some());
+        assert_eq!(wash_pad_shapes(&p).len(), 6);
+        // In the 3D view the lip sits in front of the bay.
+        let s = crate::scene::scene(&p, 3_000, STOCK12);
+        let front = s.front;
+        assert!(
+            s.parts
+                .iter()
+                .any(|q| q.role == crate::scene::Role::PrintedFrame
+                    && q.z == front + 14_000
+                    && q.thick == ll_print::frame::LIP)
+        );
+        assert!(
+            s.parts
+                .iter()
+                .any(|q| q.role == crate::scene::Role::LedStrip)
+        );
     }
 
     #[test]

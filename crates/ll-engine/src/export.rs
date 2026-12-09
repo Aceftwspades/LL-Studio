@@ -1287,6 +1287,15 @@ pub fn bom_priced(
             }
         }
     }
+    if let Some(s) = crate::frame_print::front_wash(piece) {
+        match strips
+            .iter_mut()
+            .find(|(x, _)| x.id == s.id && x.width == s.width)
+        {
+            Some((_, k)) => *k += 1,
+            None => strips.push((s, 1)),
+        }
+    }
     let ring = ring_length(piece);
     // Power at full white, per supply voltage: (volts, watts, all known).
     let mut power: Vec<(u32, f64, bool)> = Vec::new();
@@ -1321,7 +1330,7 @@ pub fn bom_priced(
             name,
             format!("{:.2} m", f64::from(total) / 1_000_000.0),
             format!(
-                "{k} ring{} of {} mm, one per gap it lights{volts}; buy a little over to cut at the marks",
+                "{k} ring{} of {} mm, one per gap (or front wash) it lights{volts}; buy a little over to cut at the marks",
                 if k == 1 { "" } else { "s" },
                 mm(ring),
             ),

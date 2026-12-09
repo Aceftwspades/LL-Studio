@@ -195,7 +195,14 @@ pub fn combs(
         ribs: piece.make.comb_ribs,
         // In a printed frame the lip holds the front layer and the combs
         // stand on it.
-        open_front: crate::frame_print::frame_printed(piece),
+        // A front wash's bay needs a closed front finger as long as the
+        // bay, standing on the lip.
+        open_front: crate::frame_print::frame_printed(piece)
+            && crate::frame_print::front_wash(piece).is_none(),
+        front_end: match crate::frame_print::wash_bay(piece) {
+            0 => ll_print::comb::END,
+            bay => bay,
+        },
         gaps: piece.gap_list(),
         ..CombSpec::new(thickness.to_vec(), gap.get())
     };

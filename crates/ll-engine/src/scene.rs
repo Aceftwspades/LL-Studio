@@ -338,11 +338,13 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
     }
     // The printed frame: walls through the stack, the lip in front.
     if crate::frame_print::frame_printed(piece) {
-        use ll_print::frame::{FIT, LIP, OVERLAP, WALL};
+        use ll_print::frame::{FIT, LIP, WALL};
+        // A front wash's bay lies between the front layer and the lip.
+        let bay = crate::frame_print::wash_bay(piece);
         if let (Some(outer), Some(slot), Some(window)) = (
             grown(piece, FIT + WALL),
             grown(piece, FIT),
-            grown(piece, -OVERLAP),
+            grown(piece, -crate::frame_print::lip_overlap(piece)),
         ) {
             let mut walls = boolean(&outer, &slot, Bool::Difference).unwrap_or_default();
             // Edge combs stand in notches in the walls (plate y runs up),
@@ -366,9 +368,50 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
                 walls = boolean(&walls, &notches, Bool::Difference).unwrap_or(walls);
             }
             let deep = crate::frame_print::frame_depth(piece, t);
-            let rear = front - deep;
+            let rear = front + bay - deep;
             let lip = boolean(&outer, &window, Bool::Difference).unwrap_or_default();
-            for (shapes, z, thick) in [(walls, rear, deep), (lip, front, LIP)] {
+            let mirror = |shapes: Vec<Shape>| -> Vec<Shape> {
+                shapes
+                    .into_iter()
+                    .map(|sh| {
+                        sh.into_iter()
+                            .map(|r| {
+                                let mut r: Vec<_> = r
+                                    .into_iter()
+                                    .map(|p| ll_core::geom::Point::new(p.x, -p.y))
+                                    .collect();
+                                r.reverse();
+                                r
+                            })
+                            .collect()
+                    })
+                    .collect()
+            };
+            let pads = if bay > 0 && !crate::frame_print::with_combs(piece) {
+                mirror(crate::frame_print::wash_pad_shapes(piece))
+            } else {
+                Vec::new()
+            };
+            let mut items = vec![(walls, rear, deep), (lip, front + bay, LIP)];
+            if !pads.is_empty() {
+                items.push((pads, front, bay));
+            }
+            // The wash's strip in its bay, on the wall's face, facing in.
+            if let Some(st) = crate::frame_print::front_wash(piece)
+                && let (Some(a), Some(b)) = (grown(piece, FIT), grown(piece, FIT - st.height))
+            {
+                let band = boolean(&a, &b, Bool::Difference).unwrap_or_default();
+                parts.push(Part {
+                    role: Role::LedStrip,
+                    outline: outlines.len(),
+                    at: (0, 0),
+                    z: front + (bay - st.width) / 2,
+                    thick: st.width,
+                    grain: (0, 0),
+                });
+                outlines.push(Outline::Shapes(band));
+            }
+            for (shapes, z, thick) in items {
                 parts.push(Part {
                     role: Role::PrintedFrame,
                     outline: outlines.len(),
@@ -379,7 +422,7 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
                 });
                 outlines.push(Outline::Shapes(shapes));
             }
-            top = top.max(front + LIP);
+            top = top.max(front + bay + LIP);
             // The back panel screwed on behind, the frame's outer edge.
             if crate::frame_print::screwed_back(piece, stock, t) {
                 parts.push(Part {
