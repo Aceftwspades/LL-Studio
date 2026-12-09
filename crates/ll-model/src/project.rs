@@ -248,6 +248,11 @@ pub struct MakeOptions {
     /// `led::CLEARANCE`). Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub led_clearance_um: Option<i32>,
+    /// Backlit: the LED strip of the light board's strip matrix behind the
+    /// diffuser (a `led::STRIPS` id; None: no light board). Not written
+    /// when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backlight_strip: Option<String>,
 }
 
 impl MakeOptions {
@@ -300,6 +305,7 @@ impl Default for MakeOptions {
             print_filament: None,
             led_rings: Vec::new(),
             led_clearance_um: None,
+            backlight_strip: None,
         }
     }
 }

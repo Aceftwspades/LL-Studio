@@ -373,7 +373,14 @@ pub fn assembly_steps(
 ) -> Vec<String> {
     let mut steps = assembly_steps_without_frame(piece, sheets, stock, thickness);
     if piece.make.backlit {
-        let per = crate::backlit::diffuser_spacers(piece, thickness) / 4;
+        let discs = |gap: i32| {
+            if thickness > 0 {
+                (gap + thickness - 1) / thickness
+            } else {
+                0
+            }
+        };
+        let per = discs(crate::backlit::DIFFUSER_GAP);
         let diffuser = if crate::backlit::diffuser_printed(piece) {
             format!(
                 "the printed diffuser (diffuser.3mf: {} mm of white PLA, printed flat on the textured plate with every layer solid, one wall loop and no ironing)",
@@ -382,8 +389,22 @@ pub fn assembly_steps(
         } else {
             "an opal (white) acrylic diffuser".to_owned()
         };
+        let light = match crate::backlight::of(piece) {
+            Some(m) => format!(
+                "Then the light board (light_board.svg, cut from the stock): stick the {} strip along its {} scored lines, each a whole number of LEDs long, starting at the end with the tick (data in) and going the way the runs snake, top to bottom; link each run's end to the next run's start with three short wires (5 V, data, ground), so one data line feeds all {} LEDs. Glue 4 stacks of {} spacers ({} mm) on the diffuser's back and stand the board on them, strips facing the diffuser, so the dots blend into an even glow.",
+                m.strip.name,
+                m.runs.len(),
+                m.leds(),
+                discs(m.distance),
+                ll_export::svg::write::mm(m.distance)
+            ),
+            None => {
+                "Put the light behind the diffuser (an LED panel, a strip grid or a light box)."
+                    .to_owned()
+            }
+        };
         steps.push(format!(
-            "Backlit: there is no solid back. Glue 4 stacks of {per} spacers ({} mm) on the back of layer 1, behind the scored circles, and stand {diffuser} on them; put the light behind the diffuser (an LED panel, a strip grid or a light box). The diffuser spreads the light so no single LED shows through the lace.",
+            "Backlit: there is no solid back. Glue 4 stacks of {per} spacers ({} mm) on the back of layer 1, behind the scored circles, and stand {diffuser} on them. {light} The diffuser spreads the light so no single LED shows through the lace.",
             ll_export::svg::write::mm(crate::backlit::DIFFUSER_GAP)
         ));
     }
@@ -1327,6 +1348,44 @@ pub fn bom_priced(
             ),
         ));
     }
+    if let Some(m) = crate::backlight::of(piece) {
+        out.push(Line::new(
+            Fab::Laser,
+            "light board (light_board.svg)",
+            "1",
+            format!(
+                "the piece's shape, its {} strip runs scored on it; stands {} mm behind the diffuser",
+                m.runs.len(),
+                mm(m.distance)
+            ),
+        ));
+        out.push(Line::new(
+            Fab::Buy,
+            format!("LED strip, {}", m.strip.name),
+            format!("{:.2} m", f64::from(m.length()) / 1_000_000.0),
+            format!(
+                "the light board's {} runs, {} LEDs, cut at the marks; plus a little wire to link them",
+                m.runs.len(),
+                m.leds()
+            ),
+        ));
+        if m.strip.watts_per_metre > 0 && m.strip.volts > 0 {
+            let w = m.watts();
+            out.push(Line::new(
+                Fab::Buy,
+                format!(
+                    "{} V power supply for the light board, {} A or more",
+                    m.strip.volts,
+                    led_supply_amps(w, m.strip.volts)
+                ),
+                "1",
+                format!(
+                    "the board draws up to {w:.0} W ({:.1} A) at full white, with a fifth to spare; feed power in at both ends of the snake for a long one, and set WLED's current limit to the supply's",
+                    w / f64::from(m.strip.volts)
+                ),
+            ));
+        }
+    }
     out.push(Line::new(
         Fab::Buy,
         "clear sealer (spray lacquer or shellac)",
@@ -1409,12 +1468,14 @@ pub fn bom_priced(
                 Err(_) => "print diffuser.3mf flat, solid".to_owned(),
             },
         ));
-        out.push(Line::new(
-            Fab::Buy,
-            "LED panel, strip grid or light box",
-            "1",
-            "the light behind the diffuser",
-        ));
+        if crate::backlight::of(piece).is_none() {
+            out.push(Line::new(
+                Fab::Buy,
+                "LED panel, strip grid or light box",
+                "1",
+                "the light behind the diffuser",
+            ));
+        }
     } else if piece.make.backlit {
         let (w, h) = piece.outline.size();
         out.push(Line::new(
@@ -1427,12 +1488,14 @@ pub fn bom_priced(
             "1",
             "the diffuser; a diode laser can't cut it (blue light passes through), so buy it cut or saw it",
         ));
-        out.push(Line::new(
-            Fab::Buy,
-            "LED panel, strip grid or light box",
-            "1",
-            "the light behind the diffuser",
-        ));
+        if crate::backlight::of(piece).is_none() {
+            out.push(Line::new(
+                Fab::Buy,
+                "LED panel, strip grid or light box",
+                "1",
+                "the light behind the diffuser",
+            ));
+        }
     }
     for (f, e) in &tally.0 {
         let cost = ll_print::estimate::price_for(prices, &f.name).map_or_else(String::new, |p| {

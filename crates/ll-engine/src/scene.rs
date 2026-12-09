@@ -181,6 +181,58 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
                 grain: (0, 0),
             });
             back = -per * t - crate::backlit::diffuser_thickness(piece);
+            // The light board behind, on stacks its distance away, its
+            // strip runs on its face.
+            if let Some(m) = crate::backlight::of(piece) {
+                let bay = (m.distance + t - 1) / t;
+                for c in spacer_centres(&piece.outline) {
+                    for k in 0..bay {
+                        parts.push(Part {
+                            role: Role::Spacer,
+                            outline: disc,
+                            at: (c.x, c.y),
+                            z: back - (k + 1) * t,
+                            thick: t,
+                            grain: (0, 0),
+                        });
+                    }
+                }
+                let board_z = back - bay * t - t;
+                if let Some(b) = grown(piece, 0) {
+                    parts.push(Part {
+                        role: Role::FrameBack,
+                        outline: outlines.len(),
+                        at: (0, 0),
+                        z: board_z,
+                        thick: t,
+                        grain: (0, 0),
+                    });
+                    outlines.push(Outline::Shapes(b));
+                }
+                let half = m.strip.width / 2;
+                for r in &m.runs {
+                    let (x0, x1) = (r.from.min(r.to), r.from.max(r.to));
+                    let mut ring = vec![
+                        ll_core::geom::Point::new(x0, r.y - half),
+                        ll_core::geom::Point::new(x1, r.y - half),
+                        ll_core::geom::Point::new(x1, r.y + half),
+                        ll_core::geom::Point::new(x0, r.y + half),
+                    ];
+                    if area2(&ring) < 0 {
+                        ring.reverse();
+                    }
+                    parts.push(Part {
+                        role: Role::LedStrip,
+                        outline: outlines.len(),
+                        at: (0, 0),
+                        z: board_z + t,
+                        thick: m.strip.height,
+                        grain: (0, 0),
+                    });
+                    outlines.push(Outline::Shapes(vec![vec![ring]]));
+                }
+                back = board_z;
+            }
         }
     }
     for i in 0..n {

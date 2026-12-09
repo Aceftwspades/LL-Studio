@@ -44,19 +44,3 @@ says why it matters and what to report. Remove an item once it's answered.
     whether 1 mm either side was right, and whether the strip sits better
     on the frame wall or on the comb spines.
 
-## Questions (design choices for the LED milestone)
-
-11. **Backlit rings.** Where should a backlit ring sit? (a) In a bay
-    between the back layer and the back panel, shining onto the panel so
-    the glow comes back through the lace (the frame gets deeper by the
-    bay); (b) on the back of the back layer, facing the wall, for a halo
-    on the wall with no back panel; or (c) behind a diffuser, as the
-    current backlit mode does with a bought or printed opal panel.
-12. **Front-edge LEDs.** For LEDs round the front layer's edge: should
-    they face outward (a lit rim seen from the front and sides), or
-    inward over the front face from under the frame's lip (light washing
-    across the front layer)?
-13. **Controller and power.** Which controller do you use (WLED on an
-    ESP32, something else)? It decides how the rings are wired (one data
-    line through every ring, or one per ring) and where the controller
-    and supply go (inside the frame, or outside on the cable).

@@ -117,6 +117,9 @@ pub(crate) struct Options {
     pub(crate) crush_ribs: bool,
     /// `--printed-diffuser`: a backlit piece's diffuser printed in white.
     pub(crate) printed_diffuser: bool,
+    /// `--backlight STRIP`: a light board of this strip behind a backlit
+    /// piece's diffuser.
+    pub(crate) backlight: Option<String>,
     /// `--layer-thickness N=MM`: a layer's sheet measured thicker or
     /// thinner than `--thickness` (its comb slots fit it).
     pub(crate) layer_thickness: Vec<(usize, i32)>,
@@ -198,6 +201,7 @@ impl Default for Options {
             combs: false,
             crush_ribs: false,
             printed_diffuser: false,
+            backlight: None,
             layer_thickness: Vec::new(),
             layer_gaps: Vec::new(),
             led_rings: Vec::new(),
@@ -353,6 +357,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
         .insert_hole
         .filter(|_| p.make.frame_back && o.printed_frame);
     p.make.printed_keyhole = p.make.frame_back && o.printed_keyhole;
+    p.make.backlight_strip = o.backlight.clone().filter(|_| o.backlit);
 
     p.make.printed_jig = o.fence && o.printed_jig;
     p.make.printed_frame = o.printed_frame;
@@ -670,6 +675,29 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             o.bambu_profiles.as_deref(),
             &ll_engine::filament::structural(&p),
         )?;
+    }
+    if let Some(m) = ll_engine::backlight::of(&p) {
+        let doc = ll_engine::backlight::board(&p, &m, own.kerf())?;
+        report.push(format!(
+            "info: light board: {} runs of {} ({} LEDs, {:.2} m), rows {} mm apart, {} mm behind the diffuser{}; light_board.svg.",
+            m.runs.len(),
+            m.strip.id,
+            m.leds(),
+            f64::from(m.length()) / 1_000_000.0,
+            ll_export::svg::write::mm(m.pitch),
+            ll_export::svg::write::mm(m.distance),
+            if m.strip.watts_per_metre > 0 {
+                format!(", up to {:.0} W", m.watts())
+            } else {
+                String::new()
+            }
+        ));
+        prints.push((
+            "light_board.svg".to_owned(),
+            ll_export::svg::write::write(&doc).into_bytes(),
+        ));
+    } else if o.backlight.is_some() {
+        report.push("warning: light board: no strip run fits inside this outline.".to_owned());
     }
     let acks: BTreeSet<IssueId> = if o.rules.accept_notes {
         eval.issues
@@ -1392,6 +1420,16 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--backlight" => {
+                let id = val.ok_or("--backlight needs a strip, e.g. btf-ws2812b-eco-60-ip30")?;
+                let st = ll_model::led::strip(id).ok_or_else(|| {
+                    format!("--backlight: no strip {id:?}; `ll-cli led-strips` lists them")
+                })?;
+                if st.per_metre == 0 {
+                    return Err("--backlight needs a strip with LEDs per metre".to_owned());
+                }
+                o.backlight = Some(st.id.to_owned());
+            }
             "--comb-fit" => {
                 let v = val.ok_or("--comb-fit needs a value in mm, e.g. 0.1 or -0.05")?;
                 let (neg, digits) = v
@@ -1553,6 +1591,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     }
     if o.diffuser_thickness.is_some() && !o.printed_diffuser {
         return Err("--diffuser-thickness is for a --printed-diffuser".to_owned());
+    }
+    if o.backlight.is_some() && !o.backlit {
+        return Err("--backlight puts a light board behind a --backlit piece".to_owned());
     }
     if o.printed_diffuser && !o.backlit {
         return Err("--printed-diffuser is for a --backlit piece".to_owned());
@@ -2249,6 +2290,49 @@ mod tests {
         assert!(parse(&args(&["--led-ring", "1=60mm"])).is_err());
         assert!(parse(&args(&["--led-clearance", "11"])).is_err());
         assert!(parse(&args(&["--layer-gap", "1=200"])).is_err());
+    }
+
+    #[test]
+    fn a_light_board_lights_a_backlit_piece_from_behind() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "200",
+            "--backlit",
+            "--backlight",
+            "btf-ws2812b-eco-60-ip30",
+            "--accept-notes",
+        ]))
+        .unwrap();
+        let out = run(&o).unwrap();
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.starts_with("info: light board: ")
+                    && l.contains("rows 16.666 mm apart, 25 mm behind the diffuser")),
+            "{:?}",
+            out.report
+        );
+        let board = out
+            .prints
+            .iter()
+            .find(|p| p.0 == "light_board.svg")
+            .map(|p| String::from_utf8_lossy(&p.1).into_owned())
+            .unwrap();
+        assert!(
+            board.starts_with("<?xml") || board.starts_with("<svg"),
+            "{board}"
+        );
+        let a = out.assembly.join("\n");
+        assert!(a.contains("light board (light_board.svg)"), "{a}");
+        assert!(a.contains("5 V power supply for the light board"), "{a}");
+        assert!(!a.contains("LED panel, strip grid or light box"), "{a}");
+        assert!(a.contains("so one data line feeds all"), "{a}");
+        // Not without --backlit, and not a strip without LEDs per metre.
+        assert!(parse(&args(&["--backlight", "btf-ws2812b-eco-60-ip30"])).is_err());
+        assert!(parse(&args(&["--backlit", "--backlight", "nope"])).is_err());
     }
 
     #[test]

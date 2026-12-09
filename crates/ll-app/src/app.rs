@@ -1230,6 +1230,7 @@ impl App {
         combs_msg.push_str(&self.write_keyhole());
         combs_msg.push_str(&self.write_jig());
         combs_msg.push_str(&self.write_frame());
+        combs_msg.push_str(&self.write_light_board());
         let (used, added) = io::save_offcuts(&kept, &self.material, self.thickness());
         let offcut_msg = match (used, added) {
             (0, 0) => String::new(),
@@ -1322,6 +1323,31 @@ impl App {
     }
 
     /// With printed jig corners, writes `jig.3mf` and `jig.stl`.
+    /// With a light board behind a backlit piece, writes `light_board.svg`.
+    fn write_light_board(&self) -> String {
+        let piece = &self.doc.project.piece;
+        let Some(m) = ll_engine::backlight::of(piece) else {
+            return String::new();
+        };
+        let kerf = self
+            .profiles
+            .as_ref()
+            .and_then(|b| b.material(&self.material))
+            .map_or(ll_engine::pipeline::Kerf::uniform(0), |p| {
+                ProfilesIn::new(p, self.thickness()).kerf()
+            });
+        match ll_engine::backlight::board(piece, &m, kerf)
+            .and_then(|doc| io::write_sheet(&self.export_dir, "light_board.svg", &doc))
+        {
+            Ok(_) => format!(
+                " Cut the light board from light_board.svg: {} runs of strip, {} LEDs.",
+                m.runs.len(),
+                m.leds()
+            ),
+            Err(e) => format!(" The light board couldn't be written: {e}."),
+        }
+    }
+
     fn write_jig(&self) -> String {
         let piece = &self.doc.project.piece;
         if !ll_engine::jig::jig_asked(piece, STOCK, self.thickness()) {
@@ -2023,7 +2049,39 @@ impl App {
             );
             ui.checkbox(&mut m.printed_diffuser, "Printed diffuser")
                 .on_hover_text(format!("Print the diffuser in white PLA ({t} mm, solid; set in Preferences from the thickness coupon) instead of buying opal acrylic, where it fits the printer's bed. Export writes diffuser.3mf"));
+        }
+        if m.backlit {
+            let l = ui.label("Light board").id;
+            egui::ComboBox::from_id_salt("backlight")
+                .selected_text(m.backlight_strip.as_deref().unwrap_or("none"))
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(m.backlight_strip.is_none(), "none").clicked() {
+                        m.backlight_strip = None;
+                    }
+                    let mut last = "";
+                    for st in ll_model::led::STRIPS.iter().filter(|s| s.per_metre > 0) {
+                        let (line, rest) = st.name.split_once(", ").unwrap_or((st.name, ""));
+                        if line != last {
+                            ui.separator();
+                            ui.strong(line);
+                            last = line;
+                        }
+                        if ui
+                            .selectable_label(m.backlight_strip.as_deref() == Some(st.id), rest)
+                            .on_hover_text(st.id)
+                            .clicked()
+                        {
+                            m.backlight_strip = Some(st.id.to_owned());
+                        }
+                    }
+                })
+                .response
+                .labelled_by(l)
+                .on_hover_text("A laser-cut light board behind the diffuser, with runs of this strip clipped to the piece's shape and scored on it, one LED pitch apart, 1.5× that behind the diffuser. Export writes light_board.svg");
         } else {
+            m.backlight_strip = None;
+        }
+        if !(m.backlit && printer) {
             m.printed_diffuser = false;
         }
         if glued && stacked {

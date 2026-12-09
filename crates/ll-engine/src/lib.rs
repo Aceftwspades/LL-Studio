@@ -3,6 +3,7 @@
 //! See `docs/ARCHITECTURE.md` §4–§7. Time arrives as `Tick` messages; the engine
 //! never reads a clock, the filesystem or the environment.
 
+pub mod backlight;
 pub mod backlit;
 pub mod boxes;
 pub mod cache;

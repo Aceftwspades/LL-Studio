@@ -73,12 +73,15 @@ pub fn through_light(piece: &Piece, eval: &Evaluation) -> Option<ThroughLight> {
 }
 
 /// Spacer discs for the diffuser: 4 stacks reaching [`DIFFUSER_GAP`] at
-/// `thickness` µm a disc.
+/// `thickness` µm a disc, and with a light board 4 more reaching its
+/// distance behind the diffuser.
 pub fn diffuser_spacers(piece: &Piece, thickness: i32) -> usize {
     if !piece.make.backlit || thickness <= 0 {
         return 0;
     }
-    4 * usize::try_from((DIFFUSER_GAP + thickness - 1) / thickness).unwrap_or(0)
+    let stacks = |gap: i32| 4 * usize::try_from((gap + thickness - 1) / thickness).unwrap_or(0);
+    // With a light board, 4 more stacks hold it its distance behind.
+    stacks(DIFFUSER_GAP) + crate::backlight::of(piece).map_or(0, |m| stacks(m.distance))
 }
 
 /// Room left round a printed part on the bed, µm.
