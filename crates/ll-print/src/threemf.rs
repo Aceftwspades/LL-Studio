@@ -84,6 +84,21 @@ pub fn three_mf(parts: &[Part<'_>]) -> Result<Vec<u8>, ThreeMfError> {
     Ok(zip.finish().map_err(|e| zerr(&e))?.into_inner())
 }
 
+/// Files as a zip archive, the same bytes every time (no dates), for
+/// other programs' packages (wled-effects-studio's project zip).
+///
+/// # Errors
+/// If packaging fails.
+pub fn zip_files(files: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, body) in files {
+        zip.start_file(*name, options())
+            .map_err(|e| e.to_string())?;
+        zip.write_all(body).map_err(|e| e.to_string())?;
+    }
+    Ok(zip.finish().map_err(|e| e.to_string())?.into_inner())
+}
+
 fn options() -> SimpleFileOptions {
     SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)

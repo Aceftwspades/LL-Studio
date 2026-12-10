@@ -485,23 +485,96 @@ fn cfg_hint(outputs: &[Output], matrix: Option<&Board>) -> (String, Vec<String>)
 /// `{x, y, z, i}` in LED pitches (its units), x right, y away from the
 /// viewer (into the piece), z up, centred, in wiring order.
 fn points_json(points: &[[f64; 3]], unit: f64) -> String {
-    let n = points.len().max(1);
-    #[expect(clippy::cast_precision_loss, reason = "LEDs in a piece")]
-    let mean = |k: usize| points.iter().map(|p| p[k]).sum::<f64>() / n as f64;
-    let (cx, cy) = (mean(0), mean(1));
+    let (cx, cy) = centre(points);
     let rows: Vec<String> = points
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            format!(
-                "{{\"x\":{:.3},\"y\":{:.3},\"z\":{:.3},\"i\":{i}}}",
-                (p[0] - cx) / unit,
-                p[2] / unit,
-                -(p[1] - cy) / unit
-            )
+            let [x, y, z] = to_studio(*p, cx, cy, unit);
+            format!("{{\"x\":{x:.3},\"y\":{y:.3},\"z\":{z:.3},\"i\":{i}}}")
         })
         .collect();
     format!("[\n{}\n]\n", rows.join(",\n"))
+}
+
+/// The mean of `points`' x and y.
+fn centre(points: &[[f64; 3]]) -> (f64, f64) {
+    let n = points.len().max(1);
+    #[expect(clippy::cast_precision_loss, reason = "LEDs in a piece")]
+    let mean = |k: usize| points.iter().map(|p| p[k]).sum::<f64>() / n as f64;
+    (mean(0), mean(1))
+}
+
+/// A point (design x, y down, z behind the front, µm) in the studio's
+/// axes: x right, y away from the viewer, z up, in `unit`s about (cx, cy).
+fn to_studio(p: [f64; 3], cx: f64, cy: f64, unit: f64) -> [f64; 3] {
+    [(p[0] - cx) / unit, p[2] / unit, -(p[1] - cy) / unit]
+}
+
+/// Which way each of a ring's pixels faces, in the studio's axes: in
+/// across the piece, square to the ring.
+fn inward(points: &[[f64; 3]]) -> Vec<[f64; 3]> {
+    let n = points.len();
+    let (cx, cy) = centre(points);
+    (0..n)
+        .map(|i| {
+            let (a, b) = (points[(i + n - 1) % n], points[(i + 1) % n]);
+            let (tx, ty) = (b[0] - a[0], b[1] - a[1]);
+            let (mut nx, mut ny) = (ty, -tx);
+            let p = points[i];
+            if nx * (cx - p[0]) + ny * (cy - p[1]) < 0.0 {
+                (nx, ny) = (-nx, -ny);
+            }
+            let l = libm::hypot(nx, ny);
+            if l > 0.0 {
+                [nx / l, 0.0, -ny / l]
+            } else {
+                [0.0, -1.0, 0.0]
+            }
+        })
+        .collect()
+}
+
+/// One part of a studio project: its name, its pixels (design µm) and
+/// which way each faces (studio axes).
+pub type StudioPart<'a> = (&'a str, &'a [[f64; 3]], Vec<[f64; 3]>);
+
+/// A wled-effects-studio project (`project.json` in a folder of its own,
+/// zipped, as its File > Open project zip takes it): a shape geometry with
+/// a `points` part per entry of `parts` (name, pixels, facing), in wiring
+/// order, in LED pitches of `unit` µm.
+///
+/// # Errors
+/// If the zip can't be made.
+pub fn studio_project(
+    folder: &str,
+    parts: &[StudioPart<'_>],
+    unit: f64,
+) -> Result<Vec<u8>, String> {
+    let all: Vec<[f64; 3]> = parts.iter().flat_map(|p| p.1.iter().copied()).collect();
+    let (cx, cy) = centre(&all);
+    let num = |v: f64| format!("{v:.4}");
+    let list = |rows: &mut dyn Iterator<Item = [f64; 3]>| -> String {
+        rows.map(|r| format!("[{},{},{}]", num(r[0]), num(r[1]), num(r[2])))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let items: Vec<String> = parts
+        .iter()
+        .map(|(name, pts, facing)| {
+            format!(
+                "{{\"kind\":\"points\",\"name\":{},\"params\":{{\"points\":[{}],\"normals\":[{}]}},\"pos\":[0.0,0.0,0.0],\"rot\":[0.0,0.0,0.0],\"scale\":1.0,\"reverse\":false}}",
+                json_str(name),
+                list(&mut pts.iter().map(|p| to_studio(*p, cx, cy, unit))),
+                list(&mut facing.iter().copied())
+            )
+        })
+        .collect();
+    let project = format!(
+        "{{\"geometry\":{{\"kind\":\"shape\",\"params\":{{\"parts\":[\n{}\n]}}}},\"selected\":\"\",\"options\":{{}},\"imported\":[]}}\n",
+        items.join(",\n")
+    );
+    ll_print::threemf::zip_files(&[(&format!("{folder}/project.json"), project.as_bytes())])
 }
 
 /// The widest a depth map may be: WLED 0.15 takes a boot ledmap's width
@@ -604,7 +677,8 @@ pub fn files(setup: &Setup) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
         readme.push_str(
             "\nThen Config > Security & Updates > Restore presets: presets.json (one preset, a segment per ring; it replaces the presets you have).\n\
              cfg_hint.json is the same settings in WLED's own form, to compare with yours: don't upload it, WLED would replace its whole config (Wi-Fi too) with it.\n\
-             leds.json is every pixel's place, for wled-effects-studio's points import (units: LED pitches; y runs into the piece).\n",
+             leds.json is every pixel's place, for wled-effects-studio's points import (units: LED pitches; y runs into the piece).\n\
+             studio_project.zip opens in wled-effects-studio (File > Open project zip) as a shape with a part per ring, each LED facing in across the piece.\n",
         );
         files.push((
             format!("{ring_dir}presets.json"),
@@ -615,6 +689,15 @@ pub fn files(setup: &Setup) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
             format!("{ring_dir}leds.json"),
             points_json(&all, unit).into_bytes(),
         ));
+        let parts: Vec<StudioPart<'_>> = setup
+            .rings
+            .iter()
+            .map(|r| (r.name.as_str(), r.points.as_slice(), inward(&r.points)))
+            .collect();
+        match studio_project("LL Studio rings", &parts, unit) {
+            Ok(z) => files.push((format!("{ring_dir}studio_project.zip"), z)),
+            Err(e) => notes.push(format!("the studio project couldn't be made: {e}")),
+        }
         // The depth map: the rings as rows of a 2D matrix.
         if let Some((w, h, map)) = depth_map(&setup.rings) {
             let cells: Vec<String> = map.iter().map(i64::to_string).collect();
@@ -698,7 +781,7 @@ pub fn files(setup: &Setup) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
              Upload 2d-gaps.json at http://<your WLED>/edit (it marks the matrix cells with no LED; WLED ignores it unless it has exactly {} numbers), then restart WLED.\n\
              Then Config > Security & Updates > Restore presets: presets.json (one preset, the whole board as one segment).\n\
              cfg_hint.json is the same settings in WLED's own form, to compare with yours or for wled-effects-studio's 2D import: don't upload it to WLED.\n\
-             leds.json is every LED's place, for wled-effects-studio's points import.\n",
+             leds.json is every LED's place, for wled-effects-studio's points import; studio_project.zip opens there as a shape (File > Open project zip), the LEDs facing you.\n",
             b.width,
             b.height,
             b.gaps.len()
@@ -716,6 +799,15 @@ pub fn files(setup: &Setup) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
             format!("{board_dir}leds.json"),
             points_json(&b.points, pixel_pitch(&b.strip, &b.px)).into_bytes(),
         ));
+        let facing = vec![[0.0, -1.0, 0.0]; b.points.len()];
+        match studio_project(
+            "LL Studio light board",
+            &[("Light board", b.points.as_slice(), facing)],
+            pixel_pitch(&b.strip, &b.px),
+        ) {
+            Ok(z) => files.push((format!("{board_dir}studio_project.zip"), z)),
+            Err(e) => notes.push(format!("the board's studio project couldn't be made: {e}")),
+        }
         files.push((format!("{board_dir}README.txt"), readme.into_bytes()));
         if !setup.rings.is_empty() {
             notes.push(
@@ -833,6 +925,39 @@ mod tests {
         let leds = get("wled/leds.json");
         assert_eq!(leds.matches("\"i\":").count(), (a + b) as usize);
         assert!(get("wled/README.txt").contains("Restore presets"));
+    }
+
+    #[test]
+    fn the_studio_project_has_a_part_per_ring() {
+        let s = setup(&piece(), 3_000);
+        let (files, _) = files(&s);
+        let zip = files
+            .iter()
+            .find(|f| f.0 == "wled/studio_project.zip")
+            .map(|f| f.1.clone())
+            .unwrap_or_default();
+        let mut a =
+            zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap_or_else(|_| unreachable!());
+        let mut text = String::new();
+        std::io::Read::read_to_string(
+            &mut a
+                .by_name("LL Studio rings/project.json")
+                .unwrap_or_else(|_| unreachable!()),
+            &mut text,
+        )
+        .unwrap_or_else(|_| unreachable!());
+        assert!(
+            text.starts_with("{\"geometry\":{\"kind\":\"shape\""),
+            "{text}"
+        );
+        assert_eq!(text.matches("\"kind\":\"points\"").count(), 2);
+        assert!(text.contains("\"name\":\"Gap 1 (layers 1–2)\""));
+        // Every pixel facing in, level: as many normals as points.
+        let pts = s.rings.iter().map(|r| r.points.len()).sum::<usize>();
+        assert_eq!(
+            text.matches(",0.0000,").count() + text.matches(",-0.0000,").count(),
+            pts
+        );
     }
 
     #[test]
