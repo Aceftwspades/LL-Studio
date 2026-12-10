@@ -74,3 +74,12 @@ says why it matters and what to report. Remove an item once it's answered.
     the groove's top edge printed cleanly (it's a short overhang the
     height of the strip).
 
+## Mac
+
+16. **The Mac build.** From a CI run with the Mac build (Actions → ci →
+    Run workflow; the `ll-studio-macos` artifact), unzip it, open
+    `LL Studio.app` (right-click → Open the first time), make a piece,
+    export it, and say whether it opens, the 3D view works, and the
+    shortcuts feel right. Which Mac (Apple silicon or Intel, macOS
+    version)?
+

@@ -7,7 +7,29 @@ permissions:
   contents: write
 
 jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - name: Build, bundle and zip (universal, ad-hoc signed)
+        run: |
+          v="${GITHUB_REF_NAME}"
+          mkdir -p dist-macos
+          cargo about generate about.hbs > dist-macos/THIRD-PARTY-LICENSES.html
+          packaging/macos/bundle.sh "${v#v}" dist-macos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-zip
+          path: dist-macos/ll-studio-*-macos-universal.zip*
+          retention-days: 7
+
   windows:
+    needs: macos
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -48,6 +70,9 @@ jobs:
         run: |
           cargo xtask release-notes "${GITHUB_REF_NAME#v}" > notes.md
           git cliff --latest --strip header >> notes.md || true
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-zip
       - uses: softprops/action-gh-release@v2
         with:
           body_path: notes.md

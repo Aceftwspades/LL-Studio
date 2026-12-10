@@ -46,22 +46,12 @@ pub(crate) fn write_file(path: &str, text: &str) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
-/// The user profile directory: `LL_STUDIO_PROFILES` if set, otherwise
-/// `%APPDATA%\LL Studio\profiles` on Windows and
+/// The user profile directory (`ll_io::dirs`): `LL_STUDIO_PROFILES` if
+/// set, otherwise `%APPDATA%\LL Studio\profiles` on Windows,
+/// `~/Library/Application Support/LL Studio/profiles` on macOS and
 /// `$XDG_CONFIG_HOME/ll-studio/profiles` (or `~/.config/…`) elsewhere.
 pub(crate) fn profile_dir() -> Option<std::path::PathBuf> {
-    use std::path::PathBuf;
-    if let Some(d) = std::env::var_os("LL_STUDIO_PROFILES") {
-        return Some(PathBuf::from(d));
-    }
-    if cfg!(windows) {
-        return std::env::var_os("APPDATA")
-            .map(|a| PathBuf::from(a).join("LL Studio").join("profiles"));
-    }
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(config.join("ll-studio").join("profiles"))
+    ll_io::dirs::this_user_dir("profiles")
 }
 
 /// Reads a text file.

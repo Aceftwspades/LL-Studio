@@ -59,9 +59,13 @@ pub fn default_dirs() -> Vec<PathBuf> {
                 .join("BambuStudio")
                 .join("system")
         }));
-        out.push(PathBuf::from(
-            "/Applications/BambuStudio.app/Contents/Resources/profiles",
-        ));
+        for app in ["BambuStudio.app", "Bambu Studio.app"] {
+            out.push(
+                PathBuf::from("/Applications")
+                    .join(app)
+                    .join("Contents/Resources/profiles"),
+            );
+        }
     } else {
         let config = env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config")));
         out.extend(config.map(|c| c.join("BambuStudio").join("system")));

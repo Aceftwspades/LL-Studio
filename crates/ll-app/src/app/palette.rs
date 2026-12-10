@@ -26,11 +26,25 @@ enum Cmd {
     Setup,
 }
 
+/// Undo's keys, as this system writes them (Cmd on a Mac).
+pub(crate) const UNDO_KEYS: &str = if cfg!(target_os = "macos") {
+    "Cmd Z"
+} else {
+    "Ctrl Z"
+};
+/// Redo's keys: Shift Cmd Z on a Mac (Ctrl Y and Ctrl Shift Z elsewhere;
+/// both work everywhere).
+pub(crate) const REDO_KEYS: &str = if cfg!(target_os = "macos") {
+    "Shift Cmd Z"
+} else {
+    "Ctrl Y"
+};
+
 const COMMANDS: [(Cmd, &str, &str); 14] = [
     (Cmd::NewPiece, "New piece", "from the New bar's choices"),
     (Cmd::Home, "Home", "close this piece"),
-    (Cmd::Undo, "Undo", "Ctrl Z"),
-    (Cmd::Redo, "Redo", "Ctrl Y"),
+    (Cmd::Undo, "Undo", UNDO_KEYS),
+    (Cmd::Redo, "Redo", REDO_KEYS),
     (
         Cmd::Export,
         "Export sheets",

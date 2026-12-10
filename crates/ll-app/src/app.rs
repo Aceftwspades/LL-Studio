@@ -1682,10 +1682,18 @@ impl App {
                 if dirty { " (unsaved)" } else { "" }
             ));
             ui.separator();
-            if ui.button("Undo").on_hover_text("Undo (Ctrl Z)").clicked() {
+            if ui
+                .button("Undo")
+                .on_hover_text(format!("Undo ({})", palette::UNDO_KEYS))
+                .clicked()
+            {
                 self.engine.send(Msg::Undo);
             }
-            if ui.button("Redo").on_hover_text("Redo (Ctrl Y)").clicked() {
+            if ui
+                .button("Redo")
+                .on_hover_text(format!("Redo ({})", palette::REDO_KEYS))
+                .clicked()
+            {
                 self.engine.send(Msg::Redo);
             }
             ui.separator();

@@ -15,19 +15,9 @@ use ll_model::project::Document;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// The user profile folder (same rule as `ll-cli`).
+/// The user profile folder (`ll_io::dirs`, as `ll-cli` has it).
 fn profile_dir() -> Option<PathBuf> {
-    if let Some(d) = std::env::var_os("LL_STUDIO_PROFILES") {
-        return Some(PathBuf::from(d));
-    }
-    if cfg!(windows) {
-        return std::env::var_os("APPDATA")
-            .map(|a| PathBuf::from(a).join("LL Studio").join("profiles"));
-    }
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(config.join("ll-studio").join("profiles"))
+    ll_io::dirs::this_user_dir("profiles")
 }
 
 /// Built-in profiles with the user's on top.
@@ -251,22 +241,14 @@ impl Stopwatch {
     }
 }
 
-/// The recovery folder: `%APPDATA%\LL Studio\recovery` on Windows,
+/// The recovery folder (`ll_io::dirs`): `%APPDATA%\LL Studio\recovery`
+/// on Windows, `~/Library/Application Support/LL Studio/recovery` on macOS,
 /// `$XDG_DATA_HOME/ll-studio/recovery` (or `~/.local/share/…`) elsewhere.
 pub(crate) fn recovery_root() -> Option<PathBuf> {
     if cfg!(test) {
         return None; // tests never touch the user's recovery folder
     }
-    if cfg!(windows) {
-        return std::env::var_os("APPDATA")
-            .map(|a| PathBuf::from(a).join("LL Studio").join("recovery"));
-    }
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share"))
-        })?;
-    Some(data.join("ll-studio").join("recovery"))
+    ll_io::dirs::this_user_dir("recovery")
 }
 
 /// This process's id (recovery locks).

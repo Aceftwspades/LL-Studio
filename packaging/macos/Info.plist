@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- LL Studio's macOS app bundle. CI fills in @VERSION@ (ENGINEERING §7.3). -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>LL Studio</string>
+  <key>CFBundleDisplayName</key>
+  <string>LL Studio</string>
+  <key>CFBundleIdentifier</key>
+  <string>org.ll-studio.app</string>
+  <key>CFBundleExecutable</key>
+  <string>ll-studio</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>11.0</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.graphics-design</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+</dict>
+</plist>
