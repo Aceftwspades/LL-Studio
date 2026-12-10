@@ -549,7 +549,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
   | **BTF panels** | 16×16 / 8×32 / 8×8, for windows that are multiples of 160/80 mm. **Mixed sizes are exported through `hw.led.matrix` with per-panel w/h** (the studio's `layout()` handles it; [V] on a device), with a ledmap as fallback |
   | The app also offers | an oversized box (rim overhang) or a smaller window, and reports uncovered or overhanging areas |
 
-- **Diffuser** (defaults, then replaced by the **diffuser *distance* coupon**, M5):
+- **Diffuser** (defaults, then replaced by the **diffuser *distance* coupon**, M5; **built Dec 2026:** `print-coupon --diffuser-distance [--strip]`, 5 cells at 5–25 mm over the owner's strip, read into `make.backlight_distance_um` / `--backlight-distance` and `make.ring_standoff_um` / `--ring-standoff`):
   - one opal sheet at **≈ 15–20 mm (1.5–2× pitch)**; a layer only 2–3 mm off the LEDs does almost nothing at 10 mm pitch
   - an optional second sheet ≈ 8–10 mm further
   - optional laser-cut **egg-crate baffles** for a crisp pixel-art look

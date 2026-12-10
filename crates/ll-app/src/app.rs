@@ -399,6 +399,49 @@ struct Prefs {
 
 /// A labelled pick of an LED strip (or none) for a wash ring, the strips
 /// grouped by line.
+/// A distance in mm for `value` (µm; None: `default`, shown until set),
+/// within `range`.
+fn mm_setting(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut Option<i32>,
+    (range, default): (core::ops::RangeInclusive<i32>, i32),
+    hover: &str,
+) {
+    let (lo, hi) = (
+        f64::from(*range.start()) / 1_000.0,
+        f64::from(*range.end()) / 1_000.0,
+    );
+    ui.horizontal(|ui| {
+        let l = ui.label(label).id;
+        let mut set = value.is_some();
+        if ui.checkbox(&mut set, "set").labelled_by(l).changed() {
+            *value = set.then_some(default);
+        }
+        if let Some(v) = value.as_mut() {
+            let mut mm = f64::from(*v) / 1_000.0;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut mm)
+                        .speed(0.5)
+                        .range(lo..=hi)
+                        .suffix(" mm"),
+                )
+                .labelled_by(l)
+                .on_hover_text(hover)
+                .changed()
+            {
+                #[expect(clippy::cast_possible_truncation, reason = "within the range")]
+                let um = (mm * 1_000.0).round() as i32;
+                *v = um;
+            }
+        } else {
+            ui.weak(format!("{} mm", ll_export::svg::write::mm(default)))
+                .on_hover_text(hover);
+        }
+    });
+}
+
 fn strip_picker(
     ui: &mut egui::Ui,
     label: &str,
@@ -2190,8 +2233,23 @@ impl App {
                 .response
                 .labelled_by(l)
                 .on_hover_text("A laser-cut light board behind the diffuser, with runs of this strip clipped to the piece's shape and scored on it, one LED pitch apart, 1.5× that behind the diffuser. Export writes light_board.svg");
+            if m.backlight_strip.is_some() {
+                mm_setting(
+                    ui,
+                    "Board distance",
+                    &mut m.backlight_distance_um,
+                    (
+                        ll_model::project::BACKLIGHT_DISTANCE_RANGE,
+                        ll_engine::backlight::of(piece).map_or(25_000, |b| b.distance),
+                    ),
+                    "The light board's distance behind the diffuser: 1.5 × the LED pitch unless you set it; print-coupon --diffuser-distance shows which looks even with your strip",
+                );
+            } else {
+                m.backlight_distance_um = None;
+            }
         } else {
             m.backlight_strip = None;
+            m.backlight_distance_um = None;
         }
         let lit = !m.led_rings.is_empty()
             || m.front_wash.is_some()
@@ -2290,6 +2348,20 @@ impl App {
                 m.front_wash = None;
             } else if m.front_wash.is_some() {
                 m.front_ring = None;
+            }
+            if m.front_ring.is_some() {
+                mm_setting(
+                    ui,
+                    "Ring standoff",
+                    &mut m.ring_standoff_um,
+                    (
+                        ll_model::project::RING_STANDOFF_RANGE,
+                        ll_engine::front_ring::standoff(piece),
+                    ),
+                    "How far the forward ring's LEDs sit behind its band: 10 mm unless you set it; print-coupon --diffuser-distance shows which looks even with your strip. The frame deepens with it",
+                );
+            } else {
+                m.ring_standoff_um = None;
             }
             strip_picker(
                 ui,

@@ -192,7 +192,12 @@ pub fn matrix(piece: &Piece, strip: &Strip) -> Option<Matrix> {
     if runs.is_empty() {
         return None;
     }
-    let distance = (pitch * 3 / 2 + 999) / 1_000 * 1_000;
+    // As read off the diffuser distance coupon, else 1.5 × the pitch.
+    let distance = piece
+        .make
+        .backlight_distance_um
+        .filter(|d| ll_model::project::BACKLIGHT_DISTANCE_RANGE.contains(d))
+        .unwrap_or((pitch * 3 / 2 + 999) / 1_000 * 1_000);
     Some(Matrix {
         strip: *strip,
         pitch,

@@ -276,7 +276,21 @@ pub struct MakeOptions {
     /// a printed white band (its `gap` is unused). Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub front_ring: Option<crate::led::Ring>,
+    /// The light board's distance behind the diffuser, µm, as read off the
+    /// diffuser distance coupon (None: 1.5 × the row pitch). Not written
+    /// when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backlight_distance_um: Option<i32>,
+    /// A forward ring's LEDs' distance behind its band, µm (None: 10 mm).
+    /// Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring_standoff_um: Option<i32>,
 }
+
+/// The light board distances a piece may take, µm.
+pub const BACKLIGHT_DISTANCE_RANGE: core::ops::RangeInclusive<i32> = 5_000..=60_000;
+/// The forward ring standoffs a piece may take, µm.
+pub const RING_STANDOFF_RANGE: core::ops::RangeInclusive<i32> = 3_000..=30_000;
 
 impl MakeOptions {
     /// The board WLED runs on: the one picked, else the ESP32-S3.
@@ -343,6 +357,8 @@ impl Default for MakeOptions {
             led_controller: None,
             frame_wall_um: None,
             front_ring: None,
+            backlight_distance_um: None,
+            ring_standoff_um: None,
         }
     }
 }

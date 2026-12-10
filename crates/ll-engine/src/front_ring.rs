@@ -10,7 +10,7 @@
 //! - **Inner wall** [`inner`]: 2 mm, or deeper than an edge comb's notch
 //!   or the wire channel cuts into it, with 1 mm to spare.
 //! - **Channel:** the strip's width and the LED clearance either side. The
-//!   strip lies on its back at the channel's floor, [`STANDOFF`] behind the
+//!   strip lies on its back at the channel's floor, [`standoff`] behind the
 //!   band, so the dots blend; its leads go out through a hole in the floor
 //!   at the bottom.
 //! - **Outer wall** [`OUTER`].
@@ -29,9 +29,20 @@ use ll_model::led::Strip;
 use ll_model::project::Piece;
 use ll_print::frame::FIT;
 
-/// How far the LEDs sit behind the band, µm: far enough for the dots of a
-/// 60/m strip to soften into a line.
+/// How far the LEDs sit behind the band by default, µm: far enough for the
+/// dots of a 60/m strip to soften into a line.
 pub const STANDOFF: i32 = 10_000;
+
+/// How far `piece`'s forward ring sits behind its band, µm: as read off the
+/// diffuser distance coupon, else [`STANDOFF`].
+#[must_use]
+pub fn standoff(piece: &Piece) -> i32 {
+    piece
+        .make
+        .ring_standoff_um
+        .filter(|d| ll_model::project::RING_STANDOFF_RANGE.contains(d))
+        .unwrap_or(STANDOFF)
+}
 /// The outer wall, µm.
 pub const OUTER: i32 = 2_000;
 /// The thinnest inner wall, µm.
@@ -108,7 +119,7 @@ pub fn band(piece: &Piece) -> i32 {
 /// standoff and the strip.
 #[must_use]
 pub fn floor(piece: &Piece, s: &Strip) -> i32 {
-    band(piece) + STANDOFF + s.height
+    band(piece) + standoff(piece) + s.height
 }
 
 /// The frame depth a forward ring needs, µm (0 without one asked for): its

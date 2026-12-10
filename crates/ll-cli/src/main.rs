@@ -107,7 +107,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM] [--frame-wall MM] [--front-wash STRIP|WIDTH | --front-ring STRIP|WIDTH] [--back-wash STRIP|WIDTH]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]] [--backlight STRIP]] [--filament-price NAME=PRICE]... [--layer-gap N=MM]... [--led-ring N=STRIP|WIDTH]... [--led-clearance MM] [--wled-board esp32s3|esp32|esp32s2|esp32c3|esp8266] [--print-filament NAME] [--bambu-project [--bambu-profiles DIR]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM] [--frame-wall MM] [--front-wash STRIP|WIDTH | --front-ring STRIP|WIDTH [--ring-standoff MM]] [--back-wash STRIP|WIDTH]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]] [--backlight STRIP [--backlight-distance MM]]] [--filament-price NAME=PRICE]... [--layer-gap N=MM]... [--led-ring N=STRIP|WIDTH]... [--led-clearance MM] [--wled-board esp32s3|esp32|esp32s2|esp32c3|esp8266] [--print-filament NAME] [--bambu-project [--bambu-profiles DIR]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -249,7 +249,7 @@ USAGE:
     ll-cli filaments [--bambu-profiles DIR] [WORDS]
                                         Bambu's filament colours, from your Bambu Studio, those
                                         whose names hold every word (e.g. `filaments basic white`)
-    ll-cli print-coupon [--thickness MM] [--diffuser | --hardware | --bond | --joints] [--out-dir DIR]
+    ll-cli print-coupon [--thickness MM] [--diffuser | --diffuser-distance [--strip ID] | --hardware | --bond | --joints] [--out-dir DIR]
                                         the print fit coupon: 11 ply slots, the ply's thickness
                                         −0.1 to +0.4 mm, numbered in hundredths; print it, try a
                                         ply scrap in each, and give the snuggest to --comb-fit;
@@ -258,7 +258,11 @@ USAGE:
                                         10x2), M3 heat-set insert holes and 1.75 mm pin holes;
                                         --bond: PLA and PETG tabs fused, interlocked and
                                         dovetailed, to pull apart by hand; --joints: split frame
-                                        half-laps at 0.10–0.30 mm clearance, with pin holes
+                                        half-laps at 0.10–0.30 mm clearance, with pin holes;
+                                        --diffuser-distance: a holder over your strip (--strip,
+                                        default btf-ws2812b-eco-60-ip30) holding white chips 5–25
+                                        mm above its LEDs, to pick --backlight-distance and
+                                        --ring-standoff
     ll-cli sign --text WORDS [--height MM] [--style cut|engrave] [--sheet WxH] [--material ID] [--out FILE]
                                         words on a plate with two hang holes: letters cut through
                                         as stencils (bridges hold each counter), capitals 40 mm,

@@ -64,4 +64,8 @@ says why it matters and what to report. Remove an item once it's answered.
     presses into its rabbet (0.15 mm clearance each side), whether the
     strip fits the channel lying flat, and whether 10 mm behind the band
     blends the dots enough (or should be deeper or shallower).
-
+14. **Diffuser distance coupon** (`ll-cli print-coupon --diffuser-distance`):
+    print it, set it over a length of your strip lit warm white, and say
+    the nearest distance (5, 10, 15, 20 or 25 mm) that looks even. That
+    becomes `--backlight-distance` for light boards and `--ring-standoff`
+    for forward rings (and answers item 13's 10 mm question).

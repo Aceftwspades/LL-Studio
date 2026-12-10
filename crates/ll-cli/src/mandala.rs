@@ -124,6 +124,11 @@ pub(crate) struct Options {
     pub(crate) backlight: Option<String>,
     /// `--wled-board ID`: the ESP board WLED runs on (default ESP32-S3).
     pub(crate) wled_board: Option<String>,
+    /// `--backlight-distance MM`: the light board's distance behind the
+    /// diffuser, µm.
+    pub(crate) backlight_distance: Option<i32>,
+    /// `--ring-standoff MM`: a forward ring's distance behind its band, µm.
+    pub(crate) ring_standoff: Option<i32>,
     /// `--front-wash STRIP|WIDTH`: a ring of strip in a bay in front of
     /// the front layer, under the printed frame's lip.
     pub(crate) front_wash: Option<String>,
@@ -217,6 +222,8 @@ impl Default for Options {
             printed_diffuser: false,
             backlight: None,
             wled_board: None,
+            backlight_distance: None,
+            ring_standoff: None,
             front_wash: None,
             front_ring: None,
             back_wash: None,
@@ -377,6 +384,8 @@ pub(crate) fn piece(o: &Options) -> Piece {
     p.make.printed_keyhole = p.make.frame_back && o.printed_keyhole;
     p.make.backlight_strip = o.backlight.clone().filter(|_| o.backlit);
     p.make.led_controller = o.wled_board.clone();
+    p.make.backlight_distance_um = o.backlight_distance.filter(|_| o.backlight.is_some());
+    p.make.ring_standoff_um = o.ring_standoff.filter(|_| o.front_ring.is_some());
     p.make.front_wash = o.front_wash.as_deref().map(wash_ring);
     p.make.front_ring = o.front_ring.as_deref().map(wash_ring);
     p.make.back_wash = o.back_wash.as_deref().map(wash_ring);
@@ -743,7 +752,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             ll_export::svg::write::mm(st.width),
             ll_export::svg::write::mm(ll_engine::front_ring::channel_width(&p, &st)),
             ll_export::svg::write::mm(ll_engine::frame_print::wall(&p)),
-            ll_export::svg::write::mm(ll_engine::front_ring::STANDOFF),
+            ll_export::svg::write::mm(ll_engine::front_ring::standoff(&p)),
             ll_export::svg::write::mm(ll_engine::front_ring::band(&p)),
         ));
         prints.push(("ring_band.3mf".to_owned(), bytes));
@@ -1564,6 +1573,20 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 }
                 o.backlight = Some(st.id.to_owned());
             }
+            "--backlight-distance" => {
+                let t = crate::piece::um(val, name)?;
+                if !ll_model::project::BACKLIGHT_DISTANCE_RANGE.contains(&t) {
+                    return Err("--backlight-distance must be 5 to 60 mm".to_owned());
+                }
+                o.backlight_distance = Some(t);
+            }
+            "--ring-standoff" => {
+                let t = crate::piece::um(val, name)?;
+                if !ll_model::project::RING_STANDOFF_RANGE.contains(&t) {
+                    return Err("--ring-standoff must be 3 to 30 mm".to_owned());
+                }
+                o.ring_standoff = Some(t);
+            }
             "--wled-board" => {
                 let id = val.ok_or("--wled-board needs a board, e.g. esp32s3")?;
                 let c = ll_model::led::controller(id).ok_or_else(|| {
@@ -1757,6 +1780,12 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     }
     if o.front_wash.is_some() && !o.printed_frame {
         return Err("--front-wash goes under a --printed-frame's lip".to_owned());
+    }
+    if o.backlight_distance.is_some() && o.backlight.is_none() {
+        return Err("--backlight-distance sets a --backlight light board's distance".to_owned());
+    }
+    if o.ring_standoff.is_some() && o.front_ring.is_none() {
+        return Err("--ring-standoff sets a --front-ring's distance behind its band".to_owned());
     }
     if o.front_ring.is_some() && !o.printed_frame {
         return Err("--front-ring goes in a --printed-frame's walls".to_owned());
@@ -2549,6 +2578,22 @@ mod tests {
         // Not without --backlit, and not a strip without LEDs per metre.
         assert!(parse(&args(&["--backlight", "btf-ws2812b-eco-60-ip30"])).is_err());
         assert!(parse(&args(&["--backlit", "--backlight", "nope"])).is_err());
+        // The coupon's distance replaces 1.5 × the pitch.
+        let (o20, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "200",
+            "--backlit",
+            "--backlight",
+            "btf-ws2812b-eco-60-ip30",
+            "--backlight-distance",
+            "20",
+        ]))
+        .unwrap();
+        let m = ll_engine::backlight::of(&piece(&o20)).unwrap();
+        assert_eq!(m.distance, 20_000);
+        assert!(parse(&args(&["--backlight-distance", "20"])).is_err());
         // The board WLED runs on, by its name.
         assert_eq!(
             parse(&args(&["--wled-board", "ESP32-C3"])).map(|(o, _)| o.wled_board),
@@ -3029,6 +3074,38 @@ mod tests {
         );
         assert!(parse(&args(&["--front-ring", "10mm"])).is_err());
         assert!(parse(&args(&["--printed-frame", "--front-ring", "cob-9mm"])).is_err());
+        // The coupon's distance: the channel deepens with it.
+        let (o15, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--printed-frame",
+            "--front-ring",
+            "btf-ws2812b-eco-60-ip30",
+            "--ring-standoff",
+            "15",
+            "--accept-notes",
+        ]))
+        .unwrap();
+        let p15 = piece(&o15);
+        assert_eq!(p15.make.ring_standoff_um, Some(15_000));
+        let st = ll_engine::front_ring::strip(&p15).unwrap();
+        assert_eq!(
+            ll_engine::front_ring::floor(&p15, &st),
+            800 + 15_000 + st.height
+        );
+        assert!(parse(&args(&["--ring-standoff", "15"])).is_err());
+        assert!(
+            parse(&args(&[
+                "--printed-frame",
+                "--front-ring",
+                "10mm",
+                "--ring-standoff",
+                "40"
+            ]))
+            .is_err()
+        );
     }
 
     #[test]

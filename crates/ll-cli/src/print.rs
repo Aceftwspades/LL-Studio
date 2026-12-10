@@ -17,6 +17,10 @@ pub(crate) struct Options {
     pub(crate) bond: bool,
     /// `--joints`: the split frame joint coupon instead.
     pub(crate) joints: bool,
+    /// `--diffuser-distance`: the diffuser distance coupon instead.
+    pub(crate) distance: bool,
+    /// `--strip ID`: the LED strip it sits over (the owner's by default).
+    pub(crate) strip: Option<String>,
 }
 
 /// Parses `[--thickness MM] [--out-dir DIR]`.
@@ -28,6 +32,8 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
         hardware: false,
         bond: false,
         joints: false,
+        distance: false,
+        strip: None,
     };
     let mut i = 0;
     while i < args.len() {
@@ -55,6 +61,18 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
                 i += 1;
                 continue;
             }
+            "--diffuser-distance" => {
+                o.distance = true;
+                i += 1;
+                continue;
+            }
+            "--strip" => {
+                let id = val.ok_or("--strip needs a strip, e.g. btf-ws2812b-eco-60-ip30")?;
+                let st = ll_model::led::strip(id)
+                    .filter(|s| s.per_metre > 0)
+                    .ok_or_else(|| format!("--strip: no strip {id:?} with LEDs per metre; `ll-cli led-strips` lists them"))?;
+                o.strip = Some(st.id.to_owned());
+            }
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
@@ -67,16 +85,22 @@ type Files = Vec<(String, Vec<u8>)>;
 
 /// Builds the coupon: the files to write and what to say.
 pub(crate) fn run(o: &Options) -> Result<(Files, Vec<String>), String> {
-    if [o.diffuser, o.hardware, o.bond, o.joints]
+    if [o.diffuser, o.hardware, o.bond, o.joints, o.distance]
         .iter()
         .filter(|&&b| b)
         .count()
         > 1
     {
         return Err(
-            "--diffuser, --hardware, --bond and --joints are separate coupons: one at a time"
+            "--diffuser, --diffuser-distance, --hardware, --bond and --joints are separate coupons: one at a time"
                 .to_owned(),
         );
+    }
+    if o.strip.is_some() && !o.distance {
+        return Err("--strip is for --diffuser-distance".to_owned());
+    }
+    if o.distance {
+        return distance(o.strip.as_deref().unwrap_or(DEFAULT_STRIP));
     }
     if o.joints {
         return joints();
@@ -123,6 +147,85 @@ pub(crate) fn run(o: &Options) -> Result<(Files, Vec<String>), String> {
         "Push a scrap of the ply into each slot. Each slot is numbered in hundredths of a mm over the ply's thickness: pick the snuggest one that takes the scrap all the way without forcing, and give its number to the combs: e.g. +10 is `--comb-fit 0.1`.".to_owned(),
     ];
     Ok((files, lines))
+}
+
+/// The owner's strip: the distance coupon's default.
+const DEFAULT_STRIP: &str = "btf-ws2812b-eco-60-ip30";
+
+/// The diffuser distance coupon for strip `id`: a black holder over the
+/// strip and a white chip for each distance, in one 3MF.
+fn distance(id: &str) -> Result<(Files, Vec<String>), String> {
+    use ll_print::diffuser::{DISTANCES, THICKNESS, distance_coupon};
+    let mm = ll_export::svg::write::mm;
+    let st = ll_model::led::strip(id).ok_or("no such strip")?;
+    let pitch = i32::try_from(1_000_000 / st.per_metre.max(1)).map_err(|e| e.to_string())?;
+    let c = distance_coupon(st.width, st.height, pitch, THICKNESS)?;
+    let (black, white) = (
+        ll_print::printer::PLA_BASIC_BLACK,
+        ll_print::printer::PLA_BASIC_JADE_WHITE,
+    );
+    let names: Vec<String> = DISTANCES
+        .iter()
+        .map(|d| format!("chip {} mm", mm(*d)))
+        .collect();
+    // The holder at the plate's front, the chips in a row behind it.
+    let mut parts = vec![ll_print::Part {
+        name: "distance holder".to_owned(),
+        solid: &c.holder,
+        material: black.name.to_string(),
+        colour: black.colour,
+        at: [20_000, 20_000, 0],
+    }];
+    let chip_x = c.cell + 5_000;
+    for (k, (chip, name)) in c.chips.iter().zip(&names).enumerate() {
+        let k = i32::try_from(k).map_err(|e| e.to_string())?;
+        parts.push(ll_print::Part {
+            name: name.clone(),
+            solid: chip,
+            material: white.name.to_string(),
+            colour: white.colour,
+            at: [20_000 + k * chip_x, 20_000 + c.size.1 + 10_000, 0],
+        });
+    }
+    let bytes = ll_print::threemf::three_mf(&parts).map_err(|e| e.to_string())?;
+    let grams = |s: &ll_mesh::solid::Solid, f: &ll_print::printer::Filament, p| {
+        ll_print::estimate::filament(s, 1, p, f).grams
+    };
+    let chip_g: f64 = c
+        .chips
+        .iter()
+        .map(|s| grams(s, &white, ll_print::diffuser::SOLID))
+        .sum();
+    Ok((
+        vec![
+            ("distance_coupon.3mf".to_owned(), bytes),
+            ("distance_holder.stl".to_owned(), ll_print::stl::stl(&c.holder)),
+        ],
+        vec![
+            format!(
+                "Diffuser distance coupon for {}: a holder {} × {} × {} mm with {} cells, each {} mm along the strip (two LEDs), and a {} mm white chip for each.",
+                st.name,
+                mm(c.size.0),
+                mm(c.size.1),
+                mm(c.size.2),
+                DISTANCES.len(),
+                mm(c.cell),
+                mm(THICKNESS)
+            ),
+            format!(
+                "Filament: about {:.0} g of {} and {:.0} g of {}, an estimate. Print the holder bottom down; the chips flat on the textured plate with every layer solid, one wall loop and no ironing, as a diffuser is printed.",
+                grams(&c.holder, &black, ll_print::estimate::STRUCTURAL),
+                black.name,
+                chip_g,
+                white.name
+            ),
+            format!(
+                "Lay a length of the strip LEDs up on a table, set the holder over it (the slot underneath straddles the strip), drop a chip into each cell (it rests on the ledge) and light the strip warm white at the brightness you'll use. The chips sit {} mm above the LEDs, from the end where the chip sits deepest.",
+                DISTANCES.iter().map(|d| mm(*d)).collect::<Vec<_>>().join(", ")
+            ),
+            "Look straight down: the nearest chip that shows an even glow, no dots, is your diffuser distance. Give it to a light board as --backlight-distance (or Make → Board distance) and to a forward ring as --ring-standoff; the light board's is 1.5 × the LED pitch, and a forward ring's 10 mm, until you do.".to_owned(),
+        ],
+    ))
 }
 
 /// The printed-diffuser thickness coupon.
@@ -451,6 +554,29 @@ mod tests {
         );
         assert!(lines[1].contains("interlocking"));
         assert!(run(&parse(&args(&["--bond", "--hardware"])).unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_diffuser_distance_coupon_for_the_owners_strip() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (files, lines) = run(&parse(&args(&["--diffuser-distance"])).unwrap()).unwrap();
+        let names: Vec<&str> = files.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(names, ["distance_coupon.3mf", "distance_holder.stl"]);
+        assert!(lines[0].contains("WS2812B ECO"), "{}", lines[0]);
+        assert!(lines[0].contains("34 mm along the strip"), "{}", lines[0]);
+        assert!(lines[2].contains("5, 10, 15, 20, 25 mm"), "{}", lines[2]);
+        let (_, l144) = run(&parse(&args(&[
+            "--diffuser-distance",
+            "--strip",
+            "btf-ws2812b-144-ip30",
+        ]))
+        .unwrap())
+        .unwrap();
+        // 144/m: two pitches are 14 mm, so the 20 mm floor.
+        assert!(l144[0].contains("20 mm along the strip"), "{}", l144[0]);
+        assert!(parse(&args(&["--strip", "ws9999"])).is_err());
+        assert!(run(&parse(&args(&["--strip", "btf-ws2812b-144-ip30"])).unwrap()).is_err());
+        assert!(run(&parse(&args(&["--diffuser-distance", "--bond"])).unwrap()).is_err());
     }
 
     #[test]
