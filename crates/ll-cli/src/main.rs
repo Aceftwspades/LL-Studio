@@ -107,7 +107,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM] [--frame-wall MM] [--front-wash STRIP|WIDTH | --front-ring STRIP|WIDTH [--ring-standoff MM]] [--back-wash STRIP|WIDTH]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]] [--backlight STRIP [--backlight-distance MM] [--baffles]]] [--filament-price NAME=PRICE]... [--layer-gap N=MM]... [--led-ring N=STRIP|WIDTH]... [--led-clearance MM] [--ring-grooves] [--wled-board esp32s3|esp32|esp32s2|esp32c3|esp8266] [--print-filament NAME] [--bambu-project [--bambu-profiles DIR]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--import FILE.svg... [--import-dpi 96|72]] [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM] [--frame-wall MM] [--front-wash STRIP|WIDTH | --front-ring STRIP|WIDTH [--ring-standoff MM]] [--back-wash STRIP|WIDTH]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]] [--backlight STRIP [--backlight-distance MM] [--baffles]]] [--filament-price NAME=PRICE]... [--layer-gap N=MM]... [--led-ring N=STRIP|WIDTH]... [--led-clearance MM] [--ring-grooves] [--wled-board esp32s3|esp32|esp32s2|esp32c3|esp8266] [--print-filament NAME] [--bambu-project [--bambu-profiles DIR]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -115,6 +115,11 @@ USAGE:
                    [--outline koch [--size MM] [--depth 1-4]]
                    [--outline-svg FILE [--size MM] [--frame MM] [--region NAME=FAMILY@LAYER]...]
                    [--spacers-high N] [--material ID] [--layer-material N=ID] [--thickness MM] [--kerf MM] [--accept-notes] [--no-offcuts] [--out-dir DIR]
+                                        --import layers.svg makes the piece from your own drawing:
+                                        its Inkscape layers (or top-level groups), or one file per
+                                        layer with --import repeated, back first; true size (px at
+                                        96 per inch, --import-dpi 72 for Illustrator); cut lines
+                                        that meet within 0.2 mm join; cut as drawn, checks report
                                         layered spaced mandala (default 7 layers, 260 mm): a Flower
                                         of Life back, web layers with growing windows in front
                                         (vortex: hexagon frames turning 6° per layer;

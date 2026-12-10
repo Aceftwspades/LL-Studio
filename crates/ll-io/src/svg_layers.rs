@@ -1,0 +1,568 @@
+//! Bring-your-own layers (PLAN M6, v2.1 §6.4): the layers of a layered
+//! piece drawn in another program, read from SVG at their true size.
+//!
+//! - **Units:** the file's width and height (mm, cm, in, pt, px) over its
+//!   viewBox; px and unitless at 96 per inch, or 72 for Illustrator files
+//!   ([`Dpi`]). Every transform, nested group and `<use>` applies.
+//! - **Shapes:** `path` (every command; curves flattened within 0.01 mm),
+//!   `polygon`, `polyline`, `line`, `rect`, `circle`, `ellipse`. Text and
+//!   images are reported and left out; clip paths and masks are reported
+//!   (their shapes are not used).
+//! - **Cut lines:** a laser file's lines are often open pieces. An open
+//!   piece whose ends meet within [`SNAP`], or pieces that chain end to end
+//!   within it, close into rings; anything left open is reported.
+//! - **Layers:** Inkscape layers (`inkscape:groupmode="layer"`) by their
+//!   labels; else each top-level group (Illustrator's layers); else the
+//!   whole file is one layer. [`read_files`] takes one file per layer.
+//! - **Solid and hole** come from nesting: within a layer the rings are
+//!   read even–odd (the outline solid, a hole in it, an island in the
+//!   hole…), whatever the file's fill says, as a laser's cut lines mean.
+//!
+//! Coordinates stay the drawing's (y down, µm), so layers drawn on one page
+//! stay registered.
+
+use crate::svg_import::{ID, P, Tf, apply, attr, mul, numbers, path_ex, transform};
+use roxmltree::{Document, Node};
+
+/// Open ends this close join, mm (PLAN v2.1 §6.4).
+pub const SNAP: f64 = 0.2;
+/// Curves are flattened within this, mm.
+const TOL: f64 = 0.01;
+const INKSCAPE: &str = "http://www.inkscape.org/namespaces/inkscape";
+
+/// How many px make an inch in a file whose size is in px or unitless.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dpi {
+    /// 96: Inkscape, browsers, the SVG standard.
+    #[default]
+    Css,
+    /// 72: Adobe Illustrator's px.
+    Illustrator,
+}
+
+impl Dpi {
+    fn mm_per_px(self) -> f64 {
+        match self {
+            Self::Css => 25.4 / 96.0,
+            Self::Illustrator => 25.4 / 72.0,
+        }
+    }
+}
+
+/// One layer as read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayerIn {
+    /// Its name: the layer's label, the group's id, or the file's.
+    pub name: String,
+    /// Its rings, µm, y down, in the drawing's place: read even–odd.
+    pub rings: Vec<Vec<(i32, i32)>>,
+    /// Open pieces that were closed (ends met, or pieces chained).
+    pub closed: usize,
+    /// Open pieces left out (their ends meet nothing within [`SNAP`]).
+    pub open: usize,
+}
+
+/// What a file gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layers {
+    /// The layers, in the file's order (back first for Inkscape, whose
+    /// first layer is the bottom one).
+    pub layers: Vec<LayerIn>,
+    /// What was left out or assumed, in words.
+    pub notes: Vec<String>,
+}
+
+/// Why a file couldn't be used.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum LayersError {
+    /// Not XML.
+    #[error("not a readable SVG: {0}")]
+    Xml(String),
+    /// No closed shape anywhere.
+    #[error("the SVG has no shape that closes into a ring")]
+    Empty,
+}
+
+/// A shape as found: its points (mm, y down), whether it's closed.
+struct Piece {
+    pts: Vec<P>,
+    closed: bool,
+}
+
+/// What a walk collects: shapes, and how many of each thing left out.
+#[derive(Default)]
+struct Found {
+    pieces: Vec<Piece>,
+    text: usize,
+    images: usize,
+    clips: usize,
+}
+
+fn walk(doc: &Document<'_>, n: Node<'_, '_>, m: Tf, scale: f64, out: &mut Found, depth: u32) {
+    if depth > 64 {
+        return; // a `use` loop
+    }
+    let m = n
+        .attribute("transform")
+        .map_or(m, |t| mul(&m, &transform(t)));
+    if n.attribute("clip-path").is_some() || n.attribute("mask").is_some() {
+        out.clips += 1;
+    }
+    let ell = |cx: f64, cy: f64, rx: f64, ry: f64| -> Vec<P> {
+        // Enough sides for the chord error to stay within TOL.
+        let r = rx.max(ry) * scale;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped"
+        )]
+        let k = (core::f64::consts::PI / libm::acos((1.0 - TOL / r.max(TOL)).clamp(-1.0, 1.0)))
+            .ceil()
+            .clamp(24.0, 4_096.0) as u32;
+        (0..k)
+            .map(|i| {
+                let a = core::f64::consts::TAU * f64::from(i) / f64::from(k);
+                (cx + rx * libm::cos(a), cy + ry * libm::sin(a))
+            })
+            .collect()
+    };
+    let shapes: Vec<(Vec<P>, bool)> = match n.tag_name().name() {
+        "path" => n
+            .attribute("d")
+            .map(|d| path_ex(d, Some(TOL / scale.max(1e-9))))
+            .unwrap_or_default(),
+        "polygon" | "polyline" => {
+            let v = numbers(n.attribute("points").unwrap_or(""));
+            vec![(
+                v.chunks_exact(2).map(|c| (c[0], c[1])).collect(),
+                n.tag_name().name() == "polygon",
+            )]
+        }
+        "line" => vec![(
+            vec![
+                (attr(&n, "x1"), attr(&n, "y1")),
+                (attr(&n, "x2"), attr(&n, "y2")),
+            ],
+            false,
+        )],
+        "rect" => {
+            let (x, y, w, h) = (
+                attr(&n, "x"),
+                attr(&n, "y"),
+                attr(&n, "width"),
+                attr(&n, "height"),
+            );
+            vec![(vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)], true)]
+        }
+        "circle" => {
+            let r = attr(&n, "r");
+            vec![(ell(attr(&n, "cx"), attr(&n, "cy"), r, r), true)]
+        }
+        "ellipse" => vec![(
+            ell(
+                attr(&n, "cx"),
+                attr(&n, "cy"),
+                attr(&n, "rx"),
+                attr(&n, "ry"),
+            ),
+            true,
+        )],
+        "use" => {
+            let href = n
+                .attribute(("http://www.w3.org/1999/xlink", "href"))
+                .or_else(|| n.attribute("href"))
+                .and_then(|h| h.strip_prefix('#'));
+            if let Some(target) =
+                href.and_then(|id| doc.descendants().find(|d| d.attribute("id") == Some(id)))
+            {
+                let shifted = mul(&m, &[1.0, 0.0, 0.0, 1.0, attr(&n, "x"), attr(&n, "y")]);
+                walk(doc, target, shifted, scale, out, depth + 1);
+            }
+            return;
+        }
+        "text" => {
+            out.text += 1;
+            return;
+        }
+        "image" => {
+            out.images += 1;
+            return;
+        }
+        "defs" | "clipPath" | "mask" | "symbol" | "pattern" | "metadata" | "title" | "desc" => {
+            return;
+        }
+        _ => Vec::new(),
+    };
+    for (pts, closed) in shapes {
+        if pts.len() >= 2 {
+            out.pieces.push(Piece {
+                pts: pts.into_iter().map(|p| apply(&m, p)).collect(),
+                closed,
+            });
+        }
+    }
+    for c in n.children().filter(Node::is_element) {
+        walk(doc, c, m, scale, out, depth + 1);
+    }
+}
+
+/// The root's transform to mm, and how many mm a user unit is.
+fn root_transform(root: Node<'_, '_>, dpi: Dpi) -> (Tf, f64) {
+    let px = dpi.mm_per_px();
+    let unit = |v: &str| -> Option<f64> {
+        let n = numbers(v).first().copied()?;
+        let v = v.trim();
+        Some(if v.ends_with("mm") {
+            n
+        } else if v.ends_with("cm") {
+            n * 10.0
+        } else if v.ends_with("in") {
+            n * 25.4
+        } else if v.ends_with("pt") {
+            n * 25.4 / 72.0
+        } else {
+            n * px
+        })
+    };
+    let vb: Vec<f64> = root.attribute("viewBox").map(numbers).unwrap_or_default();
+    if vb.len() == 4 && vb[2] > 0.0 && vb[3] > 0.0 {
+        let w = root.attribute("width").and_then(unit).unwrap_or(vb[2] * px);
+        let h = root
+            .attribute("height")
+            .and_then(unit)
+            .unwrap_or(vb[3] * px);
+        let (sx, sy) = (w / vb[2], h / vb[3]);
+        ([sx, 0.0, 0.0, sy, -vb[0] * sx, -vb[1] * sy], sx.max(sy))
+    } else {
+        ([px, 0.0, 0.0, px, 0.0, 0.0], px)
+    }
+}
+
+/// Open pieces chained end to end into rings where their ends meet within
+/// [`SNAP`]: (rings, how many pieces went into them, pieces left open).
+fn chain(mut open: Vec<Vec<P>>) -> (Vec<Vec<P>>, usize, usize) {
+    let near = |a: P, b: P| libm::hypot(a.0 - b.0, a.1 - b.1) <= SNAP;
+    let mut rings = Vec::new();
+    let (mut used, mut left) = (0, 0);
+    while let Some(mut cur) = open.pop() {
+        let mut n = 1;
+        while let (Some(&first), Some(&last)) = (cur.first(), cur.last()) {
+            if cur.len() >= 3 && near(first, last) {
+                cur.pop();
+                rings.push(cur);
+                used += n;
+                break;
+            }
+            // The piece whose end meets this one's end, turned to follow.
+            let next = open.iter().position(|q| {
+                q.first().is_some_and(|&a| near(a, last))
+                    || q.last().is_some_and(|&b| near(b, last))
+            });
+            match next {
+                Some(k) => {
+                    let mut q = open.swap_remove(k);
+                    if q.last().is_some_and(|&b| near(b, last))
+                        && !q.first().is_some_and(|&a| near(a, last))
+                    {
+                        q.reverse();
+                    }
+                    cur.extend(q.into_iter().skip(1));
+                    n += 1;
+                }
+                None => {
+                    left += n;
+                    break;
+                }
+            }
+        }
+    }
+    (rings, used, left)
+}
+
+/// One layer's pieces as rings in µm.
+fn layer(name: String, pieces: Vec<Piece>) -> LayerIn {
+    let (mut rings, mut open) = (Vec::new(), Vec::new());
+    for p in pieces {
+        if p.closed {
+            rings.push(p.pts);
+        } else {
+            open.push(p.pts);
+        }
+    }
+    let (chained, closed, left) = chain(open);
+    rings.extend(chained);
+    #[expect(clippy::cast_possible_truncation, reason = "µm of a drawing")]
+    let um = |p: P| {
+        (
+            (p.0 * 1_000.0).round() as i32,
+            (p.1 * 1_000.0).round() as i32,
+        )
+    };
+    let rings = rings
+        .into_iter()
+        .map(|r| {
+            let mut q: Vec<(i32, i32)> = r.into_iter().map(um).collect();
+            q.dedup();
+            if q.len() > 1 && q.first() == q.last() {
+                q.pop();
+            }
+            q
+        })
+        .filter(|q| q.len() >= 3)
+        .collect();
+    LayerIn {
+        name,
+        rings,
+        closed,
+        open: left,
+    }
+}
+
+/// The layers in one SVG file: its Inkscape layers, else its top-level
+/// groups, else the whole file as one layer named `name`.
+///
+/// # Errors
+/// Not XML, or no ring in any layer.
+pub fn read(text: &str, name: &str, dpi: Dpi) -> Result<Layers, LayersError> {
+    let doc = Document::parse(text).map_err(|e| LayersError::Xml(e.to_string()))?;
+    let root = doc.root_element();
+    let (m, scale) = root_transform(root, dpi);
+    let tops: Vec<Node<'_, '_>> = root.children().filter(Node::is_element).collect();
+    let is_layer = |n: &Node<'_, '_>| {
+        n.tag_name().name() == "g" && n.attribute((INKSCAPE, "groupmode")) == Some("layer")
+    };
+    let groups: Vec<&Node<'_, '_>> = if tops.iter().any(is_layer) {
+        tops.iter().filter(|n| is_layer(n)).collect()
+    } else {
+        let gs: Vec<&Node<'_, '_>> = tops.iter().filter(|n| n.tag_name().name() == "g").collect();
+        if gs.len() >= 2 { gs } else { Vec::new() }
+    };
+    let mut found_all = Found::default();
+    let mut layers = Vec::new();
+    if groups.is_empty() {
+        for c in &tops {
+            walk(&doc, *c, m, scale, &mut found_all, 0);
+        }
+        layers.push(layer(
+            name.to_owned(),
+            std::mem::take(&mut found_all.pieces),
+        ));
+    } else {
+        for (k, g) in groups.iter().enumerate() {
+            let mut f = Found::default();
+            walk(&doc, **g, m, scale, &mut f, 0);
+            let label = g
+                .attribute((INKSCAPE, "label"))
+                .or_else(|| g.attribute("id"))
+                .map_or_else(|| format!("{name} {}", k + 1), str::to_owned);
+            layers.push(layer(label, f.pieces));
+            found_all.text += f.text;
+            found_all.images += f.images;
+            found_all.clips += f.clips;
+        }
+    }
+    let mut notes = Vec::new();
+    if found_all.text > 0 {
+        notes.push(format!(
+            "{}: {} text element(s) left out: turn text into paths to cut it",
+            name, found_all.text
+        ));
+    }
+    if found_all.images > 0 {
+        notes.push(format!("{}: {} image(s) left out", name, found_all.images));
+    }
+    if found_all.clips > 0 {
+        notes.push(format!(
+            "{}: {} clip path(s) or mask(s) not applied: the shapes under them are used whole",
+            name, found_all.clips
+        ));
+    }
+    for l in &layers {
+        if l.closed > 0 {
+            notes.push(format!(
+                "{}: {} open line(s) joined into closed cuts (ends within 0.2 mm)",
+                l.name, l.closed
+            ));
+        }
+        if l.open > 0 {
+            notes.push(format!(
+                "{}: {} open line(s) left out: their ends don't meet within 0.2 mm, so they don't close a shape",
+                l.name, l.open
+            ));
+        }
+    }
+    layers.retain(|l| !l.rings.is_empty());
+    if layers.is_empty() {
+        return Err(LayersError::Empty);
+    }
+    Ok(Layers { layers, notes })
+}
+
+/// One layer per file, in the order given (back first): each file's shapes
+/// all, named by `names`.
+///
+/// # Errors
+/// As [`read`], for any file.
+pub fn read_files(files: &[(&str, &str)], dpi: Dpi) -> Result<Layers, LayersError> {
+    let mut out = Layers {
+        layers: Vec::new(),
+        notes: Vec::new(),
+    };
+    for (name, text) in files {
+        let doc = Document::parse(text).map_err(|e| LayersError::Xml(e.to_string()))?;
+        let root = doc.root_element();
+        let (m, scale) = root_transform(root, dpi);
+        let mut f = Found::default();
+        for c in root.children().filter(Node::is_element) {
+            walk(&doc, c, m, scale, &mut f, 0);
+        }
+        let l = layer((*name).to_owned(), f.pieces);
+        if l.closed > 0 {
+            out.notes.push(format!(
+                "{name}: {} open line(s) joined into closed cuts",
+                l.closed
+            ));
+        }
+        if l.open > 0 {
+            out.notes
+                .push(format!("{name}: {} open line(s) left out", l.open));
+        }
+        if l.rings.is_empty() {
+            return Err(LayersError::Empty);
+        }
+        out.layers.push(l);
+    }
+    let _ = ID;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inkscape_layers_in_mm_with_their_labels() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+            width="200mm" height="100mm" viewBox="0 0 200 100">
+          <g inkscape:groupmode="layer" inkscape:label="Back"><rect x="10" y="10" width="80" height="80"/></g>
+          <g inkscape:groupmode="layer" inkscape:label="Front" transform="translate(100,0)">
+            <rect x="10" y="10" width="80" height="80"/><circle cx="50" cy="50" r="20"/>
+          </g>
+          <text x="0" y="0">hi</text>
+        </svg>"#;
+        let l = read(svg, "piece", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        let names: Vec<&str> = l.layers.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["Back", "Front"]);
+        assert_eq!(
+            l.layers[0].rings,
+            vec![vec![
+                (10_000, 10_000),
+                (90_000, 10_000),
+                (90_000, 90_000),
+                (10_000, 90_000)
+            ]]
+        );
+        // Translated, and the circle within 0.01 mm of its radius.
+        let front = &l.layers[1];
+        assert_eq!(front.rings.len(), 2);
+        assert_eq!(front.rings[0][0], (110_000, 10_000));
+        for &(x, y) in &front.rings[1] {
+            let r = libm::hypot(f64::from(x - 150_000), f64::from(y - 50_000));
+            assert!((r - 20_000.0).abs() <= 10.0, "{r}");
+        }
+        // Top-level text isn't in a layer: no note needed for it.
+        assert!(l.notes.iter().all(|n| !n.contains("image")));
+    }
+
+    #[test]
+    fn open_cut_lines_chain_into_rings_and_strays_are_reported() {
+        // A square drawn as four separate lines (one reversed), ends within
+        // 0.1 mm; and a stray line.
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+          <line x1="0" y1="0" x2="50" y2="0"/>
+          <line x1="50.1" y1="0" x2="50" y2="50"/>
+          <line x1="0" y1="50" x2="50" y2="50"/>
+          <path d="M 0 50 L 0 0.05"/>
+          <line x1="70" y1="70" x2="90" y2="90"/>
+        </svg>"#;
+        let l = read(svg, "cuts", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        let x = &l.layers[0];
+        assert_eq!(x.rings.len(), 1);
+        assert_eq!(x.rings[0].len(), 4);
+        assert_eq!((x.closed, x.open), (4, 1));
+        assert!(
+            l.notes
+                .iter()
+                .any(|n| n.contains("1 open line(s) left out")),
+            "{:?}",
+            l.notes
+        );
+    }
+
+    #[test]
+    fn px_files_at_96_or_72_per_inch_and_use_and_groups() {
+        // No width: user units are px. An Illustrator file's top-level
+        // groups are its layers; a <use> copies a shape.
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 96 96">
+          <defs><rect id="sq" width="96" height="96"/></defs>
+          <g id="Layer_1"><use xlink:href="#sq"/></g>
+          <g id="Layer_2"><use xlink:href="#sq" x="0" y="0" transform="scale(0.5)"/></g>
+        </svg>"##;
+        let css = read(svg, "f", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(css.layers.len(), 2);
+        assert_eq!(css.layers[0].name, "Layer_1");
+        // 96 px at 96 per inch: 25.4 mm.
+        assert_eq!(css.layers[0].rings[0][2], (25_400, 25_400));
+        assert_eq!(css.layers[1].rings[0][2], (12_700, 12_700));
+        let ai = read(svg, "f", Dpi::Illustrator).unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(ai.layers[0].rings[0][2], (33_867, 33_867));
+    }
+
+    #[test]
+    fn curves_flatten_within_a_hundredth_of_a_millimetre() {
+        // A 100 mm cubic arc: every point within 0.01 mm of the true curve
+        // (sampled finely), however long.
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200">
+          <path d="M 0 100 C 0 0 200 0 200 100 Z"/></svg>"#;
+        let l = read(svg, "c", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        let ring = &l.layers[0].rings[0];
+        let bez = |t: f64| {
+            let u = 1.0 - t;
+            (
+                3.0 * u * t * t * 200.0 + t * t * t * 200.0,
+                u * u * u * 100.0 + t * t * t * 100.0,
+            )
+        };
+        let truth: Vec<(f64, f64)> = (0..=20_000).map(|k| bez(f64::from(k) / 20_000.0)).collect();
+        // Midpoints of each flattened segment against the curve.
+        for w in ring.windows(2) {
+            let m = (
+                f64::from(w[0].0 + w[1].0) / 2_000.0,
+                f64::from(w[0].1 + w[1].1) / 2_000.0,
+            );
+            let d = truth
+                .iter()
+                .map(|t| libm::hypot(t.0 - m.0, t.1 - m.1))
+                .fold(f64::INFINITY, f64::min);
+            assert!(d <= 0.0115, "{d} mm at {m:?}");
+        }
+        assert!(ring.len() > 24, "{}", ring.len());
+    }
+
+    #[test]
+    fn one_file_per_layer() {
+        let a = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50"><rect width="50" height="50"/></svg>"#;
+        let b = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50"><circle cx="25" cy="25" r="20"/></svg>"#;
+        let l = read_files(&[("back.svg", a), ("front.svg", b)], Dpi::Css)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(l.layers.len(), 2);
+        assert_eq!(l.layers[1].name, "front.svg");
+        assert!(
+            read_files(
+                &[("x", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")],
+                Dpi::Css
+            )
+            .is_err()
+        );
+    }
+}

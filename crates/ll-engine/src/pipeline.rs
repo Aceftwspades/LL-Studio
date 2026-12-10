@@ -866,6 +866,30 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
         tol: tol(lod),
         cover: i.front.as_ref().map(|f| f.layer().material.as_slice()),
     };
+    // A layer drawn elsewhere (PLAN M6): its rings read even–odd, clipped
+    // to the outline, as drawn: nothing bridged, grown or cleaned, so the
+    // checks report what's there (report-only clean).
+    if let Some(rings) = i.bands.iter().find_map(|b| ll_model::imported::rings(b)) {
+        let rings: Vec<Vec<ll_core::geom::Point>> = rings
+            .into_iter()
+            .map(|r| {
+                r.into_iter()
+                    .map(|(x, y)| ll_core::geom::Point::new(x, y))
+                    .collect()
+            })
+            .collect();
+        let drawn = ll_core::ops::even_odd(&rings)?;
+        let mut o = flatten(&outline, tol(lod));
+        if area2(&o) < 0 {
+            o.reverse();
+        }
+        return Ok(LayerGeom {
+            material: boolean(&[vec![o]], &drawn, Bool::Intersect)?,
+            filled: Vec::new(),
+            failures,
+            score: Vec::new(),
+        });
+    }
     if let Outline::Silhouette { frame, .. } = &i.outline {
         let t = tol(lod);
         let (mut fills, mut solid) = (Vec::new(), Vec::new());

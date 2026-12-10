@@ -19,15 +19,15 @@ pub enum ImportError {
     NoShape,
 }
 
-type P = (f64, f64);
+pub(crate) type P = (f64, f64);
 /// An affine transform [a b c d e f]: x' = a·x + c·y + e, y' = b·x + d·y + f.
-type Tf = [f64; 6];
+pub(crate) type Tf = [f64; 6];
 
-const ID: Tf = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+pub(crate) const ID: Tf = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 /// Segments per curve.
 const STEPS: u32 = 24;
 
-fn mul(m: &Tf, n: &Tf) -> Tf {
+pub(crate) fn mul(m: &Tf, n: &Tf) -> Tf {
     [
         m[0] * n[0] + m[2] * n[1],
         m[1] * n[0] + m[3] * n[1],
@@ -38,14 +38,14 @@ fn mul(m: &Tf, n: &Tf) -> Tf {
     ]
 }
 
-fn apply(m: &Tf, p: P) -> P {
+pub(crate) fn apply(m: &Tf, p: P) -> P {
     (
         m[0] * p.0 + m[2] * p.1 + m[4],
         m[1] * p.0 + m[3] * p.1 + m[5],
     )
 }
 
-fn numbers(s: &str) -> Vec<f64> {
+pub(crate) fn numbers(s: &str) -> Vec<f64> {
     // Numbers may run together ("1-2", "1.5.5"), as SVG allows.
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -75,7 +75,7 @@ fn numbers(s: &str) -> Vec<f64> {
     out
 }
 
-fn transform(s: &str) -> Tf {
+pub(crate) fn transform(s: &str) -> Tf {
     let mut m = ID;
     let mut rest = s;
     while let Some(open) = rest.find('(') {
@@ -107,16 +107,44 @@ fn transform(s: &str) -> Tf {
     m
 }
 
-fn libm_sin(a: f64) -> f64 {
+pub(crate) fn libm_sin(a: f64) -> f64 {
     libm::sin(a)
 }
-fn libm_cos(a: f64) -> f64 {
+pub(crate) fn libm_cos(a: f64) -> f64 {
     libm::cos(a)
 }
 
 /// The closed subpaths of path data `d`.
 fn path(d: &str) -> Vec<Vec<P>> {
-    let mut out: Vec<Vec<P>> = Vec::new();
+    path_ex(d, None)
+        .into_iter()
+        .filter(|(p, _)| p.len() >= 3)
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// Segments for a curve whose control polygon's largest second difference
+/// is `dd` (user units), within `tol` (Wang's bound), or [`STEPS`].
+fn curve_steps(dd: f64, tol: Option<f64>) -> u32 {
+    match tol {
+        Some(t) if t > 0.0 => {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "clamped"
+            )]
+            let n = libm::ceil(libm::sqrt(0.75 * dd / t)).clamp(2.0, 4_096.0) as u32;
+            n
+        }
+        _ => STEPS,
+    }
+}
+
+/// Every subpath of `d` with whether it was closed (`Z`): curves flattened
+/// within `tol` user units (Wang's bound), or into [`STEPS`] segments. An
+/// open subpath keeps two points or more; a closed one three.
+pub(crate) fn path_ex(d: &str, tol: Option<f64>) -> Vec<(Vec<P>, bool)> {
+    let mut out: Vec<(Vec<P>, bool)> = Vec::new();
     let mut cur: Vec<P> = Vec::new();
     let (mut x, mut y) = (0.0, 0.0);
     let mut start = (0.0, 0.0);
@@ -125,9 +153,9 @@ fn path(d: &str) -> Vec<Vec<P>> {
     let mut i = 0;
     let chars: Vec<char> = d.chars().collect();
     let mut args: Vec<f64>;
-    let close = |cur: &mut Vec<P>, out: &mut Vec<Vec<P>>| {
-        if cur.len() >= 3 {
-            out.push(std::mem::take(cur));
+    let close = |cur: &mut Vec<P>, out: &mut Vec<(Vec<P>, bool)>, closed: bool| {
+        if cur.len() >= if closed { 3 } else { 2 } {
+            out.push((std::mem::take(cur), closed));
         } else {
             cur.clear();
         }
@@ -156,7 +184,7 @@ fn path(d: &str) -> Vec<Vec<P>> {
             if let Some(&f) = cur.first() {
                 (x, y) = f;
             }
-            close(&mut cur, &mut out);
+            close(&mut cur, &mut out, true);
             last_ctrl = None;
             continue;
         }
@@ -167,7 +195,7 @@ fn path(d: &str) -> Vec<Vec<P>> {
             match cmd.to_ascii_uppercase() {
                 'M' => {
                     if k == 0 {
-                        close(&mut cur, &mut out);
+                        close(&mut cur, &mut out, false);
                         (x, y) = (ox + a[0], oy + a[1]);
                         start = (x, y);
                         cur.push((x, y));
@@ -204,8 +232,12 @@ fn path(d: &str) -> Vec<Vec<P>> {
                         (c1, (ox + a[0], oy + a[1]), (ox + a[2], oy + a[3]))
                     };
                     let p0 = (x, y);
-                    for s in 1..=STEPS {
-                        let t = f64::from(s) / f64::from(STEPS);
+                    let dd = libm::hypot(p0.0 - 2.0 * c1.0 + c2.0, p0.1 - 2.0 * c1.1 + c2.1).max(
+                        libm::hypot(c1.0 - 2.0 * c2.0 + e.0, c1.1 - 2.0 * c2.1 + e.1),
+                    );
+                    let steps = curve_steps(dd, tol);
+                    for s in 1..=steps {
+                        let t = f64::from(s) / f64::from(steps);
                         let u = 1.0 - t;
                         cur.push((
                             u * u * u * p0.0
@@ -224,8 +256,12 @@ fn path(d: &str) -> Vec<Vec<P>> {
                 'Q' => {
                     let (c, e) = ((ox + a[0], oy + a[1]), (ox + a[2], oy + a[3]));
                     let p0 = (x, y);
-                    for s in 1..=STEPS {
-                        let t = f64::from(s) / f64::from(STEPS);
+                    // A quadratic's second difference is a cubic's 3/2.
+                    let dd =
+                        libm::hypot(p0.0 - 2.0 * c.0 + e.0, p0.1 - 2.0 * c.1 + e.1) * 2.0 / 3.0;
+                    let steps = curve_steps(dd, tol);
+                    for s in 1..=steps {
+                        let t = f64::from(s) / f64::from(steps);
                         let u = 1.0 - t;
                         cur.push((
                             u * u * p0.0 + 2.0 * u * t * c.0 + t * t * e.0,
@@ -256,7 +292,7 @@ fn path(d: &str) -> Vec<Vec<P>> {
         }
         let _ = start;
     }
-    close(&mut cur, &mut out);
+    close(&mut cur, &mut out, false);
     out
 }
 
@@ -312,7 +348,7 @@ fn arc(p0: P, p1: P, rx: f64, ry: f64, rot: f64, large: bool, sweep: bool, out: 
     }
 }
 
-fn attr(n: &Node<'_, '_>, name: &str) -> f64 {
+pub(crate) fn attr(n: &Node<'_, '_>, name: &str) -> f64 {
     n.attribute(name)
         .and_then(|v| numbers(v).first().copied())
         .unwrap_or(0.0)

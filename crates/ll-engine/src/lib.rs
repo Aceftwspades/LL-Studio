@@ -7,6 +7,7 @@ pub mod backlight;
 pub mod backlit;
 pub mod baffles;
 pub mod boxes;
+pub mod byo;
 pub mod cache;
 pub mod combs;
 pub mod coordinator;

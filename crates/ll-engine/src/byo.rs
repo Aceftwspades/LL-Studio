@@ -1,0 +1,217 @@
+//! Bring-your-own layers (PLAN M6, v2.1 §6.4): a piece made of layers
+//! drawn in another program, read by `ll_io::svg_layers`.
+//!
+//! - **Outline:** the drawing's largest ring, the outer edge of its back
+//!   layer as a rule, becomes the piece's outline (a silhouette), and the
+//!   layers are clipped to it. When every layer's own largest ring matches
+//!   it (within [`SAME`]), the drawing has a frame line in common: it's
+//!   said, and kept as each layer's edge.
+//! - **Place:** everything moves together so the outline's box is centred
+//!   on the origin, as silhouettes are; layers drawn on one page stay
+//!   registered.
+//! - **Order:** as given, back first.
+//! - **As drawn:** nothing is bridged, grown or cleaned; the checks report
+//!   what's thin or loose (report-only clean), and the user fixes it in the
+//!   drawing or accepts it.
+
+use ll_model::ids::{BandId, LayerId};
+use ll_model::project::{Assembly, Form, Layer, LayerRole, MakeOptions, Outline, Piece};
+use ll_model::units::Um;
+use std::sync::Arc;
+
+/// How near two outlines' boxes and areas must be to count as the same
+/// line, µm and parts per thousand.
+pub const SAME: (i32, i64) = (500, 10);
+
+/// One drawn layer: its name and its rings (µm, as drawn, y down).
+pub type DrawnLayer = (String, Vec<Vec<(i32, i32)>>);
+
+/// A piece made from imported layers, and what was found or assumed.
+#[derive(Clone, Debug)]
+pub struct Built {
+    /// The piece.
+    pub piece: Piece,
+    /// In words.
+    pub notes: Vec<String>,
+}
+
+fn area2(r: &[(i32, i32)]) -> i64 {
+    let n = r.len();
+    (0..n)
+        .map(|k| {
+            let (a, b) = (r[k], r[(k + 1) % n]);
+            i64::from(a.0) * i64::from(b.1) - i64::from(b.0) * i64::from(a.1)
+        })
+        .sum()
+}
+
+fn bbox(r: &[(i32, i32)]) -> (i32, i32, i32, i32) {
+    r.iter()
+        .fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |b, &(x, y)| {
+            (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y))
+        })
+}
+
+/// Whether two rings are the same line, near enough.
+fn same(a: &[(i32, i32)], b: &[(i32, i32)]) -> bool {
+    let (ba, bb) = (bbox(a), bbox(b));
+    let close = [ba.0 - bb.0, ba.1 - bb.1, ba.2 - bb.2, ba.3 - bb.3]
+        .iter()
+        .all(|d| d.abs() <= SAME.0);
+    let (aa, ab) = (area2(a).abs(), area2(b).abs());
+    close && (aa - ab).abs() * 1_000 <= aa.max(1) * SAME.1
+}
+
+/// A piece of `layers` (name, rings in µm as drawn, y down; back first),
+/// assembled `assembly`.
+///
+/// # Errors
+/// Fewer than 1 layer, or a layer with no ring.
+pub fn piece(layers: &[DrawnLayer], assembly: Assembly) -> Result<Built, String> {
+    if layers.is_empty() {
+        return Err("no layers to make a piece of".to_owned());
+    }
+    let mut notes = Vec::new();
+    // The outline: the largest ring of all.
+    let largest = |rings: &[Vec<(i32, i32)>]| rings.iter().max_by_key(|r| area2(r).abs()).cloned();
+    let mut outline: Option<(usize, Vec<(i32, i32)>)> = None;
+    for (k, (name, rings)) in layers.iter().enumerate() {
+        let Some(r) = largest(rings) else {
+            return Err(format!("layer {} ({name}) has no closed shape", k + 1));
+        };
+        if outline
+            .as_ref()
+            .is_none_or(|(_, o)| area2(&r).abs() > area2(o).abs())
+        {
+            outline = Some((k, r));
+        }
+    }
+    let Some((from, mut ring)) = outline else {
+        return Err("no closed shape".to_owned());
+    };
+    let shared = layers
+        .iter()
+        .all(|(_, rings)| largest(rings).is_some_and(|r| same(&r, &ring)));
+    if shared {
+        notes.push(
+            "Every layer shares the same outer line: it's the piece's outline (and frame edge)."
+                .to_owned(),
+        );
+    } else {
+        notes.push(format!(
+            "The piece's outline is the largest shape, in layer {} ({}); the other layers are clipped to it.",
+            from + 1,
+            layers[from].0
+        ));
+    }
+    // Centre on the outline's box.
+    let (x0, y0, x1, y1) = bbox(&ring);
+    let (cx, cy) = ((x0 + x1) / 2, (y0 + y1) / 2);
+    for p in &mut ring {
+        *p = (p.0 - cx, p.1 - cy);
+    }
+    if area2(&ring) < 0 {
+        ring.reverse();
+    }
+    let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
+    let n = layers.len();
+    let mut next = 1;
+    let mut built = Vec::with_capacity(n);
+    for (k, (_, rings)) in layers.iter().enumerate() {
+        let moved: Vec<Vec<(i32, i32)>> = rings
+            .iter()
+            .map(|r| r.iter().map(|&(x, y)| (x - cx, y - cy)).collect())
+            .collect();
+        let role = if k + 1 == n {
+            LayerRole::Front
+        } else if k == 0 {
+            LayerRole::Back
+        } else {
+            LayerRole::Body
+        };
+        let band = ll_model::imported::band(BandId::new(next + 1), &moved);
+        built.push(Arc::new(Layer {
+            id: LayerId::new(next),
+            role,
+            bands: vec![band],
+        }));
+        next += 2;
+    }
+    let piece = Piece {
+        form: if n == 1 {
+            Form::Ornament
+        } else {
+            Form::ShadowBox
+        },
+        assembly,
+        gaps: Vec::new(),
+        outline: Outline::Silhouette {
+            w: um(x1 - x0),
+            h: um(y1 - y0),
+            frame: Um::ZERO,
+            points: Arc::new(ring),
+            regions: Arc::new(Vec::new()),
+        },
+        layers: built,
+        make: MakeOptions::default(),
+        locks: std::collections::BTreeSet::new(),
+        next_id: next + 100,
+    };
+    Ok(Built { piece, notes })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::key::Lod;
+    use crate::pipeline::Evaluator;
+    use crate::pipeline::tests::profiles;
+
+    fn square(x: i32, y: i32, s: i32) -> Vec<(i32, i32)> {
+        vec![(x, y), (x + s, y), (x + s, y + s), (x, y + s)]
+    }
+
+    #[test]
+    fn drawn_layers_become_a_piece_cut_as_drawn() {
+        // Two layers drawn on one page at (100, 100): a 120 mm square
+        // frame line each; the back has a 40 mm window, the front an 80 mm
+        // one with a 20 mm island in it.
+        let back = vec![
+            square(100_000, 100_000, 120_000),
+            square(140_000, 140_000, 40_000),
+        ];
+        let front = vec![
+            square(100_000, 100_000, 120_000),
+            square(120_000, 120_000, 80_000),
+            square(150_000, 150_000, 20_000),
+        ];
+        let b = piece(
+            &[("back".to_owned(), back), ("front".to_owned(), front)],
+            Assembly::Spaced {
+                gap: Um::new_checked(6_000).unwrap_or(Um::ZERO),
+            },
+        )
+        .unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(
+            b.notes[0].contains("shares the same outer line"),
+            "{:?}",
+            b.notes
+        );
+        assert_eq!(b.piece.outline.size(), (120_000, 120_000));
+        let e = Evaluator::new(1 << 28)
+            .evaluate(&b.piece, &profiles(), Lod::Full)
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let area =
+            |i: usize| ll_core::ops::total_area2(&e.layers[i].written.written().material) / 2;
+        // As drawn: the outline less the windows, plus the island.
+        let mm2 = |a: i64| a / 1_000_000;
+        assert_eq!(mm2(area(0)), 120 * 120 - 40 * 40);
+        assert_eq!(mm2(area(1)), 120 * 120 - 80 * 80 + 20 * 20);
+    }
+
+    #[test]
+    fn a_layer_with_no_shape_is_refused() {
+        assert!(piece(&[("x".to_owned(), Vec::new())], Assembly::Glued).is_err());
+        assert!(piece(&[], Assembly::Glued).is_err());
+    }
+}

@@ -9,6 +9,7 @@ pub mod canon;
 pub mod edit;
 pub mod format;
 pub mod ids;
+pub mod imported;
 pub mod issue;
 pub mod join;
 pub mod led;

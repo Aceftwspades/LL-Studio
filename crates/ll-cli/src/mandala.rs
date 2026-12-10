@@ -79,6 +79,9 @@ pub(crate) struct Options {
     pub(crate) rect: Option<(i32, i32, i32)>,
     /// A silhouette from an SVG: (vertices, width, height, frame), µm.
     pub(crate) silhouette: Option<crate::piece::Silhouette>,
+    /// `--import FILE…`: bring-your-own layers (PLAN M6), back first: each
+    /// layer's name and rings (µm, as drawn); and what the reading said.
+    pub(crate) import: Option<(Vec<ll_engine::byo::DrawnLayer>, Vec<String>)>,
     /// Saved offcuts of this material to cut spacers and fence arcs into
     /// (loaded by the caller; empty with `--no-offcuts`).
     pub(crate) offcuts: Vec<ll_model::offcut::Offcut>,
@@ -208,6 +211,7 @@ impl Default for Options {
             finish: None,
             rect: None,
             silhouette: None,
+            import: None,
             offcuts: Vec::new(),
             no_offcuts: false,
             frame: false,
@@ -382,6 +386,15 @@ pub(crate) fn piece(o: &Options) -> Piece {
         };
         ll_gen::recipe::without_hang_holes(&mut p);
     }
+    // Bring-your-own layers: the drawing's outline and layers, as drawn.
+    if let Some((layers, _)) = &o.import
+        && let Ok(b) = ll_engine::byo::piece(layers, p.assembly)
+    {
+        p.outline = b.piece.outline;
+        p.layers = b.piece.layers;
+        p.form = b.piece.form;
+        p.next_id = b.piece.next_id;
+    }
     p.make.fence = o.fence;
     p.make.frame = o.frame;
     p.make.frame_back = (o.frame || o.printed_frame) && o.frame_back;
@@ -502,6 +515,21 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     let n = p.layers.len();
     let mut report = machine_notes;
     report.extend(gap_notes);
+    if let Some((layers, notes)) = &o.import {
+        let names: Vec<&str> = layers.iter().map(|(n, _)| n.as_str()).collect();
+        let (w, h) = p.outline.size();
+        report.push(format!(
+            "info: import: {} layer(s), back to front: {}; {} × {} mm, cut as drawn (nothing bridged or thickened: the checks below say what's thin or loose).",
+            layers.len(),
+            names.join(", "),
+            ll_export::svg::write::mm(w),
+            ll_export::svg::write::mm(h)
+        ));
+        if let Ok(b) = ll_engine::byo::piece(layers, p.assembly) {
+            report.extend(b.notes.iter().map(|n| format!("info: import: {n}")));
+        }
+        report.extend(notes.iter().map(|n| format!("warning: import: {n}.")));
+    }
     if let Some(p) = o.folk.as_deref().and_then(ll_gen::folk::preset) {
         report.push(format!("Folk paper-cut `{}`: {}.", p.name, p.credit));
     }
@@ -1242,6 +1270,8 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     let (mut svg, mut size, mut frame) = (None::<String>, None::<i32>, 18_000);
     let mut fill = false;
     let mut shaped: Option<crate::piece::Shaped> = None;
+    let mut imports: Vec<(String, String)> = Vec::new();
+    let mut dpi = ll_io::svg_layers::Dpi::Css;
     let mut i = 0;
     while i < args.len() {
         let name = args[i].as_str();
@@ -1274,6 +1304,27 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             }
             "--grain" => crate::piece::grain(&mut o.rules, val)?,
             "--software" => crate::piece::software(&mut o.rules, val)?,
+            "--import" => {
+                let f = val.ok_or("--import needs an SVG file")?;
+                let text =
+                    crate::out::read_file(f).map_err(|e| format!("couldn't read {f}: {e}"))?;
+                let name = std::path::Path::new(f)
+                    .file_stem()
+                    .map_or_else(|| f.clone(), |s| s.to_string_lossy().into_owned());
+                imports.push((name, text));
+            }
+            "--import-dpi" => {
+                dpi = match val.map(String::as_str) {
+                    Some("96") => ll_io::svg_layers::Dpi::Css,
+                    Some("72") => ll_io::svg_layers::Dpi::Illustrator,
+                    _ => {
+                        return Err(
+                            "--import-dpi is 96 (Inkscape, the default) or 72 (Illustrator)"
+                                .to_owned(),
+                        );
+                    }
+                };
+            }
             "--outline-svg" => {
                 let f = val.ok_or("--outline-svg needs an SVG file")?;
                 svg =
@@ -1789,6 +1840,35 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             other => return Err(format!("unknown option `{other}`")),
         }
         i += 2;
+    }
+    // Bring-your-own layers: one file's layers, or a file per layer.
+    if !imports.is_empty() {
+        let read = if let [(name, text)] = imports.as_slice() {
+            ll_io::svg_layers::read(text, name, dpi)
+        } else {
+            let files: Vec<(&str, &str)> = imports
+                .iter()
+                .map(|(n, t)| (n.as_str(), t.as_str()))
+                .collect();
+            ll_io::svg_layers::read_files(&files, dpi)
+        }
+        .map_err(|e| format!("--import: {e}"))?;
+        if read.layers.len() > 12 {
+            return Err(format!(
+                "--import: {} layers; 12 at most",
+                read.layers.len()
+            ));
+        }
+        o.import = Some((
+            read.layers.into_iter().map(|l| (l.name, l.rings)).collect(),
+            read.notes,
+        ));
+    }
+    if o.import.is_some() && (svg.is_some() || o.rect.is_some()) {
+        return Err(
+            "--import brings its own outline: leave out --outline-svg and --width/--height"
+                .to_owned(),
+        );
     }
     // A back panel goes on the ring frame, or on the printed frame.
     if o.frame_back && !o.printed_frame {
@@ -3214,6 +3294,40 @@ mod tests {
             ]))
             .is_err()
         );
+    }
+
+    #[test]
+    fn imported_layers_are_cut_as_drawn() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/ll-test-import.svg"
+        )
+        .to_owned();
+        crate::out::write_file(
+            &path,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="150mm" height="150mm" viewBox="0 0 150 150">
+              <g inkscape:groupmode="layer" inkscape:label="Back"><rect x="5" y="5" width="140" height="140"/><rect x="55" y="55" width="40" height="40"/></g>
+              <g inkscape:groupmode="layer" inkscape:label="Front"><rect x="5" y="5" width="140" height="140"/><rect x="35" y="35" width="80" height="80"/></g>
+            </svg>"#,
+        )
+        .unwrap();
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&["--import", &path, "--accept-notes"])).unwrap();
+        let p = piece(&o);
+        assert_eq!(p.layers.len(), 2);
+        assert_eq!(p.outline.size(), (140_000, 140_000));
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().any(|l| l
+                .starts_with("info: import: 2 layer(s), back to front: Back, Front; 140 × 140 mm")),
+            "{:?}",
+            out.report
+        );
+        assert!(!out.sheets.is_empty(), "{:?}", out.report);
+        // No outline of its own with an import; and 72 per inch is offered.
+        assert!(parse(&args(&["--import", &path, "--outline-svg", &path])).is_err());
+        assert!(parse(&args(&["--import", &path, "--import-dpi", "72"])).is_ok());
+        assert!(parse(&args(&["--import", &path, "--import-dpi", "300"])).is_err());
     }
 
     #[test]

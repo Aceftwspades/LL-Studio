@@ -1,0 +1,92 @@
+//! Bring-your-own layers (PLAN M6) in the project: a layer drawn in
+//! another program is an ordinary layer whose one band has the family
+//! [`FAMILY`], its rings in the band's `rings` parameter as text, so the
+//! project file, undo and the stage cache keep it as they keep any band.
+//!
+//! The text is the rings in µm, design coordinates (y down), centred like
+//! the piece's outline: `x,y x,y …` per ring, rings separated by `;`. The
+//! rings are read even–odd (the outline solid, a hole in it, an island in
+//! the hole…).
+
+use crate::ids::BandId;
+use crate::project::{Band, ParamKey, ParamValue};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// The imported layer's band family.
+pub const FAMILY: &str = "imported";
+/// The parameter holding its rings.
+pub const RINGS: &str = "rings";
+
+/// A band holding `rings` (µm, y down, centred like the outline).
+#[must_use]
+pub fn band(id: BandId, rings: &[Vec<(i32, i32)>]) -> Arc<Band> {
+    let text = rings
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(|(x, y)| format!("{x},{y}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join(";");
+    let mut params = BTreeMap::new();
+    params.insert(ParamKey(RINGS.to_owned()), ParamValue::Text(text));
+    Arc::new(Band {
+        id,
+        family: FAMILY.to_owned(),
+        params,
+        seed: 0,
+    })
+}
+
+/// The rings an imported band holds, or `None` for another band (or one
+/// whose text doesn't read).
+#[must_use]
+pub fn rings(b: &Band) -> Option<Vec<Vec<(i32, i32)>>> {
+    if b.family != FAMILY {
+        return None;
+    }
+    let Some(ParamValue::Text(t)) = b.params.get(&ParamKey(RINGS.to_owned())) else {
+        return None;
+    };
+    t.split(';')
+        .filter(|r| !r.trim().is_empty())
+        .map(|r| {
+            r.split_whitespace()
+                .map(|p| {
+                    let (x, y) = p.split_once(',')?;
+                    Some((x.parse().ok()?, y.parse().ok()?))
+                })
+                .collect::<Option<Vec<(i32, i32)>>>()
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rings_round_trip_through_the_band() {
+        let r = vec![
+            vec![
+                (-50_000, -50_000),
+                (50_000, -50_000),
+                (50_000, 50_000),
+                (-50_000, 50_000),
+            ],
+            vec![(0, 0), (10_000, 0), (5_000, 7_500)],
+        ];
+        let b = band(BandId::new(7), &r);
+        assert_eq!(b.family, FAMILY);
+        assert_eq!(rings(&b), Some(r));
+        // Another family's band isn't read as one.
+        let other = Band {
+            family: "lace".to_owned(),
+            ..(*b).clone()
+        };
+        assert_eq!(rings(&other), None);
+    }
+}

@@ -11,5 +11,6 @@ pub mod offcuts;
 pub mod project_file;
 pub mod recovery;
 pub mod svg_import;
+pub mod svg_layers;
 pub mod user_profiles;
 pub mod when;

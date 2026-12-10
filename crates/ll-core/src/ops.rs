@@ -223,6 +223,21 @@ pub fn boolean(a: &[Shape], b: &[Shape], op: Bool) -> Result<Vec<Shape>, OpError
     Ok(from_int(fa.overlay(&fb, rule, FillRule::NonZero)))
 }
 
+/// Rings read even–odd, as a laser file's cut lines mean (the outline
+/// solid, a hole in it, an island in the hole…), whatever their winding,
+/// as positive shapes with their holes.
+pub fn even_odd(rings: &[Vec<Point>]) -> Result<Vec<Shape>, OpError> {
+    let all: Vec<Shape> = rings.iter().map(|r| vec![r.clone()]).collect();
+    check_range(&all, 0)?;
+    let flat: Vec<Vec<IntPoint<i32>>> = all.iter().flat_map(|sh| to_int(sh)).collect();
+    let none: Vec<Vec<IntPoint<i32>>> = Vec::new();
+    Ok(from_int(flat.overlay(
+        &none,
+        OverlayRule::Subject,
+        FillRule::EvenOdd,
+    )))
+}
+
 /// Total twice-area of shapes (outer positive, holes negative), exact.
 pub fn total_area2(shapes: &[Shape]) -> i64 {
     shapes.iter().flatten().map(|c| area2(c)).sum()
@@ -231,6 +246,23 @@ pub fn total_area2(shapes: &[Shape]) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn even_odd_makes_holes_of_nested_rings_whatever_their_winding() {
+        // A 100 square, a 60 square in it, a 20 square in that: wood, hole,
+        // island; all wound the same way.
+        let sq = |c: i32| {
+            vec![
+                Point::new(-c, -c),
+                Point::new(c, -c),
+                Point::new(c, c),
+                Point::new(-c, c),
+            ]
+        };
+        let s = even_odd(&[sq(50), sq(30), sq(10)]).unwrap();
+        let a = total_area2(&s) / 2;
+        assert_eq!(a, 100 * 100 - 60 * 60 + 20 * 20);
+    }
 
     fn square(x: i32, y: i32, s: i32) -> Shape {
         vec![vec![
