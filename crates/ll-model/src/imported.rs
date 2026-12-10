@@ -17,6 +17,33 @@ use std::sync::Arc;
 pub const FAMILY: &str = "imported";
 /// The parameter holding its rings.
 pub const RINGS: &str = "rings";
+/// The switch that ties loose pieces back with bridges (off: cut as
+/// drawn).
+pub const BRIDGE: &str = "bridge";
+
+/// Whether an imported band's loose pieces are bridged.
+#[must_use]
+pub fn bridged(b: &Band) -> bool {
+    b.family == FAMILY
+        && matches!(
+            b.params.get(&ParamKey(BRIDGE.to_owned())),
+            Some(ParamValue::Bool(true))
+        )
+}
+
+/// `b` with bridging set to `on` (left out when off, so a band cut as
+/// drawn keeps its stage keys).
+#[must_use]
+pub fn with_bridge(b: &Band, on: bool) -> Arc<Band> {
+    let mut b = b.clone();
+    if on {
+        b.params
+            .insert(ParamKey(BRIDGE.to_owned()), ParamValue::Bool(true));
+    } else {
+        b.params.remove(&ParamKey(BRIDGE.to_owned()));
+    }
+    Arc::new(b)
+}
 
 /// A band holding `rings` (µm, y down, centred like the outline).
 #[must_use]

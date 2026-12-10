@@ -36,6 +36,17 @@ pub const BORDER: i32 = 18_000;
 /// A one-layer piece's (an ornament's) border, µm.
 pub const BORDER_ORNAMENT: i32 = 6_000;
 
+/// How the drawing is made into a piece.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Opts {
+    /// The piece's edge.
+    pub frame: Frame,
+    /// Tie loose pieces (an island in a hole, wood cut off by a ring of
+    /// holes) back with bridges, behind the layer in front where they can
+    /// hide; off, they're reported and stop the export.
+    pub bridge: bool,
+}
+
 /// What the piece's edge is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Frame {
@@ -86,11 +97,12 @@ fn same(a: &[(i32, i32)], b: &[(i32, i32)]) -> bool {
 }
 
 /// A piece of `layers` (name, rings in µm as drawn, y down; back first),
-/// assembled `assembly`, its edge `frame`.
+/// assembled `assembly`, made as `opts` say.
 ///
 /// # Errors
 /// Fewer than 1 layer, or a layer with no ring.
-pub fn piece(layers: &[DrawnLayer], assembly: Assembly, frame: Frame) -> Result<Built, String> {
+pub fn piece(layers: &[DrawnLayer], assembly: Assembly, opts: Opts) -> Result<Built, String> {
+    let frame = opts.frame;
     if layers.is_empty() {
         return Err("no layers to make a piece of".to_owned());
     }
@@ -162,7 +174,10 @@ pub fn piece(layers: &[DrawnLayer], assembly: Assembly, frame: Frame) -> Result<
         } else {
             LayerRole::Body
         };
-        let band = ll_model::imported::band(BandId::new(next + 1), &moved);
+        let mut band = ll_model::imported::band(BandId::new(next + 1), &moved);
+        if opts.bridge {
+            band = ll_model::imported::with_bridge(&band, true);
+        }
         built.push(Arc::new(Layer {
             id: LayerId::new(next),
             role,
@@ -190,6 +205,12 @@ pub fn piece(layers: &[DrawnLayer], assembly: Assembly, frame: Frame) -> Result<
         locks: std::collections::BTreeSet::new(),
         next_id: next + 100,
     };
+    if opts.bridge {
+        notes.push(
+            "Loose pieces are tied back with bridges a wall wide, behind the layer in front where they can hide."
+                .to_owned(),
+        );
+    }
     Ok(Built { piece, notes })
 }
 
@@ -222,7 +243,7 @@ mod tests {
         let spaced = Assembly::Spaced {
             gap: Um::new_checked(6_000).unwrap_or(Um::ZERO),
         };
-        let b = piece(&layers, spaced, Frame::Drawn).unwrap_or_else(|e| unreachable!("{e}"));
+        let b = piece(&layers, spaced, Opts::default()).unwrap_or_else(|e| unreachable!("{e}"));
         assert!(
             b.notes[0].contains("shares the same outer line"),
             "{:?}",
@@ -250,7 +271,15 @@ mod tests {
             ("back".to_owned(), layers[0].1.clone()),
             ("front".to_owned(), thin),
         ];
-        let b = piece(&layers, spaced, Frame::Border).unwrap_or_else(|e| unreachable!("{e}"));
+        let b = piece(
+            &layers,
+            spaced,
+            Opts {
+                frame: Frame::Border,
+                bridge: false,
+            },
+        )
+        .unwrap_or_else(|e| unreachable!("{e}"));
         assert!(b.notes[0].contains("18 mm"), "{:?}", b.notes);
         let e = Evaluator::new(1 << 28)
             .evaluate(&b.piece, &profiles(), Lod::Full)
@@ -262,15 +291,56 @@ mod tests {
     }
 
     #[test]
+    fn loose_pieces_are_bridged_when_asked() {
+        // A 120 mm square with an 80 mm window and a 20 mm island in it,
+        // behind a front with a 100 mm window: as drawn the island falls
+        // out; bridged, it's tied back and the layer is one piece.
+        let square = |x: i32, s: i32| vec![(x, x), (x + s, x), (x + s, x + s), (x, x + s)];
+        let back = vec![
+            square(0, 120_000),
+            square(20_000, 80_000),
+            square(50_000, 20_000),
+        ];
+        let front = vec![square(0, 120_000), square(10_000, 100_000)];
+        let layers = [("back".to_owned(), back), ("front".to_owned(), front)];
+        let spaced = Assembly::Spaced {
+            gap: Um::new_checked(6_000).unwrap_or(Um::ZERO),
+        };
+        let pieces = |bridge: bool| {
+            let b = piece(
+                &layers,
+                spaced,
+                Opts {
+                    frame: Frame::Drawn,
+                    bridge,
+                },
+            )
+            .unwrap_or_else(|e| unreachable!("{e}"));
+            let e = Evaluator::new(1 << 28)
+                .evaluate(&b.piece, &profiles(), Lod::Full)
+                .unwrap_or_else(|e| unreachable!("{e:?}"));
+            let m = e.layers[0].written.written().material.clone();
+            (m.len(), ll_core::ops::total_area2(&m) / 2_000_000)
+        };
+        assert_eq!(pieces(false), (2, 120 * 120 - 80 * 80 + 20 * 20));
+        let (n, area) = pieces(true);
+        assert_eq!(n, 1);
+        // A bar or two a wall wide across the 30 mm between island and
+        // frame: a few tens of mm² more wood, the rest as drawn.
+        let drawn = 120 * 120 - 80 * 80 + 20 * 20;
+        assert!(area > drawn && area < drawn + 300, "{area}");
+    }
+
+    #[test]
     fn a_layer_with_no_shape_is_refused() {
         assert!(
             piece(
                 &[("x".to_owned(), Vec::new())],
                 Assembly::Glued,
-                Frame::Drawn
+                Opts::default()
             )
             .is_err()
         );
-        assert!(piece(&[], Assembly::Glued, Frame::Drawn).is_err());
+        assert!(piece(&[], Assembly::Glued, Opts::default()).is_err());
     }
 }

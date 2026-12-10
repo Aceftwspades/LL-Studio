@@ -437,6 +437,9 @@ impl Canon for ComposeIn {
 /// holes lie inside the front's, so the front's wood never covers them and
 /// waiting for it would only slow the layers down.
 fn reads_front(bands: &[Arc<Band>], front: &[Arc<Band>]) -> bool {
+    if bands.iter().any(|b| ll_model::imported::bridged(b)) {
+        return true;
+    }
     if !bands
         .iter()
         .any(|b| ll_gen::family::BRIDGED.contains(&b.family.as_str()))
@@ -891,8 +894,32 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
         {
             let w = frame.get();
             let inner = ll_core::ops::offset(&[vec![o.clone()]], -w, tol(lod))?;
-            let border = boolean(&[vec![o]], &inner, Bool::Difference)?;
+            let border = boolean(&[vec![o.clone()]], &inner, Bool::Difference)?;
             material = boolean(&material, &border, Bool::Union)?;
+        }
+        // Bridged (by choice): the loose pieces tied back by bars a wall
+        // wide, behind the layer in front's wood where they can hide. Only
+        // the holes a bar crosses change, their new corners barely
+        // rounded, so the rest stays as drawn.
+        if i.bands.iter().any(|b| ll_model::imported::bridged(b)) && material.len() > 1 {
+            let t = tol(lod);
+            let sheet = vec![vec![o]];
+            let holes = boolean(&sheet, &material, Bool::Difference)?;
+            let wall =
+                ll_gen::recipe::Wood::of(setup.min_width, setup.min_gap, setup.grain_milli).wall;
+            let (w, h) = i.outline.size();
+            let reach = f64::from(w.max(h));
+            let bridged = ll_core::bridge::bridge_holes(
+                &sheet,
+                &holes,
+                wall,
+                2 * t,
+                ll_gen::web::HOLE_MIN,
+                reach,
+                ctx.cover.map(|c| (c, setup.min_gap)),
+                t,
+            )?;
+            material = boolean(&sheet, &bridged.holes, Bool::Difference)?;
         }
         return Ok(LayerGeom {
             material,

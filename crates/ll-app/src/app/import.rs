@@ -20,6 +20,8 @@ pub(super) struct ImportState {
     glued: bool,
     /// LL Studio's border instead of the drawing's own edge.
     border: bool,
+    /// Loose pieces tied back with bridges.
+    bridge: bool,
     /// What the files gave, for the paths and DPI it was read with.
     pub(super) read: Option<(String, Result<Layers, String>)>,
     /// The layers' order, back first: indices into the read layers.
@@ -145,6 +147,8 @@ impl App {
                         .on_hover_text("For a file whose size is in px or unitless: Illustrator's px are 1/72 in, Inkscape's 1/96");
                     ui.checkbox(&mut self.import.border, "LL Studio's frame")
                         .on_hover_text("Replace the drawing's own edge with a solid border inside the outline (18 mm; 6 mm on one layer), so the frame, combs and spacers have wood to sit on");
+                    ui.checkbox(&mut self.import.bridge, "Bridge loose pieces")
+                        .on_hover_text("Tie islands and cut-off wood back with bridges a wall wide, hidden behind the layer in front where they can be; otherwise they're reported and stop the export");
                     ui.checkbox(&mut self.import.glued, "Glued")
                         .on_hover_text("Glue the layers face to face instead of spacing them apart");
                 });
@@ -238,12 +242,15 @@ impl App {
                 gap: Um::new_checked(i64::from(2 * super::THICKNESS)).unwrap_or(Um::ZERO),
             }
         };
-        let frame = if self.import.border {
-            ll_engine::byo::Frame::Border
-        } else {
-            ll_engine::byo::Frame::Drawn
+        let opts = ll_engine::byo::Opts {
+            frame: if self.import.border {
+                ll_engine::byo::Frame::Border
+            } else {
+                ll_engine::byo::Frame::Drawn
+            },
+            bridge: self.import.bridge,
         };
-        match ll_engine::byo::piece(&drawn, assembly, frame) {
+        match ll_engine::byo::piece(&drawn, assembly, opts) {
             Ok(b) => {
                 let n = b.piece.layers.len();
                 let name = drawn.last().map_or_else(
