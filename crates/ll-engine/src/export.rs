@@ -497,8 +497,13 @@ fn led_step(piece: &Piece) -> Option<String> {
         return None;
     }
     Some(format!(
-        "LEDs: each ring is a strip about {} mm long, stuck on its edge round the inside of the frame wall (or round the comb spines), LEDs facing in, before the layer in front of it goes on; {} Rings: {}.",
+        "LEDs: each ring is a strip about {} mm long, {}, LEDs facing in, before the layer in front of it goes on; {} Rings: {}.",
         ll_export::svg::write::mm(ring_length(piece)),
+        if piece.make.ring_grooves && crate::frame_print::frame_printed(piece) {
+            "pressed into its groove round the inside of the printed frame's wall, flush with the wall (warm the strip's back in your hand first so it bends)"
+        } else {
+            "stuck on its edge round the inside of the frame wall (or round the comb spines)"
+        },
         if crate::frame_print::frame_printed(piece) {
             "start and end each ring at the bottom, where the printed frame's wall has a channel for the wires, and run every ring's wires down the channel to the back (the back panel has a hole over it)."
         } else {

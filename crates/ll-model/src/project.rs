@@ -290,6 +290,10 @@ pub struct MakeOptions {
     /// off.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     pub baffles: bool,
+    /// Grooves in the printed frame's walls that the gap rings' strips
+    /// press into, their LEDs flush with the wall. Not written when off.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub ring_grooves: bool,
 }
 
 /// The light board distances a piece may take, µm.
@@ -365,6 +369,7 @@ impl Default for MakeOptions {
             backlight_distance_um: None,
             ring_standoff_um: None,
             baffles: false,
+            ring_grooves: false,
         }
     }
 }

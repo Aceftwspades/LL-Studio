@@ -636,7 +636,12 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
         };
         // On the wall the strip's back is against the face; round the
         // spines it wraps their outside.
-        let (inner, outer) = if framed || !piece.make.combs {
+        // In a groove in a printed frame's wall it sits flush with the
+        // face; else on the face, or round the spines.
+        let grooved = piece.make.ring_grooves && crate::frame_print::frame_printed(piece);
+        let (inner, outer) = if grooved {
+            (face, face + st.height)
+        } else if framed || !piece.make.combs {
             (face - st.height, face)
         } else {
             (face, face + st.height)

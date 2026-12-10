@@ -357,7 +357,10 @@ pub fn setup(piece: &Piece, thickness: i32) -> Setup {
         let Some(&depth) = gaps.get(g) else {
             continue;
         };
-        let by = if framed || !piece.make.combs {
+        let grooved = piece.make.ring_grooves && frame_printed(piece);
+        let by = if grooved {
+            FIT + s.height / 2
+        } else if framed || !piece.make.combs {
             FIT - s.height / 2
         } else {
             ll_print::comb::SPINE + FIT + s.height / 2

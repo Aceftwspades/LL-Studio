@@ -28,7 +28,82 @@ pub fn wall(piece: &Piece) -> i32 {
         .filter(|w| ll_print::frame::WALL_RANGE.contains(w))
         .unwrap_or(ll_print::frame::WALL)
         .max(crate::front_ring::wall_needed(piece))
+        .max(groove_wall(piece))
         .min(ll_print::frame::WALL_MAX)
+}
+
+/// The gap rings' strips that get grooves: with `make.ring_grooves`, each
+/// ring's strip, its gap.
+fn grooved(piece: &Piece) -> Vec<(usize, ll_model::led::Strip)> {
+    if !piece.make.ring_grooves {
+        return Vec::new();
+    }
+    piece
+        .make
+        .led_rings
+        .iter()
+        .filter_map(|r| Some((usize::try_from(r.gap).ok()?, r.strip()?)))
+        .filter(|(g, _)| g + 1 < piece.layers.len())
+        .collect()
+}
+
+/// The deepest groove, µm (0 without grooves): the tallest grooved strip.
+#[must_use]
+pub fn groove_depth(piece: &Piece) -> i32 {
+    grooved(piece)
+        .iter()
+        .map(|(_, s)| s.height)
+        .max()
+        .unwrap_or(0)
+}
+
+/// The wall grooves need with a back panel's insert pockets on its middle
+/// line: a groove, 1 mm, then the pocket's radius each side of the middle.
+fn groove_wall(piece: &Piece) -> i32 {
+    let d = groove_depth(piece);
+    if d == 0 || !piece.make.frame_back {
+        return 0;
+    }
+    2 * (d + 1_000 + ll_print::frame::INSERT_HOLE_RANGE.end() / 2)
+}
+
+/// The grooves in the walls for the gap rings: each a band round the
+/// wall's inside face as deep as its strip is tall, as wide as the strip
+/// and 0.3 mm, centred on its gap (z from the frame's front face).
+///
+/// # Errors
+/// When the outline can't be drawn or an offset fails.
+pub fn grooves(
+    piece: &Piece,
+    thickness: i32,
+) -> Result<Vec<(Vec<ll_core::ops::Shape>, i32, i32)>, String> {
+    use ll_print::frame::{FIT, LIP};
+    let rings = grooved(piece);
+    if rings.is_empty() {
+        return Ok(Vec::new());
+    }
+    let t = thickness.max(1);
+    let gaps = crate::scene::real_gaps(piece, t);
+    let n = piece.layers.len();
+    let z_of = |i: usize| i32::try_from(i).unwrap_or(0) * t + gaps.iter().take(i).sum::<i32>();
+    let front = z_of(n - 1) + t;
+    let outline = [plate_outline(piece)?];
+    let e = |e: ll_core::ops::OpError| e.to_string();
+    let mut out = Vec::new();
+    for (g, s) in rings {
+        let Some(&depth) = gaps.get(g) else {
+            continue;
+        };
+        let outer = ll_core::ops::offset(&outline, FIT + s.height, TOL_FULL).map_err(e)?;
+        let inner = ll_core::ops::offset(&outline, FIT - 100, TOL_FULL).map_err(e)?;
+        let band =
+            ll_core::ops::boolean(&outer, &inner, ll_core::ops::Bool::Difference).map_err(e)?;
+        // The gap's middle, from the frame's front face.
+        let mid = LIP + wash_bay(piece) + (front - (z_of(g) + t + depth / 2));
+        let half = (s.width + 300) / 2;
+        out.push((band, mid - half, mid + half));
+    }
+    Ok(out)
 }
 
 /// Whether the frame for `piece` fits the X2D's bed.
@@ -536,6 +611,7 @@ fn extras(
         overlap: (bay > 0).then(|| lip_overlap(piece)),
         wall: Some(wall(piece)),
         channel: crate::front_ring::channel(piece)?,
+        grooves: grooves(piece, thickness)?,
     })
 }
 
@@ -1355,5 +1431,54 @@ mod tests {
         let c = crate::combs::combs(&p, None, &[3_000; 3], crate::combs::fit(&p)).unwrap();
         assert_eq!(c.comb.length + COMB_PLAY, d);
         assert!(printed_frame(&p, STOCK12, 3_000).is_ok());
+    }
+
+    #[test]
+    fn ring_grooves_hold_each_gap_rings_strip_flush_with_the_wall() {
+        use ll_core::ops::{Bool, boolean};
+        let mut p = mandala_piece(3, 150_000, 12_000, Wood::PLY);
+        p.make.printed_frame = true;
+        p.make.ring_grooves = true;
+        p.make.led_rings = vec![ll_model::led::Ring {
+            gap: 0,
+            strip: "btf-ws2812b-eco-60-ip30".to_owned(),
+            width_um: None,
+        }];
+        let st = p.make.led_rings[0].strip().unwrap();
+        let g = grooves(&p, 3_000).unwrap();
+        assert_eq!(g.len(), 1);
+        let (_, z0, z1) = &g[0];
+        assert_eq!(z1 - z0, st.width + 300);
+        // Gap 0's middle: lip 2, front layer 3, gap 1 12, layer 3, half of
+        // gap 0 (6) from the front face.
+        assert_eq!((z0 + z1) / 2, 2_000 + 3_000 + 12_000 + 3_000 + 6_000);
+        let slabs = frame_slabs(&p, STOCK12, 3_000).unwrap();
+        let r = 75_000;
+        let solid = |d: i32, z: i32| {
+            let probe = vec![vec![
+                ll_core::geom::Point::new(d - 100, -100),
+                ll_core::geom::Point::new(d + 100, -100),
+                ll_core::geom::Point::new(d + 100, 100),
+                ll_core::geom::Point::new(d - 100, 100),
+            ]];
+            slabs.iter().filter(|s| s.z0 <= z && z < s.z1).any(|s| {
+                boolean(&s.shapes, std::slice::from_ref(&probe), Bool::Intersect)
+                    .is_ok_and(|x| !x.is_empty())
+            })
+        };
+        let fit = ll_print::frame::FIT;
+        let mid = (z0 + z1) / 2;
+        // In the groove: open as deep as the strip is tall; wall behind it.
+        assert!(!solid(r + fit + st.height - 300, mid));
+        assert!(solid(r + fit + st.height + 500, mid));
+        // Above and below it the wall's face is whole.
+        assert!(solid(r + fit + 500, z1 + 500));
+        assert!(solid(r + fit + 500, z0 - 500));
+        // With a back panel the wall thickens so a pocket keeps 1 mm from it.
+        p.make.frame_back = true;
+        assert_eq!(wall(&p), 2 * (st.height + 1_000 + 2_200));
+        // Off: no grooves.
+        p.make.ring_grooves = false;
+        assert!(grooves(&p, 3_000).unwrap().is_empty());
     }
 }

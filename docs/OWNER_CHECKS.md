@@ -69,3 +69,8 @@ says why it matters and what to report. Remove an item once it's answered.
     the nearest distance (5, 10, 15, 20 or 25 mm) that looks even. That
     becomes `--backlight-distance` for light boards and `--ring-standoff`
     for forward rings (and answers item 13's 10 mm question).
+15. **Ring grooves** (`--ring-grooves` with a printed frame and rings):
+    say whether the strip presses into its groove and stays, and whether
+    the groove's top edge printed cleanly (it's a short overhang the
+    height of the strip).
+

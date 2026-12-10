@@ -2416,6 +2416,12 @@ impl App {
             && piece.layers.len() > 1
         {
             ui.label("Gaps and LED rings").on_hover_text("Each gap between two layers, back to front, at its own depth, and a ring of LEDs in it if you like: a strip stuck on its edge round the inside of the frame wall or the comb spines, facing in. Picking a strip makes its gap deep enough for it (its width and 1 mm each side). Widths are nominal: measure yours");
+            if m.printed_frame && !m.led_rings.is_empty() {
+                ui.checkbox(&mut m.ring_grooves, "Ring grooves")
+                    .on_hover_text("A groove round the printed frame's wall at each ring, as deep as the strip is tall and 0.3 mm wider: the strip presses in, flush with the wall, and stays put without tape. With a back panel the wall thickens so the insert pockets keep clear of the grooves");
+            } else {
+                m.ring_grooves = false;
+            }
             let mut clear = f64::from(m.led_clearance()) / 1_000.0;
             ui.horizontal(|ui| {
                 let l = ui.label("LED clearance").id;

@@ -89,7 +89,12 @@ pub fn inner(piece: &Piece) -> i32 {
     } else {
         0
     };
-    INNER_MIN.max(combs).max(wires)
+    // A gap ring's groove, and 1 mm behind it.
+    let groove = match crate::frame_print::groove_depth(piece) {
+        0 => 0,
+        d => d + 1_000,
+    };
+    INNER_MIN.max(combs).max(wires).max(groove)
 }
 
 /// The channel's width for `s`, µm: the strip and the LED clearance either

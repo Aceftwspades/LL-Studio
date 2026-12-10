@@ -819,7 +819,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
 | Alignment jig | ring / segmented (M2a / M2b) | jig corners (M4) | — | laser ring ≤ 260 mm; printed corners above |
 | Diffuser (backlit) | **blue diode: no** (opal and white acrylic transmit 450 nm); **CO₂ profile: opal acrylic** (M2b) | flat diffuser panel (**M4**) | opal sheet | **buy or print**; `fab=buy` exists from **M2b** (BOM line only) |
 | Pixel baffles (egg-crate) | ✅ black ply (M5) | ✅ (M5) | — | print |
-| LED tracks / channels | — | ✅ (M5) | aluminium profile | print (PETG) |
+| LED tracks / channels | — | ✅ (M5; **built Dec 2026 as `--ring-grooves`**, grooves printed into the frame's walls) | aluminium profile | print (PETG) |
 | Edge-lit base | ✅ base generator (M5) | body or inserts (M5) | — | laser body + printed channel/divider inserts |
 | Monolithic colour relief | — | ✅ (M8) | — | print |
 

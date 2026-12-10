@@ -129,6 +129,9 @@ pub(crate) struct Options {
     pub(crate) backlight_distance: Option<i32>,
     /// `--baffles`: pixel baffles between the light board's LEDs.
     pub(crate) baffles: bool,
+    /// `--ring-grooves`: grooves in the printed frame's walls for the gap
+    /// rings' strips.
+    pub(crate) ring_grooves: bool,
     /// `--ring-standoff MM`: a forward ring's distance behind its band, µm.
     pub(crate) ring_standoff: Option<i32>,
     /// `--front-wash STRIP|WIDTH`: a ring of strip in a bay in front of
@@ -226,6 +229,7 @@ impl Default for Options {
             wled_board: None,
             backlight_distance: None,
             baffles: false,
+            ring_grooves: false,
             ring_standoff: None,
             front_wash: None,
             front_ring: None,
@@ -389,6 +393,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
     p.make.led_controller = o.wled_board.clone();
     p.make.backlight_distance_um = o.backlight_distance.filter(|_| o.backlight.is_some());
     p.make.baffles = o.baffles && o.backlight.is_some();
+    p.make.ring_grooves = o.ring_grooves && o.printed_frame;
     p.make.ring_standoff_um = o.ring_standoff.filter(|_| o.front_ring.is_some());
     p.make.front_wash = o.front_wash.as_deref().map(wash_ring);
     p.make.front_ring = o.front_ring.as_deref().map(wash_ring);
@@ -1616,6 +1621,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--ring-grooves" => {
+                o.ring_grooves = true;
+                i += 1;
+                continue;
+            }
             "--backlight-distance" => {
                 let t = crate::piece::um(val, name)?;
                 if !ll_model::project::BACKLIGHT_DISTANCE_RANGE.contains(&t) {
@@ -1823,6 +1833,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     }
     if o.front_wash.is_some() && !o.printed_frame {
         return Err("--front-wash goes under a --printed-frame's lip".to_owned());
+    }
+    if o.ring_grooves && (!o.printed_frame || o.led_rings.is_empty()) {
+        return Err(
+            "--ring-grooves holds --led-ring strips in a --printed-frame's walls".to_owned(),
+        );
     }
     if o.baffles && o.backlight.is_none() {
         return Err("--baffles go between a --backlight light board's LEDs".to_owned());
@@ -3146,6 +3161,27 @@ mod tests {
         );
         assert!(parse(&args(&["--front-ring", "10mm"])).is_err());
         assert!(parse(&args(&["--printed-frame", "--front-ring", "cob-9mm"])).is_err());
+        // Ring grooves need rings in a printed frame.
+        assert!(parse(&args(&["--ring-grooves"])).is_err());
+        assert!(parse(&args(&["--printed-frame", "--ring-grooves"])).is_err());
+        let (og, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--printed-frame",
+            "--led-ring",
+            "1=btf-ws2812b-eco-60-ip30",
+            "--ring-grooves",
+            "--accept-notes",
+        ]))
+        .unwrap();
+        let outg = run(&og).unwrap();
+        assert!(
+            outg.assembly.join("\n").contains("pressed into its groove"),
+            "{:?}",
+            outg.assembly
+        );
         // The coupon's distance: the channel deepens with it.
         let (o15, _) = parse(&args(&[
             "--layers",

@@ -248,6 +248,9 @@ pub struct Extras {
     pub wall: Option<i32>,
     /// A light channel in the walls for a forward-facing LED ring.
     pub channel: Option<Channel>,
+    /// Grooves round the walls' inside (LED strips pressed in): each its
+    /// material taken out and its z range from the front face, µm.
+    pub grooves: Vec<(Vec<Shape>, i32, i32)>,
 }
 
 /// A light channel round the inside of the walls (z from the front face,
@@ -376,6 +379,9 @@ pub fn dressed(whole: Vec<SlabSpec>, x: &Extras) -> Result<Vec<SlabSpec>, String
         s = carved(s, &c.rabbet, 0, c.band)?;
         s = carved(s, &c.ring, c.band, c.floor)?;
         s = carved(s, &c.lead, c.floor, i32::MAX)?;
+    }
+    for (g, z0, z1) in &x.grooves {
+        s = carved(s, g, *z0, *z1)?;
     }
     match &x.pockets {
         Some(p) => pocketed(s, p),
