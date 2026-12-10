@@ -78,7 +78,7 @@ fn edt_1d(f: &[f32], v: &mut [usize], z: &mut [f32], out: &mut [f32]) {
 
 /// `x` as an IEEE half float's bits (|x| well inside the half range; tiny
 /// values flush to zero).
-fn half_bits(x: f32) -> u16 {
+pub(crate) fn half_bits(x: f32) -> u16 {
     let b = x.to_bits();
     let sign = u16::try_from((b >> 16) & 0x8000).unwrap_or(0);
     let exp = i32::try_from((b >> 23) & 0xff).unwrap_or(0) - 127 + 15;

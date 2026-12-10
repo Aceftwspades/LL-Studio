@@ -19,10 +19,12 @@
 
 mod bulb;
 mod field;
+mod glow;
 mod math;
 mod shaders;
 
 pub use bulb::Bulb;
+pub use glow::{LED_POWER, LED_WARM, Led, Plane};
 
 use wgpu::util::DeviceExt as _;
 
@@ -163,6 +165,11 @@ struct SceneGpu {
     /// The cut fields' half-size (mm) and layer count; the layers' pitch,
     /// the back layer's back face and the thickness (mm).
     fields: (f32, u32, [f32; 3]),
+    /// The cut fields on the CPU (half floats, layer by layer) and their
+    /// grid, for the LED light's occlusion.
+    fields_cpu: (Vec<u16>, u32, [f32; 2]),
+    /// Each art layer's slab.
+    slabs: Vec<glow::Layer>,
 }
 
 /// Which part of the camera's picture a draw covers: the whole picture's
@@ -203,6 +210,10 @@ pub struct Renderer {
     targets: Option<Targets>,
     /// The cut fields the scene pass reads.
     fields_view: wgpu::TextureView,
+    /// The LEDs' light maps, and the surface behind the stack they light
+    /// (`None`: no LEDs).
+    glow_view: wgpu::TextureView,
+    glow: Option<Plane>,
     /// A lamp's light: the transmission map's kit, and the bulb's map.
     kit: bulb::Kit,
     bulb: Option<bulb::Gpu>,
@@ -212,8 +223,8 @@ const VERTEX_STRIDE: u64 = 9 * 4;
 /// A still's tiles are at most this many pixels across: 4× MSAA HDR at
 /// 2048² is about 200 MB, which an integrated GPU can spare.
 pub const TILE: u32 = 2_048;
-/// Two matrices and nine vectors (`shaders::COMMON`'s `U`).
-const UNIFORM_BYTES: u64 = (2 * 16 + 9 * 4) * 4;
+/// Two matrices and ten vectors (`shaders::COMMON`'s `U`).
+const UNIFORM_BYTES: u64 = (2 * 16 + 10 * 4) * 4;
 const INSTANCE_STRIDE: u64 = 10 * 4;
 
 fn layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
@@ -320,6 +331,16 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -378,6 +399,9 @@ impl Renderer {
         let none = device
             .create_texture(&fields_descriptor(1, 1))
             .create_view(&fields_view());
+        let no_glow = device
+            .create_texture(&glow_descriptor(1, 1))
+            .create_view(&fields_view());
         let kit = bulb::Kit::new(device, &shadow_layout);
         let scene_bind = scene_bind_group(
             device,
@@ -390,6 +414,7 @@ impl Renderer {
                 linear: &linear,
                 trans: &kit.none,
                 tsamp: &kit.sampler,
+                glow: &no_glow,
             },
         );
         let shadow_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -526,6 +551,8 @@ impl Renderer {
             scene: None,
             targets: None,
             fields_view: none,
+            glow_view: no_glow,
+            glow: None,
             kit,
             bulb: None,
         }
@@ -546,6 +573,7 @@ impl Renderer {
                 linear: &self.linear,
                 trans,
                 tsamp: &self.kit.sampler,
+                glow: &self.glow_view,
             },
         );
         self.scene_bind = bind;
@@ -706,7 +734,27 @@ impl Renderer {
             &data,
         );
         self.fields_view = tex.create_view(&fields_view());
+        // A new scene: its LEDs come with set_leds.
+        self.glow = None;
+        self.glow_view = device
+            .create_texture(&glow_descriptor(1, 1))
+            .create_view(&fields_view());
         self.rebind(device);
+        let cpu: Vec<u16> = data
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        let slabs = (0..layers)
+            .map(|k| glow::Layer {
+                back: instances
+                    .iter()
+                    .filter(|i| i.layer == Some(k))
+                    .map(|i| i.at[2])
+                    .reduce(f32::min)
+                    .unwrap_or(stack[1]),
+                thick: stack[2],
+            })
+            .collect();
         self.scene = Some(SceneGpu {
             meshes: gpu,
             instances: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -717,7 +765,55 @@ impl Renderer {
             wall,
             bounds: (centre, radius.max(1.0), [lo[2], hi[2]]),
             fields: (half, layers, stack),
+            fields_cpu: (cpu, size, centre),
+            slabs,
         });
+    }
+
+    /// Lights the scene with `leds` at night (PLAN §9's glow preview): bakes
+    /// their light onto each art layer's front face and onto `plane` (the
+    /// surface behind the stack: by default the wall). Call it after
+    /// [`Renderer::set_scene`]; an empty list puts them out.
+    pub fn set_leds(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        leds: &[Led],
+        plane: Option<Plane>,
+    ) {
+        let Some(sc) = self.scene.as_ref() else {
+            return;
+        };
+        if leds.is_empty() {
+            self.glow = None;
+            self.glow_view = device
+                .create_texture(&glow_descriptor(1, 1))
+                .create_view(&fields_view());
+            self.rebind(device);
+            return;
+        }
+        let plane = plane.unwrap_or(Plane {
+            z: sc.bounds.2[0] - WALL_GAP,
+            from_behind: false,
+        });
+        let (cpu, size, centre) = &sc.fields_cpu;
+        let fields = glow::Fields {
+            data: cpu,
+            size: *size,
+            centre: *centre,
+            half: sc.fields.0,
+        };
+        let (n, data) = glow::bake(leds, &sc.slabs, &fields, plane);
+        let layers = u32::try_from(sc.slabs.len()).unwrap_or(0) + 1;
+        let tex = device.create_texture_with_data(
+            queue,
+            &glow_descriptor(n, layers),
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &data,
+        );
+        self.glow_view = tex.create_view(&fields_view());
+        self.glow = Some(plane);
+        self.rebind(device);
     }
 
     fn targets(&mut self, device: &wgpu::Device, size: [u32; 2]) {
@@ -880,7 +976,21 @@ impl Renderer {
                 let size = g.size as f32;
                 u.extend_from_slice(&[b.radius, b.shade, size, if on { 1.0 } else { 0.0 }]);
             }
-            None => u.extend_from_slice(&[0.0; 8]),
+            None => {
+                u.extend_from_slice(&[0.0; 4]);
+                u.extend_from_slice(&[0.0, 0.0, 0.0, if view.night { 1.0 } else { 0.0 }]);
+            }
+        }
+        // The LEDs' light maps: on at night; the surface behind's z and
+        // slice, and whether it's lit from behind.
+        match self.glow {
+            Some(pl) => u.extend_from_slice(&[
+                if view.night { 1.0 } else { 0.0 },
+                pl.z,
+                layers,
+                if pl.from_behind { 1.0 } else { 0.0 },
+            ]),
+            None => u.extend_from_slice(&[0.0; 4]),
         }
         u
     }
@@ -1267,6 +1377,14 @@ fn fields_descriptor(size: u32, layers: u32) -> wgpu::TextureDescriptor<'static>
     }
 }
 
+fn glow_descriptor(size: u32, layers: u32) -> wgpu::TextureDescriptor<'static> {
+    wgpu::TextureDescriptor {
+        label: Some("ll-render LED light"),
+        format: wgpu::TextureFormat::Rgba16Float,
+        ..fields_descriptor(size, layers)
+    }
+}
+
 fn fields_view() -> wgpu::TextureViewDescriptor<'static> {
     wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -1285,6 +1403,7 @@ struct Binds<'a> {
     linear: &'a wgpu::Sampler,
     trans: &'a wgpu::TextureView,
     tsamp: &'a wgpu::Sampler,
+    glow: &'a wgpu::TextureView,
 }
 
 fn scene_bind_group(
@@ -1323,6 +1442,10 @@ fn scene_bind_group(
             wgpu::BindGroupEntry {
                 binding: 6,
                 resource: wgpu::BindingResource::Sampler(b.tsamp),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(b.glow),
             },
         ],
     })

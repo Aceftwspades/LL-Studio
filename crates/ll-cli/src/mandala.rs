@@ -1909,7 +1909,7 @@ fn custom_width(s: &str) -> Option<i32> {
 ///
 /// # Errors
 /// A gap number past the stack, or gaps or rings on a glued piece.
-fn apply_gaps(p: &mut Piece, o: &Options) -> Result<Vec<String>, String> {
+pub(crate) fn apply_gaps(p: &mut Piece, o: &Options) -> Result<Vec<String>, String> {
     use ll_model::units::Um;
     if o.layer_gaps.is_empty() && o.led_rings.is_empty() {
         if o.led_clearance.is_some() {

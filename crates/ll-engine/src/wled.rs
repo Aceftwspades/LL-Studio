@@ -544,7 +544,7 @@ fn to_studio(p: [f64; 3], cx: f64, cy: f64, unit: f64) -> [f64; 3] {
 
 /// Which way each of a ring's pixels faces, in the studio's axes: in
 /// across the piece, square to the ring.
-fn inward(points: &[[f64; 3]]) -> Vec<[f64; 3]> {
+pub(crate) fn inward(points: &[[f64; 3]]) -> Vec<[f64; 3]> {
     let n = points.len();
     let (cx, cy) = centre(points);
     (0..n)

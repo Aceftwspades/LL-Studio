@@ -92,6 +92,11 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
                 i += 1;
                 continue;
             }
+            "--night" => {
+                o.view.night = true;
+                i += 1;
+                continue;
+            }
             "--transparent" => {
                 o.view.transparent = true;
                 o.view.wall = false;
@@ -255,6 +260,23 @@ fn glb_of(d: &ll_engine::scene::Drawn, instances: &[Instance]) -> Result<Vec<u8>
     glb(&meshes, &materials, &nodes).map_err(|e| e.to_string())
 }
 
+/// The scene's LEDs as the renderer takes them.
+pub(crate) fn render_leds(l: &ll_engine::scene::Lights) -> Vec<ll_render::Led> {
+    l.leds
+        .iter()
+        .map(|p| ll_render::Led {
+            at: p.at,
+            dir: p.dir,
+            color: ll_render::LED_WARM.map(|c| c * ll_render::LED_POWER),
+        })
+        .collect()
+}
+
+/// The surface behind the stack, as the renderer takes it.
+pub(crate) fn plane((z, from_behind): (f32, bool)) -> ll_render::Plane {
+    ll_render::Plane { z, from_behind }
+}
+
 /// Renders the mock-up (or builds its GLB model), with lines to print.
 pub(crate) fn run(o: &Options) -> Result<(Made, Vec<String>), String> {
     let piece: Piece = match (&o.project, &o.mandala) {
@@ -264,7 +286,12 @@ pub(crate) fn run(o: &Options) -> Result<(Made, Vec<String>), String> {
             let loaded = ll_io::project_file::from_bytes(&bytes).map_err(|e| e.to_string())?;
             (*loaded.document.project.piece).clone()
         }
-        (None, Some(m)) => crate::mandala::piece(m),
+        (None, Some(m)) => {
+            // As the mandala command makes it: its gaps and LED rings too.
+            let mut p = crate::mandala::piece(m);
+            crate::mandala::apply_gaps(&mut p, m)?;
+            p
+        }
         (None, None) => return Err("nothing to render".to_owned()),
     };
     let profiles = o.rules.profiles(o.thickness)?;
@@ -301,6 +328,9 @@ pub(crate) fn run(o: &Options) -> Result<(Made, Vec<String>), String> {
         .as_deref()
         .and_then(|f| ll_export::assembly::stain_strengths(f, n))
         .unwrap_or_else(|| vec![0.0; n]);
+    // At night the LEDs glow and light the layers (PLAN §9's preview).
+    let lights = ll_engine::scene::lights(&piece, o.thickness, o.stock);
+    let night = o.view.night;
     let instances: Vec<Instance> = d
         .parts
         .iter()
@@ -311,8 +341,15 @@ pub(crate) fn run(o: &Options) -> Result<(Made, Vec<String>), String> {
                     u32::try_from(i).ok(),
                     Finish::Wood,
                 ),
+                // A forward ring's band glows at night, lit from inside.
+                Role::Diffuser if night && lights.band => (
+                    ll_render::LED_WARM.map(|c| c * 0.16),
+                    None,
+                    Finish::Emissive,
+                ),
                 Role::Diffuser => ([0.86, 0.86, 0.84], None, Finish::Acrylic),
-                // The LEDs' face: a warm white band.
+                // The LEDs' face: a warm white band, glowing at night.
+                Role::LedStrip if night => (ll_render::LED_WARM, None, Finish::Emissive),
                 Role::LedStrip => ([0.95, 0.9, 0.78], None, Finish::Plain),
                 // Black PLA, as in the app's 3D view.
                 Role::Comb | Role::PrintedFrame => ([0.05, 0.05, 0.05], None, Finish::Plain),
@@ -347,6 +384,14 @@ pub(crate) fn run(o: &Options) -> Result<(Made, Vec<String>), String> {
         .ok_or("no GPU found (on Linux without one, install mesa-vulkan-drivers for its software renderer)")?;
     let mut r = ll_render::Renderer::new(&device, 4_096);
     r.set_scene(&device, &queue, &d.slabs, &instances);
+    if night {
+        r.set_leds(
+            &device,
+            &queue,
+            &render_leds(&lights),
+            lights.plane.map(plane),
+        );
+    }
     let k = o.supersample;
     let (px, size) = r
         .still(&device, &queue, o.size, k, &o.view)
@@ -453,6 +498,32 @@ pub(crate) fn lamp(shade: &ll_engine::lamp::Shade, shot: &LampShot) -> Result<Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rings_in_the_gaps_light_the_layers_behind_at_night() {
+        if ll_render::headless().is_none() {
+            return; // no GPU here
+        }
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let shot = |extra: &[&str]| {
+            let mut a = vec!["--layers", "3", "--diameter", "120", "--accept-notes"];
+            a.extend_from_slice(extra);
+            a.extend_from_slice(&["--night", "--size", "160x160", "--supersample", "1"]);
+            let o = parse(&args(&a)).unwrap();
+            match run(&o).unwrap().0 {
+                Made::Png(px, _) => px
+                    .chunks_exact(4)
+                    .map(|p| u64::from(p[0]) + u64::from(p[1]) + u64::from(p[2]))
+                    .sum::<u64>(),
+                Made::Glb(_) => unreachable!(),
+            }
+        };
+        let dark = shot(&[]);
+        let lit = shot(&["--led-ring", "all=btf-ws2812b-eco-60-ip30"]);
+        // The room is a glimmer at night: the rings make the picture much
+        // brighter.
+        assert!(lit > dark * 2, "lit {lit} dark {dark}");
+    }
 
     #[test]
     fn a_lamp_at_night_lights_the_room_through_its_shade() {

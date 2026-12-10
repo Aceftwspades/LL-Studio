@@ -234,14 +234,16 @@ USAGE:
                                         is your per-side gap from the T8c ladder (default 0)
     ll-cli mockup [--project FILE | mandala options] [--out FILE.png|.glb] [--size WxH] [--yaw DEG]
                   [--pitch DEG] [--explode 0-1] [--stain tunnel|ombre|alternate] [--halo 0-1]
-                  [--no-wall | --transparent] [--supersample N]
+                  [--no-wall | --transparent] [--night] [--supersample N]
                                         a PNG mock-up of the assembled piece (1600 × 1200 px, up to
                                         8192 a side): every part at its true depth, wood-toned, soft
                                         shadows on the wall behind, smoke stain by the cuts (--halo
                                         0 for masked work; default 0.5), contact shading where
                                         layers meet; --transparent for no wall or background
                                         (needs a GPU, or lavapipe on Linux); --out FILE.glb writes
-                                        a 3D model instead (flat colours, charred edges; no GPU)
+                                        a 3D model instead (flat colours, charred edges; no GPU);
+                                        --night turns the room down and the LEDs on: rings light
+                                        the layers behind them, a light board its diffuser
     ll-cli led-strips [WORDS]           the LED strip presets for rings of LEDs in a piece's gaps,
                                         those whose names hold every word (e.g. `led-strips btf eco`)
     ll-cli filaments [--bambu-profiles DIR] [WORDS]

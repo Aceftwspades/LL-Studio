@@ -53,7 +53,10 @@ fn bits(v: &View) -> [u32; 10] {
         v.explode.to_bits(),
         v.solo.map_or(u32::MAX, |s| s),
         v.cut.map_or(u32::MAX, f32::to_bits),
-        u32::from(v.wall) | (u32::from(v.grain_along_x) << 1) | (u32::from(v.transparent) << 2),
+        u32::from(v.wall)
+            | (u32::from(v.grain_along_x) << 1)
+            | (u32::from(v.transparent) << 2)
+            | (u32::from(v.night) << 3),
         v.exposure.to_bits(),
         v.halo.to_bits(),
         v.contact.to_bits(),
@@ -63,12 +66,14 @@ fn bits(v: &View) -> [u32; 10] {
 /// Instances for the drawn parts: each layer toned by its wood in `woods`
 /// (back to front; missing: `own`) and stained by `stain` (one strength
 /// per layer), the spacers and frame in `own` (they're cut from the
-/// piece's own wood), each part's grain where it was cut.
+/// piece's own wood), each part's grain where it was cut. At night
+/// (`night`: whether a forward ring's band glows) the LEDs glow.
 pub(super) fn instances(
     d: &ll_engine::scene::Drawn,
     own: &str,
     woods: &[String],
     stain: &[f32],
+    night: Option<bool>,
 ) -> Vec<Instance> {
     let tone = ll_render::wood_tone(own);
     d.parts
@@ -83,8 +88,14 @@ pub(super) fn instances(
                     u32::try_from(i).ok(),
                     Finish::Wood,
                 ),
+                Role::Diffuser if night == Some(true) => (
+                    ll_render::LED_WARM.map(|c| c * 0.16),
+                    None,
+                    Finish::Emissive,
+                ),
                 Role::Diffuser => ([0.86, 0.86, 0.84], None, Finish::Acrylic),
-                // The LEDs' face: a warm white band.
+                // The LEDs' face: a warm white band, glowing at night.
+                Role::LedStrip if night.is_some() => (ll_render::LED_WARM, None, Finish::Emissive),
                 Role::LedStrip => ([0.95, 0.9, 0.78], None, Finish::Plain),
                 // Black PLA (sRGB #000000 reads as a hole; a print's sheen
                 // is a little lighter).
@@ -103,6 +114,23 @@ pub(super) fn instances(
             }
         })
         .collect()
+}
+
+/// The scene's LEDs as the renderer takes them, in warm white.
+fn render_leds(l: &ll_engine::scene::Lights) -> Vec<ll_render::Led> {
+    l.leds
+        .iter()
+        .map(|p| ll_render::Led {
+            at: p.at,
+            dir: p.dir,
+            color: ll_render::LED_WARM.map(|c| c * ll_render::LED_POWER),
+        })
+        .collect()
+}
+
+/// The surface behind the stack, as the renderer takes it.
+fn plane((z, from_behind): (f32, bool)) -> ll_render::Plane {
+    ll_render::Plane { z, from_behind }
 }
 
 impl App {
@@ -162,6 +190,18 @@ impl App {
                 v.cut = None;
             }
             ui.checkbox(&mut v.wall, "Wall");
+            let make = &self.doc.project.piece.make;
+            let lit = !make.led_rings.is_empty()
+                || make.front_wash.is_some()
+                || make.back_wash.is_some()
+                || make.front_ring.is_some()
+                || make.backlight_strip.is_some();
+            if lit {
+                ui.checkbox(&mut v.night, "Lit")
+                    .on_hover_text("At night with the LEDs on in warm white: each ring lights the layers behind it and throws the lace in front onto them, a light board lights the diffuser, an edge-lit back the back panel");
+            } else {
+                v.night = false;
+            }
             let mut smoke = v.halo > 0.0;
             if ui
                 .checkbox(&mut smoke, "Smoke stain")
@@ -304,7 +344,7 @@ impl App {
             {
                 h = h.rotate_left(5) ^ u64::from(b);
             }
-            h
+            h ^ u64::from(self.view3d.view.night)
         };
         if self.view3d.built == Some(key) && self.view3d.renderer.is_some() {
             return true;
@@ -325,12 +365,20 @@ impl App {
             &self.woods().of_layer,
         );
         let d = drawn(&sc, &meshes);
-        let inst = instances(&d, &own, &woods, &stain);
+        let lights = self
+            .view3d
+            .view
+            .night
+            .then(|| ll_engine::scene::lights(piece, self.thickness(), super::STOCK));
+        let inst = instances(&d, &own, &woods, &stain, lights.as_ref().map(|l| l.band));
         let r = self
             .view3d
             .renderer
             .get_or_insert_with(|| Renderer::new(device, 2_048));
         r.set_scene(device, queue, &d.slabs, &inst);
+        if let Some(l) = &lights {
+            r.set_leds(device, queue, &render_leds(l), l.plane.map(plane));
+        }
         self.view3d.caption = format!(
             "{} parts, {} mm deep",
             d.parts.len(),
@@ -365,12 +413,18 @@ impl App {
         );
         let d = drawn(&sc, &meshes);
         let mut r = Renderer::new(&rs.device, 4_096);
+        let lights = self.view3d.view.night.then(|| {
+            ll_engine::scene::lights(&self.doc.project.piece, self.thickness(), super::STOCK)
+        });
         r.set_scene(
             &rs.device,
             &rs.queue,
             &d.slabs,
-            &instances(&d, &own, &woods, &stain),
+            &instances(&d, &own, &woods, &stain, lights.as_ref().map(|l| l.band)),
         );
+        if let Some(l) = &lights {
+            r.set_leds(&rs.device, &rs.queue, &render_leds(l), l.plane.map(plane));
+        }
         let Some((px, size)) = r.still(&rs.device, &rs.queue, [2_400, 1_800], 2, &self.view3d.view)
         else {
             return "The picture couldn't be rendered.".to_owned();
@@ -402,7 +456,7 @@ mod tests {
         let sc = scene(&p, 3_000, (304_800, 304_800));
         let d = drawn(&sc, &[Some(&sq), Some(&sq)]);
         let walnut_name = "walnut-3mm-20w Walnut 3 mm".to_owned();
-        let inst = instances(&d, &walnut_name, &[], &[1.0, 0.0]);
+        let inst = instances(&d, &walnut_name, &[], &[1.0, 0.0], None);
         let walnut = ll_render::wood_tone("walnut");
         let front = inst.iter().find(|i| i.layer == Some(1)).unwrap();
         let want = ll_render::stained(walnut, 0.0);
@@ -432,6 +486,7 @@ mod tests {
             &walnut_name,
             &[walnut_name.clone(), "maple".to_owned()],
             &[],
+            None,
         );
         let front = two.iter().find(|i| i.layer == Some(1)).unwrap();
         let maple = ll_render::wood_tone("maple");

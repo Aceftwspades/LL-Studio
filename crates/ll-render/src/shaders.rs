@@ -30,6 +30,10 @@ struct U {
     // x: the bulb's radius; y: the shade's distance from it, mm; z: the
     // transmission map's face, texels; w: 1 at night (the room dark).
     p6: vec4<f32>,
+    // The LEDs' light maps (glow.rs): x 1 when on; y the surface behind
+    // the stack's z, mm; z its slice; w 1 when it's lit from behind (a
+    // backlit piece's diffuser).
+    p7: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 
@@ -162,6 +166,22 @@ pub(crate) fn scene() -> String {
 @group(0) @binding(4) var fsamp: sampler;
 @group(0) @binding(5) var trans: texture_cube<f32>;
 @group(0) @binding(6) var tsamp: sampler;
+@group(0) @binding(7) var glow: texture_2d_array<f32>;
+
+// The LEDs' light at xy on light map k (an art layer's front face, or the
+// surface behind the stack), over the cut fields' square.
+fn led_light(xy: vec2<f32>, k: i32) -> vec3<f32> {{
+    let h = u.p2.z;
+    let uv = vec2<f32>(xy.x - u.p3.x + h, u.p3.y + h - xy.y) / (2.0 * h);
+    // None baked outside the square (the texture would smear its edge).
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {{
+        return vec3<f32>(0.0);
+    }}
+    // Faded out over the square's last tenth, so the wall's light has no
+    // edge where the bake stops.
+    let edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+    return textureSampleLevel(glow, fsamp, uv, k, 0.0).rgb * smoothstep(0.0, 0.1, edge);
+}}
 
 // A lamp's bulb's light at w (bulb.rs): warm white, falling off with the
 // square of the distance. The room sees it through the shade: the
@@ -394,6 +414,19 @@ fn grain(xy: vec2<f32>) -> f32 {{
     var c = albedo * light;
     if (u.p5.w > 0.0) {{
         c = c + albedo * bulb(v.w, n, backdrop, v.pos.xy + u.p4.yz);
+    }}
+    // The LEDs: on an art layer's front face, on the surface behind the
+    // stack (facing it), and through a backlit diffuser.
+    if (u.p7.x > 0.5 && n.z > 0.5) {{
+        let back = i32(u.p7.z + 0.5);
+        if (kind < 0.5 && layer >= 0.0) {{
+            c = c + albedo * led_light(v.w.xy, i32(layer + 0.5));
+        }} else if (u.p7.w > 0.5 && kind > 0.5 && kind < 1.5) {{
+            // Opal acrylic passes about half the light and scatters it.
+            c = c + v.col * 0.5 * led_light(v.w.xy, back);
+        }} else if (u.p7.w < 0.5 && (layer < 0.0 || backdrop) && abs(v.w.z - u.p7.y) < 1.0) {{
+            c = c + albedo * led_light(v.w.xy, back);
+        }}
     }}
     return vec4<f32>(c * u.p1.z, 1.0);
 }}

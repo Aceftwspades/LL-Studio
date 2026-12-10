@@ -91,6 +91,87 @@ pub struct Scene {
     pub front: i32,
 }
 
+/// One LED for the glow preview, in the renderer's frame (mm, y up, z
+/// towards the viewer; scene z).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Light {
+    /// Where it is.
+    pub at: [f32; 3],
+    /// Which way it faces (unit).
+    pub dir: [f32; 3],
+}
+
+/// What lights the piece at night (PLAN §9's glow preview).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lights {
+    /// The LEDs that light the layers: every ring's (but a forward ring's,
+    /// which lights only its band) and a light board's.
+    pub leds: Vec<Light>,
+    /// The surface behind the stack they light, if not the wall: its z
+    /// (mm) and whether it's lit from behind (a backlit piece's diffuser,
+    /// lit by its light board).
+    pub plane: Option<(f32, bool)>,
+    /// A forward ring's band glows.
+    pub band: bool,
+}
+
+/// The piece's LEDs for the glow preview, in the frame [`drawn`] uses: the
+/// WLED setup's pixels ([`crate::wled::setup`]), so the preview and the
+/// controller agree.
+#[must_use]
+pub fn lights(piece: &Piece, thickness: i32, stock: (i32, i32)) -> Lights {
+    let t = thickness.max(1);
+    let n = piece.layers.len();
+    let gaps = real_gaps(piece, t);
+    let front = i32::try_from(n.saturating_sub(1)).unwrap_or(0) * t + gaps.iter().sum::<i32>() + t;
+    let leds = crate::wled::setup(piece, t);
+    #[expect(clippy::cast_possible_truncation, reason = "µm to mm")]
+    let place = |p: [f64; 3]| {
+        [
+            (p[0] / 1_000.0) as f32,
+            (-p[1] / 1_000.0) as f32,
+            ((f64::from(front) - p[2]) / 1_000.0) as f32,
+        ]
+    };
+    let mut out = Lights::default();
+    for r in &leds.rings {
+        if r.forward {
+            out.band = true;
+            continue;
+        }
+        for (p, d) in r.points.iter().zip(crate::wled::inward(&r.points)) {
+            // The studio's axes (x, into the piece, up) to the renderer's.
+            #[expect(clippy::cast_possible_truncation, reason = "a unit vector")]
+            let dir = [d[0] as f32, d[2] as f32, 0.0];
+            out.leds.push(Light { at: place(*p), dir });
+        }
+    }
+    if let Some(b) = &leds.board {
+        for p in &b.points {
+            out.leds.push(Light {
+                at: place(*p),
+                dir: [0.0, 0.0, 1.0],
+            });
+        }
+        // The diffuser in front of the board: its back face.
+        let per = (crate::backlit::DIFFUSER_GAP + t - 1) / t;
+        let z = -per * t - crate::backlit::diffuser_thickness(piece);
+        #[expect(clippy::cast_precision_loss, reason = "µm to mm")]
+        let z = z as f32 / 1_000.0;
+        out.plane = Some((z, true));
+    } else if crate::frame_print::back_wash(piece).is_some()
+        && crate::frame_print::screwed_back(piece, stock, t)
+    {
+        // The back panel's inner face: where the frame's walls start.
+        let rear =
+            front + crate::frame_print::wash_bay(piece) - crate::frame_print::frame_depth(piece, t);
+        #[expect(clippy::cast_precision_loss, reason = "µm to mm")]
+        let z = rear as f32 / 1_000.0;
+        out.plane = Some((z, false));
+    }
+    out
+}
+
 /// The real gap between spaced layers: whole spacer discs of `thickness`,
 /// or with edge combs the gap itself (the combs' fingers are printed to it).
 /// The assembly's gap; [`real_gaps`] gives each gap's own.
@@ -698,6 +779,42 @@ fn spacer_shape() -> Vec<Shape> {
 mod tests {
     use super::*;
     use ll_model::units::Um;
+
+    #[test]
+    fn the_glow_preview_lights_are_the_wled_pixels() {
+        let mut p = ll_gen::recipe::mandala_piece(4, 200_000, 12_000, ll_gen::recipe::Wood::PLY);
+        p.make.led_rings = (0..3)
+            .map(|g| ll_model::led::Ring {
+                gap: g,
+                strip: "btf-ws2812b-eco-60-ip30".to_owned(),
+                width_um: None,
+            })
+            .collect();
+        let stock = (304_800, 304_800);
+        let l = lights(&p, 3_000, stock);
+        let w = crate::wled::setup(&p, 3_000);
+        let pixels: usize = w.rings.iter().map(|r| r.points.len()).sum();
+        assert_eq!(l.leds.len(), pixels);
+        assert!(l.plane.is_none() && !l.band);
+        // Each ring sits in its gap: between the layers' faces (z up the
+        // stack: layer k's back at k·(3 + 12) mm).
+        let z0 = l.leds[0].at[2];
+        assert!(z0 > 3.0 && z0 < 15.0, "{z0}");
+        // Facing in: towards the middle.
+        let a = l.leds[0];
+        assert!(a.dir[0] * a.at[0] + a.dir[1] * a.at[1] < 0.0);
+        // A backlit piece's light board lights its diffuser from behind.
+        let mut b = ll_gen::recipe::mandala_piece(3, 200_000, 6_000, ll_gen::recipe::Wood::PLY);
+        b.make.backlit = true;
+        b.make.backlight_strip = Some("btf-ws2812b-eco-60-ip30".to_owned());
+        let lb = lights(&b, 3_000, stock);
+        assert!(matches!(lb.plane, Some((z, true)) if z < 0.0));
+        assert!(
+            lb.leds
+                .iter()
+                .all(|x| x.dir[2] > 0.999 && x.at[2] < lb.plane.unwrap().0)
+        );
+    }
 
     fn piece(n: u32, assembly: Assembly) -> Piece {
         let mut p = ll_gen::recipe::mandala_piece(n, 200_000, 6_000, ll_gen::recipe::Wood::PLY);
