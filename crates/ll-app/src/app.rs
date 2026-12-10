@@ -126,6 +126,8 @@ enum Style {
     Shape,
     /// A folk paper-cut preset's windows, growing toward the front.
     Folk,
+    /// A landscape scene: mountains and hills under seeded skylines.
+    Landscape,
 }
 
 impl Style {
@@ -152,6 +154,7 @@ impl Style {
             Style::Ripple => "Ripples",
             Style::Shape => "Shape (SDF)",
             Style::Folk => "Folk paper-cut",
+            Style::Landscape => "Landscape",
         }
     }
 }
@@ -223,6 +226,10 @@ fn new_document_shaped(
         Style::Shape => ll_gen::recipe::shape_piece(layers, d, gap, wood, None),
         Style::Folk => ll_gen::recipe::folk_piece(layers, d, gap, wood, "lowicz")
             .unwrap_or_else(|| ll_gen::recipe::shape_piece(layers, d, gap, wood, None)),
+        Style::Landscape => {
+            let (w, h) = if rect { (d, size) } else { (size, 0) };
+            ll_gen::recipe::landscape_piece(layers, w, h, gap, wood, false, 1)
+        }
     };
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
@@ -254,10 +261,10 @@ fn new_document_shaped(
     }
     document_of(
         piece,
-        if style == Style::Ornament {
-            "Untitled ornament"
-        } else {
-            "Untitled mandala"
+        match style {
+            Style::Ornament => "Untitled ornament",
+            Style::Landscape => "Untitled landscape",
+            _ => "Untitled mandala",
         },
     )
 }
@@ -1754,6 +1761,7 @@ impl App {
                         Style::Ripple,
                         Style::Shape,
                         Style::Folk,
+                        Style::Landscape,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,
@@ -3604,6 +3612,41 @@ mod tests {
                     .iter()
                     .all(|i| i.finding.code.severity() == ll_model::issue::Severity::Info),
                 "{style:?}: {:?}",
+                e.issues
+            );
+        }
+    }
+
+    #[test]
+    fn a_landscape_is_a_sky_and_ridges() {
+        for rect in [false, true] {
+            let d = new_document_shaped(
+                5,
+                240,
+                Style::Landscape,
+                false,
+                ll_gen::recipe::Wood::PLY,
+                rect,
+                None,
+            );
+            let p = &d.project.piece;
+            assert_eq!(d.project.name, "Untitled landscape");
+            assert_eq!(p.layers.len(), 5);
+            assert!(p.layers.iter().all(|l| l.bands[0].family == "landscape"));
+            let b = ll_export::builtins::builtins().unwrap();
+            let m = b.material("ply-3mm-20w").unwrap();
+            let e = ll_engine::pipeline::Evaluator::new(1 << 30)
+                .evaluate(
+                    p,
+                    &ll_engine::pipeline::ProfilesIn::new(m, 3_000),
+                    ll_engine::key::Lod::Full,
+                )
+                .unwrap();
+            assert!(
+                e.issues
+                    .iter()
+                    .all(|i| i.finding.code.severity() == ll_model::issue::Severity::Info),
+                "{rect}: {:?}",
                 e.issues
             );
         }

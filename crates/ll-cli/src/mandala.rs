@@ -66,6 +66,12 @@ pub(crate) struct Options {
     /// `--style ripple` (`--sources K`): interference crests cut to a level
     /// per layer.
     pub(crate) ripple: Option<u32>,
+    /// `--style landscape`: a scene of ridges under seeded skylines.
+    pub(crate) landscape: bool,
+    /// `--faceted`: a landscape's ridges straight-sided.
+    pub(crate) faceted: bool,
+    /// `--seed N`: a landscape's skylines.
+    pub(crate) seed: u64,
     /// Glued flat (with registration pins) instead of spaced.
     pub(crate) glued: bool,
     /// Outline fence rings (glued).
@@ -206,6 +212,9 @@ impl Default for Options {
             chladni: false,
             ripple: None,
             shape: None,
+            landscape: false,
+            faceted: false,
+            seed: 1,
             folk: None,
             glued: false,
             fence: false,
@@ -320,7 +329,10 @@ pub(crate) fn piece(o: &Options) -> Piece {
             });
         Wood::of(p.min_width, p.min_gap, p.grain_milli)
     });
-    let mut p = if o.sunflower {
+    let mut p = if o.landscape {
+        let (w, h) = o.rect.map_or((o.diameter, 0), |(w, h, _)| (w, h));
+        ll_gen::recipe::landscape_piece(o.layers, w, h, gap, wood, o.faceted, o.seed)
+    } else if o.sunflower {
         ll_gen::recipe::sunflower_piece(o.layers, d, gap, wood)
     } else if o.guilloche {
         ll_gen::recipe::guilloche_piece(o.layers, d, gap, wood)
@@ -1316,8 +1328,15 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     .map_or_else(|| f.clone(), |s| s.to_string_lossy().into_owned());
                 imports.push((name, text));
             }
-            "--replace-frame" => o.import_opts.frame = ll_engine::byo::Frame::Border,
-            "--bridge" => o.import_opts.bridge = true,
+            "--replace-frame" | "--bridge" => {
+                if name == "--bridge" {
+                    o.import_opts.bridge = true;
+                } else {
+                    o.import_opts.frame = ll_engine::byo::Frame::Border;
+                }
+                i += 1;
+                continue;
+            }
             "--import-dpi" => {
                 dpi = match val.map(String::as_str) {
                     Some("96") => ll_io::svg_layers::Dpi::Css,
@@ -1402,7 +1421,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic" | "voronoi"
                     | "sunflower" | "guilloche" | "apollonian" | "kumiko" | "moire"
                     | "fractal" | "opart" | "doyle" | "bokeh" | "julia" | "chladni"
-                    | "ripple" | "shape"),
+                    | "ripple" | "shape" | "landscape"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -1426,10 +1445,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     o.chladni = st == "chladni";
                     o.ripple = (st == "ripple").then(|| o.ripple.unwrap_or(6));
                     o.shape = (st == "shape").then(|| o.shape.take().flatten());
+                    o.landscape = st == "landscape";
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple or shape"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple, shape or landscape"
                             .to_owned(),
                     );
                 }
@@ -1495,6 +1515,16 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 (o.opart, o.bokeh, o.chladni) = (false, false, false);
                 o.shape = Some(o.shape.take().flatten());
                 o.folk = Some(p.name.to_owned());
+            }
+            "--faceted" => {
+                o.faceted = true;
+                i += 1;
+                continue;
+            }
+            "--seed" => {
+                o.seed = val
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("--seed needs a whole number")?;
             }
             "--sources" => {
                 let k = val
@@ -1868,6 +1898,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             read.layers.into_iter().map(|l| (l.name, l.rings)).collect(),
             read.notes,
         ));
+    }
+    if !o.landscape && (o.faceted || o.seed != 1) {
+        return Err("--faceted and --seed go with --style landscape".to_owned());
     }
     if o.import.is_none() && o.import_opts != ll_engine::byo::Opts::default() {
         return Err("--replace-frame and --bridge go with --import".to_owned());
@@ -3305,6 +3338,42 @@ mod tests {
     }
 
     #[test]
+    fn a_landscape_scene_cuts_clean() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--style",
+            "landscape",
+            "--faceted",
+            "--layers",
+            "4",
+            "--outline",
+            "rect",
+            "--width",
+            "240",
+            "--height",
+            "180",
+            "--seed",
+            "3",
+        ]))
+        .unwrap();
+        assert!(o.landscape && o.faceted && o.seed == 3 && o.layers == 4);
+        let p = piece(&o);
+        assert_eq!(p.outline.size(), (240_000, 180_000));
+        assert_eq!(p.layers[0].bands[0].family, "landscape");
+        let out = run(&o).unwrap();
+        assert!(!out.sheets.is_empty());
+        assert!(
+            out.report
+                .iter()
+                .all(|l| !l.starts_with("error") && !l.starts_with("warning")),
+            "{:?}",
+            out.report
+        );
+        assert!(parse(&args(&["--seed", "4"])).is_err());
+        assert!(parse(&args(&["--faceted"])).is_err());
+    }
+
+    #[test]
     fn imported_layers_are_cut_as_drawn() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -3339,6 +3408,17 @@ mod tests {
         let (o, _) = parse(&args(&["--import", &path, "--replace-frame"])).unwrap();
         assert_eq!(o.import_opts.frame, ll_engine::byo::Frame::Border);
         assert!(parse(&args(&["--bridge"])).is_err());
+        // Switches don't take the next argument.
+        let (o, _) = parse(&args(&[
+            "--import",
+            &path,
+            "--replace-frame",
+            "--bridge",
+            "--layers",
+            "3",
+        ]))
+        .unwrap();
+        assert!(o.import_opts.bridge && o.layers == 3);
         let ll_model::project::Outline::Silhouette { frame, .. } = piece(&o).outline else {
             panic!("an import is a silhouette");
         };

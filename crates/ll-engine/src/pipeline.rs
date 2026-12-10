@@ -868,6 +868,11 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
         min_gap: setup.min_gap,
         tol: tol(lod),
         cover: i.front.as_ref().map(|f| f.layer().material.as_slice()),
+        grain: ll_gen::family::Grain {
+            min_width: setup.min_width,
+            milli: setup.grain_milli,
+            along_x: setup.grain_along_x,
+        },
     };
     // A layer drawn elsewhere (PLAN M6): its rings read even–odd, clipped
     // to the outline, as drawn: nothing bridged, grown or cleaned, so the

@@ -1249,6 +1249,79 @@ pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     )
 }
 
+/// A **landscape scene** ([`crate::landscape`]) `w` × `h` µm (a circle
+/// `w` across when `h` is 0), `layers` deep (2–9: a plain sky at the back,
+/// ridges in front, the nearest lowest), spaced `gap` µm, seeded `seed`;
+/// faceted ridges if asked.
+pub fn landscape_piece(
+    layers: u32,
+    w: i32,
+    h: i32,
+    gap: i32,
+    wood: Wood,
+    faceted: bool,
+    seed: u64,
+) -> Piece {
+    let n = layers.clamp(2, 9);
+    let rim = MANDALA_RIM;
+    let height = if h > 0 { h } else { w } - 2 * rim;
+    let plan = crate::landscape::plan(n, height, rim, wood.wall, faceted, seed);
+    let plans: Vec<LayerPlan> = plan
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let i = u32::try_from(i).unwrap_or(0);
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let b = match s {
+                None => band(
+                    100 + i,
+                    "landscape",
+                    vec![("backdrop", ParamValue::Int(1)), ("rim", len(rim))],
+                ),
+                Some(s) => {
+                    let mut b = (*band(
+                        100 + i,
+                        "landscape",
+                        vec![
+                            ("rim", len(s.rim)),
+                            ("horizon", ParamValue::Int(i64::from(s.horizon))),
+                            ("amp", len(s.amp)),
+                            ("hills", ParamValue::Int(i64::from(s.hills))),
+                            ("octaves", ParamValue::Int(i64::from(s.octaves))),
+                            ("lean", ParamValue::Int(i64::from(s.lean))),
+                            ("focal", ParamValue::Int(i64::from(s.focal))),
+                            ("dip", len(s.dip)),
+                            ("faceted", ParamValue::Int(i64::from(s.faceted))),
+                            ("ridged", ParamValue::Int(i64::from(s.ridged))),
+                            ("wall", len(s.wall)),
+                        ],
+                    ))
+                    .clone();
+                    b.seed = s.seed;
+                    Arc::new(b)
+                }
+            };
+            (role, vec![b])
+        })
+        .collect();
+    let mut p = piece_from(plans, w, gap);
+    if h > 0 {
+        let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
+        p.outline = Outline::RoundedRect {
+            w: um(w),
+            h: um(h),
+            r: um(6_000),
+        };
+    }
+    p
+}
+
 fn piece_from(plan: Vec<LayerPlan>, diameter: i32, gap: i32) -> Piece {
     let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
     Piece {
@@ -1307,6 +1380,7 @@ mod tests {
             min_gap: 2_500,
             tol: 10,
             cover: None,
+            grain: crate::family::Grain::PLY,
         };
         let holes: Vec<Vec<ll_core::ops::Shape>> = ripple
             .iter()
@@ -1345,6 +1419,7 @@ mod tests {
             min_gap: 2_500,
             tol: 10,
             cover: None,
+            grain: crate::family::Grain::PLY,
         };
         let area =
             |b: &Band| ll_core::ops::total_area2(&holes(b, &outline, &ctx).unwrap().shapes) / 2;
@@ -1376,6 +1451,7 @@ mod tests {
             min_gap: 2_500,
             tol: 50,
             cover: None,
+            grain: crate::family::Grain::PLY,
         };
         for (_, bands) in &plan {
             assert!(!holes(&bands[0], &outline, &ctx).unwrap().shapes.is_empty());
@@ -1426,6 +1502,7 @@ mod tests {
             min_gap: 2_500,
             tol: 50,
             cover: None,
+            grain: crate::family::Grain::PLY,
         };
         for (_, bands) in &plan {
             for b in bands {

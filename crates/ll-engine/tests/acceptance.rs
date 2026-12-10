@@ -18,7 +18,7 @@ use ll_gen::recipe::{
 use ll_model::issue::Severity;
 use ll_model::project::{Assembly, Piece};
 
-const STYLES: [&str; 19] = [
+const STYLES: [&str; 20] = [
     "lace",
     "rosette",
     "vortex",
@@ -38,6 +38,7 @@ const STYLES: [&str; 19] = [
     "chladni",
     "ripple",
     "shape",
+    "landscape",
 ];
 
 fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
@@ -57,6 +58,16 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
         "chladni" => ll_gen::recipe::chladni_piece(layers, diameter, gap, wood),
         "ripple" => ll_gen::recipe::ripple_piece(layers, diameter, gap, wood, 6),
         "shape" => ll_gen::recipe::shape_piece(layers, diameter, gap, wood, None),
+        // A seed per size and depth, so the matrix sees many skylines.
+        "landscape" => ll_gen::recipe::landscape_piece(
+            layers,
+            diameter,
+            0,
+            gap,
+            wood,
+            layers.is_multiple_of(2),
+            u64::from(layers) * 1_000 + u64::try_from(diameter).unwrap_or(0),
+        ),
         "fractal" => ll_gen::recipe::fractal_piece(
             layers,
             diameter,
@@ -160,6 +171,64 @@ fn run(materials: &[&str], sizes: &[i32], layers: &[u32]) {
         bad.len(),
         bad.join("\n")
     );
+}
+
+/// Landscape scenes, round and rectangular, organic and faceted, on every
+/// acceptance wood, two seeds each: clean.
+#[test]
+fn landscape_scenes_are_clean() {
+    let b = ll_export::builtins::builtins().expect("built-in profiles");
+    let mut jobs = Vec::new();
+    for material in [
+        "ply-3mm-20w",
+        "basswood-3mm-20w",
+        "walnut-3mm-20w",
+        "oak-3mm-20w",
+    ] {
+        for (k, (layers, w, h)) in [
+            (3, 160_000, 0),
+            (5, 240_000, 180_000),
+            (7, 280_000, 0),
+            (4, 200_000, 260_000),
+            (6, 300_000, 200_000),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for seed in 0..2_u64 {
+                jobs.push((material, k, layers, w, h, seed));
+            }
+        }
+    }
+    let found = std::sync::Mutex::new(Vec::new());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..threads() {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&(material, k, layers, w, h, seed)) = jobs.get(i) else {
+                        break;
+                    };
+                    let m = b.material(material).expect("material");
+                    let wood = Wood::of(m.min_width.get(), m.min_gap.get(), m.grain_factor_milli);
+                    let p = ll_gen::recipe::landscape_piece(layers, w, h, 6_000, wood, k % 2 == 1, seed);
+                    let e = Evaluator::new(1 << 30)
+                        .evaluate(&p, &ProfilesIn::new(m, 3_000), Lod::Full)
+                        .expect("evaluates");
+                    let bad: Vec<String> = e
+                        .issues
+                        .iter()
+                        .filter(|i| i.finding.code.severity() != Severity::Info)
+                        .map(|i| format!("{material} {layers} layers {w}×{h} seed {seed}: layer {} {:?} at {:?}", i.index + 1, i.finding.code, i.finding.at))
+                        .collect();
+                    found.lock().expect("no worker panicked").extend(bad);
+                }
+            });
+        }
+    });
+    let found = found.into_inner().expect("no worker panicked");
+    assert!(found.is_empty(), "{found:#?}");
 }
 
 #[test]

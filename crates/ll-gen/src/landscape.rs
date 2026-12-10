@@ -1,0 +1,482 @@
+//! **Landscape scenes** (PLAN M7, v2.1 §8.1): a layered shadow-box scene,
+//! each layer a ridge of land under a seeded skyline, the sky above it cut
+//! away so the layers behind show through.
+//!
+//! - **Skyline:** 1D fractal noise (value noise in `octaves` octaves, each
+//!   twice the last's frequency at half its height) across the window,
+//!   `hills` features wide, `amp` high, about the layer's `horizon`.
+//!   *Organic* skylines follow it every half millimetre; *faceted* ones
+//!   join points a quarter of a hill apart with straight lines. *Ridged*
+//!   noise (folded about its middle) gives the far layers peaked summits;
+//!   the near ones roll.
+//! - **Coulisse:** `lean` tilts the layer's land up on one side (the stage
+//!   wings of a theatre: alternate layers lean opposite ways, so each
+//!   frames the next), and every layer dips at the `focal` point, the gap
+//!   the eye goes to.
+//! - **Cut clean:** sky notches narrower than the minimum gap are filled
+//!   and land points thinner than a wall are cut back, by the wood's own
+//!   width rule (on solid wood an ellipse the grain factor wider along the
+//!   grain, as the checks apply it): the sky opened by half a gap, then
+//!   the land by half a wall, then the sky again, for a
+//!   ridge meeting the window's edge at a slant); sky pieces under
+//!   [`crate::web::HOLE_MIN`] stay wood.
+//!
+//! The land stays one piece with the frame round the window: land that
+//! would stand loose in the sky (a ridge's tip cut off at a thin neck) is
+//! cut away with it.
+
+use crate::family::Grain;
+use crate::web::HOLE_MIN;
+use ll_core::geom::Point;
+use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
+use ll_model::project::Outline;
+use ll_model::rng::Rng;
+
+/// One layer's skyline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spec {
+    /// Solid frame round the window, µm.
+    pub rim: i32,
+    /// Where the skyline sits, ‰ of the window's height down from its top.
+    pub horizon: i32,
+    /// How far the noise lifts or drops it, µm (each way).
+    pub amp: i32,
+    /// Hills across the window, ×1000.
+    pub hills: i32,
+    /// Noise octaves, 1–6.
+    pub octaves: u32,
+    /// Coulisse lean, ‰ of `amp`: positive lifts the left side.
+    pub lean: i32,
+    /// Where the layers dip, ‰ of the window's width from its left.
+    pub focal: i32,
+    /// How deep they dip there, µm.
+    pub dip: i32,
+    /// Straight-sided (faceted) rather than organic.
+    pub faceted: bool,
+    /// Peaked (ridged noise: sharp summits, rounded valleys, as distant
+    /// mountains look) rather than rolling.
+    pub ridged: bool,
+    /// Wall: the thinnest land kept, µm.
+    pub wall: i32,
+    /// The noise's seed.
+    pub seed: u64,
+}
+
+/// The window inside `outline`'s rim, flattened within `tol`; `None` for
+/// a silhouette (landscapes take a circle or a rectangle).
+fn window(outline: &Outline, rim: i32, tol: i32) -> Option<Vec<Point>> {
+    let arc_steps = |r: i32, turn: f64| -> u32 {
+        if r <= 0 {
+            return 1;
+        }
+        let r = f64::from(r);
+        let step = 2.0 * libm::acos((1.0 - f64::from(tol.max(1)) / r).clamp(-1.0, 1.0));
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped"
+        )]
+        let n = (turn / step.max(1e-6)).ceil().clamp(1.0, 4_096.0) as u32;
+        n
+    };
+    #[expect(clippy::cast_possible_truncation, reason = "µm")]
+    let pt = |x: f64, y: f64| Point::new(x.round() as i32, y.round() as i32);
+    match outline {
+        Outline::Circle { diameter } => {
+            let r = diameter.get() / 2 - rim;
+            if r <= 0 {
+                return None;
+            }
+            let n = arc_steps(r, core::f64::consts::TAU).max(16);
+            Some(
+                (0..n)
+                    .map(|i| {
+                        let a = core::f64::consts::TAU * f64::from(i) / f64::from(n);
+                        pt(f64::from(r) * libm::cos(a), f64::from(r) * libm::sin(a))
+                    })
+                    .collect(),
+            )
+        }
+        Outline::RoundedRect { w, h, r } => {
+            let (hw, hh) = (w.get() / 2 - rim, h.get() / 2 - rim);
+            if hw <= 0 || hh <= 0 {
+                return None;
+            }
+            let rr = (r.get() - rim).clamp(0, hw.min(hh));
+            let n = arc_steps(rr, core::f64::consts::FRAC_PI_2);
+            let mut out = Vec::new();
+            // Corners clockwise on screen from the top right (y down).
+            for (cx, cy, a0) in [
+                (hw - rr, -(hh - rr), -core::f64::consts::FRAC_PI_2),
+                (hw - rr, hh - rr, 0.0),
+                (-(hw - rr), hh - rr, core::f64::consts::FRAC_PI_2),
+                (-(hw - rr), -(hh - rr), core::f64::consts::PI),
+            ] {
+                for i in 0..=n {
+                    let a = a0 + core::f64::consts::FRAC_PI_2 * f64::from(i) / f64::from(n);
+                    out.push(pt(
+                        f64::from(cx) + f64::from(rr) * libm::cos(a),
+                        f64::from(cy) + f64::from(rr) * libm::sin(a),
+                    ));
+                }
+            }
+            out.dedup();
+            Some(out)
+        }
+        Outline::Silhouette { .. } => None,
+    }
+}
+
+/// Where the vertical line at `x` crosses the window `win`: its top and
+/// bottom, µm (y down); `None` outside it.
+fn span(win: &[Point], x: f64) -> Option<(f64, f64)> {
+    let n = win.len();
+    let mut ys: Option<(f64, f64)> = None;
+    for k in 0..n {
+        let (a, b) = (win[k], win[(k + 1) % n]);
+        let (ax, bx) = (f64::from(a.x), f64::from(b.x));
+        if (ax <= x && x <= bx) || (bx <= x && x <= ax) {
+            let y = if (bx - ax).abs() < 1e-9 {
+                f64::from(a.y.min(b.y))
+            } else {
+                f64::from(a.y) + (x - ax) / (bx - ax) * f64::from(b.y - a.y)
+            };
+            ys = Some(ys.map_or((y, y), |(t, u)| (t.min(y), u.max(y))));
+        }
+    }
+    ys
+}
+
+/// Fractal value noise in [0, 1] at `t` (in hills), `octaves` deep, from
+/// `lattice` (a value per integer point per octave).
+fn fbm(t: f64, lattice: &[Vec<f64>]) -> f64 {
+    let (mut sum, mut norm, mut a, mut f) = (0.0, 0.0, 1.0, 1.0);
+    for row in lattice {
+        let u = t * f;
+        let i = libm::floor(u);
+        let s = u - i;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "t ≥ 0, within the lattice"
+        )]
+        let k = (i as usize).min(row.len().saturating_sub(2));
+        let s = s * s * (3.0 - 2.0 * s);
+        sum += a * (row[k] * (1.0 - s) + row[k + 1] * s);
+        norm += a;
+        a *= 0.5;
+        f *= 2.0;
+    }
+    if norm > 0.0 { sum / norm } else { 0.5 }
+}
+
+/// `land` opened by the wood's width rule, as the checks apply it: an
+/// ellipse `grain`'s factor × the width along the grain and the width
+/// across (a circle on ply), at least `wall` across. Squashed along the
+/// grain, opened by a circle, stretched back.
+fn open_land(land: &[Shape], wall: i32, grain: &Grain, tol: i32) -> Result<Vec<Shape>, OpError> {
+    let a = i64::from(grain.milli.max(1_000));
+    let scale = |v: i32, up: bool| {
+        let v = i64::from(v);
+        i32::try_from(if up { v * a / 1_000 } else { v * 1_000 / a }).unwrap_or(0)
+    };
+    let map = |s: &[Shape], up: bool| -> Vec<Shape> {
+        s.iter()
+            .map(|sh| {
+                sh.iter()
+                    .map(|r| {
+                        let mut q: Vec<Point> = r
+                            .iter()
+                            .map(|p| {
+                                if grain.along_x {
+                                    Point::new(scale(p.x, up), p.y)
+                                } else {
+                                    Point::new(p.x, scale(p.y, up))
+                                }
+                            })
+                            .collect();
+                        q.dedup();
+                        q
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    // Across the grain the width rule is w; the wall asked for, if wider,
+    // across too.
+    let across = grain.min_width.max(scale(wall, false));
+    let half = across / 2 + 2 * tol;
+    let squashed = map(land, false);
+    let opened = offset(&offset(&squashed, -half, tol)?, half, tol)?;
+    Ok(map(&opened, true))
+}
+
+/// The sky `spec` cuts from the window inside `outline`'s rim (the holes
+/// of one landscape layer), at `min_gap` and the `grain` width rule,
+/// flattened within `tol`.
+///
+/// # Errors
+/// A silhouette outline, a rim that leaves no window, or a geometry
+/// failure.
+pub fn sky(
+    outline: &Outline,
+    spec: &Spec,
+    min_gap: i32,
+    grain: &Grain,
+    tol: i32,
+) -> Result<Vec<Shape>, String> {
+    let win = window(outline, spec.rim, tol).ok_or_else(|| {
+        "landscapes need a round or rectangular outline with room inside its rim".to_owned()
+    })?;
+    let geometry = |e: OpError| e.to_string();
+    let (x0, x1) = win
+        .iter()
+        .fold((i32::MAX, i32::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+    let (y0, y1) = win
+        .iter()
+        .fold((i32::MAX, i32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+    let (w, h) = (f64::from(x1 - x0), f64::from(y1 - y0));
+    // The noise: a lattice per octave, enough points to cross the window.
+    let hills = f64::from(spec.hills.max(100)) / 1_000.0;
+    let mut rng = Rng::new(spec.seed);
+    let octaves = spec.octaves.clamp(1, 6);
+    let lattice: Vec<Vec<f64>> = (0..octaves)
+        .map(|o| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a few hundred points"
+            )]
+            let n = (hills * f64::from(1_u32 << o)).ceil() as usize + 3;
+            (0..n).map(|_| rng.f64()).collect()
+        })
+        .collect();
+    let base = f64::from(y0) + h * f64::from(spec.horizon) / 1_000.0;
+    let amp = f64::from(spec.amp);
+    let focal = f64::from(spec.focal) / 1_000.0;
+    let lean = f64::from(spec.lean) / 1_000.0;
+    let y_at = |u: f64| {
+        // u: 0 at the window's left, 1 at its right.
+        let v = fbm(u * hills, &lattice);
+        // Ridged: folded about the middle so summits come to a point.
+        let noise = if spec.ridged {
+            let r = 1.0 - (v - 0.5).abs() * 2.0;
+            (r * r - 0.5) * 2.0
+        } else {
+            (v - 0.5) * 2.0
+        };
+        // A dip a third of the window wide, smooth to its edges.
+        let d = (u - focal) / (1.0 / 6.0);
+        let bump = if d.abs() < 1.0 {
+            let q = 1.0 - d * d;
+            q * q
+        } else {
+            0.0
+        };
+        // Lean lifts one side (y down: lifting is smaller y).
+        base - amp * noise - amp * lean * (0.5 - u) * 2.0 + f64::from(spec.dip) * bump
+    };
+    // Sample the skyline a little past the window each side.
+    let step = if spec.faceted {
+        w / (hills * 4.0).max(2.0)
+    } else {
+        500.0
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a window's width in steps"
+    )]
+    let n = ((w + 2_000.0) / step).ceil().max(2.0) as u32;
+    let margin = 1_000.0;
+    // The skyline keeps a gap and a wall inside the window's top and bottom
+    // edges, so no summit comes near the frame above (where filling the
+    // narrow sky between would leave a thin neck of wood) and no valley
+    // reaches it below: ridges meet the frame only at the sides, square on.
+    let keep = f64::from(min_gap + spec.wall);
+    #[expect(clippy::cast_possible_truncation, reason = "µm")]
+    let mut ring: Vec<Point> = (0..=n)
+        .map(|i| {
+            let x = f64::from(x0) - margin + (w + 2.0 * margin) * f64::from(i) / f64::from(n);
+            let u = (x - f64::from(x0)) / w;
+            let mut y = y_at(u);
+            let inside = x.clamp(f64::from(x0) + 1.0, f64::from(x1) - 1.0);
+            if let Some((top, bottom)) = span(&win, inside) {
+                y = if bottom - top > 2.0 * keep {
+                    y.clamp(top + keep, bottom - keep)
+                } else {
+                    (top + bottom) / 2.0
+                };
+            }
+            Point::new(x.round() as i32, y.round() as i32)
+        })
+        .collect();
+    let top = y0 - 2 * min_gap - 1_000;
+    ring.push(Point::new(x1 + 1_000, top));
+    ring.push(Point::new(x0 - 1_000, top));
+    let win_shape: Vec<Shape> = vec![vec![win]];
+    let raw = boolean(&win_shape, &[vec![ring]], Bool::Intersect).map_err(geometry)?;
+    // Sky narrower than a gap is filled; land thinner than a wall is cut.
+    let half_gap = min_gap / 2 + 2 * tol;
+    let opened = offset(
+        &offset(&raw, -half_gap, tol).map_err(geometry)?,
+        half_gap,
+        tol,
+    )
+    .map_err(geometry)?;
+    let land = boolean(&win_shape, &opened, Bool::Difference).map_err(geometry)?;
+    let land = open_land(&land, spec.wall, grain, tol).map_err(geometry)?;
+    // Cutting a land point back can leave the sky a sliver where a ridge
+    // meets the window's edge at a slant: opened again (that only joins
+    // land to the frame, never thins it).
+    let sky = boolean(&win_shape, &land, Bool::Difference).map_err(geometry)?;
+    let sky = offset(
+        &offset(&sky, -half_gap, tol).map_err(geometry)?,
+        half_gap,
+        tol,
+    )
+    .map_err(geometry)?;
+    // Land that no longer reaches the window's edge (a ridge's tip cut off
+    // at a thin neck) would fall out: it goes to the sky.
+    let land = boolean(&win_shape, &sky, Bool::Difference).map_err(geometry)?;
+    let edge = boolean(
+        &win_shape,
+        &offset(&win_shape, -4 * tol.max(10), tol).map_err(geometry)?,
+        Bool::Difference,
+    )
+    .map_err(geometry)?;
+    let mut loose = Vec::new();
+    for piece in land {
+        let one = std::slice::from_ref(&piece);
+        if boolean(one, &edge, Bool::Intersect)
+            .map_err(geometry)?
+            .is_empty()
+        {
+            loose.push(piece);
+        }
+    }
+    let sky = if loose.is_empty() {
+        sky
+    } else {
+        boolean(&sky, &loose, Bool::Union).map_err(geometry)?
+    };
+    Ok(sky
+        .into_iter()
+        .filter(|s| total_area2(std::slice::from_ref(s)) / 2 >= HOLE_MIN)
+        .collect())
+}
+
+/// The scene's layers, back first: `layers` skylines (2–9) for a window
+/// `height` µm high, seeded `seed`. The back layer is a solid backdrop
+/// (the sky); the others descend toward the front, alternate their lean,
+/// and dip together at one focal point: the farthest are peaked mountains,
+/// tallest and most jagged, the nearest low rolling hills.
+#[must_use]
+pub fn plan(
+    layers: u32,
+    height: i32,
+    rim: i32,
+    wall: i32,
+    faceted: bool,
+    seed: u64,
+) -> Vec<Option<Spec>> {
+    let n = layers.clamp(2, 9);
+    let mut rng = Rng::new(seed);
+    // The focal point on a third, left or right.
+    let focal = if rng.below(2) == 0 { 333 } else { 667 };
+    let lean_first = if rng.below(2) == 0 { 1 } else { -1 };
+    let art = n - 1;
+    (0..n)
+        .map(|i| {
+            if i == 0 {
+                return None;
+            }
+            // 0 for the farthest ridge, 1 for the nearest.
+            let t = if art > 1 {
+                f64::from(i - 1) / f64::from(art - 1)
+            } else {
+                0.5
+            };
+            #[expect(clippy::cast_possible_truncation, reason = "‰ and µm")]
+            let spec = Spec {
+                rim,
+                // The sky (above the farthest ridge) about 2/5 of the
+                // window; the nearest ridge in its lowest fifth.
+                horizon: (380.0 + 420.0 * t).round() as i32,
+                amp: (f64::from(height) * (0.17 - 0.07 * t)).round() as i32,
+                // Adjacent layers' frequencies at least 20% apart.
+                hills: (1_000.0 * (2.4 - 1.0 * t) * if i % 2 == 0 { 1.25 } else { 1.0 }).round()
+                    as i32,
+                octaves: 5 - u32::from(t > 0.25) - u32::from(t > 0.5) - u32::from(t > 0.75),
+                lean: 600 * lean_first * if i % 2 == 0 { -1 } else { 1 },
+                focal,
+                dip: (f64::from(height) * (0.06 + 0.04 * t)).round() as i32,
+                faceted,
+                ridged: t < 0.5,
+                wall,
+                seed: rng.next_u64(),
+            };
+            Some(spec)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ll_model::units::Um;
+
+    fn um(v: i32) -> Um {
+        Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO)
+    }
+
+    #[test]
+    fn layers_descend_and_each_cuts_one_clean_sky() {
+        let outline = Outline::RoundedRect {
+            w: um(240_000),
+            h: um(180_000),
+            r: um(6_000),
+        };
+        let plan = plan(6, 144_000, 18_000, 2_500, false, 7);
+        assert!(plan[0].is_none(), "the back is the sky");
+        let mut areas = Vec::new();
+        for s in plan.iter().flatten() {
+            let sky =
+                sky(&outline, s, 2_500, &Grain::PLY, 20).unwrap_or_else(|e| unreachable!("{e}"));
+            assert!(!sky.is_empty());
+            areas.push(total_area2(&sky) / 2);
+            // The sky stays inside the window.
+            for p in sky.iter().flatten().flatten() {
+                assert!(p.x.abs() <= 102_000 && p.y.abs() <= 72_000, "{p:?}");
+            }
+        }
+        // Nearer ridges sit lower: more sky on each layer toward the front,
+        // and about 2/5 of the window above the farthest.
+        assert!(areas.windows(2).all(|p| p[0] < p[1]), "{areas:?}");
+        let window = 204_000_i64 * 144_000;
+        assert!(
+            (window * 3 / 10..window / 2).contains(&areas[0]),
+            "{areas:?}"
+        );
+        // Same seed, same skylines; another seed, another.
+        let again = super::plan(6, 144_000, 18_000, 2_500, false, 7);
+        assert_eq!(again, plan);
+        assert_ne!(super::plan(6, 144_000, 18_000, 2_500, false, 8), plan);
+    }
+
+    #[test]
+    fn a_silhouette_is_refused() {
+        let s = Outline::Silhouette {
+            w: um(10_000),
+            h: um(10_000),
+            frame: um(0),
+            points: std::sync::Arc::new(vec![(0, 0), (10_000, 0), (0, 10_000)]),
+            regions: std::sync::Arc::new(Vec::new()),
+        };
+        let p = plan(3, 100_000, 10_000, 2_500, true, 1);
+        assert!(
+            p[1].as_ref()
+                .is_some_and(|s0| sky(&s, s0, 2_500, &Grain::PLY, 20).is_err())
+        );
+    }
+}

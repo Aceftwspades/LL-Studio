@@ -54,8 +54,9 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 25] = [
+pub const FAMILIES: [&str; 26] = [
     "lace",
+    "landscape",
     "frame",
     "web",
     "flower",
@@ -181,6 +182,30 @@ pub struct Ctx<'a> {
     /// bridge loose pieces ([`BRIDGED`]): their bars prefer to hide behind
     /// it.
     pub cover: Option<&'a [Shape]>,
+    /// Minimum width w, µm, and the grain rule: a wall across the grain
+    /// needs `grain_milli`/1000 × w (1000 on ply), the grain along x or y.
+    /// For families that shape their own walls freely (landscapes).
+    pub grain: Grain,
+}
+
+/// The wood's width rule (PLAN §6.3), as the checks apply it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grain {
+    /// Minimum width w, µm.
+    pub min_width: i32,
+    /// Grain factor a, thousandths (ply 1000).
+    pub milli: u32,
+    /// The grain runs along x (else y).
+    pub along_x: bool,
+}
+
+impl Grain {
+    /// Ply: 2.5 mm, no grain.
+    pub const PLY: Self = Self {
+        min_width: 2_500,
+        milli: 1_000,
+        along_x: true,
+    };
 }
 
 /// The families whose bars tie loose pieces back ([`ll_core::bridge`]):
@@ -1120,6 +1145,33 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
             };
             Ok(contours(vortex_holes(&spec, 0, 0)))
         }
+        "landscape" => {
+            // The back of a scene is its sky: a plain backdrop.
+            if p.count("backdrop", 0, (0, 1))? == 1 {
+                return Ok(BandHoles::default());
+            }
+            let (_, h) = outline.size();
+            let spec = crate::landscape::Spec {
+                rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, h / 3))?,
+                horizon: p.int("horizon", 500, (0, 1_000))?,
+                amp: p.len("amp", h / 10, (0, h))?,
+                hills: p.int("hills", 2_000, (100, 40_000))?,
+                octaves: p.count("octaves", 3, (1, 6))?,
+                lean: p.int("lean", 0, (-1_000, 1_000))?,
+                focal: p.int("focal", 500, (0, 1_000))?,
+                dip: p.len("dip", 0, (0, h))?,
+                faceted: p.count("faceted", 0, (0, 1))? == 1,
+                ridged: p.count("ridged", 0, (0, 1))? == 1,
+                wall: p.len("wall", 2_500, (500, 20_000))?,
+                seed: band.seed,
+            };
+            let sky = crate::landscape::sky(outline, &spec, ctx.min_gap, &ctx.grain, ctx.tol)
+                .map_err(FamilyError::Geometry)?;
+            Ok(BandHoles {
+                shapes: sky,
+                ..BandHoles::default()
+            })
+        }
         other => Err(FamilyError::Unknown(other.to_owned())),
     }
 }
@@ -1172,6 +1224,7 @@ mod tests {
         min_gap: 2_500,
         tol: 10,
         cover: None,
+        grain: crate::family::Grain::PLY,
     };
 
     #[test]
