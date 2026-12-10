@@ -67,6 +67,9 @@ pub struct LayerIn {
     pub closed: usize,
     /// Open pieces left out (their ends meet nothing within [`SNAP`]).
     pub open: usize,
+    /// Cuts drawn twice (or more), kept once: read even–odd, a line drawn
+    /// twice would cancel itself out.
+    pub doubles: usize,
 }
 
 /// What a file gave.
@@ -459,6 +462,11 @@ fn chain(mut open: Vec<Vec<P>>) -> (Vec<Vec<P>>, usize, usize) {
     (rings, used, left)
 }
 
+/// What's said about cuts drawn twice.
+fn doubles_note(name: &str, n: usize) -> String {
+    format!("{name}: {n} cut(s) drawn twice, kept once (the laser would cut them twice)")
+}
+
 /// What was said about clips.
 fn clip_notes(name: &str, f: &Found) -> Vec<String> {
     let mut notes = Vec::new();
@@ -508,12 +516,68 @@ fn layer(name: String, pieces: Vec<Piece>) -> LayerIn {
         })
         .filter(|q| q.len() >= 3)
         .collect();
+    let (rings, doubles) = drop_doubles(rings);
     LayerIn {
         name,
         rings,
         closed,
         open: left,
+        doubles,
     }
+}
+
+/// Two cuts this close (µm) everywhere are one line drawn twice.
+const SAME_LINE: i64 = 20;
+
+/// Squared distance from `p` to the segment `a`–`b`, µm².
+fn dist2(p: (i32, i32), a: (i32, i32), b: (i32, i32)) -> f64 {
+    let (px, py) = (f64::from(p.0), f64::from(p.1));
+    let (ax, ay) = (f64::from(a.0), f64::from(a.1));
+    let (dx, dy) = (f64::from(b.0) - ax, f64::from(b.1) - ay);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (ex, ey) = (ax + t * dx - px, ay + t * dy - py);
+    ex * ex + ey * ey
+}
+
+/// Whether rings `a` and `b` are the same line, drawn twice (either way
+/// round, from any start): boxes within [`SAME_LINE`], areas within 0.1%,
+/// and every point of each within [`SAME_LINE`] of the other.
+fn same_line(a: &[(i32, i32)], b: &[(i32, i32)]) -> bool {
+    let (ba, bb) = (bbox(a), bbox(b));
+    let near = |x: i32, y: i32| (i64::from(x) - i64::from(y)).abs() <= SAME_LINE;
+    if !(near(ba.0, bb.0) && near(ba.1, bb.1) && near(ba.2, bb.2) && near(ba.3, bb.3)) {
+        return false;
+    }
+    let (aa, ab) = (area2(a).abs(), area2(b).abs());
+    if (aa - ab).abs() * 1_000 > aa.max(1) {
+        return false;
+    }
+    #[expect(clippy::cast_precision_loss, reason = "µm, small")]
+    let tol2 = (SAME_LINE * SAME_LINE) as f64;
+    let on = |p: (i32, i32), r: &[(i32, i32)]| {
+        let n = r.len();
+        (0..n).any(|k| dist2(p, r[k], r[(k + 1) % n]) <= tol2)
+    };
+    a.iter().all(|&p| on(p, b)) && b.iter().all(|&p| on(p, a))
+}
+
+/// `rings` less any that repeat an earlier one; and how many were dropped.
+fn drop_doubles(rings: Vec<Vec<(i32, i32)>>) -> (Vec<Vec<(i32, i32)>>, usize) {
+    let mut kept: Vec<Vec<(i32, i32)>> = Vec::with_capacity(rings.len());
+    let mut dropped = 0;
+    for r in rings {
+        if kept.iter().any(|k| same_line(k, &r)) {
+            dropped += 1;
+        } else {
+            kept.push(r);
+        }
+    }
+    (kept, dropped)
 }
 
 /// Matching outlines laid out side by side may differ by this much in
@@ -627,6 +691,7 @@ fn side_by_side(l: &LayerIn) -> Option<Vec<LayerIn>> {
                         .collect(),
                     closed: if k == 0 { l.closed } else { 0 },
                     open: if k == 0 { l.open } else { 0 },
+                    doubles: if k == 0 { l.doubles } else { 0 },
                 }
             })
             .collect(),
@@ -691,6 +756,9 @@ pub fn read(text: &str, name: &str, dpi: Dpi) -> Result<Layers, LayersError> {
     }
     notes.extend(clip_notes(name, &found_all));
     for l in &layers {
+        if l.doubles > 0 {
+            notes.push(doubles_note(&l.name, l.doubles));
+        }
         if l.closed > 0 {
             notes.push(format!(
                 "{}: {} open line(s) joined into closed cuts (ends within 0.2 mm)",
@@ -751,6 +819,9 @@ pub fn read_files(files: &[(&str, &str)], dpi: Dpi) -> Result<Layers, LayersErro
         }
         out.notes.extend(clip_notes(name, &f));
         let l = layer((*name).to_owned(), f.pieces);
+        if l.doubles > 0 {
+            out.notes.push(doubles_note(name, l.doubles));
+        }
         if l.closed > 0 {
             out.notes.push(format!(
                 "{name}: {} open line(s) joined into closed cuts",
@@ -847,6 +918,30 @@ mod tests {
           <rect x="10" y="10" width="50" height="50"/><rect x="20" y="20" width="10" height="10"/>
         </svg>"#;
         assert_eq!(read(one, "one", Dpi::Css).map(|l| l.layers.len()), Ok(1));
+    }
+
+    #[test]
+    fn a_cut_drawn_twice_is_kept_once() {
+        // A square with a window, the window drawn again from another
+        // corner and the other way round, and the square a third time.
+        // Even–odd, a doubled line would cancel: the window would close.
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+          <rect x="0" y="0" width="100" height="100"/>
+          <rect x="20" y="20" width="60" height="60"/>
+          <polygon points="80,80 80,20 20,20 20,80"/>
+          <path d="M 0 0 H 100 V 100 H 0 Z"/>
+          <polygon points="20,20 80,20 20,80"/>
+        </svg>"#;
+        let l = read(svg, "twice", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        let x = &l.layers[0];
+        // The triangle shares the window's box and two sides, but not its
+        // area: it stays.
+        assert_eq!((x.rings.len(), x.doubles), (3, 2));
+        assert!(
+            l.notes.iter().any(|n| n.contains("2 cut(s) drawn twice")),
+            "{:?}",
+            l.notes
+        );
     }
 
     #[test]
