@@ -119,6 +119,35 @@ pub fn matrix(piece: &Piece, strip: &Strip) -> Option<Matrix> {
         TOL_FULL,
     )
     .ok()?;
+    // Less the spacer stacks the board stands on (they'd stand on the
+    // strip): each disc, grown by half the strip and 0.5 mm.
+    let reach = crate::pipeline::SPACER.0 / 2 + strip.width / 2 + 500;
+    let discs: Vec<Shape> = crate::pipeline::spacer_centres(&piece.outline)
+        .into_iter()
+        .map(|c| {
+            let mut ring: Vec<Point> = (0..32)
+                .map(|k| {
+                    let a = core::f64::consts::TAU * f64::from(k) / 32.0;
+                    // The 32-gon's flats on the circle.
+                    let r = f64::from(reach) / libm::cos(core::f64::consts::PI / 32.0);
+                    #[expect(clippy::cast_possible_truncation, reason = "within the piece")]
+                    Point::new(
+                        c.x + libm::round(r * libm::cos(a)) as i32,
+                        c.y + libm::round(r * libm::sin(a)) as i32,
+                    )
+                })
+                .collect();
+            if area2(&ring) < 0 {
+                ring.reverse();
+            }
+            vec![ring]
+        })
+        .collect();
+    let inner = if discs.is_empty() {
+        inner
+    } else {
+        ll_core::ops::boolean(&inner, &discs, ll_core::ops::Bool::Difference).ok()?
+    };
     let rings: Vec<Vec<Point>> = inner.iter().flatten().cloned().collect();
     let (lo, hi) = rings
         .iter()
@@ -265,6 +294,35 @@ pub fn of(piece: &Piece) -> Option<Matrix> {
 mod tests {
     use super::*;
     use ll_gen::recipe::{Wood, mandala_piece};
+
+    #[test]
+    fn runs_keep_clear_of_the_boards_spacer_stacks() {
+        for d in [120_000, 150_000, 200_000, 250_000, 290_000] {
+            for strip in [
+                "btf-ws2812b-eco-60-ip30",
+                "btf-ws2812b-144-ip30",
+                "btf-ws2812b-30-ip67",
+            ] {
+                let p = mandala_piece(3, d, 6_000, Wood::PLY);
+                let s = ll_model::led::strip(strip).unwrap_or_else(|| unreachable!());
+                let Some(m) = matrix(&p, &s) else { continue };
+                let r = crate::pipeline::SPACER.0 / 2;
+                for c in crate::pipeline::spacer_centres(&p.outline) {
+                    for run in &m.runs {
+                        // The strip's rectangle against the disc.
+                        let (x0, x1) = (run.from.min(run.to), run.from.max(run.to));
+                        let dx = (x0 - c.x).max(c.x - x1).max(0);
+                        let dy = ((run.y - c.y).abs() - s.width / 2).max(0);
+                        let gap = libm::hypot(f64::from(dx), f64::from(dy)) - f64::from(r);
+                        assert!(
+                            gap >= 0.0,
+                            "{d} {strip}: run {run:?} hits the stack at {c:?} ({gap:.0} µm)"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn runs_fill_the_shape_in_whole_leds_and_snake() {
