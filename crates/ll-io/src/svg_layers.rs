@@ -6,8 +6,11 @@
 //!   ([`Dpi`]). Every transform, nested group and `<use>` applies.
 //! - **Shapes:** `path` (every command; curves flattened within 0.01 mm),
 //!   `polygon`, `polyline`, `line`, `rect`, `circle`, `ellipse`. Text and
-//!   images are reported and left out; clip paths and masks are reported
-//!   (their shapes are not used).
+//!   images are reported and left out. A clip path of one convex shape (a
+//!   rectangle, circle, ellipse or convex polygon: an artboard crop, a
+//!   round window) is applied as a boolean: closed cuts under it are cut
+//!   to it, open lines keep their runs inside it. Masks, and clips of
+//!   several or concave shapes, are reported and not applied.
 //! - **Cut lines:** a laser file's lines are often open pieces. An open
 //!   piece whose ends meet within [`SNAP`], or pieces that chain end to end
 //!   within it, close into rings; anything left open is reported.
@@ -99,7 +102,143 @@ struct Found {
     pieces: Vec<Piece>,
     text: usize,
     images: usize,
+    /// Clip paths or masks not applied.
     clips: usize,
+    /// Clip paths applied.
+    clipped: usize,
+}
+
+/// Whether ring `r` (closed, 3 points or more) is convex, and if so the
+/// sign of its turn (+1 or −1).
+fn convex(r: &[P]) -> Option<f64> {
+    let n = r.len();
+    if n < 3 {
+        return None;
+    }
+    let mut turn: i8 = 0;
+    for k in 0..n {
+        let (a, b, c) = (r[k], r[(k + 1) % n], r[(k + 2) % n]);
+        let x = (b.0 - a.0) * (c.1 - b.1) - (b.1 - a.1) * (c.0 - b.0);
+        if x.abs() <= 1e-12 {
+            continue;
+        }
+        let sx = if x > 0.0 { 1 } else { -1 };
+        if turn == 0 {
+            turn = sx;
+        } else if sx != turn {
+            return None;
+        }
+    }
+    (turn != 0).then_some(f64::from(turn))
+}
+
+/// How far `p` is inside the edge `a`→`b` of a convex ring turning `turn`
+/// (positive inside).
+fn side(a: P, b: P, p: P, turn: f64) -> f64 {
+    turn * ((b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0))
+}
+
+/// Closed ring `r` cut to the convex ring `clip` (Sutherland–Hodgman). A
+/// ring that leaves and comes back gets zero-width runs along the clip's
+/// edge, which the even–odd reading drops.
+fn clip_ring(r: &[P], clip: &[P], turn: f64) -> Vec<P> {
+    let mut out = r.to_vec();
+    let n = clip.len();
+    for k in 0..n {
+        let (a, b) = (clip[k], clip[(k + 1) % n]);
+        let input = std::mem::take(&mut out);
+        let m = input.len();
+        for i in 0..m {
+            let (p, q) = (input[i], input[(i + 1) % m]);
+            let (sp, sq) = (side(a, b, p, turn), side(a, b, q, turn));
+            if sp >= 0.0 {
+                out.push(p);
+            }
+            if (sp >= 0.0) != (sq >= 0.0) {
+                let t = sp / (sp - sq);
+                out.push((p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1)));
+            }
+        }
+        if out.is_empty() {
+            break;
+        }
+    }
+    out
+}
+
+/// Open line `l` cut to the convex ring `clip` (Cyrus–Beck): the runs of
+/// it inside.
+fn clip_line(l: &[P], clip: &[P], turn: f64) -> Vec<Vec<P>> {
+    let n = clip.len();
+    let mut runs: Vec<Vec<P>> = Vec::new();
+    let mut joined = false;
+    for w in l.windows(2) {
+        let (p, q) = (w[0], w[1]);
+        let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+        for k in 0..n {
+            let (a, b) = (clip[k], clip[(k + 1) % n]);
+            let (sp, sq) = (side(a, b, p, turn), side(a, b, q, turn));
+            if sp < 0.0 && sq < 0.0 {
+                t0 = 1.0;
+                t1 = 0.0;
+                break;
+            }
+            if sp < 0.0 {
+                t0 = t0.max(sp / (sp - sq));
+            } else if sq < 0.0 {
+                t1 = t1.min(sp / (sp - sq));
+            }
+        }
+        if t0 >= t1 {
+            joined = false;
+            continue;
+        }
+        let at = |t: f64| (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1));
+        if joined && t0 <= 0.0 {
+            if let Some(r) = runs.last_mut() {
+                r.push(at(t1));
+            }
+        } else {
+            runs.push(vec![at(t0), at(t1)]);
+        }
+        joined = t1 >= 1.0;
+    }
+    runs
+}
+
+/// The one convex ring of the clip path `url(#id)` on an element whose
+/// user space is `m`, in drawing mm; `None` if it isn't that (a mask, a
+/// clip in bounding-box units, several shapes, a concave one).
+fn clip_of(doc: &Document<'_>, url: &str, m: Tf, scale: f64, depth: u32) -> Option<(Vec<P>, f64)> {
+    let id = url.trim().strip_prefix("url(")?.strip_suffix(')')?;
+    let id = id
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .strip_prefix('#')?;
+    let c = doc
+        .descendants()
+        .find(|d| d.tag_name().name() == "clipPath" && d.attribute("id") == Some(id))?;
+    if c.attribute("clipPathUnits") == Some("objectBoundingBox") {
+        return None;
+    }
+    let cm = c
+        .attribute("transform")
+        .map_or(m, |t| mul(&m, &transform(t)));
+    let mut f = Found::default();
+    for k in c.children().filter(Node::is_element) {
+        walk(doc, k, cm, scale, &mut f, depth + 1);
+    }
+    let [one] = f.pieces.as_slice() else {
+        return None;
+    };
+    if !one.closed {
+        return None;
+    }
+    let mut r = one.pts.clone();
+    if r.len() > 1 && r.first() == r.last() {
+        r.pop();
+    }
+    convex(&r).map(|turn| (r, turn))
 }
 
 fn walk(doc: &Document<'_>, n: Node<'_, '_>, m: Tf, scale: f64, out: &mut Found, depth: u32) {
@@ -109,9 +248,46 @@ fn walk(doc: &Document<'_>, n: Node<'_, '_>, m: Tf, scale: f64, out: &mut Found,
     let m = n
         .attribute("transform")
         .map_or(m, |t| mul(&m, &transform(t)));
-    if n.attribute("clip-path").is_some() || n.attribute("mask").is_some() {
+    if n.attribute("mask").is_some() {
         out.clips += 1;
     }
+    if let Some(url) = n.attribute("clip-path") {
+        if let Some((clip, turn)) = clip_of(doc, url, m, scale, depth) {
+            // What's under the clip, cut to it: closed rings stay closed
+            // (their part inside), open lines keep their runs inside.
+            let mut under = Found::default();
+            body(doc, n, m, scale, &mut under, depth);
+            for p in under.pieces {
+                if p.closed {
+                    let r = clip_ring(&p.pts, &clip, turn);
+                    if r.len() >= 3 {
+                        out.pieces.push(Piece {
+                            pts: r,
+                            closed: true,
+                        });
+                    }
+                } else {
+                    for run in clip_line(&p.pts, &clip, turn) {
+                        out.pieces.push(Piece {
+                            pts: run,
+                            closed: false,
+                        });
+                    }
+                }
+            }
+            out.text += under.text;
+            out.images += under.images;
+            out.clips += under.clips;
+            out.clipped += under.clipped + 1;
+            return;
+        }
+        out.clips += 1;
+    }
+    body(doc, n, m, scale, out, depth);
+}
+
+/// An element's own shapes and its children's, its transform `m` applied.
+fn body(doc: &Document<'_>, n: Node<'_, '_>, m: Tf, scale: f64, out: &mut Found, depth: u32) {
     let ell = |cx: f64, cy: f64, rx: f64, ry: f64| -> Vec<P> {
         // Enough sides for the chord error to stay within TOL.
         let r = rx.max(ry) * scale;
@@ -281,6 +457,24 @@ fn chain(mut open: Vec<Vec<P>>) -> (Vec<Vec<P>>, usize, usize) {
         }
     }
     (rings, used, left)
+}
+
+/// What was said about clips.
+fn clip_notes(name: &str, f: &Found) -> Vec<String> {
+    let mut notes = Vec::new();
+    if f.clipped > 0 {
+        notes.push(format!(
+            "{name}: {} clip path(s) applied: the shapes under them are cut to them",
+            f.clipped
+        ));
+    }
+    if f.clips > 0 {
+        notes.push(format!(
+            "{name}: {} clip path(s) or mask(s) not applied (masks, and clips that aren't one convex shape): the shapes under them are used whole",
+            f.clips
+        ));
+    }
+    notes
 }
 
 /// One layer's pieces as rings in µm.
@@ -482,6 +676,7 @@ pub fn read(text: &str, name: &str, dpi: Dpi) -> Result<Layers, LayersError> {
             found_all.text += f.text;
             found_all.images += f.images;
             found_all.clips += f.clips;
+            found_all.clipped += f.clipped;
         }
     }
     let mut notes = Vec::new();
@@ -494,12 +689,7 @@ pub fn read(text: &str, name: &str, dpi: Dpi) -> Result<Layers, LayersError> {
     if found_all.images > 0 {
         notes.push(format!("{}: {} image(s) left out", name, found_all.images));
     }
-    if found_all.clips > 0 {
-        notes.push(format!(
-            "{}: {} clip path(s) or mask(s) not applied: the shapes under them are used whole",
-            name, found_all.clips
-        ));
-    }
+    notes.extend(clip_notes(name, &found_all));
     for l in &layers {
         if l.closed > 0 {
             notes.push(format!(
@@ -549,6 +739,17 @@ pub fn read_files(files: &[(&str, &str)], dpi: Dpi) -> Result<Layers, LayersErro
         for c in root.children().filter(Node::is_element) {
             walk(&doc, c, m, scale, &mut f, 0);
         }
+        if f.text > 0 {
+            out.notes.push(format!(
+                "{name}: {} text element(s) left out: turn text into paths to cut it",
+                f.text
+            ));
+        }
+        if f.images > 0 {
+            out.notes
+                .push(format!("{name}: {} image(s) left out", f.images));
+        }
+        out.notes.extend(clip_notes(name, &f));
         let l = layer((*name).to_owned(), f.pieces);
         if l.closed > 0 {
             out.notes.push(format!(
@@ -646,6 +847,65 @@ mod tests {
           <rect x="10" y="10" width="50" height="50"/><rect x="20" y="20" width="10" height="10"/>
         </svg>"#;
         assert_eq!(read(one, "one", Dpi::Css).map(|l| l.layers.len()), Ok(1));
+    }
+
+    #[test]
+    fn a_convex_clip_path_cuts_what_is_under_it() {
+        // A 100 mm square cropped to the left half by a clip rectangle in
+        // a translated group, with a line across it; a concave (L-shaped)
+        // clip and a mask are reported, not applied.
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200">
+          <defs>
+            <clipPath id="half"><rect x="0" y="0" width="50" height="100"/></clipPath>
+            <clipPath id="ell"><polygon points="0,0 20,0 20,10 10,10 10,20 0,20"/></clipPath>
+          </defs>
+          <g transform="translate(10,10)" clip-path="url(#half)">
+            <rect x="0" y="0" width="100" height="100"/>
+            <line x1="-20" y1="50" x2="120" y2="50"/>
+          </g>
+          <rect x="150" y="150" width="20" height="20" clip-path="url(#ell)"/>
+          <rect x="150" y="10" width="20" height="20" mask="url(#m)"/>
+        </svg>"#;
+        let l = read(svg, "crop", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        let x = &l.layers[0];
+        let boxes: Vec<_> = x.rings.iter().map(|r| bbox(r)).collect();
+        assert!(
+            boxes.contains(&(10_000, 10_000, 60_000, 110_000)),
+            "{boxes:?}"
+        );
+        // The line keeps its run inside, from the square's edge to the
+        // clip's: an open line, left out and reported.
+        assert_eq!(x.open, 1);
+        assert!(
+            l.notes.iter().any(|n| n.contains("1 clip path(s) applied")),
+            "{:?}",
+            l.notes
+        );
+        assert!(
+            l.notes
+                .iter()
+                .any(|n| n.contains("2 clip path(s) or mask(s) not applied")),
+            "{:?}",
+            l.notes
+        );
+        // The clips' own shapes aren't cut.
+        assert_eq!(x.rings.len(), 3);
+        // Cyrus–Beck on a line: one run inside a 10 mm square.
+        let sq = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        let turn = convex(&sq).unwrap_or(1.0);
+        let runs = clip_line(&[(-5.0, 5.0), (5.0, 5.0), (15.0, 5.0)], &sq, turn);
+        assert_eq!(runs, vec![vec![(0.0, 5.0), (5.0, 5.0), (10.0, 5.0)]]);
+        assert!(
+            convex(&[
+                (0.0, 0.0),
+                (2.0, 0.0),
+                (2.0, 1.0),
+                (1.0, 1.0),
+                (1.0, 2.0),
+                (0.0, 2.0)
+            ])
+            .is_none()
+        );
     }
 
     #[test]
