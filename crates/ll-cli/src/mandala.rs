@@ -74,6 +74,8 @@ pub(crate) struct Options {
     pub(crate) seed: u64,
     /// `--no-sun`: a landscape's sky left whole.
     pub(crate) no_sun: bool,
+    /// `--no-trees`: a landscape's ridges bare.
+    pub(crate) no_trees: bool,
     /// Glued flat (with registration pins) instead of spaced.
     pub(crate) glued: bool,
     /// Outline fence rings (glued).
@@ -218,6 +220,7 @@ impl Default for Options {
             faceted: false,
             seed: 1,
             no_sun: false,
+            no_trees: false,
             folk: None,
             glued: false,
             fence: false,
@@ -334,7 +337,19 @@ pub(crate) fn piece(o: &Options) -> Piece {
     });
     let mut p = if o.landscape {
         let (w, h) = o.rect.map_or((o.diameter, 0), |(w, h, _)| (w, h));
-        ll_gen::recipe::landscape_piece(o.layers, w, h, gap, wood, o.faceted, !o.no_sun, o.seed)
+        ll_gen::recipe::landscape_piece(
+            o.layers,
+            w,
+            h,
+            gap,
+            wood,
+            ll_gen::recipe::Scene {
+                faceted: o.faceted,
+                sun: !o.no_sun,
+                trees: !o.no_trees,
+                seed: o.seed,
+            },
+        )
     } else if o.sunflower {
         ll_gen::recipe::sunflower_piece(o.layers, d, gap, wood)
     } else if o.guilloche {
@@ -1519,11 +1534,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 o.shape = Some(o.shape.take().flatten());
                 o.folk = Some(p.name.to_owned());
             }
-            "--faceted" | "--no-sun" => {
-                if name == "--faceted" {
-                    o.faceted = true;
-                } else {
-                    o.no_sun = true;
+            "--faceted" | "--no-sun" | "--no-trees" => {
+                match name {
+                    "--faceted" => o.faceted = true,
+                    "--no-sun" => o.no_sun = true,
+                    _ => o.no_trees = true,
                 }
                 i += 1;
                 continue;
@@ -1906,8 +1921,10 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             read.notes,
         ));
     }
-    if !o.landscape && (o.faceted || o.no_sun || o.seed != 1) {
-        return Err("--faceted, --no-sun and --seed go with --style landscape".to_owned());
+    if !o.landscape && (o.faceted || o.no_sun || o.no_trees || o.seed != 1) {
+        return Err(
+            "--faceted, --no-sun, --no-trees and --seed go with --style landscape".to_owned(),
+        );
     }
     if o.import.is_none() && o.import_opts != ll_engine::byo::Opts::default() {
         return Err("--replace-frame and --bridge go with --import".to_owned());

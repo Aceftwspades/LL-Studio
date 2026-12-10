@@ -1249,26 +1249,51 @@ pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     )
 }
 
+/// A landscape scene's choices ([`landscape_piece`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scene {
+    /// Straight-sided ridges.
+    pub faceted: bool,
+    /// A sun (or moon) cut through the sky at the focal point, setting
+    /// behind the farthest ridge.
+    pub sun: bool,
+    /// Pines on the nearest ridges, in odd groups.
+    pub trees: bool,
+    /// The skylines' and trees' seed.
+    pub seed: u64,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            faceted: false,
+            sun: true,
+            trees: true,
+            seed: 1,
+        }
+    }
+}
+
 /// A **landscape scene** ([`crate::landscape`]) `w` × `h` µm (a circle
 /// `w` across when `h` is 0), `layers` deep (2–9: a plain sky at the back,
 /// ridges in front, the nearest lowest), spaced `gap` µm, seeded `seed`;
-/// faceted ridges if asked, and a sun (or moon) cut through the sky at the
-/// focal point, setting behind the farthest ridge, if asked.
-#[expect(clippy::too_many_arguments, reason = "a scene's choices")]
-pub fn landscape_piece(
-    layers: u32,
-    w: i32,
-    h: i32,
-    gap: i32,
-    wood: Wood,
-    faceted: bool,
-    sun: bool,
-    seed: u64,
-) -> Piece {
+/// made as `scene` says.
+pub fn landscape_piece(layers: u32, w: i32, h: i32, gap: i32, wood: Wood, scene: Scene) -> Piece {
+    let Scene {
+        faceted,
+        sun,
+        trees,
+        seed,
+    } = scene;
     let n = layers.clamp(2, 9);
     let rim = MANDALA_RIM;
     let height = if h > 0 { h } else { w } - 2 * rim;
-    let plan = crate::landscape::plan(n, height, rim, wood.wall, faceted, seed);
+    let mut plan = crate::landscape::plan(n, height, rim, wood.wall, faceted, seed);
+    if !trees {
+        for s in plan.iter_mut().flatten() {
+            s.trees = 0;
+        }
+    }
     let plans: Vec<LayerPlan> = plan
         .iter()
         .enumerate()
@@ -1312,6 +1337,8 @@ pub fn landscape_piece(
                             ("dip", len(s.dip)),
                             ("faceted", ParamValue::Int(i64::from(s.faceted))),
                             ("ridged", ParamValue::Int(i64::from(s.ridged))),
+                            ("trees", ParamValue::Int(i64::from(s.trees))),
+                            ("tree", len(s.tree)),
                             ("wall", len(s.wall)),
                         ],
                     ))

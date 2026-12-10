@@ -228,7 +228,14 @@ fn new_document_shaped(
             .unwrap_or_else(|| ll_gen::recipe::shape_piece(layers, d, gap, wood, None)),
         Style::Landscape => {
             let (w, h) = if rect { (d, size) } else { (size, 0) };
-            ll_gen::recipe::landscape_piece(layers, w, h, gap, wood, false, true, 1)
+            ll_gen::recipe::landscape_piece(
+                layers,
+                w,
+                h,
+                gap,
+                wood,
+                ll_gen::recipe::Scene::default(),
+            )
         }
     };
     if glued {

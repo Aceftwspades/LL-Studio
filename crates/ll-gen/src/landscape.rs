@@ -5,30 +5,35 @@
 //! - **Skyline:** 1D fractal noise (value noise in `octaves` octaves, each
 //!   twice the last's frequency at half its height) across the window,
 //!   `hills` features wide, `amp` high, about the layer's `horizon`.
-//!   *Organic* skylines follow it every half millimetre; *faceted* ones
-//!   join points a quarter of a hill apart with straight lines. *Ridged*
-//!   noise (folded about its middle) gives the far layers peaked summits;
-//!   the near ones roll.
+//!   *Organic* skylines follow it every 1.5 mm (its finest hills are a
+//!   few mm across); *faceted* ones join points a quarter of a hill apart
+//!   with straight lines. *Ridged* noise (folded about its middle) gives
+//!   the far layers peaked summits; the near ones roll.
 //! - **Coulisse:** `lean` tilts the layer's land up on one side (the stage
 //!   wings of a theatre: alternate layers lean opposite ways, so each
 //!   frames the next), and every layer dips at the `focal` point, the gap
 //!   the eye goes to.
-//! - **Cut clean:** sky notches narrower than the minimum gap are filled
-//!   and land points thinner than a wall are cut back, by the wood's own
-//!   width rule (on solid wood an ellipse the grain factor wider along the
-//!   grain, as the checks apply it): the sky opened by half a gap, then
-//!   the land by half a wall, then the sky again, for a
-//!   ridge meeting the window's edge at a slant); sky pieces under
-//!   [`crate::web::HOLE_MIN`] stay wood.
-//!
-//! The land stays one piece with the frame round the window: land that
-//! would stand loose in the sky (a ridge's tip cut off at a thin neck) is
-//! cut away with it.
+//! - **Trees:** `trees` groups of 1, 3 or 5 pines (odd groupings) stand on
+//!   the ridge, placed by dart throwing clear of the focal dip and each
+//!   other, each a broad triangle sunk into the ridge.
+//! - **Cut clean:** the skyline keeps a gap and a wall inside the window's
+//!   top and bottom, so ridges meet the frame only at the sides. Sky
+//!   narrower than the minimum gap is filled and land thinner than the
+//!   wood's width rule cut back (on solid wood an ellipse the grain factor
+//!   wider along the grain, as the checks apply it), by turns until
+//!   neither changes, the land last, opened with a ring of frame so where
+//!   a ridge meets the frame isn't a corner. Sky pockets closed in by wood
+//!   are filled, sky under [`crate::web::HOLE_MIN`] stays wood, and wood
+//!   not joined to the rest goes to the sky, so each layer's land is one
+//!   piece with the frame. A layer with trees is then checked as the
+//!   validator will; trees near a finding are left off and the layer cut
+//!   again, and if it still isn't clean the ridge goes bare.
 
 use crate::family::Grain;
 use crate::web::HOLE_MIN;
 use ll_core::geom::Point;
 use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
+use ll_core::validate::{connectivity, min_width_grain};
 use ll_model::project::Outline;
 use ll_model::rng::Rng;
 
@@ -58,8 +63,12 @@ pub struct Spec {
     pub ridged: bool,
     /// Wall: the thinnest land kept, µm.
     pub wall: i32,
-    /// The noise's seed.
+    /// The noise's seed (and the trees').
     pub seed: u64,
+    /// Groups of pine trees on the ridge (0: none).
+    pub trees: u32,
+    /// A tree's height, µm.
+    pub tree: i32,
 }
 
 /// The window inside `outline`'s rim, flattened within `tol`; `None` for
@@ -254,6 +263,76 @@ fn open_land(land: &[Shape], wall: i32, grain: &Grain, tol: i32) -> Result<Vec<S
     Ok(map(&opened, true))
 }
 
+/// One pine, centred on `x`, standing on `base` (y down), `h` high: a
+/// tall triangle, as layered scenes cut them (tiers and a trunk would close
+/// slivers of sky between them), sunk a fifth of its height into the ridge
+/// so it stays joined where the ridge slopes.
+fn pine(x: f64, base: f64, h: f64) -> Shape {
+    #[expect(clippy::cast_possible_truncation, reason = "µm")]
+    let pt = |px: f64, py: f64| Point::new(px.round() as i32, py.round() as i32);
+    // 0.3 × its height each side at the ridge: broad enough to read as a
+    // pine once the width rule rounds its point.
+    let half = 0.3 * h * 1.2;
+    // Clockwise on screen (y down), as the outlines are.
+    vec![vec![
+        pt(x - half, base + 0.2 * h),
+        pt(x, base - h),
+        pt(x + half, base + 0.2 * h),
+    ]]
+}
+
+/// The trees `spec` asks for on its ridge: `trees` groups of 1, 3 or 5
+/// pines (odd groupings), placed by dart throwing (Poisson-disc) along the
+/// window `x0`..`x0 + w`, clear of the focal dip and of each other, each
+/// standing on `skyline` and no taller than its `ceiling` allows.
+fn trees(
+    spec: &Spec,
+    x0: i32,
+    w: f64,
+    skyline: &dyn Fn(f64) -> f64,
+    ceiling: &dyn Fn(f64) -> Option<f64>,
+) -> Vec<(f64, Shape)> {
+    if spec.trees == 0 || spec.tree <= 0 {
+        return Vec::new();
+    }
+    let mut rng = Rng::new(spec.seed ^ 0x7265_6573);
+    let h0 = f64::from(spec.tree);
+    let width = 0.6 * h0;
+    let focal = f64::from(spec.focal) / 1_000.0;
+    let mut centres: Vec<f64> = Vec::new();
+    for _ in 0..spec.trees {
+        for _ in 0..40 {
+            let u = rng.range_f64(0.08, 0.92);
+            let x = f64::from(x0) + u * w;
+            if (u - focal).abs() < 0.2 || centres.iter().any(|c| (c - x).abs() < 3.0 * width) {
+                continue;
+            }
+            centres.push(x);
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    for c in centres {
+        let n = [1, 3, 3, 5][usize::try_from(rng.below(4)).unwrap_or(0)];
+        for k in 0..n {
+            let off = (f64::from(k) - f64::from(n - 1) / 2.0) * width * rng.range_f64(0.55, 0.8);
+            let x = c + off;
+            // The middle of a group tallest.
+            let middle = 1.0 - 0.25 * (f64::from(k) - f64::from(n - 1) / 2.0).abs() / 2.0;
+            let mut h = h0 * middle * rng.range_f64(0.8, 1.1);
+            let base = skyline(x);
+            if let Some(top) = ceiling(x) {
+                h = h.min(base - top);
+            }
+            // A tree under 8 walls tall is mostly its rounded point: left off.
+            if h > 8.0 * f64::from(spec.wall) {
+                out.push((x, pine(x, base, h)));
+            }
+        }
+    }
+    out
+}
+
 /// The sky `spec` cuts from the window inside `outline`'s rim (the holes
 /// of one landscape layer), at `min_gap` and the `grain` width rule,
 /// flattened within `tol`.
@@ -323,7 +402,7 @@ pub fn sky(
     let step = if spec.faceted {
         w / (hills * 4.0).max(2.0)
     } else {
-        500.0
+        1_500.0
     };
     #[expect(
         clippy::cast_possible_truncation,
@@ -337,76 +416,186 @@ pub fn sky(
     // narrow sky between would leave a thin neck of wood) and no valley
     // reaches it below: ridges meet the frame only at the sides, square on.
     let keep = f64::from(min_gap + spec.wall);
+    let room = |x: f64| span(&win, x.clamp(f64::from(x0) + 1.0, f64::from(x1) - 1.0));
+    let skyline = |x: f64| {
+        let y = y_at((x - f64::from(x0)) / w);
+        match room(x) {
+            Some((top, bottom)) if bottom - top > 2.0 * keep => y.clamp(top + keep, bottom - keep),
+            Some((top, bottom)) => (top + bottom) / 2.0,
+            None => y,
+        }
+    };
     #[expect(clippy::cast_possible_truncation, reason = "µm")]
     let mut ring: Vec<Point> = (0..=n)
         .map(|i| {
             let x = f64::from(x0) - margin + (w + 2.0 * margin) * f64::from(i) / f64::from(n);
-            let u = (x - f64::from(x0)) / w;
-            let mut y = y_at(u);
-            let inside = x.clamp(f64::from(x0) + 1.0, f64::from(x1) - 1.0);
-            if let Some((top, bottom)) = span(&win, inside) {
-                y = if bottom - top > 2.0 * keep {
-                    y.clamp(top + keep, bottom - keep)
-                } else {
-                    (top + bottom) / 2.0
-                };
-            }
-            Point::new(x.round() as i32, y.round() as i32)
+            Point::new(x.round() as i32, skyline(x).round() as i32)
         })
         .collect();
     let top = y0 - 2 * min_gap - 1_000;
     ring.push(Point::new(x1 + 1_000, top));
     ring.push(Point::new(x0 - 1_000, top));
-    let win_shape: Vec<Shape> = vec![vec![win]];
-    let raw = boolean(&win_shape, &[vec![ring]], Bool::Intersect).map_err(geometry)?;
-    // Sky narrower than a gap is filled; land thinner than a wall is cut.
-    let half_gap = min_gap / 2 + 2 * tol;
-    let opened = offset(
-        &offset(&raw, -half_gap, tol).map_err(geometry)?,
-        half_gap,
-        tol,
-    )
-    .map_err(geometry)?;
-    let land = boolean(&win_shape, &opened, Bool::Difference).map_err(geometry)?;
-    let land = open_land(&land, spec.wall, grain, tol).map_err(geometry)?;
-    // Cutting a land point back can leave the sky a sliver where a ridge
-    // meets the window's edge at a slant: opened again (that only joins
-    // land to the frame, never thins it).
-    let sky = boolean(&win_shape, &land, Bool::Difference).map_err(geometry)?;
-    let sky = offset(
-        &offset(&sky, -half_gap, tol).map_err(geometry)?,
-        half_gap,
-        tol,
-    )
-    .map_err(geometry)?;
-    // Land that no longer reaches the window's edge (a ridge's tip cut off
-    // at a thin neck) would fall out: it goes to the sky.
-    let land = boolean(&win_shape, &sky, Bool::Difference).map_err(geometry)?;
-    let edge = boolean(
+    let win_shape: Vec<Shape> = vec![vec![win.clone()]];
+    // The land runs on into the frame: opened with a ring of frame round
+    // the window, so where a ridge meets the frame isn't a corner to round
+    // (rounding it would open a sliver of sky against the frame).
+    let ring_out = 2 * (spec.wall + min_gap);
+    let frame_ring = boolean(
+        &offset(&win_shape, ring_out, tol).map_err(geometry)?,
         &win_shape,
-        &offset(&win_shape, -4 * tol.max(10), tol).map_err(geometry)?,
         Bool::Difference,
     )
     .map_err(geometry)?;
-    let mut loose = Vec::new();
-    for piece in land {
-        let one = std::slice::from_ref(&piece);
-        if boolean(one, &edge, Bool::Intersect)
-            .map_err(geometry)?
-            .is_empty()
-        {
-            loose.push(piece);
+    // Near the window's edge, land joins the frame: whatever thin bit is
+    // left there is the frame's.
+    let bare = boolean(&win_shape, &[vec![ring]], Bool::Intersect).map_err(geometry)?;
+    // The tidy-up below cuts the sky as the checks want it; trees stand on
+    // the ridge, their wood out of the sky.
+    let cut = |trees: &[Shape]| -> Result<Vec<Shape>, String> {
+        let raw = if trees.is_empty() {
+            bare.clone()
+        } else {
+            boolean(&bare, trees, Bool::Difference).map_err(geometry)?
+        };
+        // Sky narrower than a gap is filled and land thinner than a wall cut
+        // back, by turns: each can leave a little of the other (filling the
+        // sky beside a tree's narrow waist widens it again; cutting a point
+        // back can open a sliver of sky), so the pair is applied until neither
+        // changes, at most four times, the land last: what's left is never
+        // thinner than the width rule, and a treetop cut off at its waist is
+        // loose, so it goes below.
+        let half_gap = min_gap / 2 + 2 * tol;
+        let open_sky = |s: &[Shape]| -> Result<Vec<Shape>, String> {
+            offset(&offset(s, -half_gap, tol).map_err(geometry)?, half_gap, tol).map_err(geometry)
+        };
+        let inner = offset(&win_shape, -(min_gap / 4).max(4 * tol), tol).map_err(geometry)?;
+        let mut land = boolean(&win_shape, &raw, Bool::Difference).map_err(geometry)?;
+        for _ in 0..4 {
+            let sky = open_sky(&boolean(&win_shape, &land, Bool::Difference).map_err(geometry)?)?;
+            let with_frame = boolean(
+                &boolean(&win_shape, &sky, Bool::Difference).map_err(geometry)?,
+                &frame_ring,
+                Bool::Union,
+            )
+            .map_err(geometry)?;
+            // Only what the opening takes away comes off the land, and only
+            // away from the window's edge: the edge comes back from the offsets
+            // a little off, and those hairlines aren't wood to cut.
+            let thin = boolean(
+                &boolean(
+                    &with_frame,
+                    &open_land(&with_frame, spec.wall, grain, tol).map_err(geometry)?,
+                    Bool::Difference,
+                )
+                .map_err(geometry)?,
+                &inner,
+                Bool::Intersect,
+            )
+            .map_err(geometry)?;
+            let next = boolean(
+                &boolean(&win_shape, &sky, Bool::Difference).map_err(geometry)?,
+                &thin,
+                Bool::Difference,
+            )
+            .map_err(geometry)?;
+            // What changed is the difference each way.
+            let moved = total_area2(&boolean(&next, &land, Bool::Difference).map_err(geometry)?)
+                + total_area2(&boolean(&land, &next, Bool::Difference).map_err(geometry)?);
+            land = next;
+            if moved == 0 {
+                break;
+            }
         }
-    }
-    let sky = if loose.is_empty() {
-        sky
-    } else {
-        boolean(&sky, &loose, Bool::Union).map_err(geometry)?
+        let mut sky = boolean(&win_shape, &land, Bool::Difference).map_err(geometry)?;
+        // A ridge's sky is one piece, along the window's top (the skyline
+        // keeps clear of it): any other piece is a pocket closed in by wood,
+        // as between the tiers of trees standing close in a group, with only
+        // thin webs between pockets. They're filled.
+        #[expect(clippy::cast_possible_truncation, reason = "µm")]
+        let band: Vec<Shape> = vec![vec![vec![
+            Point::new(x0 - 1_000, y0 - 1_000),
+            Point::new(x1 + 1_000, y0 - 1_000),
+            Point::new(x1 + 1_000, y0 + (keep / 2.0) as i32),
+            Point::new(x0 - 1_000, y0 + (keep / 2.0) as i32),
+        ]]];
+        let mut open_air = Vec::new();
+        for piece in &sky {
+            if !boolean(std::slice::from_ref(piece), &band, Bool::Intersect)
+                .map_err(geometry)?
+                .is_empty()
+            {
+                open_air.push(piece.clone());
+            }
+        }
+        if !open_air.is_empty() {
+            sky = open_air;
+        }
+        // The booleans can leave the sky a hairline lip along the window's
+        // edge that closes round a sliver of wood: opened by a hair, which
+        // changes nothing a laser could cut.
+        let hair = 2 * tol.max(5);
+        let sky =
+            offset(&offset(&sky, -hair, tol).map_err(geometry)?, hair, tol).map_err(geometry)?;
+        // Wood not joined to the rest (a ridge's tip cut off at a thin neck)
+        // would fall out: it goes to the sky. Joined as the checks see it:
+        // the land and a ring of frame, every piece but the largest loose.
+        let wood = boolean(
+            &boolean(&win_shape, &sky, Bool::Difference).map_err(geometry)?,
+            &frame_ring,
+            Bool::Union,
+        )
+        .map_err(geometry)?;
+        let sky = if wood.len() > 1 {
+            let mut pieces: Vec<(i64, Shape)> = wood
+                .into_iter()
+                .map(|p| (total_area2(std::slice::from_ref(&p)), p))
+                .collect();
+            pieces.sort_by_key(|(a, _)| std::cmp::Reverse(*a));
+            let loose: Vec<Shape> = pieces.into_iter().skip(1).map(|(_, p)| p).collect();
+            boolean(&sky, &loose, Bool::Union).map_err(geometry)?
+        } else {
+            sky
+        };
+        Ok(sky
+            .into_iter()
+            .filter(|s| total_area2(std::slice::from_ref(s)) / 2 >= HOLE_MIN)
+            .collect())
     };
-    Ok(sky
-        .into_iter()
-        .filter(|s| total_area2(std::slice::from_ref(s)) / 2 >= HOLE_MIN)
-        .collect())
+    // Trees are decoration: a group that can't be cut clean (two tips a
+    // hair under a gap apart, a waist too thin across the grain) is left
+    // off. Each try is checked as the validator will (connectivity, gap,
+    // the grain-aware width, on the land with a ring of frame), the trees
+    // nearest each finding dropped, at most three times; then the ridge
+    // goes bare, as it always cuts clean.
+    let mut kept = trees(spec, x0, w, &skyline, &|x| room(x).map(|(t, _)| t + keep));
+    let reach = f64::from(spec.tree) * 0.6;
+    for attempt in 0..4 {
+        if attempt == 3 {
+            kept.clear();
+        }
+        let shapes: Vec<Shape> = kept.iter().map(|(_, t)| t.clone()).collect();
+        let sky = cut(&shapes)?;
+        if kept.is_empty() {
+            return Ok(sky);
+        }
+        let wood = boolean(
+            &boolean(&win_shape, &sky, Bool::Difference).map_err(geometry)?,
+            &frame_ring,
+            Bool::Union,
+        )
+        .map_err(geometry)?;
+        let mut found = connectivity(&wood);
+        found.extend(
+            min_width_grain(&wood, grain.min_width, grain.milli, grain.along_x, tol)
+                .map_err(geometry)?,
+        );
+        found.extend(ll_core::validate::min_gap(&wood, min_gap, tol).map_err(geometry)?);
+        if found.is_empty() {
+            return Ok(sky);
+        }
+        kept.retain(|(x, _)| found.iter().all(|f| (f64::from(f.at.x) - x).abs() > reach));
+    }
+    cut(&[])
 }
 
 /// The scene's layers, back first: `layers` skylines (2–9) for a window
@@ -458,6 +647,15 @@ pub fn plan(
                 ridged: t < 0.5,
                 wall,
                 seed: rng.next_u64(),
+                // Pines on the nearest ridges only, bigger the nearer.
+                trees: if t > 0.99 {
+                    3
+                } else if t > 0.6 {
+                    2
+                } else {
+                    0
+                },
+                tree: (f64::from(height) * (0.06 + 0.12 * t)).round() as i32,
             };
             Some(spec)
         })
