@@ -18,6 +18,8 @@ pub(super) struct ImportState {
     pub(super) paths: String,
     illustrator: bool,
     glued: bool,
+    /// LL Studio's border instead of the drawing's own edge.
+    border: bool,
     /// What the files gave, for the paths and DPI it was read with.
     pub(super) read: Option<(String, Result<Layers, String>)>,
     /// The layers' order, back first: indices into the read layers.
@@ -141,6 +143,8 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.import.illustrator, "Illustrator file (72 px per inch)")
                         .on_hover_text("For a file whose size is in px or unitless: Illustrator's px are 1/72 in, Inkscape's 1/96");
+                    ui.checkbox(&mut self.import.border, "LL Studio's frame")
+                        .on_hover_text("Replace the drawing's own edge with a solid border inside the outline (18 mm; 6 mm on one layer), so the frame, combs and spacers have wood to sit on");
                     ui.checkbox(&mut self.import.glued, "Glued")
                         .on_hover_text("Glue the layers face to face instead of spacing them apart");
                 });
@@ -234,7 +238,12 @@ impl App {
                 gap: Um::new_checked(i64::from(2 * super::THICKNESS)).unwrap_or(Um::ZERO),
             }
         };
-        match ll_engine::byo::piece(&drawn, assembly) {
+        let frame = if self.import.border {
+            ll_engine::byo::Frame::Border
+        } else {
+            ll_engine::byo::Frame::Drawn
+        };
+        match ll_engine::byo::piece(&drawn, assembly, frame) {
             Ok(b) => {
                 let n = b.piece.layers.len();
                 let name = drawn.last().map_or_else(

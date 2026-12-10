@@ -868,7 +868,9 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
     };
     // A layer drawn elsewhere (PLAN M6): its rings read even–odd, clipped
     // to the outline, as drawn: nothing bridged, grown or cleaned, so the
-    // checks report what's there (report-only clean).
+    // checks report what's there (report-only clean). A silhouette frame
+    // (the drawn frame replaced, `byo::Frame::Border`) adds a solid border
+    // of that width inside the outline.
     if let Some(rings) = i.bands.iter().find_map(|b| ll_model::imported::rings(b)) {
         let rings: Vec<Vec<ll_core::geom::Point>> = rings
             .into_iter()
@@ -883,8 +885,17 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
         if area2(&o) < 0 {
             o.reverse();
         }
+        let mut material = boolean(&[vec![o.clone()]], &drawn, Bool::Intersect)?;
+        if let Outline::Silhouette { frame, .. } = &i.outline
+            && frame.get() > 0
+        {
+            let w = frame.get();
+            let inner = ll_core::ops::offset(&[vec![o.clone()]], -w, tol(lod))?;
+            let border = boolean(&[vec![o]], &inner, Bool::Difference)?;
+            material = boolean(&material, &border, Bool::Union)?;
+        }
         return Ok(LayerGeom {
-            material: boolean(&[vec![o]], &drawn, Bool::Intersect)?,
+            material,
             filled: Vec::new(),
             failures,
             score: Vec::new(),

@@ -6,6 +6,12 @@
 //!   layers are clipped to it. When every layer's own largest ring matches
 //!   it (within [`SAME`]), the drawing has a frame line in common: it's
 //!   said, and kept as each layer's edge.
+//! - **Frame:** kept as drawn ([`Frame::Drawn`]), or replaced with LL
+//!   Studio's own ([`Frame::Border`]): a solid border inside the outline,
+//!   [`BORDER`] wide on a layered piece (it hides the spacers, as the
+//!   mandalas' rim does) and [`BORDER_ORNAMENT`] on one layer, over
+//!   whatever the drawing has at its edge, so the frame, combs and spacer
+//!   stacks have wood to sit on.
 //! - **Place:** everything moves together so the outline's box is centred
 //!   on the origin, as silhouettes are; layers drawn on one page stay
 //!   registered.
@@ -22,6 +28,23 @@ use std::sync::Arc;
 /// How near two outlines' boxes and areas must be to count as the same
 /// line, µm and parts per thousand.
 pub const SAME: (i32, i64) = (500, 10);
+
+/// A layered piece's border when the drawn frame is replaced, µm: the
+/// app's silhouette rim, which hides the spacers.
+pub const BORDER: i32 = 18_000;
+
+/// A one-layer piece's (an ornament's) border, µm.
+pub const BORDER_ORNAMENT: i32 = 6_000;
+
+/// What the piece's edge is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Frame {
+    /// The drawing's own edge, as drawn.
+    #[default]
+    Drawn,
+    /// LL Studio's: a solid border inside the outline.
+    Border,
+}
 
 /// One drawn layer: its name and its rings (µm, as drawn, y down).
 pub type DrawnLayer = (String, Vec<Vec<(i32, i32)>>);
@@ -63,11 +86,11 @@ fn same(a: &[(i32, i32)], b: &[(i32, i32)]) -> bool {
 }
 
 /// A piece of `layers` (name, rings in µm as drawn, y down; back first),
-/// assembled `assembly`.
+/// assembled `assembly`, its edge `frame`.
 ///
 /// # Errors
 /// Fewer than 1 layer, or a layer with no ring.
-pub fn piece(layers: &[DrawnLayer], assembly: Assembly) -> Result<Built, String> {
+pub fn piece(layers: &[DrawnLayer], assembly: Assembly, frame: Frame) -> Result<Built, String> {
     if layers.is_empty() {
         return Err("no layers to make a piece of".to_owned());
     }
@@ -92,7 +115,18 @@ pub fn piece(layers: &[DrawnLayer], assembly: Assembly) -> Result<Built, String>
     let shared = layers
         .iter()
         .all(|(_, rings)| largest(rings).is_some_and(|r| same(&r, &ring)));
-    if shared {
+    let n = layers.len();
+    let border = match frame {
+        Frame::Drawn => 0,
+        Frame::Border if n == 1 => BORDER_ORNAMENT,
+        Frame::Border => BORDER,
+    };
+    if border > 0 {
+        notes.push(format!(
+            "The edge is LL Studio's: a solid border {} mm wide inside the outline, over the drawing's own edge.",
+            border / 1_000
+        ));
+    } else if shared {
         notes.push(
             "Every layer shares the same outer line: it's the piece's outline (and frame edge)."
                 .to_owned(),
@@ -114,7 +148,6 @@ pub fn piece(layers: &[DrawnLayer], assembly: Assembly) -> Result<Built, String>
         ring.reverse();
     }
     let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
-    let n = layers.len();
     let mut next = 1;
     let mut built = Vec::with_capacity(n);
     for (k, (_, rings)) in layers.iter().enumerate() {
@@ -148,7 +181,7 @@ pub fn piece(layers: &[DrawnLayer], assembly: Assembly) -> Result<Built, String>
         outline: Outline::Silhouette {
             w: um(x1 - x0),
             h: um(y1 - y0),
-            frame: Um::ZERO,
+            frame: um(border),
             points: Arc::new(ring),
             regions: Arc::new(Vec::new()),
         },
@@ -185,13 +218,11 @@ mod tests {
             square(120_000, 120_000, 80_000),
             square(150_000, 150_000, 20_000),
         ];
-        let b = piece(
-            &[("back".to_owned(), back), ("front".to_owned(), front)],
-            Assembly::Spaced {
-                gap: Um::new_checked(6_000).unwrap_or(Um::ZERO),
-            },
-        )
-        .unwrap_or_else(|e| unreachable!("{e}"));
+        let layers = [("back".to_owned(), back), ("front".to_owned(), front)];
+        let spaced = Assembly::Spaced {
+            gap: Um::new_checked(6_000).unwrap_or(Um::ZERO),
+        };
+        let b = piece(&layers, spaced, Frame::Drawn).unwrap_or_else(|e| unreachable!("{e}"));
         assert!(
             b.notes[0].contains("shares the same outer line"),
             "{:?}",
@@ -207,11 +238,39 @@ mod tests {
         let mm2 = |a: i64| a / 1_000_000;
         assert_eq!(mm2(area(0)), 120 * 120 - 40 * 40);
         assert_eq!(mm2(area(1)), 120 * 120 - 80 * 80 + 20 * 20);
+        // LL Studio's frame instead, on a drawing with a thin 5 mm rim (a
+        // 110 mm window, a 20 mm island in it): the 18 mm border fills the
+        // rim, leaving an 84 mm window round the island.
+        let thin = vec![
+            square(100_000, 100_000, 120_000),
+            square(105_000, 105_000, 110_000),
+            square(150_000, 150_000, 20_000),
+        ];
+        let layers = [
+            ("back".to_owned(), layers[0].1.clone()),
+            ("front".to_owned(), thin),
+        ];
+        let b = piece(&layers, spaced, Frame::Border).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(b.notes[0].contains("18 mm"), "{:?}", b.notes);
+        let e = Evaluator::new(1 << 28)
+            .evaluate(&b.piece, &profiles(), Lod::Full)
+            .unwrap_or_else(|e| unreachable!("{e:?}"));
+        let area =
+            |i: usize| ll_core::ops::total_area2(&e.layers[i].written.written().material) / 2;
+        assert_eq!(mm2(area(0)), 120 * 120 - 40 * 40);
+        assert_eq!(mm2(area(1)), 120 * 120 - 84 * 84 + 20 * 20);
     }
 
     #[test]
     fn a_layer_with_no_shape_is_refused() {
-        assert!(piece(&[("x".to_owned(), Vec::new())], Assembly::Glued).is_err());
-        assert!(piece(&[], Assembly::Glued).is_err());
+        assert!(
+            piece(
+                &[("x".to_owned(), Vec::new())],
+                Assembly::Glued,
+                Frame::Drawn
+            )
+            .is_err()
+        );
+        assert!(piece(&[], Assembly::Glued, Frame::Drawn).is_err());
     }
 }

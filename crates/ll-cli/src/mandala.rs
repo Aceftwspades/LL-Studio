@@ -82,6 +82,8 @@ pub(crate) struct Options {
     /// `--import FILE…`: bring-your-own layers (PLAN M6), back first: each
     /// layer's name and rings (µm, as drawn); and what the reading said.
     pub(crate) import: Option<(Vec<ll_engine::byo::DrawnLayer>, Vec<String>)>,
+    /// `--replace-frame`: LL Studio's border instead of the drawing's edge.
+    pub(crate) import_frame: ll_engine::byo::Frame,
     /// Saved offcuts of this material to cut spacers and fence arcs into
     /// (loaded by the caller; empty with `--no-offcuts`).
     pub(crate) offcuts: Vec<ll_model::offcut::Offcut>,
@@ -212,6 +214,7 @@ impl Default for Options {
             rect: None,
             silhouette: None,
             import: None,
+            import_frame: ll_engine::byo::Frame::Drawn,
             offcuts: Vec::new(),
             no_offcuts: false,
             frame: false,
@@ -388,7 +391,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
     }
     // Bring-your-own layers: the drawing's outline and layers, as drawn.
     if let Some((layers, _)) = &o.import
-        && let Ok(b) = ll_engine::byo::piece(layers, p.assembly)
+        && let Ok(b) = ll_engine::byo::piece(layers, p.assembly, o.import_frame)
     {
         p.outline = b.piece.outline;
         p.layers = b.piece.layers;
@@ -525,7 +528,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             ll_export::svg::write::mm(w),
             ll_export::svg::write::mm(h)
         ));
-        if let Ok(b) = ll_engine::byo::piece(layers, p.assembly) {
+        if let Ok(b) = ll_engine::byo::piece(layers, p.assembly, o.import_frame) {
             report.extend(b.notes.iter().map(|n| format!("info: import: {n}")));
         }
         report.extend(notes.iter().map(|n| format!("warning: import: {n}.")));
@@ -1313,6 +1316,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     .map_or_else(|| f.clone(), |s| s.to_string_lossy().into_owned());
                 imports.push((name, text));
             }
+            "--replace-frame" => o.import_frame = ll_engine::byo::Frame::Border,
             "--import-dpi" => {
                 dpi = match val.map(String::as_str) {
                     Some("96") => ll_io::svg_layers::Dpi::Css,
@@ -1863,6 +1867,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             read.layers.into_iter().map(|l| (l.name, l.rings)).collect(),
             read.notes,
         ));
+    }
+    if o.import.is_none() && o.import_frame == ll_engine::byo::Frame::Border {
+        return Err("--replace-frame goes with --import".to_owned());
     }
     if o.import.is_some() && (svg.is_some() || o.rect.is_some()) {
         return Err(
@@ -3327,6 +3334,13 @@ mod tests {
         // No outline of its own with an import; and 72 per inch is offered.
         assert!(parse(&args(&["--import", &path, "--outline-svg", &path])).is_err());
         assert!(parse(&args(&["--import", &path, "--import-dpi", "72"])).is_ok());
+        assert!(parse(&args(&["--replace-frame"])).is_err());
+        let (o, _) = parse(&args(&["--import", &path, "--replace-frame"])).unwrap();
+        assert_eq!(o.import_frame, ll_engine::byo::Frame::Border);
+        let ll_model::project::Outline::Silhouette { frame, .. } = piece(&o).outline else {
+            panic!("an import is a silhouette");
+        };
+        assert_eq!(frame.get(), 18_000);
         assert!(parse(&args(&["--import", &path, "--import-dpi", "300"])).is_err());
     }
 
