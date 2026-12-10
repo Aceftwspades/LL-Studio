@@ -83,3 +83,14 @@ says why it matters and what to report. Remove an item once it's answered.
     shortcuts feel right. Which Mac (Apple silicon or Intel, macOS
     version)?
 
+
+## Your own drawings (M6)
+
+17. **Import a drawing of yours.** Take a layered piece you've drawn
+    (Inkscape layers, Illustrator layers, a file per layer, or layers
+    laid out side by side) and open it with Home → **Import layers…**
+    (or `ll-cli mandala --import FILE.svg`). Say whether the layers come
+    in at the right size and order, whether the notes make sense, and
+    what the checks flag. If an island stops the export, try **Bridge
+    loose pieces** and say whether the bars land where you'd want them.
+    If your rim is too thin for the spacers, try **LL Studio's frame**.
