@@ -1252,7 +1252,9 @@ pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
 /// A **landscape scene** ([`crate::landscape`]) `w` × `h` µm (a circle
 /// `w` across when `h` is 0), `layers` deep (2–9: a plain sky at the back,
 /// ridges in front, the nearest lowest), spaced `gap` µm, seeded `seed`;
-/// faceted ridges if asked.
+/// faceted ridges if asked, and a sun (or moon) cut through the sky at the
+/// focal point, setting behind the farthest ridge, if asked.
+#[expect(clippy::too_many_arguments, reason = "a scene's choices")]
 pub fn landscape_piece(
     layers: u32,
     w: i32,
@@ -1260,6 +1262,7 @@ pub fn landscape_piece(
     gap: i32,
     wood: Wood,
     faceted: bool,
+    sun: bool,
     seed: u64,
 ) -> Piece {
     let n = layers.clamp(2, 9);
@@ -1279,11 +1282,21 @@ pub fn landscape_piece(
                 LayerRole::Body
             };
             let b = match s {
-                None => band(
-                    100 + i,
-                    "landscape",
-                    vec![("backdrop", ParamValue::Int(1)), ("rim", len(rim))],
-                ),
+                None => {
+                    let mut params = vec![("backdrop", ParamValue::Int(1)), ("rim", len(rim))];
+                    if sun {
+                        // On the focal point, a third of the way down, so
+                        // the farthest ridge's dip half hides it.
+                        let focal = plan.iter().flatten().next().map_or(500, |s| s.focal);
+                        params.extend([
+                            ("sun", len(height * 9 / 100)),
+                            ("sun_x", ParamValue::Int(i64::from(focal))),
+                            ("sun_y", ParamValue::Int(330)),
+                            ("wall", len(wood.wall)),
+                        ]);
+                    }
+                    band(100 + i, "landscape", params)
+                }
                 Some(s) => {
                     let mut b = (*band(
                         100 + i,

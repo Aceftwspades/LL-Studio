@@ -1146,11 +1146,29 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
             Ok(contours(vortex_holes(&spec, 0, 0)))
         }
         "landscape" => {
-            // The back of a scene is its sky: a plain backdrop.
-            if p.count("backdrop", 0, (0, 1))? == 1 {
-                return Ok(BandHoles::default());
-            }
             let (_, h) = outline.size();
+            // The back of a scene is its sky: a backdrop, with a sun (or
+            // moon) cut through it if asked.
+            if p.count("backdrop", 0, (0, 1))? == 1 {
+                let r = p.len("sun", 0, (0, h / 2))?;
+                if r == 0 {
+                    return Ok(BandHoles::default());
+                }
+                let rim = p.len("rim", crate::recipe::MANDALA_RIM, (1_000, h / 3))?;
+                let disc = crate::landscape::sun(
+                    outline,
+                    rim,
+                    p.int("sun_x", 500, (0, 1_000))?,
+                    p.int("sun_y", 300, (0, 1_000))?,
+                    r,
+                    p.len("wall", 2_500, (500, 20_000))?,
+                    ctx.tol,
+                )
+                .ok_or_else(|| {
+                    FamilyError::Geometry("the sun doesn't fit in the window there".to_owned())
+                })?;
+                return Ok(contours(vec![disc]));
+            }
             let spec = crate::landscape::Spec {
                 rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, h / 3))?,
                 horizon: p.int("horizon", 500, (0, 1_000))?,

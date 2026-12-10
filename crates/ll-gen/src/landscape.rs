@@ -127,6 +127,49 @@ fn window(outline: &Outline, rim: i32, tol: i32) -> Option<Vec<Point>> {
     }
 }
 
+/// A sun (or moon) for the backdrop: a round aperture `r` µm across its
+/// radius, centred `x`‰ of the window's width from its left and `y`‰ of
+/// its height from its top, kept a `wall` inside the window; `None` if it
+/// doesn't fit or the outline is a silhouette. Behind the ridges it sets:
+/// lit from behind, it glows; unlit, it reads as a moon.
+#[must_use]
+pub fn sun(
+    outline: &Outline,
+    rim: i32,
+    x: i32,
+    y: i32,
+    r: i32,
+    wall: i32,
+    tol: i32,
+) -> Option<ll_core::geom::Contour> {
+    let win = window(outline, rim, tol)?;
+    let (x0, x1) = win
+        .iter()
+        .fold((i32::MAX, i32::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+    let (y0, y1) = win
+        .iter()
+        .fold((i32::MAX, i32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+    let w = i64::from(x1 - x0);
+    let h = i64::from(y1 - y0);
+    let cx = x0 + i32::try_from(w * i64::from(x) / 1_000).ok()?;
+    let cy = y0 + i32::try_from(h * i64::from(y) / 1_000).ok()?;
+    // Inside the window, a wall clear of its edge, all round.
+    let clear = r + wall;
+    let (top, bottom) = span(&win, f64::from(cx))?;
+    let fits = r > 0
+        && cx - clear >= x0
+        && cx + clear <= x1
+        && f64::from(cy - clear) >= top
+        && f64::from(cy + clear) <= bottom
+        && [(cx - clear, cy), (cx + clear, cy)]
+            .iter()
+            .all(|&(px, py)| {
+                span(&win, f64::from(px))
+                    .is_some_and(|(t, b)| f64::from(py) >= t && f64::from(py) <= b)
+            });
+    fits.then(|| crate::lace::circle(cx, cy, 2 * r, false))
+}
+
 /// Where the vertical line at `x` crosses the window `win`: its top and
 /// bottom, µm (y down); `None` outside it.
 fn span(win: &[Point], x: f64) -> Option<(f64, f64)> {

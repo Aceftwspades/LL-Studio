@@ -66,6 +66,7 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
             gap,
             wood,
             layers.is_multiple_of(2),
+            true,
             u64::from(layers) * 1_000 + u64::try_from(diameter).unwrap_or(0),
         ),
         "fractal" => ll_gen::recipe::fractal_piece(
@@ -212,7 +213,7 @@ fn landscape_scenes_are_clean() {
                     };
                     let m = b.material(material).expect("material");
                     let wood = Wood::of(m.min_width.get(), m.min_gap.get(), m.grain_factor_milli);
-                    let p = ll_gen::recipe::landscape_piece(layers, w, h, 6_000, wood, k % 2 == 1, seed);
+                    let p = ll_gen::recipe::landscape_piece(layers, w, h, 6_000, wood, k % 2 == 1, seed % 2 == 0, seed);
                     let e = Evaluator::new(1 << 30)
                         .evaluate(&p, &ProfilesIn::new(m, 3_000), Lod::Full)
                         .expect("evaluates");
