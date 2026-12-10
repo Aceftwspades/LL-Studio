@@ -1272,38 +1272,40 @@ pub fn bom_priced(
             "on the scored crosses while cutting",
         ));
     }
-    // LED strip by type: every ring of it, round the outline.
-    let mut strips: Vec<(ll_model::led::Strip, usize)> = Vec::new();
+    // LED strip by type: every ring of it, round the outline (a forward
+    // ring round its channel): (strip, total length, rings).
+    let ring = ring_length(piece);
+    let mut strips: Vec<(ll_model::led::Strip, i32, usize)> = Vec::new();
+    let mut add = |s: ll_model::led::Strip, len: i32| match strips
+        .iter_mut()
+        .find(|(x, _, _)| x.id == s.id && x.width == s.width)
+    {
+        Some((_, l, k)) => {
+            *l += len;
+            *k += 1;
+        }
+        None => strips.push((s, len, 1)),
+    };
     for r in &piece.make.led_rings {
         if let Some(s) = r.strip()
             && usize::try_from(r.gap).is_ok_and(|g| g + 1 < n)
         {
-            match strips
-                .iter_mut()
-                .find(|(x, _)| x.id == s.id && x.width == s.width)
-            {
-                Some((_, k)) => *k += 1,
-                None => strips.push((s, 1)),
-            }
+            add(s, ring);
         }
     }
     for s in crate::frame_print::front_wash(piece)
         .into_iter()
         .chain(crate::frame_print::back_wash(piece))
     {
-        match strips
-            .iter_mut()
-            .find(|(x, _)| x.id == s.id && x.width == s.width)
-        {
-            Some((_, k)) => *k += 1,
-            None => strips.push((s, 1)),
-        }
+        add(s, ring);
     }
-    let ring = ring_length(piece);
+    if let Some(s) = crate::front_ring::strip(piece) {
+        add(s, crate::front_ring::length(piece));
+    }
     // Power at full white, per supply voltage: (volts, watts, all known).
     let mut power: Vec<(u32, f64, bool)> = Vec::new();
-    for (s, k) in &strips {
-        let metres = f64::from(ring) * f64::from(u32::try_from(*k).unwrap_or(0)) / 1_000_000.0;
+    for (s, total, _) in &strips {
+        let metres = f64::from(*total) / 1_000_000.0;
         if s.volts == 0 {
             continue;
         }
@@ -1316,8 +1318,7 @@ pub fn bom_priced(
             None => power.push((s.volts, w, s.watts_per_metre > 0)),
         }
     }
-    for (s, k) in strips {
-        let total = ring * i32::try_from(k).unwrap_or(0);
+    for (s, total, k) in strips {
         let name = if s.id == "custom" {
             format!("LED strip, {} mm wide", mm(s.width))
         } else {
@@ -1328,14 +1329,18 @@ pub fn bom_priced(
         } else {
             String::new()
         };
+        let each = if total == ring * i32::try_from(k).unwrap_or(0) {
+            format!("{} mm", mm(ring))
+        } else {
+            format!("{} mm in all", mm(total))
+        };
         out.push(Line::new(
             Fab::Buy,
             name,
             format!("{:.2} m", f64::from(total) / 1_000_000.0),
             format!(
-                "{k} ring{} of {} mm, one per gap (or front wash) it lights{volts}; buy a little over to cut at the marks",
+                "{k} ring{} of {each}, one per gap (or front wash or forward ring) it lights{volts}; buy a little over to cut at the marks",
                 if k == 1 { "" } else { "s" },
-                mm(ring),
             ),
         ));
     }
@@ -1470,6 +1475,27 @@ pub fn bom_priced(
             "flat board and weights (or clamps)",
             "1",
             "to press the stack while the glue sets",
+        ));
+    }
+    if crate::front_ring::strip(piece).is_some() {
+        out.push(Line::new(
+            Fab::Print,
+            format!(
+                "forward ring's band, {}, {} mm",
+                PLA_BASIC_JADE_WHITE.name,
+                mm(crate::front_ring::band(piece))
+            ),
+            "1",
+            match crate::front_ring::printed_band(piece) {
+                Ok((solid, _, words)) => {
+                    tally.add(
+                        PLA_BASIC_JADE_WHITE,
+                        filament(&solid, 1, ll_print::diffuser::SOLID, &PLA_BASIC_JADE_WHITE),
+                    );
+                    format!("print ring_band.3mf flat, solid; it sits in the frame's front face over the strip; {words}")
+                }
+                Err(_) => "print ring_band.3mf flat, solid".to_owned(),
+            },
         ));
     }
     if crate::backlit::diffuser_printed(piece) {

@@ -27,6 +27,8 @@ pub fn wall(piece: &Piece) -> i32 {
         .frame_wall_um
         .filter(|w| ll_print::frame::WALL_RANGE.contains(w))
         .unwrap_or(ll_print::frame::WALL)
+        .max(crate::front_ring::wall_needed(piece))
+        .min(ll_print::frame::WALL_MAX)
 }
 
 /// Whether the frame for `piece` fits the X2D's bed.
@@ -363,6 +365,16 @@ pub fn depth(piece: &Piece, thickness: i32) -> i32 {
 /// and [`COMB_PLAY`].
 #[must_use]
 pub fn frame_depth(piece: &Piece, thickness: i32) -> i32 {
+    let ring = if crate::front_ring::strip(piece).is_some() {
+        crate::front_ring::depth_needed(piece)
+    } else {
+        0
+    };
+    frame_depth_bare(piece, thickness).max(ring)
+}
+
+/// [`frame_depth`] before a forward ring's channel deepens it.
+fn frame_depth_bare(piece: &Piece, thickness: i32) -> i32 {
     let d = depth(piece, thickness);
     let bays = wash_bay(piece) + back_bay(piece);
     if !with_combs(piece) {
@@ -523,6 +535,7 @@ fn extras(
         pad_height: bay,
         overlap: (bay > 0).then(|| lip_overlap(piece)),
         wall: Some(wall(piece)),
+        channel: crate::front_ring::channel(piece)?,
     })
 }
 
@@ -835,6 +848,13 @@ pub fn step(piece: &Piece, stock: (i32, i32), thickness: i32) -> String {
             "Frame (printed in {files}: print them front face down, no supports): first join the pieces into a ring, face down on a flat table. Each piece's inner lap drops down inside the next piece's outer lap; push a pin cut from 1.75 mm filament, {} mm long, into the hole in each joint, {glue}. Then lay it face down,",
             mm(frame_depth(piece, thickness) + ll_print::frame::LIP),
         )
+    } else if let Some(st) = crate::front_ring::strip(piece) {
+        format!(
+            "Frame (printed, frame.3mf: print it front face down, no supports; and the forward ring's white band, ring_band.3mf, flat): first, with the frame face up, lay the forward ring, {} (about {} mm), on its back in the channel round the walls, LEDs facing you, its ends at the bottom with its leads pushed out through the hole in the channel's floor; stick it down. Press the band into the shallow rabbet over the channel, flush with the frame's face, with 3 or 4 small dots of {} on the ledges either side. Then lay the frame face down,",
+            st.name,
+            mm(crate::front_ring::length(piece)),
+            adhesive(Stuff::Pla, Stuff::Pla)
+        )
     } else {
         "Frame (printed, frame.3mf: print it front face down, no supports): lay it face down,"
             .to_owned()
@@ -895,10 +915,18 @@ pub fn step(piece: &Piece, stock: (i32, i32), thickness: i32) -> String {
     } else {
         (
             "drop the finished stack in from the back, front layer first, so the front layer's rim rests on the 3 mm lip.".to_owned(),
-            format!(
-                "The walls are {} mm deep, the stack's depth.",
-                mm(depth(piece, thickness))
-            ),
+            if frame_depth(piece, thickness) > depth(piece, thickness) {
+                format!(
+                    "The walls are {} mm deep, deeper than the stack ({} mm) for the forward ring's channel: the stack sits against the lip with room behind it.",
+                    mm(frame_depth(piece, thickness)),
+                    mm(depth(piece, thickness))
+                )
+            } else {
+                format!(
+                    "The walls are {} mm deep, the stack's depth.",
+                    mm(depth(piece, thickness))
+                )
+            },
         )
     };
     let walls = format!("{walls}{back}");
@@ -1222,5 +1250,110 @@ mod tests {
             regions: std::sync::Arc::new(Vec::new()),
         };
         assert!(cuts(&p).is_none() && !frame_printed(&p));
+    }
+
+    #[test]
+    fn a_forward_ring_sits_in_a_channel_behind_a_band_in_wider_walls() {
+        use crate::front_ring;
+        use ll_core::ops::{Bool, boolean};
+        let mut p = mandala_piece(3, 150_000, 6_000, Wood::PLY);
+        p.make.printed_frame = true;
+        p.make.front_ring = Some(ll_model::led::Ring {
+            gap: 0,
+            strip: "btf-ws2812b-eco-60-ip30".to_owned(),
+            width_um: None,
+        });
+        let st = front_ring::strip(&p).unwrap();
+        // 2 mm inner wall, 12 mm channel (10 mm strip, 1 mm each side),
+        // 2 mm outer wall.
+        assert_eq!(front_ring::inner(&p), 2_000);
+        assert_eq!(wall(&p), 16_000);
+        let slabs = frame_slabs(&p, STOCK12, 3_000).unwrap();
+        let r = 75_000; // the outline's radius; plate y up
+        // Solid at a point (x = 0, up the piece's right side at radius
+        // `d` from the centre) at height z from the front face.
+        let solid = |d: i32, z: i32| {
+            let probe = vec![vec![
+                ll_core::geom::Point::new(d - 100, -100),
+                ll_core::geom::Point::new(d + 100, -100),
+                ll_core::geom::Point::new(d + 100, 100),
+                ll_core::geom::Point::new(d - 100, 100),
+            ]];
+            slabs.iter().filter(|s| s.z0 <= z && z < s.z1).any(|s| {
+                boolean(&s.shapes, std::slice::from_ref(&probe), Bool::Intersect)
+                    .is_ok_and(|x| !x.is_empty())
+            })
+        };
+        let fit = ll_print::frame::FIT;
+        let mid = r + front_ring::centre(&p, &st);
+        let band = front_ring::band(&p);
+        let floor = front_ring::floor(&p, &st);
+        // The rabbet at the front, across the channel and 1 mm past it.
+        assert!(!solid(mid, band / 2));
+        assert!(!solid(r + fit + 2_000 - 500, band / 2));
+        // Behind it, the inner wall and the outer wall stand; the channel
+        // is open to the floor, solid behind it.
+        assert!(solid(r + fit + 1_000, band + 1_000));
+        assert!(solid(r + fit + 15_000, band + 1_000));
+        assert!(!solid(mid, floor - 500));
+        assert!(solid(mid, floor + 500));
+        // The lip still holds the front layer.
+        assert!(solid(r - 1_000, 500));
+        // The leads' hole at the bottom goes through the floor.
+        let lead_open = slabs.iter().filter(|s| s.z0 >= floor).all(|s| {
+            let at = vec![vec![
+                ll_core::geom::Point::new(-100, -mid - 100),
+                ll_core::geom::Point::new(100, -mid - 100),
+                ll_core::geom::Point::new(100, -mid + 100),
+                ll_core::geom::Point::new(-100, -mid + 100),
+            ]];
+            boolean(&s.shapes, std::slice::from_ref(&at), Bool::Intersect)
+                .is_ok_and(|x| x.is_empty())
+        });
+        assert!(lead_open);
+        // The band fits its rabbet with 0.15 mm each side.
+        let (band_solid, _, words) = front_ring::printed_band(&p).unwrap();
+        let (lo, hi) = band_solid.bounds();
+        assert_eq!(hi[2] - lo[2], band);
+        let across = hi[0] - lo[0];
+        let want = 2 * (r + fit + 2_000 + 12_000 + 1_000 - 150);
+        assert!((across - want).abs() < 300, "{across} {want}");
+        assert!(words.contains("Jade White"), "{words}");
+        // Not with a front wash, and the wash is kept.
+        p.make.front_wash = p.make.front_ring.clone();
+        assert!(front_ring::strip(&p).is_none());
+    }
+
+    #[test]
+    fn a_forward_ring_with_combs_keeps_clear_of_their_notches() {
+        use crate::front_ring;
+        let mut p = mandala_piece(3, 150_000, 12_000, Wood::PLY);
+        p.make.printed_frame = true;
+        p.make.combs = true;
+        p.make.frame_back = true;
+        p.make.front_ring = Some(ll_model::led::Ring {
+            gap: 0,
+            strip: "btf-ws2812b-eco-60-ip30".to_owned(),
+            width_um: None,
+        });
+        // The comb notch reaches 5.2 mm out from the outline: the channel
+        // starts 1 mm past it.
+        let inner = front_ring::inner(&p);
+        assert_eq!(
+            ll_print::frame::FIT + inner,
+            ll_print::comb::SPINE + ll_print::frame::NOTCH_FIT + 1_000
+        );
+        assert_eq!(wall(&p), inner + 12_000 + front_ring::OUTER);
+        // Deep enough for the channel, its floor and the back panel's
+        // insert pockets; the combs reach the back panel.
+        let st = front_ring::strip(&p).unwrap();
+        let d = frame_depth(&p, 3_000);
+        assert!(
+            d + ll_print::frame::LIP
+                >= front_ring::floor(&p, &st) + front_ring::FLOOR + ll_print::frame::INSERT_DEPTH
+        );
+        let c = crate::combs::combs(&p, None, &[3_000; 3], crate::combs::fit(&p)).unwrap();
+        assert_eq!(c.comb.length + COMB_PLAY, d);
+        assert!(printed_frame(&p, STOCK12, 3_000).is_ok());
     }
 }

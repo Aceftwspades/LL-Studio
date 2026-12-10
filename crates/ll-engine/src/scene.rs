@@ -392,6 +392,53 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
             } else {
                 Vec::new()
             };
+            // A forward ring: a white band flush in the lip's face over its
+            // channel, the strip lying in the channel behind it.
+            let mut lip = lip;
+            if let Some(st) = crate::front_ring::strip(piece) {
+                use crate::front_ring::{BAND_FIT, RABBET, band, centre, channel_width, floor};
+                let a = FIT + crate::front_ring::inner(piece);
+                let w = channel_width(piece, &st);
+                let face = front + bay + LIP;
+                if let (Some(o), Some(i)) = (grown(piece, a + w + RABBET), grown(piece, a - RABBET))
+                {
+                    let rabbet = boolean(&o, &i, Bool::Difference).unwrap_or_default();
+                    lip = boolean(&lip, &rabbet, Bool::Difference).unwrap_or(lip);
+                }
+                if let (Some(o), Some(i)) = (
+                    grown(piece, a + w + RABBET - BAND_FIT),
+                    grown(piece, a - RABBET + BAND_FIT),
+                ) {
+                    parts.push(Part {
+                        role: Role::Diffuser,
+                        outline: outlines.len(),
+                        at: (0, 0),
+                        z: face - band(piece),
+                        thick: band(piece),
+                        grain: (0, 0),
+                    });
+                    outlines.push(Outline::Shapes(
+                        boolean(&o, &i, Bool::Difference).unwrap_or_default(),
+                    ));
+                }
+                let c = centre(piece, &st);
+                if let (Some(o), Some(i)) = (
+                    grown(piece, c + st.width / 2),
+                    grown(piece, c - st.width / 2),
+                ) {
+                    parts.push(Part {
+                        role: Role::LedStrip,
+                        outline: outlines.len(),
+                        at: (0, 0),
+                        z: face - floor(piece, &st),
+                        thick: st.height,
+                        grain: (0, 0),
+                    });
+                    outlines.push(Outline::Shapes(
+                        boolean(&o, &i, Bool::Difference).unwrap_or_default(),
+                    ));
+                }
+            }
             let mut items = vec![(walls, rear, deep), (lip, front + bay, LIP)];
             if !pads.is_empty() {
                 items.push((pads, front, bay));

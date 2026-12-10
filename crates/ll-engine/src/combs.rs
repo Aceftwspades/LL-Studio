@@ -209,7 +209,21 @@ pub fn combs(
         gaps: piece.gap_list(),
         ..CombSpec::new(thickness.to_vec(), gap.get())
     };
-    let comb = comb(&spec).map_err(|e| e.to_string())?;
+    let mut comb = comb(&spec).map_err(|e| e.to_string())?;
+    // A forward ring's channel can make the printed frame deeper than the
+    // combs: their back fingers reach the rest of the way, so a back panel
+    // still holds them.
+    if crate::front_ring::strip(piece).is_some() {
+        let need = crate::front_ring::depth_needed(piece);
+        let have = comb.length + crate::frame_print::COMB_PLAY;
+        if need > have {
+            let longer = CombSpec {
+                back_end: spec.back_end + need - have,
+                ..spec.clone()
+            };
+            comb = ll_print::comb::comb(&longer).map_err(|e| e.to_string())?;
+        }
+    }
     let sites = sites(&piece.outline);
     if sites.is_empty() {
         return Err("no place on the outline for the combs".to_owned());

@@ -24,8 +24,11 @@ use ll_mesh::solid::{SlabSpec, Solid, slab_stack};
 /// The walls' thickness, µm (the laser frame's ring width), unless a piece
 /// asks for another ([`Extras::wall`]).
 pub const WALL: i32 = 8_000;
-/// The wall thicknesses a frame may have, µm.
+/// The wall thicknesses a frame may be asked for, µm.
 pub const WALL_RANGE: core::ops::RangeInclusive<i32> = 6_000..=20_000;
+/// The thickest wall built, µm: a light channel ([`Channel`]) may widen
+/// the wall past [`WALL_RANGE`] for a wide strip.
+pub const WALL_MAX: i32 = 30_000;
 /// Clearance between the walls and the layers' edges, µm (the laser
 /// fence's).
 pub const FIT: i32 = 200;
@@ -92,9 +95,9 @@ pub fn slabs_walled(
     overlap: i32,
     wall: i32,
 ) -> Result<Vec<SlabSpec>, String> {
-    if !WALL_RANGE.contains(&wall) {
+    if !(*WALL_RANGE.start()..=WALL_MAX).contains(&wall) {
         return Err(format!(
-            "a frame's walls must be 6–20 mm thick, not {wall} µm"
+            "a frame's walls must be 6–30 mm thick, not {wall} µm"
         ));
     }
     if !(1_000..=20_000).contains(&overlap) {
@@ -243,6 +246,68 @@ pub struct Extras {
     pub overlap: Option<i32>,
     /// The walls' thickness (None: [`WALL`]).
     pub wall: Option<i32>,
+    /// A light channel in the walls for a forward-facing LED ring.
+    pub channel: Option<Channel>,
+}
+
+/// A light channel round the inside of the walls (z from the front face,
+/// as printed, bottom up): open behind a diffuser band from the band's
+/// rabbet back to `floor`, solid wall behind that.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Channel {
+    /// The channel, as material taken out (a ring).
+    pub ring: Vec<Shape>,
+    /// The band's rabbet at the front, wider than the channel.
+    pub rabbet: Vec<Shape>,
+    /// The rabbet's depth (the band's thickness), µm.
+    pub band: i32,
+    /// Where the channel ends, from the front face, µm.
+    pub floor: i32,
+    /// Holes from the channel's floor out through the back (the strip's
+    /// leads).
+    pub lead: Vec<Shape>,
+}
+
+/// `whole` with `cut` taken out of it between `z0` and `z1`: slabs that
+/// straddle either are split there.
+///
+/// # Errors
+/// When a boolean fails.
+pub fn carved(
+    whole: Vec<SlabSpec>,
+    cut: &[Shape],
+    z0: i32,
+    z1: i32,
+) -> Result<Vec<SlabSpec>, String> {
+    if cut.is_empty() || z1 <= z0 {
+        return Ok(whole);
+    }
+    let mut out = Vec::with_capacity(whole.len() + 2);
+    for s in whole {
+        let mut bounds = vec![s.z0];
+        for z in [z0, z1] {
+            if z > s.z0 && z < s.z1 {
+                bounds.push(z);
+            }
+        }
+        bounds.push(s.z1);
+        for w in bounds.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let shapes = if a >= z0 && b <= z1 {
+                boolean(&s.shapes, cut, Bool::Difference).map_err(|e| e.to_string())?
+            } else {
+                s.shapes.clone()
+            };
+            if !shapes.is_empty() {
+                out.push(SlabSpec {
+                    shapes,
+                    z0: a,
+                    z1: b,
+                });
+            }
+        }
+    }
+    Ok(out)
 }
 
 impl Extras {
@@ -306,7 +371,12 @@ pub fn built(outline: &[Shape], depth: i32, x: &Extras) -> Result<Vec<SlabSpec>,
 /// # Errors
 /// As [`notched`] and [`pocketed`].
 pub fn dressed(whole: Vec<SlabSpec>, x: &Extras) -> Result<Vec<SlabSpec>, String> {
-    let s = padded(notched(whole, &x.notches)?, &x.pads, x.pad_height)?;
+    let mut s = padded(notched(whole, &x.notches)?, &x.pads, x.pad_height)?;
+    if let Some(c) = &x.channel {
+        s = carved(s, &c.rabbet, 0, c.band)?;
+        s = carved(s, &c.ring, c.band, c.floor)?;
+        s = carved(s, &c.lead, c.floor, i32::MAX)?;
+    }
     match &x.pockets {
         Some(p) => pocketed(s, p),
         None => Ok(s),

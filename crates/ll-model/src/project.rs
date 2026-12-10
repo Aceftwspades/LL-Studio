@@ -271,6 +271,11 @@ pub struct MakeOptions {
     /// `ll_print::frame::WALL`). Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_wall_um: Option<i32>,
+    /// Forward ring: a ring of LED strip lying flat in a channel in the
+    /// printed frame's walls round the front layer, facing forward through
+    /// a printed white band (its `gap` is unused). Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front_ring: Option<crate::led::Ring>,
 }
 
 impl MakeOptions {
@@ -337,6 +342,7 @@ impl Default for MakeOptions {
             back_wash: None,
             led_controller: None,
             frame_wall_um: None,
+            front_ring: None,
         }
     }
 }

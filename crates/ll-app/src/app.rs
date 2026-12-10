@@ -1272,6 +1272,7 @@ impl App {
         };
         let mut combs_msg = self.write_combs();
         combs_msg.push_str(&self.write_diffuser());
+        combs_msg.push_str(&self.write_ring_band());
         combs_msg.push_str(&self.write_keyhole());
         combs_msg.push_str(&self.write_jig());
         combs_msg.push_str(&self.write_frame());
@@ -1457,6 +1458,29 @@ impl App {
     }
 
     /// With a printed diffuser, writes `diffuser.3mf` and `diffuser.stl`.
+    /// With a forward ring, writes its band, `ring_band.3mf` and `.stl`.
+    fn write_ring_band(&self) -> String {
+        let piece = &self.doc.project.piece;
+        if piece.make.front_ring.is_none() {
+            return String::new();
+        }
+        if ll_engine::front_ring::strip(piece).is_none() {
+            return " No forward ring: it needs a printed frame in one piece.".to_owned();
+        }
+        match ll_engine::front_ring::printed_band(piece).and_then(|(solid, bytes, words)| {
+            io::write_bytes(&self.export_dir, "ring_band.3mf", &bytes)?;
+            io::write_bytes(
+                &self.export_dir,
+                "ring_band.stl",
+                &ll_print::stl::stl(&solid),
+            )?;
+            Ok(words)
+        }) {
+            Ok(words) => format!(" Print the forward ring's band from ring_band.3mf ({words})."),
+            Err(e) => format!(" The forward ring's band couldn't be written: {e}."),
+        }
+    }
+
     fn write_diffuser(&self) -> String {
         let piece = &self.doc.project.piece;
         if !(piece.make.backlit && piece.make.printed_diffuser) {
@@ -2171,6 +2195,7 @@ impl App {
         }
         let lit = !m.led_rings.is_empty()
             || m.front_wash.is_some()
+            || m.front_ring.is_some()
             || m.back_wash.is_some()
             || m.backlight_strip.is_some();
         if lit {
@@ -2253,6 +2278,19 @@ impl App {
                 &mut m.front_wash,
                 "A ring of LED strip in a bay in front of the front layer, under the printed frame's lip, facing in, so its light washes across the front face. The bay is the strip's width and the LED clearance either side; the lip widens to hide a tall strip; the front layer stands off the lip on 6 pads, or on the combs' long front fingers",
             );
+            let had_ring = m.front_ring.is_some();
+            strip_picker(
+                ui,
+                "Forward ring",
+                &mut m.front_ring,
+                "A ring of LED strip lying flat in a channel in the printed frame's walls round the front layer, its LEDs facing forward through a printed white band (ring_band.3mf) set flush in the frame's face: a glowing border round the piece. The walls widen for the channel (16 mm for a 10 mm strip, more with combs) and the frame deepens to at least the channel's floor. A frame printed in one piece only; it takes the front wash's place",
+            );
+            // Both light the front: the one just picked wins.
+            if m.front_ring.is_some() && !had_ring {
+                m.front_wash = None;
+            } else if m.front_wash.is_some() {
+                m.front_ring = None;
+            }
             strip_picker(
                 ui,
                 "Edge-lit back",
@@ -2261,6 +2299,7 @@ impl App {
             );
         } else {
             m.front_wash = None;
+            m.front_ring = None;
             m.back_wash = None;
         }
         // Each gap's depth and its LED ring, if any.

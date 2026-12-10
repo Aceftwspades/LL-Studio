@@ -127,6 +127,9 @@ pub(crate) struct Options {
     /// `--front-wash STRIP|WIDTH`: a ring of strip in a bay in front of
     /// the front layer, under the printed frame's lip.
     pub(crate) front_wash: Option<String>,
+    /// `--front-ring STRIP|WIDTH`: a forward-facing ring in a channel in
+    /// the printed frame's walls, behind a printed white band.
+    pub(crate) front_ring: Option<String>,
     /// `--back-wash STRIP|WIDTH`: an edge-lit back, a ring of strip in a
     /// bay behind the back layer.
     pub(crate) back_wash: Option<String>,
@@ -215,6 +218,7 @@ impl Default for Options {
             backlight: None,
             wled_board: None,
             front_wash: None,
+            front_ring: None,
             back_wash: None,
             layer_thickness: Vec::new(),
             layer_gaps: Vec::new(),
@@ -374,6 +378,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
     p.make.backlight_strip = o.backlight.clone().filter(|_| o.backlit);
     p.make.led_controller = o.wled_board.clone();
     p.make.front_wash = o.front_wash.as_deref().map(wash_ring);
+    p.make.front_ring = o.front_ring.as_deref().map(wash_ring);
     p.make.back_wash = o.back_wash.as_deref().map(wash_ring);
 
     p.make.printed_jig = o.fence && o.printed_jig;
@@ -730,6 +735,26 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         ));
     } else if o.front_wash.is_some() {
         report.push("warning: front wash: this piece gets no printed frame, so there's no lip to wash under.".to_owned());
+    }
+    if let Some(st) = ll_engine::front_ring::strip(&p) {
+        let (solid, bytes, words) = ll_engine::front_ring::printed_band(&p)?;
+        report.push(format!(
+            "info: forward ring: a {} mm strip lying flat in a {} mm channel in the frame's {} mm walls, its LEDs {} mm behind a white band ({} mm thick) round the front layer; the band prints as ring_band.3mf, {words}.",
+            ll_export::svg::write::mm(st.width),
+            ll_export::svg::write::mm(ll_engine::front_ring::channel_width(&p, &st)),
+            ll_export::svg::write::mm(ll_engine::frame_print::wall(&p)),
+            ll_export::svg::write::mm(ll_engine::front_ring::STANDOFF),
+            ll_export::svg::write::mm(ll_engine::front_ring::band(&p)),
+        ));
+        prints.push(("ring_band.3mf".to_owned(), bytes));
+        prints.push(("ring_band.stl".to_owned(), ll_print::stl::stl(&solid)));
+    } else if o.front_ring.is_some() {
+        report.push(format!(
+            "warning: forward ring: it needs a printed frame in one piece (up to {} mm across with its wider walls), so this piece gets none.",
+            ll_export::svg::write::mm(
+                ll_print::printer::X2D.bed.0 - 10_000 - 2 * (ll_print::frame::FIT + ll_engine::frame_print::wall(&p))
+            )
+        ));
     }
     if let Some(m) = ll_engine::backlight::of(&p) {
         let doc = ll_engine::backlight::board(&p, &m, own.kerf())?;
@@ -1520,6 +1545,15 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 }
                 o.front_wash = Some(id.trim().to_lowercase());
             }
+            "--front-ring" => {
+                let id = val.ok_or("--front-ring needs a strip, e.g. btf-ws2812b-eco-60-ip30, or its width, e.g. 10mm")?;
+                if ll_model::led::strip(id).is_none() && custom_width(id).is_none() {
+                    return Err(format!(
+                        "--front-ring: no strip {id:?}; give a preset (`ll-cli led-strips`) or the strip's width, e.g. 10mm"
+                    ));
+                }
+                o.front_ring = Some(id.trim().to_lowercase());
+            }
             "--backlight" => {
                 let id = val.ok_or("--backlight needs a strip, e.g. btf-ws2812b-eco-60-ip30")?;
                 let st = ll_model::led::strip(id).ok_or_else(|| {
@@ -1723,6 +1757,12 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     }
     if o.front_wash.is_some() && !o.printed_frame {
         return Err("--front-wash goes under a --printed-frame's lip".to_owned());
+    }
+    if o.front_ring.is_some() && !o.printed_frame {
+        return Err("--front-ring goes in a --printed-frame's walls".to_owned());
+    }
+    if o.front_ring.is_some() && o.front_wash.is_some() {
+        return Err("--front-ring and --front-wash both light the front: pick one".to_owned());
     }
     if o.backlight.is_some() && !o.backlit {
         return Err("--backlight puts a light board behind a --backlit piece".to_owned());
@@ -2920,6 +2960,75 @@ mod tests {
         assert_eq!(piece(&o).make.frame_joint_um, Some(250));
         assert!(parse(&args(&["--frame-joint", "0.25"])).is_err());
         assert!(parse(&args(&["--printed-frame", "--frame-joint", "0.6"])).is_err());
+    }
+
+    #[test]
+    fn a_forward_ring_glows_round_the_front_layer_behind_a_printed_band() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--printed-frame",
+            "--front-ring",
+            "btf-ws2812b-eco-60-ip30",
+            "--accept-notes",
+        ]))
+        .unwrap();
+        let out = run(&o).unwrap();
+        assert!(
+            out.report.iter().any(|l| l.starts_with(
+                "info: forward ring: a 10 mm strip lying flat in a 12 mm channel in the frame's 16 mm walls"
+            )),
+            "{:?}",
+            out.report
+        );
+        let names: Vec<&str> = out.prints.iter().map(|p| p.0.as_str()).collect();
+        for f in [
+            "frame.3mf",
+            "ring_band.3mf",
+            "ring_band.stl",
+            "wled/presets.json",
+        ] {
+            assert!(names.contains(&f), "{f}: {names:?}");
+        }
+        let presets = String::from_utf8_lossy(
+            &out.prints
+                .iter()
+                .find(|p| p.0 == "wled/presets.json")
+                .unwrap()
+                .1,
+        )
+        .into_owned();
+        assert!(presets.contains("\"n\":\"Forward ring\""), "{presets}");
+        let a = out.assembly.join("\n");
+        assert!(
+            a.contains("forward ring's band, Bambu PLA Basic Jade White, 0.8 mm"),
+            "{a}"
+        );
+        assert!(
+            a.contains("one per gap (or front wash or forward ring)"),
+            "{a}"
+        );
+        assert!(
+            a.contains("lay the forward ring, BTF-LIGHTING WS2812B ECO"),
+            "{a}"
+        );
+        assert!(a.contains("Press the band into the shallow rabbet"), "{a}");
+        // Not with a front wash, and not without a printed frame.
+        assert!(
+            parse(&args(&[
+                "--printed-frame",
+                "--front-ring",
+                "10mm",
+                "--front-wash",
+                "10mm"
+            ]))
+            .is_err()
+        );
+        assert!(parse(&args(&["--front-ring", "10mm"])).is_err());
+        assert!(parse(&args(&["--printed-frame", "--front-ring", "cob-9mm"])).is_err());
     }
 
     #[test]

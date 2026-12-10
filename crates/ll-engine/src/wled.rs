@@ -6,7 +6,7 @@
 //! - **Order:** one data line runs from the back to the front: the light
 //!   board first (WLED's 2D matrix has to start at LED 0), then the
 //!   edge-lit back's ring, the gap rings from the back gap forward, and
-//!   the front wash last. A ring starts at the bottom, where the printed
+//!   the front wash or forward ring last. A ring starts at the bottom, where the printed
 //!   frame's wire channel is, and runs clockwise as seen from the front.
 //! - **Pixels**, not LEDs, are what WLED counts (a WS2811 chip drives 3
 //!   LEDs, cut a pixel at a time); a ring is as many whole pixels as fit
@@ -52,6 +52,8 @@ pub struct Ring {
     /// Each pixel's centre, in wiring order: x right, y down (design
     /// coordinates), z behind the front layer's face, µm.
     pub points: Vec<[f64; 3]>,
+    /// Its LEDs face the viewer (a forward ring), not in across the piece.
+    pub forward: bool,
 }
 
 impl Ring {
@@ -220,6 +222,7 @@ pub fn setup(piece: &Piece, thickness: i32) -> Setup {
                 strip: s,
                 px,
                 points,
+                forward: false,
             });
         }
     };
@@ -264,6 +267,23 @@ pub fn setup(piece: &Piece, thickness: i32) -> Setup {
             front + wash_bay(piece) / 2,
             &mut out,
         );
+    }
+    if let Some(s) = crate::front_ring::strip(piece) {
+        // Lying flat in the frame's channel round the front layer, its LEDs
+        // facing forward, the strip's middle this far behind the frame's face.
+        let face = front + ll_print::frame::LIP;
+        ring(
+            "Forward ring".to_owned(),
+            s,
+            crate::front_ring::centre(piece, &s),
+            face - crate::front_ring::floor(piece, &s) + s.height / 2,
+            &mut out,
+        );
+        if let Some(r) = out.rings.last_mut()
+            && r.name == "Forward ring"
+        {
+            r.forward = true;
+        }
     }
     if let Some(m) = crate::backlight::of(piece) {
         match board(piece, &m, t, front) {
@@ -719,7 +739,14 @@ pub fn files(setup: &Setup) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
         let parts: Vec<StudioPart<'_>> = setup
             .rings
             .iter()
-            .map(|r| (r.name.as_str(), r.points.as_slice(), inward(&r.points)))
+            .map(|r| {
+                let facing = if r.forward {
+                    vec![[0.0, -1.0, 0.0]; r.points.len()]
+                } else {
+                    inward(&r.points)
+                };
+                (r.name.as_str(), r.points.as_slice(), facing)
+            })
             .collect();
         match studio_project("LL Studio rings", &parts, unit) {
             Ok(z) => files.push((format!("{ring_dir}studio_project.zip"), z)),
@@ -1026,6 +1053,47 @@ mod tests {
         assert_eq!(
             text.matches(",0.0000,").count() + text.matches(",-0.0000,").count(),
             pts
+        );
+    }
+
+    #[test]
+    fn a_forward_ring_ends_the_line_facing_the_viewer() {
+        let mut p = piece();
+        p.make.printed_frame = true;
+        p.make.front_ring = Some(LedRing {
+            gap: 0,
+            strip: "btf-ws2812b-eco-60-ip30".to_owned(),
+            width_um: None,
+        });
+        let s = setup(&p, 3_000);
+        let last = s.rings.last().unwrap_or_else(|| unreachable!());
+        assert_eq!(last.name, "Forward ring");
+        assert!(last.forward);
+        // Round the channel, outside the outline (radius 100 mm), so more
+        // pixels than a gap ring's.
+        assert!(last.pixels() > s.rings[0].pixels());
+        let r = libm::hypot(last.points[5][0], last.points[5][1]);
+        let want = 100_000.0 + f64::from(crate::front_ring::centre(&p, &last.strip));
+        assert!((r - want).abs() < 1_500.0, "{r} {want}");
+        let (files, _) = files(&s);
+        let zip = files
+            .iter()
+            .find(|f| f.0 == "wled/studio_project.zip")
+            .map(|f| f.1.clone())
+            .unwrap_or_default();
+        let mut a =
+            zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap_or_else(|_| unreachable!());
+        let mut text = String::new();
+        std::io::Read::read_to_string(
+            &mut a
+                .by_name("LL Studio rings/project.json")
+                .unwrap_or_else(|_| unreachable!()),
+            &mut text,
+        )
+        .unwrap_or_else(|_| unreachable!());
+        assert!(
+            text.contains("[0.0000,-1.0000,0.0000]"),
+            "facing the viewer"
         );
     }
 

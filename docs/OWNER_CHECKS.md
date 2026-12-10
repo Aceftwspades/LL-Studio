@@ -59,4 +59,9 @@ says why it matters and what to report. Remove an item once it's answered.
 12. **Current per pixel.** If you have a USB power meter: one metre of
     your ECO strip (60 LEDs) at full white. LL Studio assumes BTF's 11 W/m,
     37 mA a pixel at 5 V (WLED's default is 55).
+13. **Forward ring.** Print a small piece's frame with `--front-ring
+    btf-ws2812b-eco-60-ip30` and its `ring_band.3mf`: say whether the band
+    presses into its rabbet (0.15 mm clearance each side), whether the
+    strip fits the channel lying flat, and whether 10 mm behind the band
+    blends the dots enough (or should be deeper or shallower).
 

@@ -14,6 +14,7 @@ pub mod export;
 pub mod filament;
 pub mod fingerprint;
 pub mod frame_print;
+pub mod front_ring;
 pub mod hanger;
 pub mod inlay;
 pub mod jig;
