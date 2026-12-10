@@ -102,6 +102,13 @@ impl App {
                 self.sign.open = true;
             }
             if ui
+                .button("Import layers…")
+                .on_hover_text("A layered piece from your own SVG drawing (Inkscape or Illustrator layers, or a file per layer), cut as drawn")
+                .clicked()
+            {
+                self.import.open = true;
+            }
+            if ui
                 .button("Star map…")
                 .on_hover_text("The night sky over a place at a moment, stars as holes")
                 .clicked()

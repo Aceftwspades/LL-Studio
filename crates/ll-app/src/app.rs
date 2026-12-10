@@ -45,6 +45,7 @@ const THICKNESS: i32 = 3_000;
 
 mod first_run;
 mod home;
+mod import;
 mod inlay;
 mod lamp;
 mod palette;
@@ -251,14 +252,22 @@ fn new_document_shaped(
         };
         ll_gen::recipe::without_hang_holes(&mut piece);
     }
+    document_of(
+        piece,
+        if style == Style::Ornament {
+            "Untitled ornament"
+        } else {
+            "Untitled mandala"
+        },
+    )
+}
+
+/// A new document holding `piece`, named `name`, on the default machine.
+pub(super) fn document_of(piece: ll_model::project::Piece, name: &str) -> Document {
     Document {
         project: Arc::new(Project {
             format: ll_model::format::FileKind::Project.current(),
-            name: if style == Style::Ornament {
-                "Untitled ornament".to_owned()
-            } else {
-                "Untitled mandala".to_owned()
-            },
+            name: name.to_owned(),
             piece: Arc::new(piece),
             setup: Arc::new(JobSetup {
                 machine: ll_export::builtins::DEFAULT_MACHINE.to_owned(),
@@ -369,6 +378,8 @@ pub(crate) struct App {
     wave: soundwave::WaveState,
     stars: starmap::StarState,
     sign: sign::SignState,
+    /// The import window (bring-your-own layers).
+    import: import::ImportState,
     /// First-run step (0 = done or skipped).
     first_run_step: u8,
     first_run_thickness: String,
@@ -572,6 +583,7 @@ impl App {
             wave: soundwave::WaveState::default(),
             stars: starmap::StarState::default(),
             sign: sign::SignState::default(),
+            import: import::ImportState::default(),
             first_run_step: 0,
             first_run_thickness: String::new(),
             palette_open: false,
@@ -858,6 +870,22 @@ impl App {
         if self.inlay.open {
             return;
         }
+        // The import window takes dropped SVGs as its drawing's files.
+        if self.import.open {
+            let dropped: Vec<String> = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")))
+                    .map(|p| p.display().to_string())
+                    .collect()
+            });
+            for d in dropped {
+                self.import.add(&d);
+            }
+            return;
+        }
         let dropped = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -965,6 +993,14 @@ impl App {
                 .collect();
             ll_gen::recipe::with_regions(piece, &fills);
         }
+        let front = usize::try_from(self.new_layers)
+            .unwrap_or(1)
+            .saturating_sub(1);
+        self.open_document(doc, ctx, front);
+    }
+
+    /// Makes `doc` the piece being edited, layer `selected` selected.
+    pub(super) fn open_document(&mut self, doc: Document, ctx: &egui::Context, selected: usize) {
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
             .saturating_sub(2);
@@ -973,9 +1009,7 @@ impl App {
         self.rev = self.engine.first_rev;
         self.saved_rev = None;
         self.eval = None;
-        self.selected = usize::try_from(self.new_layers)
-            .unwrap_or(1)
-            .saturating_sub(1);
+        self.selected = selected;
         self.send_profiles();
     }
 
@@ -3476,6 +3510,7 @@ impl eframe::App for App {
         self.wave_window(&ctx);
         self.star_window(&ctx);
         self.sign_window(&ctx);
+        self.import_window(&ctx);
         self.first_run_window(&ctx);
         self.palette_window(&ctx);
         self.poll();
@@ -3706,6 +3741,37 @@ mod tests {
         h.get_by_label("Curved sides").click();
         h.run_steps(3);
         assert!(h.query_by_label_contains("turned spectres").is_some());
+    }
+
+    #[test]
+    fn the_import_window_makes_a_piece_from_a_drawing() {
+        // Two Inkscape layers: a 120 mm disc with a hole, and a ring on it.
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="120mm" height="120mm" viewBox="0 0 120 120"><g inkscape:groupmode="layer" inkscape:label="Back"><circle cx="60" cy="60" r="60"/><circle cx="60" cy="60" r="20"/></g><g inkscape:groupmode="layer" inkscape:label="Front"><circle cx="60" cy="60" r="60"/><circle cx="60" cy="60" r="45"/></g></svg>"##;
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/test-import");
+        let path = io::write_bytes(dir, "two.svg", svg.as_bytes()).unwrap();
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(1440.0, 900.0))
+            .build_eframe(|cc| App::new(&cc.egui_ctx));
+        h.run_steps(2);
+        h.get_by_label("Import layers…").click();
+        h.run_steps(2);
+        h.state_mut().import.add(&path);
+        h.run_steps(3);
+        assert!(
+            h.query_by_label_contains("2 layer(s), 120 × 120 mm")
+                .is_some()
+        );
+        let _ = h.get_by_label("1. Back");
+        h.get_by_label("Make the piece").click();
+        h.run_steps(3);
+        let app = h.state();
+        assert_eq!(app.screen, Screen::Editor);
+        assert!(!app.import.open);
+        let piece = &app.doc.project.piece;
+        assert_eq!(piece.layers.len(), 2);
+        // True size, less the curve flattening (within 0.01 mm).
+        let (w, h) = piece.outline.size();
+        assert!((119_990..=120_000).contains(&w) && (119_990..=120_000).contains(&h));
     }
 
     #[test]
