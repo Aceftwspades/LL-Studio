@@ -80,7 +80,7 @@ pub enum Edit {
     /// Outline.
     SetOutline(Outline),
     /// Make options.
-    SetMake(MakeOptions),
+    SetMake(Box<MakeOptions>),
     /// Each gap's own depth, back to front (`Piece::gaps`; empty: all the
     /// assembly's).
     SetGaps(Vec<crate::units::Um>),
@@ -261,7 +261,7 @@ pub fn apply(p: &Arc<Project>, edit: &Edit) -> Result<Applied, EditError> {
             Ok(())
         })?,
         Edit::SetMake(m) => with_piece(p, |piece| {
-            piece.make = m.clone();
+            piece.make = (**m).clone();
             Ok(())
         })?,
         Edit::SetGaps(g) => with_piece(p, |piece| {

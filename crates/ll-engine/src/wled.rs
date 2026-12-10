@@ -33,8 +33,9 @@ use ll_core::ops::offset;
 use ll_model::led::{Pixels, Strip};
 use ll_model::project::Piece;
 
-/// The most segments WLED keeps on an ESP32.
-pub const MAX_SEGMENTS: usize = 32;
+/// A light board with more LEDs than this is split over two outputs, to
+/// keep the frame rate up (PLAN §5.3).
+pub const SPLIT_ABOVE: u32 = 500;
 
 /// The colour every segment starts in: a warm white.
 const WARM: [u32; 3] = [255, 160, 70];
@@ -79,11 +80,15 @@ pub struct Board {
     pub points: Vec<[f64; 3]>,
     /// Each LED's (column, row), in wiring order.
     pub cells: Vec<(u32, u32)>,
+    /// Each run's LEDs, in wiring order.
+    pub runs: Vec<u32>,
 }
 
 /// A piece's LEDs as WLED sees them.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Setup {
+    /// The board WLED runs on.
+    pub controller: ll_model::led::Controller,
     /// The rings, in wiring order.
     pub rings: Vec<Ring>,
     /// The light board, if any.
@@ -191,7 +196,12 @@ pub fn setup(piece: &Piece, thickness: i32) -> Setup {
     // Scene depths: layer i's back face, and the front layer's face.
     let z_of = |i: usize| i32::try_from(i).unwrap_or(0) * t + gaps.iter().take(i).sum::<i32>();
     let front = z_of(n.saturating_sub(1)) + t;
-    let mut out = Setup::default();
+    let mut out = Setup {
+        controller: piece.make.led_controller(),
+        rings: Vec::new(),
+        board: None,
+        skipped: Vec::new(),
+    };
     let ring = |name: String, s: Strip, by: i32, z: i32, out: &mut Setup| {
         let Some(px) = s.pixels() else {
             out.skipped.push(format!(
@@ -335,6 +345,7 @@ fn board(piece: &Piece, m: &crate::backlight::Matrix, t: i32, front: i32) -> Res
         gaps,
         points,
         cells,
+        runs: m.runs.iter().map(|r| r.leds).collect(),
     })
 }
 
@@ -645,10 +656,21 @@ pub fn files(setup: &Setup) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
             all.extend(r.points.iter().copied());
             start += len;
         }
-        if segs.len() > MAX_SEGMENTS {
+        let ctl = setup.controller;
+        if segs.len() > ctl.segments as usize {
             notes.push(format!(
-                "{} rings is more segments than WLED keeps on an ESP32 ({MAX_SEGMENTS}); the presets file has them all, but WLED drops the rest",
-                segs.len()
+                "{} rings is more segments than WLED keeps on an {} ({}); the presets file has them all, but WLED drops the rest",
+                segs.len(),
+                ctl.name,
+                ctl.segments
+            ));
+        }
+        if outputs.len() > ctl.outputs as usize {
+            notes.push(format!(
+                "the rings need {} LED outputs (one per run of the same chip and voltage) and an {} has {}: put rings of one strip together, or pick a board with more",
+                outputs.len(),
+                ctl.name,
+                ctl.outputs
             ));
         }
         let (cfg, words) = cfg_hint(&outputs, None);
@@ -670,6 +692,11 @@ pub fn files(setup: &Setup) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
                 r.strip.name
             );
         }
+        let _ = writeln!(
+            readme,
+            "\nController: {} (WLED 0.15 drives {} LED outputs and keeps {} segments on it).",
+            ctl.name, ctl.outputs, ctl.segments
+        );
         readme.push_str("\nLED Preferences (WLED's Config > LED Preferences):\n");
         for w in &words {
             let _ = writeln!(readme, "- {w}");
@@ -747,13 +774,50 @@ pub fn files(setup: &Setup) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
     }
     if let Some(b) = &setup.board {
         let len = u32::try_from(b.points.len()).unwrap_or(u32::MAX);
-        let outputs = [Output {
+        // Over SPLIT_ABOVE LEDs, two outputs, split at the run end nearest
+        // half way.
+        let mut outputs = vec![Output {
             start: 0,
             len,
             px: b.px,
             volts: b.strip.volts,
         }];
-        let (cfg, words) = cfg_hint(&outputs, Some(b));
+        if len > SPLIT_ABOVE && setup.controller.outputs >= 2 {
+            let mut at = 0_u32;
+            let mut best = 0_u32;
+            for n in &b.runs {
+                at += n;
+                if at.abs_diff(len / 2) < best.abs_diff(len / 2) {
+                    best = at;
+                }
+            }
+            if best > 0 && best < len {
+                outputs = vec![
+                    Output {
+                        start: 0,
+                        len: best,
+                        px: b.px,
+                        volts: b.strip.volts,
+                    },
+                    Output {
+                        start: best,
+                        len: len - best,
+                        px: b.px,
+                        volts: b.strip.volts,
+                    },
+                ];
+            }
+        }
+        let (cfg, mut words) = cfg_hint(&outputs, Some(b));
+        if outputs.len() == 2 {
+            words.insert(
+                0,
+                format!(
+                    "Over {SPLIT_ABOVE} LEDs, the board is fed from two outputs to keep its frame rate up: cut the data line where output 2 starts (LED {}, the start of a run) and wire that run's data in to a second GPIO.",
+                    outputs[1].start
+                ),
+            );
+        }
         let seg = format!(
             "{{\"id\":0,\"n\":\"Light board\",\"start\":0,\"stop\":{},\"startY\":0,\"stopY\":{},\"grp\":1,\"spc\":0,\"of\":0,\"on\":true,\"rev\":false,\"fx\":0,\"col\":{}}}",
             b.width,
@@ -771,6 +835,11 @@ pub fn files(setup: &Setup) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
                 "This board needs its own WLED controller: WLED maps LEDs after a 2D matrix as if the matrix had no gaps, so the rings can't follow it on one line.\n",
             );
         }
+        let _ = writeln!(
+            readme,
+            "\nController: {} (WLED 0.15 drives {} LED outputs on it).",
+            setup.controller.name, setup.controller.outputs
+        );
         readme.push_str("\nLED Preferences:\n");
         for w in &words {
             let _ = writeln!(readme, "- {w}");
@@ -1058,6 +1127,70 @@ mod tests {
         assert!(
             cfg.contains(&format!("\"w\":{},\"h\":{}", b.width, b.height)),
             "{cfg}"
+        );
+    }
+
+    #[test]
+    fn a_big_light_board_is_fed_from_two_outputs_at_a_run_end() {
+        let mut p = mandala_piece(3, 300_000, 12_000, Wood::PLY);
+        p.make.backlit = true;
+        p.make.backlight_strip = Some("btf-ws2812b-144-ip30".to_owned());
+        let s = setup(&p, 3_000);
+        let b = s.board.as_ref().unwrap_or_else(|| unreachable!());
+        let total: u32 = b.runs.iter().sum();
+        assert!(total > SPLIT_ABOVE, "{total}");
+        let (files, _) = files(&s);
+        let cfg = files
+            .iter()
+            .find(|f| f.0 == "wled/cfg_hint.json")
+            .map(|f| String::from_utf8_lossy(&f.1).into_owned())
+            .unwrap_or_default();
+        assert_eq!(cfg.matches("\"start\":").count(), 2, "{cfg}");
+        // Output 2 starts where a run starts, near half way.
+        let ends: Vec<u32> = b
+            .runs
+            .iter()
+            .scan(0, |a, n| {
+                *a += n;
+                Some(*a)
+            })
+            .collect();
+        let at = ends
+            .iter()
+            .copied()
+            .find(|e| cfg.contains(&format!("{{\"start\":{e},")))
+            .unwrap_or_else(|| unreachable!("{cfg}"));
+        assert!(at.abs_diff(total / 2) < 40, "{at} of {total}");
+        // The README names the board.
+        p.make.led_controller = Some("esp32c3".to_owned());
+        let (files, _) = super::files(&setup(&p, 3_000));
+        assert!(files.iter().any(|f| f.0 == "wled/README.txt"
+            && String::from_utf8_lossy(&f.1).contains("Controller: ESP32-C3")));
+    }
+
+    #[test]
+    fn rings_of_more_chips_than_the_board_has_outputs_are_warned() {
+        let mut p = piece();
+        p.make.led_rings[1].strip = "btf-ws2815-60-ip30".to_owned();
+        p.make.led_rings.push(LedRing {
+            gap: 2,
+            strip: "btf-sk6812-rgbw-60-ip30".to_owned(),
+            width_um: None,
+        });
+        p.make.led_controller = Some("esp32c3".to_owned());
+        let (_, notes) = files(&setup(&p, 3_000));
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("3 LED outputs") && n.contains("ESP32-C3 has 2")),
+            "{notes:?}"
+        );
+        // The owner's S3 has 4.
+        p.make.led_controller = None;
+        let (_, notes) = files(&setup(&p, 3_000));
+        assert!(
+            notes.iter().all(|n| !n.contains("LED outputs")),
+            "{notes:?}"
         );
     }
 

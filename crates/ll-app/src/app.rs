@@ -2146,6 +2146,34 @@ impl App {
         } else {
             m.backlight_strip = None;
         }
+        let lit = !m.led_rings.is_empty()
+            || m.front_wash.is_some()
+            || m.back_wash.is_some()
+            || m.backlight_strip.is_some();
+        if lit {
+            let l = ui.label("WLED board").id;
+            let now = m.led_controller();
+            egui::ComboBox::from_id_salt("wled_board")
+                .selected_text(now.name)
+                .show_ui(ui, |ui| {
+                    for c in ll_model::led::CONTROLLERS {
+                        if ui
+                            .selectable_label(now.id == c.id, c.name)
+                            .on_hover_text(format!(
+                                "WLED 0.15: {} LED outputs, {} segments",
+                                c.outputs, c.segments
+                            ))
+                            .clicked()
+                        {
+                            m.led_controller = (c.id != ll_model::led::CONTROLLERS[0].id)
+                                .then(|| c.id.to_owned());
+                        }
+                    }
+                })
+                .response
+                .labelled_by(l)
+                .on_hover_text("The ESP board WLED runs on: Export writes wled/ with its settings, presets, depth map and a wled-effects-studio project, checked against this board's outputs and segments");
+        }
         if !(m.backlit && printer) {
             m.printed_diffuser = false;
         }
@@ -2414,7 +2442,7 @@ impl App {
             self.seq += 1;
             self.engine.send(Msg::Edit {
                 seq: self.seq,
-                edit: Edit::SetMake(m),
+                edit: Edit::SetMake(Box::new(m)),
                 gesture: None,
             });
         }

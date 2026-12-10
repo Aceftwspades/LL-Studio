@@ -263,9 +263,22 @@ pub struct MakeOptions {
     /// whitened face (its `gap` is unused). Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back_wash: Option<crate::led::Ring>,
+    /// The ESP board WLED runs on (a `led::CONTROLLERS` id; None: the
+    /// owner's ESP32-S3). Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub led_controller: Option<String>,
 }
 
 impl MakeOptions {
+    /// The board WLED runs on: the one picked, else the ESP32-S3.
+    #[must_use]
+    pub fn led_controller(&self) -> crate::led::Controller {
+        self.led_controller
+            .as_deref()
+            .and_then(crate::led::controller)
+            .unwrap_or(crate::led::CONTROLLERS[0])
+    }
+
     /// Room either side of an LED strip in its gap, µm.
     #[must_use]
     pub fn led_clearance(&self) -> i32 {
@@ -318,6 +331,7 @@ impl Default for MakeOptions {
             backlight_strip: None,
             front_wash: None,
             back_wash: None,
+            led_controller: None,
         }
     }
 }

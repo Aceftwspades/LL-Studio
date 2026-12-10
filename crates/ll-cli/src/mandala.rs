@@ -120,6 +120,8 @@ pub(crate) struct Options {
     /// `--backlight STRIP`: a light board of this strip behind a backlit
     /// piece's diffuser.
     pub(crate) backlight: Option<String>,
+    /// `--wled-board ID`: the ESP board WLED runs on (default ESP32-S3).
+    pub(crate) wled_board: Option<String>,
     /// `--front-wash STRIP|WIDTH`: a ring of strip in a bay in front of
     /// the front layer, under the printed frame's lip.
     pub(crate) front_wash: Option<String>,
@@ -208,6 +210,7 @@ impl Default for Options {
             crush_ribs: false,
             printed_diffuser: false,
             backlight: None,
+            wled_board: None,
             front_wash: None,
             back_wash: None,
             layer_thickness: Vec::new(),
@@ -366,6 +369,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
         .filter(|_| p.make.frame_back && o.printed_frame);
     p.make.printed_keyhole = p.make.frame_back && o.printed_keyhole;
     p.make.backlight_strip = o.backlight.clone().filter(|_| o.backlit);
+    p.make.led_controller = o.wled_board.clone();
     p.make.front_wash = o.front_wash.as_deref().map(wash_ring);
     p.make.back_wash = o.back_wash.as_deref().map(wash_ring);
 
@@ -1522,6 +1526,20 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 }
                 o.backlight = Some(st.id.to_owned());
             }
+            "--wled-board" => {
+                let id = val.ok_or("--wled-board needs a board, e.g. esp32s3")?;
+                let c = ll_model::led::controller(id).ok_or_else(|| {
+                    format!(
+                        "--wled-board: no board {id:?}; one of {}",
+                        ll_model::led::CONTROLLERS
+                            .iter()
+                            .map(|c| c.id)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })?;
+                o.wled_board = Some(c.id.to_owned());
+            }
             "--comb-fit" => {
                 let v = val.ok_or("--comb-fit needs a value in mm, e.g. 0.1 or -0.05")?;
                 let (neg, digits) = v
@@ -2475,6 +2493,12 @@ mod tests {
         // Not without --backlit, and not a strip without LEDs per metre.
         assert!(parse(&args(&["--backlight", "btf-ws2812b-eco-60-ip30"])).is_err());
         assert!(parse(&args(&["--backlit", "--backlight", "nope"])).is_err());
+        // The board WLED runs on, by its name.
+        assert_eq!(
+            parse(&args(&["--wled-board", "ESP32-C3"])).map(|(o, _)| o.wled_board),
+            Ok(Some("esp32c3".to_owned()))
+        );
+        assert!(parse(&args(&["--wled-board", "uno"])).is_err());
     }
 
     #[test]

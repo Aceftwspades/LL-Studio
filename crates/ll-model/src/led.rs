@@ -669,6 +669,69 @@ pub const STRIPS: &[Strip] = &[
     },
 ];
 
+/// An ESP board WLED runs on, with WLED 0.15's limits for it (`const.h`
+/// and `FX.h`; later versions raise some).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Controller {
+    /// Short id, as `--wled-board` takes it.
+    pub id: &'static str,
+    /// What it is, in words.
+    pub name: &'static str,
+    /// Digital LED outputs (`WLED_MAX_DIGITAL_CHANNELS`).
+    pub outputs: u32,
+    /// Segments (`MAX_NUM_SEGMENTS`).
+    pub segments: u32,
+}
+
+/// The boards, the owner's first.
+pub const CONTROLLERS: &[Controller] = &[
+    Controller {
+        id: "esp32s3",
+        name: "ESP32-S3",
+        outputs: 4,
+        segments: 32,
+    },
+    Controller {
+        id: "esp32",
+        name: "ESP32",
+        outputs: 17,
+        segments: 32,
+    },
+    Controller {
+        id: "esp32s2",
+        name: "ESP32-S2",
+        outputs: 5,
+        segments: 32,
+    },
+    Controller {
+        id: "esp32c3",
+        name: "ESP32-C3",
+        outputs: 2,
+        segments: 32,
+    },
+    Controller {
+        id: "esp8266",
+        name: "ESP8266",
+        outputs: 3,
+        segments: 16,
+    },
+];
+
+/// The board `id` (letter case and dashes aside: `ESP32-S3` is
+/// `esp32s3`).
+#[must_use]
+pub fn controller(id: &str) -> Option<Controller> {
+    let key: String = id
+        .trim()
+        .chars()
+        .filter(|c| *c != '-' && *c != '_')
+        .collect();
+    CONTROLLERS
+        .iter()
+        .copied()
+        .find(|c| c.id.eq_ignore_ascii_case(&key))
+}
+
 /// The built-in strip `id` (letter case aside).
 #[must_use]
 pub fn strip(id: &str) -> Option<Strip> {
@@ -736,6 +799,10 @@ mod tests {
         assert!(px("btf-fcob-ws2811-180-ip30").is_none());
         assert!(px("cob-5mm").is_none());
         assert!(px("5050-rgb").is_none());
+        // Boards: the owner's ESP32-S3 by its name too.
+        assert_eq!(controller("ESP32-S3").map(|c| c.outputs), Some(4));
+        assert_eq!(controller("esp8266").map(|c| c.segments), Some(16));
+        assert!(controller("arduino").is_none());
         assert_eq!(s.gap_with(2_500), 15_000);
         // The owner's strip, and a BTF line in a tube, 144/m (the wider
         // of its listed widths).
