@@ -1465,7 +1465,14 @@ impl App {
 
     /// With LED rings or a light board, writes the WLED setup in `wled/`.
     fn write_wled(&self) -> String {
-        let leds = ll_engine::wled::setup(&self.doc.project.piece, self.thickness());
+        let mut leds = ll_engine::wled::setup(&self.doc.project.piece, self.thickness());
+        // A light board's pixels under solid wood stay dark.
+        if leds.board.is_some()
+            && let Some((_, _, e)) = &self.eval
+            && let Some(t) = ll_engine::backlit::through_light(&self.doc.project.piece, e)
+        {
+            ll_engine::wled::mask_dark(&mut leds, &t.region);
+        }
         let (files, notes) = ll_engine::wled::files(&leds);
         if files.is_empty() {
             return String::new();

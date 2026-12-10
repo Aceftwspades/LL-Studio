@@ -555,7 +555,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
   - optional laser-cut **egg-crate baffles** for a crisp pixel-art look (**built Dec 2026**, `ll_engine::baffles`, `--baffles`: slats on the board's own grid, half-lap slots, strip notches, clear of the stacks, packed and labelled on sheets; the glow preview doesn't model them yet)
   - box depth is derived from these distances
 - **Preview diffusion model:** each pixel is blurred with a kernel sized from the distances. The preview flags visible dots or bleed relative to the lace's smallest through-holes.
-- **Through-light mask:** pixels with no through-light path are exported **dark in `2d-gaps.json`**, which saves power and heat. No LED sits under a wood rim doing nothing.
+- **Through-light mask:** pixels with no through-light path are exported **dark in `2d-gaps.json`**, which saves power and heat. No LED sits under a wood rim doing nothing. (**Built Dec 2026:** `wled::mask_dark` against `backlit::through_light`'s region, an LED lit if open lace lies within the board's distance of it; the supply is sized for the lit ones.)
 
 ## 6. Geometry and DFM engine
 ### 6.1 Numerics and determinism

@@ -816,7 +816,18 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         report.push("warning: light board: no strip run fits inside this outline.".to_owned());
     }
     // WLED setup for every LED ring and the light board.
-    let leds = ll_engine::wled::setup(&p, o.thickness);
+    let mut leds = ll_engine::wled::setup(&p, o.thickness);
+    // A light board's pixels under solid wood stay dark (PLAN §5.4).
+    if leds.board.is_some()
+        && let Some(t) = ll_engine::backlit::through_light(&p, &eval)
+    {
+        let dark = ll_engine::wled::mask_dark(&mut leds, &t.region);
+        if dark > 0 {
+            report.push(format!(
+                "info: WLED: {dark} of the light board's LEDs light only solid wood; 2d-gaps.json keeps them dark (counted, never lit), and the supply is sized without them."
+            ));
+        }
+    }
     let (wled, wled_notes) = ll_engine::wled::files(&leds);
     if !wled.is_empty() {
         let pixels: u32 = leds.rings.iter().map(ll_engine::wled::Ring::pixels).sum();

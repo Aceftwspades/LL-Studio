@@ -29,7 +29,7 @@ use crate::scene::real_gaps;
 use core::fmt::Write as _;
 use ll_core::flatten::{area2, flatten};
 use ll_core::geom::Point;
-use ll_core::ops::offset;
+use ll_core::ops::{Shape, offset};
 use ll_model::led::{Pixels, Strip};
 use ll_model::project::Piece;
 
@@ -84,6 +84,117 @@ pub struct Board {
     pub cells: Vec<(u32, u32)>,
     /// Each run's LEDs, in wiring order.
     pub runs: Vec<u32>,
+    /// Its distance behind the diffuser, µm (how far its light spreads).
+    pub distance: i32,
+}
+
+impl Board {
+    /// The LEDs from `a` to `b` (wiring order, `b` exclusive) that aren't
+    /// dark in the gaps file.
+    #[must_use]
+    pub fn lit_between(&self, a: u32, b: u32) -> u32 {
+        let w = self.width;
+        let n = self
+            .cells
+            .iter()
+            .skip(a as usize)
+            .take(b.saturating_sub(a) as usize)
+            .filter(|&&(c, r)| self.gaps.get((r * w + c) as usize) == Some(&1))
+            .count();
+        u32::try_from(n).unwrap_or(u32::MAX)
+    }
+
+    /// The LEDs dark in the gaps file (under solid wood).
+    #[must_use]
+    pub fn dark(&self) -> u32 {
+        u32::try_from(self.cells.len()).unwrap_or(u32::MAX) - self.lit_between(0, u32::MAX)
+    }
+}
+
+/// The through-light mask (PLAN §5.4): every light board LED with no open
+/// lace within its spread (the board's distance) of it, where its light
+/// would only fall on solid wood, set dark in the gaps file: counted, so
+/// the chain still matches the wiring, but never lit. `open` is where light
+/// passes through every layer ([`crate::backlit::through_light`]'s region),
+/// in design coordinates. Returns how many went dark.
+pub fn mask_dark(setup: &mut Setup, open: &[Shape]) -> u32 {
+    let Some(b) = setup.board.as_mut() else {
+        return 0;
+    };
+    // The open region on a 1 mm grid over the board, by scanlines.
+    const CELL: i32 = 1_000;
+    let reach = b.distance.max(CELL);
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for p in &b.points {
+        #[expect(clippy::cast_possible_truncation, reason = "within the piece")]
+        let (x, y) = (p[0] as i32, p[1] as i32);
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+    }
+    if x0 > x1 {
+        return 0;
+    }
+    let (x0, y0) = (x0 - reach - CELL, y0 - reach - CELL);
+    let nx = usize::try_from((x1 + reach + CELL - x0) / CELL + 1).unwrap_or(0);
+    let ny = usize::try_from((y1 + reach + CELL - y0) / CELL + 1).unwrap_or(0);
+    let rings: Vec<&Vec<Point>> = open.iter().flatten().collect();
+    let mut grid = vec![false; nx * ny];
+    for j in 0..ny {
+        let y = y0 + i32::try_from(j).unwrap_or(0) * CELL + CELL / 2;
+        let mut xs: Vec<f64> = Vec::new();
+        for ring in &rings {
+            for k in 0..ring.len() {
+                let (a, c) = (ring[k], ring[(k + 1) % ring.len()]);
+                if (a.y <= y) != (c.y <= y) {
+                    let t = f64::from(y - a.y) / f64::from(c.y - a.y);
+                    xs.push(f64::from(a.x) + t * f64::from(c.x - a.x));
+                }
+            }
+        }
+        xs.sort_by(f64::total_cmp);
+        for w in xs.chunks_exact(2) {
+            // Cells whose centres lie between the crossings.
+            let at = |x: f64| (x - f64::from(x0) - f64::from(CELL / 2)) / f64::from(CELL);
+            #[expect(clippy::cast_possible_truncation, reason = "within the grid")]
+            let (first, last) = (libm::ceil(at(w[0])) as i64, libm::floor(at(w[1])) as i64);
+            let top = i64::try_from(nx).unwrap_or(0) - 1;
+            for i in first.max(0)..=last.min(top) {
+                if let Ok(i) = usize::try_from(i) {
+                    grid[j * nx + i] = true;
+                }
+            }
+        }
+    }
+    let r_cells = reach / CELL;
+    let mut dark = 0;
+    for (k, p) in b.points.iter().enumerate() {
+        #[expect(clippy::cast_possible_truncation, reason = "within the piece")]
+        let (ci, cj) = (((p[0] as i32) - x0) / CELL, ((p[1] as i32) - y0) / CELL);
+        let mut seen = false;
+        'look: for dj in -r_cells..=r_cells {
+            for di in -r_cells..=r_cells {
+                if di * di + dj * dj > r_cells * r_cells {
+                    continue;
+                }
+                let (i, j) = (ci + di, cj + dj);
+                if let (Ok(i), Ok(j)) = (usize::try_from(i), usize::try_from(j))
+                    && i < nx
+                    && j < ny
+                    && grid[j * nx + i]
+                {
+                    seen = true;
+                    break 'look;
+                }
+            }
+        }
+        if !seen {
+            let (c, r) = b.cells[k];
+            if let Some(g) = b.gaps.get_mut((r * b.width + c) as usize) {
+                *g = 0;
+                dark += 1;
+            }
+        }
+    }
+    dark
 }
 
 /// A piece's LEDs as WLED sees them.
@@ -366,6 +477,7 @@ fn board(piece: &Piece, m: &crate::backlight::Matrix, t: i32, front: i32) -> Res
         points,
         cells,
         runs: m.runs.iter().map(|r| r.leds).collect(),
+        distance: m.distance,
     })
 }
 
@@ -424,6 +536,9 @@ fn presets_many(list: &[(&str, &[String])]) -> String {
 struct Output {
     start: u32,
     len: u32,
+    /// Its pixels that can light (a light board's under solid wood are
+    /// dark): what the supply is sized for.
+    lit: u32,
     px: Pixels,
     volts: u32,
 }
@@ -443,7 +558,7 @@ fn cfg_hint(outputs: &[Output], matrix: Option<&Board>) -> (String, Vec<String>)
     // Each voltage's draw and its supply.
     let mut volts: Vec<(u32, u64)> = Vec::new();
     for o in outputs {
-        let ma = u64::from(o.len) * u64::from(o.px.ma_per_pixel);
+        let ma = u64::from(o.lit) * u64::from(o.px.ma_per_pixel);
         match volts.iter_mut().find(|v| v.0 == o.volts) {
             Some(v) => v.1 += ma,
             None => volts.push((o.volts, ma)),
@@ -464,7 +579,7 @@ fn cfg_hint(outputs: &[Output], matrix: Option<&Board>) -> (String, Vec<String>)
             .copied()
             .find(|s| s.0 == o.volts)
             .unwrap_or((o.volts, 1, 0));
-        let own = u64::from(o.len) * u64::from(o.px.ma_per_pixel);
+        let own = u64::from(o.lit) * u64::from(o.px.ma_per_pixel);
         let share = (supply * own / draw.max(1)).min(65_000);
         ins.push(format!(
             "{{\"start\":{},\"len\":{},\"type\":{},\"order\":0,\"rev\":false,\"skip\":0,\"ledma\":{},\"maxpwr\":{share}}}",
@@ -665,10 +780,14 @@ pub fn files(setup: &Setup) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
                 colours(&r.px)
             ));
             match outputs.last_mut() {
-                Some(o) if o.px == r.px && o.volts == r.strip.volts => o.len += len,
+                Some(o) if o.px == r.px && o.volts == r.strip.volts => {
+                    o.len += len;
+                    o.lit += len;
+                }
                 _ => outputs.push(Output {
                     start,
                     len,
+                    lit: len,
                     px: r.px,
                     volts: r.strip.volts,
                 }),
@@ -806,6 +925,7 @@ pub fn files(setup: &Setup) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
         let mut outputs = vec![Output {
             start: 0,
             len,
+            lit: b.lit_between(0, len),
             px: b.px,
             volts: b.strip.volts,
         }];
@@ -823,12 +943,14 @@ pub fn files(setup: &Setup) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
                     Output {
                         start: 0,
                         len: best,
+                        lit: b.lit_between(0, best),
                         px: b.px,
                         volts: b.strip.volts,
                     },
                     Output {
                         start: best,
                         len: len - best,
+                        lit: b.lit_between(best, len),
                         px: b.px,
                         volts: b.strip.volts,
                     },
@@ -1260,6 +1382,49 @@ mod tests {
             notes.iter().all(|n| !n.contains("LED outputs")),
             "{notes:?}"
         );
+    }
+
+    #[test]
+    fn pixels_under_solid_wood_go_dark_but_stay_counted() {
+        let mut p = mandala_piece(4, 200_000, 12_000, Wood::PLY);
+        p.make.backlit = true;
+        p.make.backlight_strip = Some("btf-ws2812b-eco-60-ip30".to_owned());
+        let mut s = setup(&p, 3_000);
+        let total = s.board.as_ref().map_or(0, |b| b.points.len());
+        // Light gets through a 10 mm square in the middle only.
+        let open = vec![vec![vec![
+            Point::new(-5_000, -5_000),
+            Point::new(5_000, -5_000),
+            Point::new(5_000, 5_000),
+            Point::new(-5_000, 5_000),
+        ]]];
+        let dark = mask_dark(&mut s, &open);
+        let b = s.board.as_ref().unwrap_or_else(|| unreachable!());
+        assert_eq!(b.dark(), dark);
+        // Lit: the LEDs within the board's 25 mm spread of the square.
+        let near = b
+            .points
+            .iter()
+            .filter(|q| {
+                let dx = (q[0].abs() - 5_000.0).max(0.0);
+                let dy = (q[1].abs() - 5_000.0).max(0.0);
+                libm::hypot(dx, dy) <= 25_000.0 - 1_500.0
+            })
+            .count();
+        let lit = total - dark as usize;
+        assert!(lit >= near && lit <= near + 12, "lit {lit} near {near}");
+        assert!(dark > 0 && lit > 0);
+        // Dark cells are 0 (counted), the rest of the rectangle stays −1.
+        assert_eq!(b.gaps.iter().filter(|&&g| g == 0).count(), dark as usize);
+        assert_eq!(b.gaps.iter().filter(|&&g| g >= 0).count(), total);
+        // The supply is sized for the lit ones; the total is every LED.
+        let (files, _) = files(&s);
+        let cfg = files
+            .iter()
+            .find(|f| f.0 == "wled/cfg_hint.json")
+            .map(|f| String::from_utf8_lossy(&f.1).into_owned())
+            .unwrap_or_default();
+        assert!(cfg.contains(&format!("\"total\":{total}")), "{cfg}");
     }
 
     #[test]
