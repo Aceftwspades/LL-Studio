@@ -373,6 +373,22 @@ fn presets(name: &str, segs: &[String]) -> String {
     )
 }
 
+/// A presets file holding presets "1", "2", … of `(name, segments)`.
+fn presets_many(list: &[(&str, &[String])]) -> String {
+    let mut out = String::from("{\"0\":{}");
+    for (k, (name, segs)) in list.iter().enumerate() {
+        let _ = write!(
+            out,
+            ",\"{}\":{{\"n\":{},\"on\":true,\"bri\":128,\"transition\":7,\"mainseg\":0,\"seg\":[\n{}\n]}}",
+            k + 1,
+            json_str(name),
+            segs.join(",\n")
+        );
+    }
+    out.push_str("}\n");
+    out
+}
+
 /// One WLED output: consecutive rings on the same chip and voltage.
 struct Output {
     start: u32,
@@ -488,6 +504,37 @@ fn points_json(points: &[[f64; 3]], unit: f64) -> String {
     format!("[\n{}\n]\n", rows.join(",\n"))
 }
 
+/// The widest a depth map may be: WLED 0.15 takes a boot ledmap's width
+/// and height up to 128 (later versions 255).
+pub const DEPTH_MAP_MAX: u32 = 128;
+
+/// The rings as a WLED 2D matrix (PLAN §5.2's ledmap through depth): a row
+/// per ring in wiring order (the back ring on top), a column per step
+/// round it from the bottom, clockwise from the front. Ring k's pixel i
+/// sits in column ⌊i · width / its pixels⌋, so rings of different lengths
+/// line up round the piece and each pixel is in the map once; the other
+/// cells are −1. `None` with fewer than 2 rings or a ring wider than
+/// [`DEPTH_MAP_MAX`]. Returns (width, height, map row-major).
+#[must_use]
+pub fn depth_map(rings: &[Ring]) -> Option<(u32, u32, Vec<i64>)> {
+    let height = u32::try_from(rings.len()).ok()?;
+    let width = rings.iter().map(Ring::pixels).max()?;
+    if height < 2 || !(2..=DEPTH_MAP_MAX).contains(&width) {
+        return None;
+    }
+    let w = usize::try_from(width).ok()?;
+    let mut map = vec![-1_i64; w * rings.len()];
+    let mut start = 0_i64;
+    for (row, r) in rings.iter().enumerate() {
+        let n = r.points.len();
+        for i in 0..n {
+            map[row * w + i * w / n] = start + i64::try_from(i).ok()?;
+        }
+        start += i64::try_from(n).ok()?;
+    }
+    Some((width, height, map))
+}
+
 /// The files for `setup` (paths under `wled/`) and what they say, or none
 /// when the piece has no LEDs WLED can drive.
 #[must_use]
@@ -568,6 +615,51 @@ pub fn files(setup: &Setup) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
             format!("{ring_dir}leds.json"),
             points_json(&all, unit).into_bytes(),
         ));
+        // The depth map: the rings as rows of a 2D matrix.
+        if let Some((w, h, map)) = depth_map(&setup.rings) {
+            let cells: Vec<String> = map.iter().map(i64::to_string).collect();
+            files.push((
+                format!("{ring_dir}depth/ledmap.json"),
+                format!(
+                    "{{\"n\":\"LL Studio depth\",\"width\":{w},\"height\":{h},\"map\":[{}]}}\n",
+                    cells.join(",")
+                )
+                .into_bytes(),
+            ));
+            let rows: Vec<String> = setup
+                .rings
+                .iter()
+                .enumerate()
+                .map(|(k, r)| {
+                    format!(
+                        "{{\"id\":{k},\"n\":{},\"start\":0,\"stop\":{w},\"startY\":{k},\"stopY\":{},\"grp\":1,\"spc\":0,\"of\":0,\"on\":true,\"rev\":false,\"fx\":0,\"col\":{}}}",
+                        json_str(&r.name),
+                        k + 1,
+                        colours(&r.px)
+                    )
+                })
+                .collect();
+            let whole = format!(
+                "{{\"id\":0,\"n\":\"Whole piece\",\"start\":0,\"stop\":{w},\"startY\":0,\"stopY\":{h},\"grp\":1,\"spc\":0,\"of\":0,\"on\":true,\"rev\":false,\"fx\":0,\"col\":{}}}",
+                colours(&setup.rings[0].px)
+            );
+            files.push((
+                format!("{ring_dir}depth/presets.json"),
+                presets_many(&[
+                    ("LL Studio layers", &rows),
+                    ("LL Studio whole piece", &[whole]),
+                ])
+                .into_bytes(),
+            ));
+            let _ = write!(
+                readme,
+                "\nDepth map (optional, instead of presets.json): lets WLED's 2D effects run round the piece (x) and through its layers (y).\n\
+                 - LED Preferences > 2D Configuration: 2D Matrix, 1 panel, {w} wide × {h} high, first LED top left, horizontal, not serpentine.\n\
+                 - Upload depth/ledmap.json at http://<your WLED>/edit as /ledmap.json, then restart WLED. Each ring is a row, the back ring on top; a ring shorter than {w} pixels leaves dark cells, spread round it.\n\
+                 - Restore depth/presets.json: preset 1 is a segment per ring (a row each), preset 2 the whole piece as one 2D segment for 2D effects.\n\
+                 - Works on WLED 0.15 and later. To go back, delete /ledmap.json, turn 2D off and restore presets.json.\n",
+            );
+        }
         files.push((format!("{ring_dir}README.txt"), readme.into_bytes()));
     }
     if let Some(b) = &setup.board {
@@ -741,6 +833,63 @@ mod tests {
         let leds = get("wled/leds.json");
         assert_eq!(leds.matches("\"i\":").count(), (a + b) as usize);
         assert!(get("wled/README.txt").contains("Restore presets"));
+    }
+
+    #[test]
+    fn a_depth_map_puts_each_ring_on_a_row_each_pixel_once() {
+        let mut p = piece();
+        // A third ring of 30/m: half the pixels, spread round its row.
+        p.make.led_rings.push(LedRing {
+            gap: 2,
+            strip: "btf-ws2812b-eco-30-ip30".to_owned(),
+            width_um: None,
+        });
+        let s = setup(&p, 3_000);
+        let (w, h, map) = depth_map(&s.rings).unwrap_or_else(|| unreachable!());
+        let total: u32 = s.rings.iter().map(Ring::pixels).sum();
+        assert_eq!(h, 3);
+        assert_eq!(w, s.rings[0].pixels());
+        assert_eq!(map.len(), (w * h) as usize);
+        let mut seen: Vec<i64> = map.iter().copied().filter(|&v| v >= 0).collect();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..i64::from(total)).collect::<Vec<_>>());
+        // Row k holds ring k's pixels, in order, from column 0.
+        let mut start = 0;
+        for (k, r) in s.rings.iter().enumerate() {
+            let row: Vec<i64> = map[k * w as usize..(k + 1) * w as usize]
+                .iter()
+                .copied()
+                .filter(|&v| v >= 0)
+                .collect();
+            assert_eq!(row.len(), r.pixels() as usize);
+            assert_eq!(row[0], start);
+            assert!(row.windows(2).all(|p| p[1] == p[0] + 1));
+            start += i64::from(r.pixels());
+        }
+        let (files, _) = files(&s);
+        let get = |name: &str| {
+            files
+                .iter()
+                .find(|f| f.0 == name)
+                .map(|f| String::from_utf8_lossy(&f.1).into_owned())
+                .unwrap_or_default()
+        };
+        let lm = get("wled/depth/ledmap.json");
+        assert!(
+            lm.starts_with(&format!(
+                "{{\"n\":\"LL Studio depth\",\"width\":{w},\"height\":3,\"map\":["
+            )),
+            "{lm}"
+        );
+        let pre = get("wled/depth/presets.json");
+        assert!(pre.contains("\"startY\":2,\"stopY\":3"), "{pre}");
+        assert!(
+            pre.contains("\"2\":{\"n\":\"LL Studio whole piece\""),
+            "{pre}"
+        );
+        assert!(get("wled/README.txt").contains("Depth map"));
+        // One ring: no depth to map.
+        assert!(depth_map(&s.rings[..1]).is_none());
     }
 
     #[test]

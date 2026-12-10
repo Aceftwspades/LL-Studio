@@ -52,7 +52,10 @@ says why it matters and what to report. Remove an item once it's answered.
     segment, starting at the bottom and running clockwise from the front.
     For a light board, upload `2d-gaps.json` and set the 2D matrix as the
     README says, and say whether a 2D effect (e.g. Black Hole) draws
-    upright and unskewed.
+    upright and unskewed. With two or more rings, also try the depth map
+    (`wled/depth/`, as the README says) and say whether a 2D effect moves
+    round the piece and from layer to layer, and which WLED version you
+    run.
 12. **Current per pixel.** If you have a USB power meter: one metre of
     your ECO strip (60 LEDs) at full white. LL Studio assumes BTF's 11 W/m,
     37 mA a pixel at 5 V (WLED's default is 55).
