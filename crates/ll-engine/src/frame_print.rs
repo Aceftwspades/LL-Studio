@@ -18,12 +18,24 @@ const BED_MARGIN: i32 = 5_000;
 /// Most pieces a split frame is printed in.
 pub const MAX_PIECES: usize = 16;
 
+/// The printed frame's wall thickness for `piece`, µm: the one asked for
+/// (`make.frame_wall_um`, within `frame::WALL_RANGE`), else 8 mm.
+#[must_use]
+pub fn wall(piece: &Piece) -> i32 {
+    piece
+        .make
+        .frame_wall_um
+        .filter(|w| ll_print::frame::WALL_RANGE.contains(w))
+        .unwrap_or(ll_print::frame::WALL)
+}
+
 /// Whether the frame for `piece` fits the X2D's bed.
 #[must_use]
 pub fn fits(piece: &Piece) -> bool {
     let (w, h) = piece.outline.size();
     let room = X2D.bed.0.min(X2D.bed.1) - 2 * BED_MARGIN;
-    ll_print::frame::across(w) <= room && ll_print::frame::across(h) <= room
+    let t = wall(piece);
+    ll_print::frame::across_walled(w, t) <= room && ll_print::frame::across_walled(h, t) <= room
 }
 
 /// Whether `piece` gets the printed frame: asked for, stacked, not with
@@ -218,7 +230,7 @@ pub fn cuts(piece: &Piece) -> Option<Vec<f64>> {
     let outline = plate_outline(piece).ok()?;
     let outer = ll_core::ops::offset(
         std::slice::from_ref(&outline),
-        ll_print::frame::FIT + ll_print::frame::WALL,
+        ll_print::frame::FIT + wall(piece),
         TOL_FULL,
     )
     .ok()?;
@@ -230,7 +242,7 @@ pub fn cuts(piece: &Piece) -> Option<Vec<f64>> {
     .ok()?;
     let middle = ll_core::ops::offset(
         std::slice::from_ref(&outline),
-        ll_print::frame::FIT + ll_print::frame::WALL / 2,
+        ll_print::frame::FIT + wall(piece) / 2,
         TOL_FULL,
     )
     .ok()?;
@@ -457,6 +469,7 @@ pub fn pockets(
             &outline,
             cuts(piece).as_deref(),
             &notch_centres(piece),
+            wall(piece),
         )?,
         hole: insert_hole(piece),
     }))
@@ -509,6 +522,7 @@ fn extras(
         },
         pad_height: bay,
         overlap: (bay > 0).then(|| lip_overlap(piece)),
+        wall: Some(wall(piece)),
     })
 }
 

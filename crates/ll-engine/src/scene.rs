@@ -338,11 +338,11 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
     }
     // The printed frame: walls through the stack, the lip in front.
     if crate::frame_print::frame_printed(piece) {
-        use ll_print::frame::{FIT, LIP, WALL};
+        use ll_print::frame::{FIT, LIP};
         // A front wash's bay lies between the front layer and the lip.
         let bay = crate::frame_print::wash_bay(piece);
         if let (Some(outer), Some(slot), Some(window)) = (
-            grown(piece, FIT + WALL),
+            grown(piece, FIT + crate::frame_print::wall(piece)),
             grown(piece, FIT),
             grown(piece, -crate::frame_print::lip_overlap(piece)),
         ) {

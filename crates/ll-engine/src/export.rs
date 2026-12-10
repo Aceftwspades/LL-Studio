@@ -1669,11 +1669,12 @@ fn frame_back(piece: &Piece, frame: bool) -> bool {
 }
 
 /// Whether a back panel as big as `piece`'s frame's outer edge (a ring
-/// frame's part box) fits `stock`.
+/// frame's part box, or a printed frame's wider walls) fits `stock`.
 #[must_use]
 pub fn back_fits(piece: &Piece, stock: (i32, i32)) -> bool {
     let (w, h) = piece.outline.size();
-    fence_box(w) + 2 * MARGIN <= stock.0 && fence_box(h) + 2 * MARGIN <= stock.1
+    let grow = 2 * (screwed_back_width(piece) + 200 - FENCE_WIDTH - FENCE_KERF_ROOM).max(0);
+    fence_box(w) + grow + 2 * MARGIN <= stock.0 && fence_box(h) + grow + 2 * MARGIN <= stock.1
 }
 
 /// Whether `piece` gets a laser back panel: on its ring frame, or screwed
@@ -1684,10 +1685,13 @@ pub fn back_panel(piece: &Piece, stock: (i32, i32), thickness: i32) -> bool {
         || crate::frame_print::screwed_back(piece, stock, thickness)
 }
 
-/// The printed frame's back panel reaches the frame's outer edge, inside
-/// a ring's part box.
-const SCREWED_BACK_WIDTH: i32 = ll_print::frame::FIT + ll_print::frame::WALL;
-const _: () = assert!(SCREWED_BACK_WIDTH + 200 <= FENCE_WIDTH + FENCE_KERF_ROOM);
+/// How far the printed frame's back panel reaches past the outline: to the
+/// frame's outer edge (inside a ring's part box at the usual 8 mm wall).
+fn screwed_back_width(piece: &Piece) -> i32 {
+    ll_print::frame::FIT + crate::frame_print::wall(piece)
+}
+const _: () =
+    assert!(ll_print::frame::FIT + ll_print::frame::WALL + 200 <= FENCE_WIDTH + FENCE_KERF_ROOM);
 
 /// The clearance hole for the back panel's M3 screws, µm.
 pub const SCREW_HOLE: i32 = 3_400;
@@ -2503,7 +2507,7 @@ pub fn export_sheets_woods(
         let mut outer = offset(
             &o,
             if screwed {
-                SCREWED_BACK_WIDTH
+                screwed_back_width(piece)
             } else {
                 FENCE_WIDTH
             },

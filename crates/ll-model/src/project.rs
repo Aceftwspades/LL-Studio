@@ -267,6 +267,10 @@ pub struct MakeOptions {
     /// owner's ESP32-S3). Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub led_controller: Option<String>,
+    /// The printed frame's wall thickness, µm (None: 8 mm,
+    /// `ll_print::frame::WALL`). Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_wall_um: Option<i32>,
 }
 
 impl MakeOptions {
@@ -332,6 +336,7 @@ impl Default for MakeOptions {
             front_wash: None,
             back_wash: None,
             led_controller: None,
+            frame_wall_um: None,
         }
     }
 }

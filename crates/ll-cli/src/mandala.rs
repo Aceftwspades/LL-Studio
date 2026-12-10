@@ -105,6 +105,8 @@ pub(crate) struct Options {
     pub(crate) printed_frame: bool,
     /// `--frame-joint`: the split printed frame's joint clearance, µm.
     pub(crate) frame_joint: Option<i32>,
+    /// `--frame-wall`: the printed frame's wall thickness, µm.
+    pub(crate) frame_wall: Option<i32>,
     /// `--insert-hole`: the printed frame's M3 insert pocket diameter, µm.
     pub(crate) insert_hole: Option<i32>,
     /// `--filament-price`: prices per kg, as given (checked when parsed).
@@ -204,6 +206,7 @@ impl Default for Options {
             printed_jig: false,
             printed_frame: false,
             frame_joint: None,
+            frame_wall: None,
             insert_hole: None,
             filament_prices: String::new(),
             combs: false,
@@ -376,6 +379,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
     p.make.printed_jig = o.fence && o.printed_jig;
     p.make.printed_frame = o.printed_frame;
     p.make.frame_joint_um = o.frame_joint.filter(|_| o.printed_frame);
+    p.make.frame_wall_um = o.frame_wall.filter(|_| o.printed_frame);
     if o.comb_fit_given {
         p.make.comb_fit_um = Some(o.comb_fit);
     }
@@ -638,7 +642,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "warning: frame: a printed frame for this piece doesn't fit the {}'s bed whole (up to {} mm across), and only round and rectangular frames are split into pieces; use --ring-frame for the laser frame.",
                 ll_print::printer::X2D.name,
                 ll_export::svg::write::mm(
-                    ll_print::printer::X2D.bed.0 - 10_000 - 2 * (ll_print::frame::FIT + ll_print::frame::WALL)
+                    ll_print::printer::X2D.bed.0 - 10_000 - 2 * (ll_print::frame::FIT + ll_engine::frame_print::wall(&p))
                 )
             ));
         }
@@ -1638,6 +1642,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 }
                 o.frame_joint = Some(t);
             }
+            "--frame-wall" => {
+                let t = crate::piece::um(val, "--frame-wall")?;
+                if !ll_print::frame::WALL_RANGE.contains(&t) {
+                    return Err("--frame-wall must be 6 to 20 mm".to_owned());
+                }
+                o.frame_wall = Some(t);
+            }
             "--insert-hole" => {
                 let t = crate::piece::um(val, "--insert-hole")?;
                 if !ll_print::frame::INSERT_HOLE_RANGE.contains(&t) {
@@ -1677,6 +1688,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
         return Err(
             "--insert-hole sizes the printed frame's insert pockets: it needs --printed-frame --frame-back"
                 .to_owned(),
+        );
+    }
+    if o.frame_wall.is_some() && !o.printed_frame {
+        return Err(
+            "--frame-wall sets the printed frame's walls: it needs --printed-frame".to_owned(),
         );
     }
     if o.frame_joint.is_some() && !o.printed_frame {
@@ -2904,6 +2920,47 @@ mod tests {
         assert_eq!(piece(&o).make.frame_joint_um, Some(250));
         assert!(parse(&args(&["--frame-joint", "0.25"])).is_err());
         assert!(parse(&args(&["--printed-frame", "--frame-joint", "0.6"])).is_err());
+    }
+
+    #[test]
+    fn a_wider_frame_wall_widens_the_printed_frame_and_its_back_panel() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let build = |extra: &[&str]| {
+            let mut a = vec![
+                "--layers",
+                "3",
+                "--diameter",
+                "150",
+                "--printed-frame",
+                "--frame-back",
+            ];
+            a.extend_from_slice(extra);
+            let (o, _) = parse(&args(&a)).unwrap();
+            let p = piece(&o);
+            let out = run(&o).unwrap();
+            // The frame's STL: its x extent.
+            let stl = &out.prints.iter().find(|f| f.0 == "frame.stl").unwrap().1;
+            let n = u32::from_le_bytes([stl[80], stl[81], stl[82], stl[83]]) as usize;
+            let mut lo = f32::MAX;
+            let mut hi = f32::MIN;
+            for t in 0..n {
+                for v in 0..3 {
+                    let at = 84 + t * 50 + 12 + v * 12;
+                    let x = f32::from_le_bytes([stl[at], stl[at + 1], stl[at + 2], stl[at + 3]]);
+                    lo = lo.min(x);
+                    hi = hi.max(x);
+                }
+            }
+            (p, hi - lo)
+        };
+        let (p8, w8) = build(&[]);
+        let (p14, w14) = build(&["--frame-wall", "14"]);
+        assert_eq!(p8.make.frame_wall_um, None);
+        assert_eq!(p14.make.frame_wall_um, Some(14_000));
+        // 6 mm more wall each side.
+        assert!((w14 - w8 - 12.0).abs() < 0.2, "{w8} {w14}");
+        assert!(parse(&args(&["--frame-wall", "14"])).is_err());
+        assert!(parse(&args(&["--printed-frame", "--frame-wall", "30"])).is_err());
     }
 
     #[test]

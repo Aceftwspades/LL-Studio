@@ -21,8 +21,11 @@ use ll_core::geom::Point;
 use ll_core::ops::{Bool, Shape, boolean, offset};
 use ll_mesh::solid::{SlabSpec, Solid, slab_stack};
 
-/// The walls' thickness, µm (the laser frame's ring width).
+/// The walls' thickness, µm (the laser frame's ring width), unless a piece
+/// asks for another ([`Extras::wall`]).
 pub const WALL: i32 = 8_000;
+/// The wall thicknesses a frame may have, µm.
+pub const WALL_RANGE: core::ops::RangeInclusive<i32> = 6_000..=20_000;
 /// Clearance between the walls and the layers' edges, µm (the laser
 /// fence's).
 pub const FIT: i32 = 200;
@@ -76,6 +79,24 @@ pub fn slabs(outline: &[Shape], depth: i32) -> Result<Vec<SlabSpec>, String> {
 /// # Errors
 /// As [`slabs`], or an overlap outside 1–20 mm.
 pub fn slabs_with(outline: &[Shape], depth: i32, overlap: i32) -> Result<Vec<SlabSpec>, String> {
+    slabs_walled(outline, depth, overlap, WALL)
+}
+
+/// [`slabs_with`] with walls `wall` µm thick.
+///
+/// # Errors
+/// As [`slabs_with`], or a wall outside [`WALL_RANGE`].
+pub fn slabs_walled(
+    outline: &[Shape],
+    depth: i32,
+    overlap: i32,
+    wall: i32,
+) -> Result<Vec<SlabSpec>, String> {
+    if !WALL_RANGE.contains(&wall) {
+        return Err(format!(
+            "a frame's walls must be 6–20 mm thick, not {wall} µm"
+        ));
+    }
     if !(1_000..=20_000).contains(&overlap) {
         return Err(format!("a lip must overlap 1–20 mm, not {overlap} µm"));
     }
@@ -83,7 +104,7 @@ pub fn slabs_with(outline: &[Shape], depth: i32, overlap: i32) -> Result<Vec<Sla
         return Err(format!("a frame must be 1–250 mm deep, not {depth} µm"));
     }
     let e = |e: ll_core::ops::OpError| e.to_string();
-    let outer = offset(outline, FIT + WALL, TOL).map_err(e)?;
+    let outer = offset(outline, FIT + wall, TOL).map_err(e)?;
     let slot = offset(outline, FIT, TOL).map_err(e)?;
     let window = offset(outline, -overlap, TOL).map_err(e)?;
     let walls = boolean(&outer, &slot, Bool::Difference).map_err(e)?;
@@ -220,6 +241,16 @@ pub struct Extras {
     pub pad_height: i32,
     /// The lip's overlap over the front layer's rim (None: [`OVERLAP`]).
     pub overlap: Option<i32>,
+    /// The walls' thickness (None: [`WALL`]).
+    pub wall: Option<i32>,
+}
+
+impl Extras {
+    /// The walls' thickness, µm.
+    #[must_use]
+    pub fn wall(&self) -> i32 {
+        self.wall.unwrap_or(WALL)
+    }
 }
 
 /// `whole` (a frame's slabs, bottom up) with `pads` standing `height` µm
@@ -264,7 +295,10 @@ pub fn padded(whole: Vec<SlabSpec>, pads: &[Shape], height: i32) -> Result<Vec<S
 /// # Errors
 /// As [`slabs_with`] and [`dressed`].
 pub fn built(outline: &[Shape], depth: i32, x: &Extras) -> Result<Vec<SlabSpec>, String> {
-    dressed(slabs_with(outline, depth, x.overlap.unwrap_or(OVERLAP))?, x)
+    dressed(
+        slabs_walled(outline, depth, x.overlap.unwrap_or(OVERLAP), x.wall())?,
+        x,
+    )
 }
 
 /// `whole` with `x`'s notches and pockets.
@@ -288,7 +322,7 @@ pub fn dressed(whole: Vec<SlabSpec>, x: &Extras) -> Result<Vec<SlabSpec>, String
 /// # Errors
 /// When the offset fails or the outline is empty.
 pub fn insert_points(outline: &[Shape], cuts: Option<&[f64]>) -> Result<Vec<Point>, String> {
-    insert_points_clear(outline, cuts, &[])
+    insert_points_clear(outline, cuts, &[], WALL)
 }
 
 /// How near an insert pocket's centre may come to a comb notch's, µm:
@@ -296,9 +330,9 @@ pub fn insert_points(outline: &[Shape], cuts: Option<&[f64]>) -> Result<Vec<Poin
 /// wall between.
 pub const POCKET_CLEAR: i32 = 7_000;
 
-/// [`insert_points`], each moved along the wall, a degree at a time either
-/// way, until it is [`POCKET_CLEAR`] from every point of `avoid` (the comb
-/// notches' centres).
+/// [`insert_points`] in walls `wall` µm thick, each moved along the wall, a
+/// degree at a time either way, until it is [`POCKET_CLEAR`] from every
+/// point of `avoid` (the comb notches' centres).
 ///
 /// # Errors
 /// As [`insert_points`], and when a point can't be moved clear within 30°.
@@ -306,9 +340,10 @@ pub fn insert_points_clear(
     outline: &[Shape],
     cuts: Option<&[f64]>,
     avoid: &[Point],
+    wall: i32,
 ) -> Result<Vec<Point>, String> {
     use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
-    let middle = offset(outline, FIT + WALL / 2, TOL).map_err(|e| e.to_string())?;
+    let middle = offset(outline, FIT + wall / 2, TOL).map_err(|e| e.to_string())?;
     let ring = middle
         .first()
         .and_then(|s| s.first())
@@ -352,7 +387,13 @@ pub fn insert_points_clear(
 /// The frame's footprint across, µm, for an outline `size` across.
 #[must_use]
 pub const fn across(size: i32) -> i32 {
-    size + 2 * (FIT + WALL)
+    across_walled(size, WALL)
+}
+
+/// [`across`] with walls `wall` µm thick.
+#[must_use]
+pub const fn across_walled(size: i32, wall: i32) -> i32 {
+    size + 2 * (FIT + wall)
 }
 
 /// One piece of a [`split`] frame.
@@ -468,11 +509,11 @@ fn station(ring: &[Point], a: f64, along: f64) -> Station {
 
 /// The region from station `a` round to station `b` (anticlockwise),
 /// bounded at each by the line square to the wall there, reaching `far`.
-fn region(a: Station, b: Station, far: f64) -> Shape {
+fn region(a: Station, b: Station, far: f64, wall: i32, overlap: i32) -> Shape {
     use core::f64::consts::{PI, TAU};
     // Past the window inside and the walls outside.
-    let inside = f64::from(FIT + WALL / 2 + OVERLAP + 3_000);
-    let outside = f64::from(WALL / 2 + 3_000);
+    let inside = f64::from(FIT + wall / 2 + overlap + 3_000);
+    let outside = f64::from(wall / 2 + 3_000);
     let pt = |s: Station, d: f64| (s.p.0 + s.n.0 * d, s.p.1 + s.n.1 * d);
     let (a_out, b_out) = (pt(a, outside), pt(b, outside));
     let aa = libm::atan2(a_out.1, a_out.0);
@@ -568,9 +609,11 @@ pub fn split_with(
     }
     let e = |e: ll_core::ops::OpError| e.to_string();
     let whole = built(outline, depth, extras)?;
-    let middle = offset(outline, FIT + WALL / 2, TOL).map_err(e)?;
-    let inner = offset(outline, FIT + WALL / 2 - joint / 2, TOL).map_err(e)?;
-    let outer = offset(outline, FIT + WALL / 2 + joint / 2, TOL).map_err(e)?;
+    let wall = extras.wall();
+    let overlap = extras.overlap.unwrap_or(OVERLAP);
+    let middle = offset(outline, FIT + wall / 2, TOL).map_err(e)?;
+    let inner = offset(outline, FIT + wall / 2 - joint / 2, TOL).map_err(e)?;
+    let outer = offset(outline, FIT + wall / 2 + joint / 2, TOL).map_err(e)?;
     let ring = middle
         .first()
         .and_then(|s| s.first())
@@ -583,7 +626,7 @@ pub fn split_with(
             .flatten()
             .map(|p| libm::hypot(f64::from(p.x), f64::from(p.y)))
             .fold(0.0, f64::max)
-        + f64::from(FIT + WALL) * 4.0;
+        + f64::from(FIT + wall) * 4.0;
     // Each cut's stations along the wall's middle: the cut, the end
     // clearance, the pin, the neighbour's lap end and the lap end.
     let lap = f64::from(LAP);
@@ -633,10 +676,19 @@ pub fn split_with(
         // half back to this cut; the outer half on over the next lap,
         // each `JOINT` clear of the neighbour's. Every end is square to
         // the wall.
-        let full = region(here[4], next[0], far);
-        let start =
-            boolean(&[region(here[1], here[4], far)], &inner, Bool::Intersect).map_err(e)?;
-        let end = boolean(&[region(next[0], next[3], far)], &outer, Bool::Difference).map_err(e)?;
+        let full = region(here[4], next[0], far, wall, overlap);
+        let start = boolean(
+            &[region(here[1], here[4], far, wall, overlap)],
+            &inner,
+            Bool::Intersect,
+        )
+        .map_err(e)?;
+        let end = boolean(
+            &[region(next[0], next[3], far, wall, overlap)],
+            &outer,
+            Bool::Difference,
+        )
+        .map_err(e)?;
         let mut own = boolean(&[full], &start, Bool::Union).map_err(e)?;
         own = boolean(&own, &end, Bool::Union).map_err(e)?;
         // The laps meet the rest along a line at a point rounded to the
@@ -1056,11 +1108,11 @@ mod tests {
         assert!(solid.is_closed());
         // Insert pockets move off the notch: at 0° it would sit on it.
         let centre = Point::new((x0 + x1) / 2, 0);
-        let at = insert_points_clear(&outline, None, &[centre]).unwrap();
+        let at = insert_points_clear(&outline, None, &[centre], WALL).unwrap();
         assert_eq!(at, insert_points(&outline, None).unwrap());
         let cuts = [0.0, core::f64::consts::PI];
-        let near = insert_points_clear(&outline, Some(&cuts), &[]).unwrap();
-        let moved = insert_points_clear(&outline, Some(&cuts), &[near[0]]).unwrap();
+        let near = insert_points_clear(&outline, Some(&cuts), &[], WALL).unwrap();
+        let moved = insert_points_clear(&outline, Some(&cuts), &[near[0]], WALL).unwrap();
         let d = libm::hypot(
             f64::from(moved[0].x - near[0].x),
             f64::from(moved[0].y - near[0].y),

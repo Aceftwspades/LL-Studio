@@ -2061,6 +2061,29 @@ impl App {
             } else {
                 m.printed_frame = false;
             }
+            if m.printed_frame {
+                let mut wall = f64::from(ll_engine::frame_print::wall(piece)) / 1_000.0;
+                ui.horizontal(|ui| {
+                    let l = ui.label("Frame wall").id;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut wall)
+                                .speed(0.5)
+                                .range(6.0..=20.0)
+                                .suffix(" mm"),
+                        )
+                        .labelled_by(l)
+                        .on_hover_text("The printed frame's wall thickness (8 mm unless you change it): thicker is stiffer and wider round the piece")
+                        .changed()
+                    {
+                        #[expect(clippy::cast_possible_truncation, reason = "6–20 mm")]
+                        let um = (wall * 1_000.0).round() as i32;
+                        m.frame_wall_um = (um != ll_print::frame::WALL).then_some(um);
+                    }
+                });
+            } else {
+                m.frame_wall_um = None;
+            }
             if m.frame || m.printed_frame {
                 let deep = ll_engine::frame_print::frame_depth(piece, self.thickness())
                     >= ll_print::frame::INSERT_MIN_DEPTH
