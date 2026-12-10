@@ -13,7 +13,11 @@
 //!   within it, close into rings; anything left open is reported.
 //! - **Layers:** Inkscape layers (`inkscape:groupmode="layer"`) by their
 //!   labels; else each top-level group (Illustrator's layers); else the
-//!   whole file is one layer. [`read_files`] takes one file per layer.
+//!   whole file is one layer, unless its outer cut lines are two or more
+//!   matching outlines apart from each other: then they're layers laid out
+//!   side by side, a layer each (with what's inside it), in reading order
+//!   (the top left one at the back), lined up by their outlines' boxes.
+//!   [`read_files`] takes one file per layer.
 //! - **Solid and hole** come from nesting: within a layer the rings are
 //!   read even–odd (the outline solid, a hole in it, an island in the
 //!   hole…), whatever the file's fill says, as a laser's cut lines mean.
@@ -318,8 +322,127 @@ fn layer(name: String, pieces: Vec<Piece>) -> LayerIn {
     }
 }
 
+/// Matching outlines laid out side by side may differ by this much in
+/// width or height, µm, and in area by this many parts per thousand.
+const SIDE_BY_SIDE: (i32, i64) = (1_000, 20);
+
+fn area2(r: &[(i32, i32)]) -> i64 {
+    let n = r.len();
+    (0..n)
+        .map(|k| {
+            let (a, b) = (r[k], r[(k + 1) % n]);
+            i64::from(a.0) * i64::from(b.1) - i64::from(b.0) * i64::from(a.1)
+        })
+        .sum()
+}
+
+fn bbox(r: &[(i32, i32)]) -> (i32, i32, i32, i32) {
+    r.iter()
+        .fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |b, &(x, y)| {
+            (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y))
+        })
+}
+
+/// Whether `p` is inside ring `r` (even–odd crossing).
+fn inside(p: (i32, i32), r: &[(i32, i32)]) -> bool {
+    let n = r.len();
+    let mut c = false;
+    for k in 0..n {
+        let (a, b) = (r[k], r[(k + n - 1) % n]);
+        if (a.1 > p.1) != (b.1 > p.1) {
+            // x of the edge at p.1, compared without division.
+            let (dx, dy) = (i64::from(b.0 - a.0), i64::from(b.1 - a.1));
+            let lhs = i64::from(p.0 - a.0) * dy;
+            let rhs = dx * i64::from(p.1 - a.1);
+            if (dy > 0 && lhs < rhs) || (dy < 0 && lhs > rhs) {
+                c = !c;
+            }
+        }
+    }
+    c
+}
+
+/// One layer drawn as several matching outlines side by side (PLAN v2.1
+/// §6.4: cluster by bounding box, register by matching outer outlines):
+/// each outline with the rings inside it, in reading order (rows top to
+/// bottom, each left to right; the first is the back), moved onto the
+/// first's place by their boxes' centres. `None` when the outer rings
+/// aren't two or more matching, apart outlines.
+fn side_by_side(l: &LayerIn) -> Option<Vec<LayerIn>> {
+    let rings = &l.rings;
+    let boxes: Vec<_> = rings.iter().map(|r| bbox(r)).collect();
+    let within = |i: usize, j: usize| {
+        let (a, b) = (boxes[i], boxes[j]);
+        a.0 >= b.0 && a.1 >= b.1 && a.2 <= b.2 && a.3 <= b.3 && inside(rings[i][0], &rings[j])
+    };
+    let outer: Vec<usize> = (0..rings.len())
+        .filter(|&i| (0..rings.len()).all(|j| j == i || !within(i, j)))
+        .collect();
+    if outer.len() < 2 {
+        return None;
+    }
+    let size = |i: usize| (boxes[i].2 - boxes[i].0, boxes[i].3 - boxes[i].1);
+    let (w0, h0) = size(outer[0]);
+    let a0 = area2(&rings[outer[0]]).abs();
+    let matching = outer.iter().all(|&i| {
+        let (w, h) = size(i);
+        let a = area2(&rings[i]).abs();
+        (w - w0).abs() <= SIDE_BY_SIDE.0
+            && (h - h0).abs() <= SIDE_BY_SIDE.0
+            && (a - a0).abs() * 1_000 <= a0 * SIDE_BY_SIDE.1
+    });
+    let apart = outer.iter().enumerate().all(|(k, &i)| {
+        outer[k + 1..].iter().all(|&j| {
+            let (a, b) = (boxes[i], boxes[j]);
+            a.2 < b.0 || b.2 < a.0 || a.3 < b.1 || b.3 < a.1
+        })
+    });
+    if !matching || !apart {
+        return None;
+    }
+    // Reading order: a row is the outlines whose boxes overlap the first
+    // one's height; rows top to bottom, each left to right.
+    let mut left = outer.clone();
+    let mut order = Vec::new();
+    while !left.is_empty() {
+        let top = left.iter().copied().min_by_key(|&i| boxes[i].1)?;
+        let (t, b) = (boxes[top].1, boxes[top].3);
+        let mut row: Vec<usize> = left
+            .iter()
+            .copied()
+            .filter(|&i| boxes[i].1 < b && boxes[i].3 > t)
+            .collect();
+        row.sort_by_key(|&i| boxes[i].0);
+        left.retain(|i| !row.contains(i));
+        order.extend(row);
+    }
+    let centre = |i: usize| ((boxes[i].0 + boxes[i].2) / 2, (boxes[i].1 + boxes[i].3) / 2);
+    let home = centre(order[0]);
+    Some(
+        order
+            .iter()
+            .enumerate()
+            .map(|(k, &o)| {
+                let c = centre(o);
+                let (dx, dy) = (home.0 - c.0, home.1 - c.1);
+                let mine = (0..rings.len()).filter(|&i| i == o || within(i, o));
+                LayerIn {
+                    name: format!("{} {}", l.name, k + 1),
+                    rings: mine
+                        .map(|i| rings[i].iter().map(|&(x, y)| (x + dx, y + dy)).collect())
+                        .collect(),
+                    closed: if k == 0 { l.closed } else { 0 },
+                    open: if k == 0 { l.open } else { 0 },
+                }
+            })
+            .collect(),
+    )
+}
+
 /// The layers in one SVG file: its Inkscape layers, else its top-level
-/// groups, else the whole file as one layer named `name`.
+/// groups, else the whole file as one layer named `name`, unless it's
+/// matching outlines laid out side by side (a layer each, see
+/// `side_by_side`).
 ///
 /// # Errors
 /// Not XML, or no ring in any layer.
@@ -390,6 +513,16 @@ pub fn read(text: &str, name: &str, dpi: Dpi) -> Result<Layers, LayersError> {
                 l.name, l.open
             ));
         }
+    }
+    if groups.is_empty()
+        && let [one] = layers.as_slice()
+        && let Some(split) = side_by_side(one)
+    {
+        notes.push(format!(
+            "{name}: {} matching outlines side by side, read as a layer each: top left at the back, then left to right and down; lined up by their outlines",
+            split.len()
+        ));
+        layers = split;
     }
     layers.retain(|l| !l.rings.is_empty());
     if layers.is_empty() {
@@ -472,6 +605,47 @@ mod tests {
         }
         // Top-level text isn't in a layer: no note needed for it.
         assert!(l.notes.iter().all(|n| !n.contains("image")));
+    }
+
+    #[test]
+    fn layers_laid_out_side_by_side_are_split_and_lined_up() {
+        // Three 50 mm squares: two in the top row, one below; each with a
+        // window, the third's with an island. Not in layers or groups.
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200">
+          <rect x="120" y="10" width="50" height="50"/><rect x="140" y="30" width="10" height="10"/>
+          <rect x="10" y="12" width="50" height="50"/><rect x="20" y="22" width="30" height="30"/>
+          <rect x="10" y="100" width="50" height="50"/><rect x="15" y="105" width="40" height="40"/>
+          <circle cx="35" cy="125" r="5"/>
+        </svg>"#;
+        let l = read(svg, "sheet", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        let names: Vec<&str> = l.layers.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, ["sheet 1", "sheet 2", "sheet 3"]);
+        assert!(
+            l.notes
+                .iter()
+                .any(|n| n.contains("3 matching outlines side by side"))
+        );
+        // Top left first, then right, then the row below; each moved onto
+        // the first's place, with what's inside it.
+        let counts: Vec<usize> = l.layers.iter().map(|x| x.rings.len()).collect();
+        assert_eq!(counts, [2, 2, 3]);
+        for x in &l.layers {
+            assert_eq!(bbox(&x.rings[0]), (10_000, 12_000, 60_000, 62_000));
+        }
+        assert_eq!(
+            bbox(&l.layers[1].rings[1]),
+            (30_000, 32_000, 40_000, 42_000)
+        );
+        // Outlines that differ, or overlap, stay one layer.
+        let odd = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200">
+          <rect x="10" y="10" width="50" height="50"/><rect x="100" y="10" width="60" height="50"/>
+        </svg>"#;
+        let l = read(odd, "two", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(l.layers.len(), 1);
+        let one = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200">
+          <rect x="10" y="10" width="50" height="50"/><rect x="20" y="20" width="10" height="10"/>
+        </svg>"#;
+        assert_eq!(read(one, "one", Dpi::Css).map(|l| l.layers.len()), Ok(1));
     }
 
     #[test]
