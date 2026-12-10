@@ -248,6 +248,7 @@ fn glb_of(d: &ll_engine::scene::Drawn, instances: &[Instance]) -> Result<Vec<u8>
             Role::Comb => format!("comb {k}"),
             Role::PrintedFrame => format!("printed frame {k}"),
             Role::LedStrip => format!("LED ring {k}"),
+            Role::Baffle => format!("baffle {k}"),
             Role::Spacer => format!("spacer {k}"),
             Role::FrameRing | Role::FrameLip | Role::FrameBack => format!("frame {k}"),
         };
@@ -352,7 +353,9 @@ pub(crate) fn run(o: &Options) -> Result<(Made, Vec<String>), String> {
                 Role::LedStrip if night => (ll_render::LED_WARM, None, Finish::Emissive),
                 Role::LedStrip => ([0.95, 0.9, 0.78], None, Finish::Plain),
                 // Black PLA, as in the app's 3D view.
-                Role::Comb | Role::PrintedFrame => ([0.05, 0.05, 0.05], None, Finish::Plain),
+                Role::Comb | Role::PrintedFrame | Role::Baffle => {
+                    ([0.05, 0.05, 0.05], None, Finish::Plain)
+                }
                 Role::Spacer | Role::FrameRing | Role::FrameLip | Role::FrameBack => {
                     (tone.map(|c| c * 0.92), None, Finish::Wood)
                 }

@@ -127,6 +127,8 @@ pub(crate) struct Options {
     /// `--backlight-distance MM`: the light board's distance behind the
     /// diffuser, µm.
     pub(crate) backlight_distance: Option<i32>,
+    /// `--baffles`: pixel baffles between the light board's LEDs.
+    pub(crate) baffles: bool,
     /// `--ring-standoff MM`: a forward ring's distance behind its band, µm.
     pub(crate) ring_standoff: Option<i32>,
     /// `--front-wash STRIP|WIDTH`: a ring of strip in a bay in front of
@@ -223,6 +225,7 @@ impl Default for Options {
             backlight: None,
             wled_board: None,
             backlight_distance: None,
+            baffles: false,
             ring_standoff: None,
             front_wash: None,
             front_ring: None,
@@ -385,6 +388,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
     p.make.backlight_strip = o.backlight.clone().filter(|_| o.backlit);
     p.make.led_controller = o.wled_board.clone();
     p.make.backlight_distance_um = o.backlight_distance.filter(|_| o.backlight.is_some());
+    p.make.baffles = o.baffles && o.backlight.is_some();
     p.make.ring_standoff_um = o.ring_standoff.filter(|_| o.front_ring.is_some());
     p.make.front_wash = o.front_wash.as_deref().map(wash_ring);
     p.make.front_ring = o.front_ring.as_deref().map(wash_ring);
@@ -785,6 +789,29 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             "light_board.svg".to_owned(),
             ll_export::svg::write::write(&doc).into_bytes(),
         ));
+        if p.make.baffles {
+            let (slats, height) = ll_engine::baffles::baffles(&p, &m, o.thickness);
+            let docs = ll_engine::baffles::sheets(
+                &slats,
+                height,
+                o.thickness,
+                (m.strip.width, m.strip.height),
+                o.stock,
+                own.kerf(),
+            )?;
+            report.push(format!(
+                "info: pixel baffles: {} slats {} mm tall in a grid over the light board's LEDs, on {} sheet(s): baffles_1.svg…; paint them black.",
+                slats.len(),
+                ll_export::svg::write::mm(height),
+                docs.len()
+            ));
+            for (k, d) in docs.iter().enumerate() {
+                prints.push((
+                    format!("baffles_{}.svg", k + 1),
+                    ll_export::svg::write::write(d).into_bytes(),
+                ));
+            }
+        }
     } else if o.backlight.is_some() {
         report.push("warning: light board: no strip run fits inside this outline.".to_owned());
     }
@@ -1573,6 +1600,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 }
                 o.backlight = Some(st.id.to_owned());
             }
+            "--baffles" => {
+                o.baffles = true;
+                i += 1;
+                continue;
+            }
             "--backlight-distance" => {
                 let t = crate::piece::um(val, name)?;
                 if !ll_model::project::BACKLIGHT_DISTANCE_RANGE.contains(&t) {
@@ -1780,6 +1812,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     }
     if o.front_wash.is_some() && !o.printed_frame {
         return Err("--front-wash goes under a --printed-frame's lip".to_owned());
+    }
+    if o.baffles && o.backlight.is_none() {
+        return Err("--baffles go between a --backlight light board's LEDs".to_owned());
     }
     if o.backlight_distance.is_some() && o.backlight.is_none() {
         return Err("--backlight-distance sets a --backlight light board's distance".to_owned());
@@ -2594,6 +2629,32 @@ mod tests {
         let m = ll_engine::backlight::of(&piece(&o20)).unwrap();
         assert_eq!(m.distance, 20_000);
         assert!(parse(&args(&["--backlight-distance", "20"])).is_err());
+        // Pixel baffles: a grid of slats on sheets, in the BOM and steps.
+        let (ob, _) = parse(&args(&[
+            "--layers",
+            "3",
+            "--diameter",
+            "200",
+            "--backlit",
+            "--backlight",
+            "btf-ws2812b-eco-60-ip30",
+            "--baffles",
+            "--accept-notes",
+        ]))
+        .unwrap();
+        let outb = run(&ob).unwrap();
+        assert!(outb.prints.iter().any(|f| f.0 == "baffles_1.svg"));
+        assert!(
+            outb.report
+                .iter()
+                .any(|l| l.starts_with("info: pixel baffles: ")),
+            "{:?}",
+            outb.report
+        );
+        let ab = outb.assembly.join("\n");
+        assert!(ab.contains("pixel baffles (baffles_*.svg)"), "{ab}");
+        assert!(ab.contains("Stand the horizontal ones"), "{ab}");
+        assert!(parse(&args(&["--baffles"])).is_err());
         // The board WLED runs on, by its name.
         assert_eq!(
             parse(&args(&["--wled-board", "ESP32-C3"])).map(|(o, _)| o.wled_board),

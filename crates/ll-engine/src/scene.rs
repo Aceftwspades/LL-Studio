@@ -48,6 +48,8 @@ pub enum Role {
     PrintedFrame,
     /// A ring of LED strip in a gap, on its edge, facing in.
     LedStrip,
+    /// A pixel baffle slat on the light board, painted black.
+    Baffle,
 }
 
 /// A part's shape, µm, centred like the layers.
@@ -311,6 +313,41 @@ pub fn scene_woods(piece: &Piece, thickness: i32, stock: (i32, i32), wood_of: &[
                         grain: (0, 0),
                     });
                     outlines.push(Outline::Shapes(vec![vec![ring]]));
+                }
+                // Pixel baffles: the slats standing on the board, up to the
+                // diffuser.
+                if piece.make.baffles {
+                    let (slats, height) = crate::baffles::baffles(piece, &m, t);
+                    for s in &slats {
+                        let (h, a) = (t / 2, s.at);
+                        let mut ring = if s.horizontal {
+                            vec![
+                                ll_core::geom::Point::new(s.from, a - h),
+                                ll_core::geom::Point::new(s.to, a - h),
+                                ll_core::geom::Point::new(s.to, a + h),
+                                ll_core::geom::Point::new(s.from, a + h),
+                            ]
+                        } else {
+                            vec![
+                                ll_core::geom::Point::new(a - h, s.from),
+                                ll_core::geom::Point::new(a + h, s.from),
+                                ll_core::geom::Point::new(a + h, s.to),
+                                ll_core::geom::Point::new(a - h, s.to),
+                            ]
+                        };
+                        if area2(&ring) < 0 {
+                            ring.reverse();
+                        }
+                        parts.push(Part {
+                            role: Role::Baffle,
+                            outline: outlines.len(),
+                            at: (0, 0),
+                            z: board_z + t,
+                            thick: height,
+                            grain: (0, 0),
+                        });
+                        outlines.push(Outline::Shapes(vec![vec![ring]]));
+                    }
                 }
                 back = board_z;
             }
@@ -698,7 +735,9 @@ fn grain_from_plan(
             },
             Role::FrameLip => lip,
             Role::FrameBack => back,
-            Role::Diffuser | Role::Comb | Role::PrintedFrame | Role::LedStrip => Some((0, 0)),
+            Role::Diffuser | Role::Comb | Role::PrintedFrame | Role::LedStrip | Role::Baffle => {
+                Some((0, 0))
+            }
         };
         part.grain = at.unwrap_or_else(|| spare.next().unwrap_or((0, 0)));
     }

@@ -1426,7 +1426,7 @@ impl App {
             .map_or(ll_engine::pipeline::Kerf::uniform(0), |p| {
                 ProfilesIn::new(p, self.thickness()).kerf()
             });
-        match ll_engine::backlight::board(piece, &m, kerf)
+        let board = match ll_engine::backlight::board(piece, &m, kerf)
             .and_then(|doc| io::write_sheet(&self.export_dir, "light_board.svg", &doc))
         {
             Ok(_) => format!(
@@ -1435,6 +1435,31 @@ impl App {
                 m.leds()
             ),
             Err(e) => format!(" The light board couldn't be written: {e}."),
+        };
+        if !piece.make.baffles {
+            return board;
+        }
+        let (slats, height) = ll_engine::baffles::baffles(piece, &m, self.thickness());
+        let baffles = ll_engine::baffles::sheets(
+            &slats,
+            height,
+            self.thickness(),
+            (m.strip.width, m.strip.height),
+            STOCK,
+            kerf,
+        )
+        .and_then(|docs| {
+            for (k, d) in docs.iter().enumerate() {
+                io::write_sheet(&self.export_dir, &format!("baffles_{}.svg", k + 1), d)?;
+            }
+            Ok(docs.len())
+        });
+        match baffles {
+            Ok(n) => format!(
+                "{board} Cut the pixel baffles from baffles_1.svg… ({} slats on {n} sheet(s)) and paint them black.",
+                slats.len()
+            ),
+            Err(e) => format!("{board} The pixel baffles couldn't be written: {e}."),
         }
     }
 
@@ -2234,6 +2259,8 @@ impl App {
                 .labelled_by(l)
                 .on_hover_text("A laser-cut light board behind the diffuser, with runs of this strip clipped to the piece's shape and scored on it, one LED pitch apart, 1.5× that behind the diffuser. Export writes light_board.svg");
             if m.backlight_strip.is_some() {
+                ui.checkbox(&mut m.baffles, "Pixel baffles")
+                    .on_hover_text("An egg-crate of slats between the light board's LEDs, up to the diffuser, so each LED lights its own square: a crisp pixel look instead of an even glow. Export writes baffles_1.svg…; paint them black");
                 mm_setting(
                     ui,
                     "Board distance",
@@ -2246,10 +2273,12 @@ impl App {
                 );
             } else {
                 m.backlight_distance_um = None;
+                m.baffles = false;
             }
         } else {
             m.backlight_strip = None;
             m.backlight_distance_um = None;
+            m.baffles = false;
         }
         let lit = !m.led_rings.is_empty()
             || m.front_wash.is_some()

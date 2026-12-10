@@ -285,6 +285,11 @@ pub struct MakeOptions {
     /// Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ring_standoff_um: Option<i32>,
+    /// Pixel baffles: laser-cut egg-crate walls between the light board's
+    /// LEDs, up to the diffuser, for a crisp pixel look. Not written when
+    /// off.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub baffles: bool,
 }
 
 /// The light board distances a piece may take, µm.
@@ -359,6 +364,7 @@ impl Default for MakeOptions {
             front_ring: None,
             backlight_distance_um: None,
             ring_standoff_um: None,
+            baffles: false,
         }
     }
 }

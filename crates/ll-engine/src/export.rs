@@ -390,14 +390,16 @@ pub fn assembly_steps(
             "an opal (white) acrylic diffuser".to_owned()
         };
         let light = match crate::backlight::of(piece) {
-            Some(m) => format!(
-                "Then the light board (light_board.svg, cut from the stock): stick the {} strip along its {} scored lines, each a whole number of LEDs long, starting at the end with the tick (data in) and going the way the runs snake, top to bottom; link each run's end to the next run's start with three short wires (5 V, data, ground), so one data line feeds all {} LEDs. Glue 4 stacks of {} spacers ({} mm) on the diffuser's back and stand the board on them, strips facing the diffuser, so the dots blend into an even glow.",
-                m.strip.name,
-                m.runs.len(),
-                m.leds(),
-                discs(m.distance),
-                ll_export::svg::write::mm(m.distance)
-            ),
+            Some(m) => {
+                format!(
+                    "Then the light board (light_board.svg, cut from the stock): stick the {} strip along its {} scored lines, each a whole number of LEDs long, starting at the end with the tick (data in) and going the way the runs snake, top to bottom; link each run's end to the next run's start with three short wires (5 V, data, ground), so one data line feeds all {} LEDs. Glue 4 stacks of {} spacers ({} mm) on the diffuser's back and stand the board on them, strips facing the diffuser, so the dots blend into an even glow.",
+                    m.strip.name,
+                    m.runs.len(),
+                    m.leds(),
+                    discs(m.distance),
+                    ll_export::svg::write::mm(m.distance)
+                ) + &crate::baffles::step(piece, &m, thickness)
+            }
             None => {
                 "Put the light behind the diffuser (an LED panel, a strip grid or a light box)."
                     .to_owned()
@@ -1388,6 +1390,18 @@ pub fn bom_priced(
                 mm(m.distance)
             ),
         ));
+        if piece.make.baffles {
+            let (slats, height) = crate::baffles::baffles(piece, &m, thickness);
+            out.push(Line::new(
+                Fab::Laser,
+                "pixel baffles (baffles_*.svg)",
+                format!("{}", slats.len()),
+                format!(
+                    "slats {} mm tall, of the stock; black paint (or a dark stain) on both faces, so they don't glow",
+                    mm(height)
+                ),
+            ));
+        }
         out.push(Line::new(
             Fab::Buy,
             format!("LED strip, {}", m.strip.name),

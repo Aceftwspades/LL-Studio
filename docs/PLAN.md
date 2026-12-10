@@ -552,7 +552,7 @@ Butted panels keep the 10 mm pitch across seams (edge LEDs sit ≈ 5 mm from the
 - **Diffuser** (defaults, then replaced by the **diffuser *distance* coupon**, M5; **built Dec 2026:** `print-coupon --diffuser-distance [--strip]`, 5 cells at 5–25 mm over the owner's strip, read into `make.backlight_distance_um` / `--backlight-distance` and `make.ring_standoff_um` / `--ring-standoff`):
   - one opal sheet at **≈ 15–20 mm (1.5–2× pitch)**; a layer only 2–3 mm off the LEDs does almost nothing at 10 mm pitch
   - an optional second sheet ≈ 8–10 mm further
-  - optional laser-cut **egg-crate baffles** for a crisp pixel-art look
+  - optional laser-cut **egg-crate baffles** for a crisp pixel-art look (**built Dec 2026**, `ll_engine::baffles`, `--baffles`: slats on the board's own grid, half-lap slots, strip notches, clear of the stacks, packed and labelled on sheets; the glow preview doesn't model them yet)
   - box depth is derived from these distances
 - **Preview diffusion model:** each pixel is blurred with a kernel sized from the distances. The preview flags visible dots or bleed relative to the lace's smallest through-holes.
 - **Through-light mask:** pixels with no through-light path are exported **dark in `2d-gaps.json`**, which saves power and heat. No LED sits under a wood rim doing nothing.
