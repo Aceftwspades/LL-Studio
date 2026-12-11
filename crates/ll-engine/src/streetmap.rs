@@ -24,8 +24,9 @@
 //!   two is tied back by the bridger (`byo::Opts::bridge`), its bars hidden
 //!   behind the roads in front where they can be.
 //! - **Layers**, back first: the back plate, then the roads finest
-//!   class first, each layer dropping the finest class left, so the front
-//!   carries the main roads alone and each class stands proud of the next.
+//!   class first, each layer dropping the finest class left (service roads,
+//!   streets, then railways), so the front carries the main roads alone and
+//!   each class stands proud of the next.
 
 use crate::byo::DrawnLayer;
 use ll_core::geom::Point;
@@ -47,6 +48,8 @@ pub enum Rank {
     Major,
     /// Primary, secondary and tertiary roads.
     Main,
+    /// Railways: kept with the main roads, one wall wide.
+    Rail,
     /// Residential streets.
     Street,
     /// Service roads.
@@ -276,7 +279,7 @@ pub fn layers(
     let width = |r: Rank| match r {
         Rank::Major => 2.0 * wall,
         Rank::Main => 1.5 * wall,
-        Rank::Street | Rank::Service => wall + 100.0,
+        Rank::Rail | Rank::Street | Rank::Service => wall + 100.0,
     };
     // The window, a millimetre into the frame so roads join it.
     let win: Vec<Shape> = vec![vec![outline(map, map.rim - 1_000)]];
@@ -290,9 +293,26 @@ pub fn layers(
     .map_err(geometry)?;
     let n = map.layers.clamp(2, 4);
     // The classes on each road layer: all, then dropping the finest.
-    let mut kept: Vec<Rank> = [Rank::Major, Rank::Main, Rank::Street, Rank::Service]
+    // The classes that cross the window, widest first: each road layer
+    // drops the finest left, so no two layers are alike.
+    let mut kept: Vec<Rank> = roads
+        .iter()
+        .filter(|(r, l)| {
+            (*r != Rank::Service || services) && {
+                // Its box overlaps the window's (a long straight road
+                // may have points only at its ends, outside it).
+                let (x0, y0, x1, y1) = l
+                    .iter()
+                    .map(|&p| to(p))
+                    .fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| {
+                        (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))
+                    });
+                x0 <= half && x1 >= -half && y0 <= half && y1 >= -half
+            }
+        })
+        .map(|(r, _)| *r)
+        .collect::<std::collections::BTreeSet<Rank>>()
         .into_iter()
-        .filter(|r| *r != Rank::Service || services)
         .collect();
     let mut road_layers: Vec<Vec<Rank>> = Vec::new();
     for _ in 1..n {
@@ -486,9 +506,11 @@ pub fn layers(
         if total_area2(&joined) == 0 {
             continue;
         }
-        let name = match ranks.last() {
+        // Named by the finest class actually on it.
+        let name = match lines.iter().map(|(r, _)| *r).max() {
             Some(Rank::Major) => "Motorways",
             Some(Rank::Main) => "Main roads",
+            Some(Rank::Rail) => "Main roads and rail",
             Some(Rank::Street) => "Streets",
             _ => "All roads",
         };
@@ -579,9 +601,9 @@ mod tests {
         let (layers, notes) =
             layers(&town(), &Water::default(), &map).unwrap_or_else(|e| unreachable!("{e}"));
         let names: Vec<&str> = layers.iter().map(|l| l.0.as_str()).collect();
-        // Under 2 km across, service roads are kept: the first road layer
-        // has them all, each next drops the finest class.
-        assert_eq!(names, ["Back plate", "All roads", "Streets", "Main roads"]);
+        // A layer per class the town has (no service roads, no rail),
+        // each dropping the finest: the motorway alone in front.
+        assert_eq!(names, ["Back plate", "Streets", "Main roads", "Motorways"]);
         assert!(
             notes.iter().any(|n| n.contains("1 mm on the piece is")),
             "{notes:?}"

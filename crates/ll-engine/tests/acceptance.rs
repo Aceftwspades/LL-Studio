@@ -248,7 +248,7 @@ fn landscape_scenes_are_clean() {
 }
 
 /// An organic town round (51.5, 0): `n` seeded wandering streets in a
-/// square `half_m` metres each way, a few main roads and a motorway, all
+/// square `half_m` metres each way, a few main roads, a railway and a motorway, all
 /// meeting at any angle.
 fn organic_town(
     seed: u64,
@@ -265,6 +265,7 @@ fn organic_town(
         let rank = match k {
             0 => Rank::Major,
             1..=3 => Rank::Main,
+            4 => Rank::Rail,
             _ => Rank::Street,
         };
         let (mut x, mut y) = (
@@ -273,10 +274,12 @@ fn organic_town(
         );
         let mut a = rng.range_f64(0.0, core::f64::consts::TAU);
         let steps = if rank == Rank::Street { 12 } else { 40 };
+        // A railway turns gently.
+        let turn = if rank == Rank::Rail { 0.1 } else { 0.35 };
         let mut line = Vec::new();
         for _ in 0..steps {
             line.push((lat0 - y * m_lat, lon0 + x * m_lon));
-            a += rng.range_f64(-0.35, 0.35);
+            a += rng.range_f64(-turn, turn);
             x += 60.0 * libm::cos(a);
             y += 60.0 * libm::sin(a);
         }

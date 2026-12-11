@@ -1351,6 +1351,7 @@ fn street_map(
             let r = match c {
                 ll_io::osm::Class::Major => Rank::Major,
                 ll_io::osm::Class::Main => Rank::Main,
+                ll_io::osm::Class::Rail => Rank::Rail,
                 ll_io::osm::Class::Street => Rank::Street,
                 ll_io::osm::Class::Service => Rank::Service,
             };

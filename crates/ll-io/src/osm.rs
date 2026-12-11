@@ -7,7 +7,8 @@
 //!
 //! - **Roads:** ways tagged `highway`, by class ([`Class`]); footways,
 //!   paths, steps and the like are left out (too fine to cut), as are
-//!   ways under construction.
+//!   ways under construction. Railways (`railway=rail|light_rail|
+//!   narrow_gauge`) are a class of their own. Tunnels are left out.
 //! - **Water:** closed ways tagged `natural=water`, `waterway=riverbank`
 //!   or `landuse=reservoir`, the outer rings of multipolygon relations so
 //!   tagged (their member ways chained end to end), and rivers and canals
@@ -27,6 +28,8 @@ pub enum Class {
     Major,
     /// Primary, secondary and tertiary roads.
     Main,
+    /// Railways (rail, light rail, narrow gauge), from `railway` tags.
+    Rail,
     /// Residential and unclassified streets, living streets.
     Street,
     /// Service roads.
@@ -159,7 +162,22 @@ pub fn read(text: &str) -> Result<Osm, OsmError> {
             .filter(|c| c.has_tag_name("nd"))
             .filter_map(|c| c.attribute("ref"))
             .collect();
-        let road = tags.get("highway").and_then(|h| Class::of(h));
+        // Tunnels don't show on a map: left out, road or rail.
+        let tunnel = matches!(
+            tags.get("tunnel"),
+            Some(&("yes" | "building_passage" | "culvert"))
+        );
+        let rail = matches!(
+            tags.get("railway"),
+            Some(&("rail" | "light_rail" | "narrow_gauge"))
+        );
+        let road = if tunnel {
+            None
+        } else if rail {
+            Some(Class::Rail)
+        } else {
+            tags.get("highway").and_then(|h| Class::of(h))
+        };
         let water = is_water(&tags);
         let river = matches!(tags.get("waterway"), Some(&("river" | "canal")));
         let pts: Option<Line> = refs.iter().map(|r| nodes.get(r).copied()).collect();
@@ -242,6 +260,8 @@ mod tests {
   <way id="13"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/><tag k="natural" v="water"/></way>
   <way id="14"><nd ref="1"/><nd ref="99"/><tag k="highway" v="motorway_link"/></way>
   <way id="15"><nd ref="1"/><nd ref="3"/><tag k="waterway" v="river"/></way>
+  <way id="18"><nd ref="2"/><nd ref="4"/><tag k="railway" v="rail"/></way>
+  <way id="19"><nd ref="1"/><nd ref="4"/><tag k="highway" v="primary"/><tag k="tunnel" v="yes"/></way>
   <way id="16"><nd ref="1"/><nd ref="2"/><nd ref="3"/></way>
   <way id="17"><nd ref="1"/><nd ref="4"/><nd ref="3"/></way>
   <relation id="20"><member type="way" ref="16" role="outer"/><member type="way" ref="17" role="outer"/>
@@ -249,7 +269,8 @@ mod tests {
 </osm>"#;
         let o = read(osm).unwrap_or_else(|e| unreachable!("{e}"));
         let classes: Vec<Class> = o.roads.iter().map(|(c, _)| *c).collect();
-        assert_eq!(classes, [Class::Main, Class::Street]);
+        // The rail line read, the tunnel left out.
+        assert_eq!(classes, [Class::Main, Class::Street, Class::Rail]);
         // The closed way, and the relation's two ways chained into a ring.
         assert_eq!(o.water.len(), 2);
         assert_eq!(o.water[1].len(), 5);
