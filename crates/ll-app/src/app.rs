@@ -137,6 +137,8 @@ enum Style {
     Reaction,
     /// Wreaths of L-system trees round the rim.
     Lsystem,
+    /// Celtic interlace: Turk's-head knots.
+    Knot,
 }
 
 impl Style {
@@ -168,6 +170,7 @@ impl Style {
             Style::Quasicrystal => "Quasicrystal",
             Style::Reaction => "Reaction–diffusion",
             Style::Lsystem => "L-system wreath",
+            Style::Knot => "Celtic knot",
         }
     }
 }
@@ -244,6 +247,7 @@ fn new_document_shaped(
         Style::Reaction => {
             ll_gen::recipe::reaction_piece(layers, d, gap, wood, ll_gen::reaction::Preset::Coral)
         }
+        Style::Knot => ll_gen::recipe::knot_piece(layers, d, gap, wood),
         Style::Lsystem => {
             ll_gen::recipe::lsystem_piece(layers, d, gap, wood, ll_gen::lsystem::Preset::Tree)
         }
@@ -1835,6 +1839,7 @@ impl App {
                         Style::Quasicrystal,
                         Style::Reaction,
                         Style::Lsystem,
+                        Style::Knot,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,

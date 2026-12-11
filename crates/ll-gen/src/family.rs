@@ -54,8 +54,9 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 30] = [
+pub const FAMILIES: [&str; 31] = [
     "lace",
+    "knot",
     "lsystem",
     "reaction",
     "multigrid",
@@ -1188,6 +1189,31 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
             Ok(BandHoles {
                 shapes: opened.holes,
                 solid: opened.solid,
+                ..BandHoles::default()
+            })
+        }
+        "knot" => {
+            let lobes = p.count("lobes", 12, (0, 40))?;
+            // No lobes: a plain backer behind the knots.
+            if lobes == 0 {
+                return Ok(BandHoles::default());
+            }
+            let wall = p.len("wall", 2_500, (500, 20_000))?;
+            let spec = crate::knot::Spec {
+                diameter: d,
+                rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
+                lobes: lobes.max(3),
+                turns: p.count("turns", 0, (0, 40))?,
+                inner: p.int("inner", 400, (100, 900))?,
+                strand: p.len("strand", (wall * 12 / 5).max(5_000), (wall, 30_000))?,
+                turn: p.int("turn", 0, (-360_000, 360_000))?,
+                wall,
+            };
+            let k = crate::knot::knot(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                shapes: k.holes,
+                score: k.score,
                 ..BandHoles::default()
             })
         }

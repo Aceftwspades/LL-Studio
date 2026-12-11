@@ -1255,6 +1255,47 @@ pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     )
 }
 
+/// A **Celtic knot stack** ([`crate::knot`]) `diameter` µm across,
+/// `layers` deep (2–9): a plain backer, then Turk's-head knots, their
+/// inner edges reaching 25 % of the way to the centre at the back and 65 %
+/// in front so each layer's open middle shows the knots behind, the lobes
+/// growing by one a layer and each knot turned half a lobe.
+pub fn knot_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    let n = layers.clamp(2, 9);
+    let plans: Vec<LayerPlan> = (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let t = if n > 2 {
+                f64::from(i.saturating_sub(1)) / f64::from(n - 2)
+            } else {
+                1.0
+            };
+            #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
+            let inner = (250.0 + 400.0 * t).round() as i64;
+            let lobes = 8 + i64::from(i);
+            let params = if i == 0 {
+                vec![("rim", len(MANDALA_RIM)), ("lobes", ParamValue::Int(0))]
+            } else {
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("lobes", ParamValue::Int(lobes)),
+                    ("inner", ParamValue::Int(inner)),
+                    ("turn", ParamValue::Int(i64::from(i) * 180_000 / lobes)),
+                    ("wall", len(wood.wall)),
+                ]
+            };
+            (role, vec![band(100 + i, "knot", params)])
+        })
+        .collect();
+    piece_from(plans, diameter, gap)
+}
+
 /// An **L-system wreath stack** ([`crate::lsystem`]) `diameter` µm
 /// across, `layers` deep (2–9): a plain backer, then wreaths of `preset`
 /// plants growing in from the rim, reaching deepest at the back and least

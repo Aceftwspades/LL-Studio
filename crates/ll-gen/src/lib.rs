@@ -15,6 +15,7 @@ pub mod fractal;
 pub mod hat;
 pub mod islamic;
 pub mod julia;
+pub mod knot;
 pub mod kumiko;
 pub mod label;
 pub mod lace;
