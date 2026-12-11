@@ -143,6 +143,8 @@ enum Style {
     Tracery,
     /// Art deco sunbursts.
     Deco,
+    /// Hyperbolic {p, q} tilings.
+    Hyperbolic,
 }
 
 impl Style {
@@ -177,6 +179,7 @@ impl Style {
             Style::Knot => "Celtic knot",
             Style::Tracery => "Rose window",
             Style::Deco => "Art deco sunburst",
+            Style::Hyperbolic => "Hyperbolic tiling",
         }
     }
 }
@@ -256,6 +259,7 @@ fn new_document_shaped(
         Style::Knot => ll_gen::recipe::knot_piece(layers, d, gap, wood),
         Style::Tracery => ll_gen::recipe::tracery_piece(layers, d, gap, wood),
         Style::Deco => ll_gen::recipe::deco_piece(layers, d, gap, wood),
+        Style::Hyperbolic => ll_gen::recipe::hyperbolic_piece(layers, d, gap, wood),
         Style::Lsystem => {
             ll_gen::recipe::lsystem_piece(layers, d, gap, wood, ll_gen::lsystem::Preset::Tree)
         }
@@ -1850,6 +1854,7 @@ impl App {
                         Style::Knot,
                         Style::Tracery,
                         Style::Deco,
+                        Style::Hyperbolic,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,

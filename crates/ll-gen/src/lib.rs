@@ -14,6 +14,7 @@ pub mod flower;
 pub mod folk;
 pub mod fractal;
 pub mod hat;
+pub mod hyperbolic;
 pub mod islamic;
 pub mod julia;
 pub mod knot;

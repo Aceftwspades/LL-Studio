@@ -18,7 +18,7 @@ use ll_gen::recipe::{
 use ll_model::issue::Severity;
 use ll_model::project::{Assembly, Piece};
 
-const STYLES: [&str; 27] = [
+const STYLES: [&str; 28] = [
     "lace",
     "rosette",
     "vortex",
@@ -46,6 +46,7 @@ const STYLES: [&str; 27] = [
     "knot",
     "tracery",
     "deco",
+    "hyperbolic",
 ];
 
 fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
@@ -70,6 +71,7 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
         "knot" => ll_gen::recipe::knot_piece(layers, diameter, gap, wood),
         "tracery" => ll_gen::recipe::tracery_piece(layers, diameter, gap, wood),
         "deco" => ll_gen::recipe::deco_piece(layers, diameter, gap, wood),
+        "hyperbolic" => ll_gen::recipe::hyperbolic_piece(layers, diameter, gap, wood),
         "lsystem" => ll_gen::recipe::lsystem_piece(
             layers,
             diameter,

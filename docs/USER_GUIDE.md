@@ -158,6 +158,8 @@ On a Mac: unzip `ll-studio-…-macos-universal.zip` and drag `LL Studio.app` to 
 
 A maze: `ll-cli mandala --style maze --diameter 220` makes a stack of round theta mazes, rings of passages round an open centre, coarse in front of fine, so you look down through one into the next; each has exactly one way from the rim to the centre.
 
+Hyperbolic tilings: `ll-cli mandala --style hyperbolic` cuts {p, q} tilings of the Poincaré disc, the tiles shrinking into the rim like Escher's *Circle Limit* prints, the biggest tiles in front.
+
 Art deco: `ll-cli mandala --style deco` cuts sunbursts, long rays stepped by a stone ring and short rays capped with stacked chevrons, round a stone sun; more, finer rays toward the back.
 
 Rose windows: `ll-cli mandala --style tracery` cuts Gothic tracery on every layer: pointed lancets round a foiled oculus, split into pairs of lights with a quatrefoil above where they're wide enough, trefoils between their heads. Fine at the back and coarse in front, so you look through the big front lights into the finer roses behind.

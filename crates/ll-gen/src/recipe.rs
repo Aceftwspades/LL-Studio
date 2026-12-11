@@ -1255,6 +1255,50 @@ pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     )
 }
 
+/// A **hyperbolic tiling stack** ([`crate::hyperbolic`]) `diameter` µm
+/// across, `layers` deep (2–9): a plain backer, then {p, q} tilings of
+/// the Poincaré disc, the biggest tiles in front ({6,4}, then {8,3},
+/// {5,4}, {4,5}, {7,3}, {3,7}, {4,6}, {5,5} going back), each turned
+/// half a tile's corner.
+pub fn hyperbolic_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    const FRONT_TO_BACK: [(i64, i64); 8] = [
+        (6, 4),
+        (8, 3),
+        (5, 4),
+        (4, 5),
+        (7, 3),
+        (3, 7),
+        (4, 6),
+        (5, 5),
+    ];
+    let n = layers.clamp(2, 9);
+    let plans: Vec<LayerPlan> = (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let params = if i == 0 {
+                vec![("rim", len(MANDALA_RIM)), ("p", ParamValue::Int(0))]
+            } else {
+                let (p, q) = FRONT_TO_BACK[usize::try_from(n - 1 - i).unwrap_or(0) % 8];
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("p", ParamValue::Int(p)),
+                    ("q", ParamValue::Int(q)),
+                    ("turn", ParamValue::Int(i64::from(i) * 180_000 / p)),
+                    ("wall", len(wood.wall)),
+                ]
+            };
+            (role, vec![band(100 + i, "hyperbolic", params)])
+        })
+        .collect();
+    piece_from(plans, diameter, gap)
+}
+
 /// An **art deco sunburst stack** ([`crate::deco`]) `diameter` µm
 /// across, `layers` deep (2–9): a plain backer, then sunbursts, more rays
 /// toward the back and fewer, wider ones in front, the sun growing and the

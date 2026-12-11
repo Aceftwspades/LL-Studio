@@ -82,6 +82,8 @@ pub(crate) struct Options {
     pub(crate) tracery: bool,
     /// `--style deco`: art deco sunbursts.
     pub(crate) deco: bool,
+    /// `--style hyperbolic`: {p, q} tilings of the Poincaré disc.
+    pub(crate) hyperbolic: bool,
     /// `--faceted`: a landscape's ridges straight-sided.
     pub(crate) faceted: bool,
     /// `--seed N`: a landscape's skylines.
@@ -243,6 +245,7 @@ impl Default for Options {
             knot: false,
             tracery: false,
             deco: false,
+            hyperbolic: false,
             faceted: false,
             seed: 1,
             no_sun: false,
@@ -363,7 +366,9 @@ pub(crate) fn piece(o: &Options) -> Piece {
             });
         Wood::of(p.min_width, p.min_gap, p.grain_milli)
     });
-    let mut p = if o.deco {
+    let mut p = if o.hyperbolic {
+        ll_gen::recipe::hyperbolic_piece(o.layers, d, gap, wood)
+    } else if o.deco {
         ll_gen::recipe::deco_piece(o.layers, d, gap, wood)
     } else if o.tracery {
         ll_gen::recipe::tracery_piece(o.layers, d, gap, wood)
@@ -1228,6 +1233,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "rose window stack"
             } else if o.deco {
                 "art deco sunburst stack"
+            } else if o.hyperbolic {
+                "hyperbolic tiling stack"
             } else if o.vortex {
                 "vortex"
             } else if o.aligned {
@@ -1623,7 +1630,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     | "sunflower" | "guilloche" | "apollonian" | "kumiko" | "moire"
                     | "fractal" | "opart" | "doyle" | "bokeh" | "julia" | "chladni"
                     | "ripple" | "shape" | "landscape" | "maze" | "quasicrystal" | "reaction"
-                    | "lsystem" | "knot" | "tracery" | "deco"),
+                    | "lsystem" | "knot" | "tracery" | "deco" | "hyperbolic"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -1655,12 +1662,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     o.knot = st == "knot";
                     o.tracery = st == "tracery";
                     o.deco = st == "deco";
+                    o.hyperbolic = st == "hyperbolic";
                     o.lsystem = (st == "lsystem")
                         .then(|| o.lsystem.unwrap_or(ll_gen::lsystem::Preset::Tree));
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple, shape, landscape, maze, quasicrystal, reaction, lsystem, knot, tracery or deco"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple, shape, landscape, maze, quasicrystal, reaction, lsystem, knot, tracery, deco or hyperbolic"
                             .to_owned(),
                     );
                 }

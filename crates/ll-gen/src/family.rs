@@ -54,8 +54,9 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 33] = [
+pub const FAMILIES: [&str; 34] = [
     "lace",
+    "hyperbolic",
     "deco",
     "tracery",
     "knot",
@@ -1191,6 +1192,35 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
             Ok(BandHoles {
                 shapes: opened.holes,
                 solid: opened.solid,
+                ..BandHoles::default()
+            })
+        }
+        "hyperbolic" => {
+            let p_sides = p.count("p", 5, (0, 12))?;
+            // No tiles: a plain backer behind the tilings.
+            if p_sides == 0 {
+                return Ok(BandHoles::default());
+            }
+            let q = p.count("q", 4, (3, 12))?;
+            if !crate::hyperbolic::Spec::hyperbolic(p_sides, q) {
+                return Err(bad(
+                    "q",
+                    "{p, q} must have (p − 2)(q − 2) > 4 to tile the disc",
+                ));
+            }
+            let wall = p.len("wall", 2_500, (500, 20_000))?;
+            let spec = crate::hyperbolic::Spec {
+                diameter: d,
+                rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
+                p: p_sides,
+                q,
+                bar: p.len("bar", (wall * 7 / 5).max(3_500), (wall, 30_000))?,
+                turn: p.int("turn", 0, (-360_000, 360_000))?,
+                wall,
+            };
+            Ok(BandHoles {
+                shapes: crate::hyperbolic::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
+                    .map_err(|e| FamilyError::Geometry(e.to_string()))?,
                 ..BandHoles::default()
             })
         }
