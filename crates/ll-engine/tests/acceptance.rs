@@ -247,6 +247,112 @@ fn landscape_scenes_are_clean() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
+/// An organic town round (51.5, 0): `n` seeded wandering streets in a
+/// square `half_m` metres each way, a few main roads and a motorway, all
+/// meeting at any angle.
+fn organic_town(
+    seed: u64,
+    n: u32,
+    half_m: f64,
+) -> Vec<(ll_engine::streetmap::Rank, Vec<(f64, f64)>)> {
+    use ll_engine::streetmap::Rank;
+    let (lat0, lon0) = (51.5_f64, 0.0_f64);
+    let m_lat = 1.0 / 110_574.0;
+    let m_lon = 1.0 / (111_320.0 * libm::cos(lat0.to_radians()));
+    let mut rng = ll_model::rng::Rng::new(seed);
+    let mut roads = Vec::new();
+    for k in 0..n + 4 {
+        let rank = match k {
+            0 => Rank::Major,
+            1..=3 => Rank::Main,
+            _ => Rank::Street,
+        };
+        let (mut x, mut y) = (
+            rng.range_f64(-half_m, half_m),
+            rng.range_f64(-half_m, half_m),
+        );
+        let mut a = rng.range_f64(0.0, core::f64::consts::TAU);
+        let steps = if rank == Rank::Street { 12 } else { 40 };
+        let mut line = Vec::new();
+        for _ in 0..steps {
+            line.push((lat0 - y * m_lat, lon0 + x * m_lon));
+            a += rng.range_f64(-0.35, 0.35);
+            x += 60.0 * libm::cos(a);
+            y += 60.0 * libm::sin(a);
+        }
+        roads.push((rank, line));
+    }
+    roads
+}
+
+/// Street maps from an organic town, on every acceptance wood, round and
+/// rectangular, 3 and 4 layers: clean.
+#[test]
+fn street_maps_are_clean() {
+    let b = ll_export::builtins::builtins().expect("built-in profiles");
+    let mut found = Vec::new();
+    for material in [
+        "ply-3mm-20w",
+        "basswood-3mm-20w",
+        "walnut-3mm-20w",
+        "oak-3mm-20w",
+    ] {
+        let m = b.material(material).expect("material");
+        let wood = Wood::of(m.min_width.get(), m.min_gap.get(), m.grain_factor_milli);
+        for (seed, (w, h, layers)) in [(200_000, 0, 3), (260_000, 180_000, 4)]
+            .into_iter()
+            .enumerate()
+        {
+            let roads = organic_town(seed as u64 + 1, 45, 900.0);
+            let map = ll_engine::streetmap::Map {
+                w,
+                h,
+                rim: ll_engine::byo::BORDER,
+                centre: (51.5, 0.0),
+                radius_m: 700.0,
+                layers,
+                wall: wood.wall,
+                min_gap: wood.min_gap,
+                grain: ll_gen::family::Grain {
+                    min_width: m.min_width.get(),
+                    milli: m.grain_factor_milli,
+                    along_x: true,
+                },
+            };
+            let (drawn, _) = ll_engine::streetmap::layers(&roads, &map).expect("a map");
+            let piece = ll_engine::byo::piece(
+                &drawn,
+                Assembly::Spaced {
+                    gap: ll_model::units::Um::new_checked(6_000).expect("6 mm"),
+                },
+                ll_engine::byo::Opts {
+                    frame: ll_engine::byo::Frame::Border,
+                    bridge: false,
+                },
+            )
+            .expect("a piece")
+            .piece;
+            let e = Evaluator::new(1 << 30)
+                .evaluate(&piece, &ProfilesIn::new(m, 3_000), Lod::Full)
+                .expect("evaluates");
+            found.extend(
+                e.issues
+                    .iter()
+                    .filter(|i| i.finding.code.severity() != Severity::Info)
+                    .map(|i| {
+                        format!(
+                            "{material} {w}×{h} {layers} layers: layer {} {:?} at {:?}",
+                            i.index + 1,
+                            i.finding.code,
+                            i.finding.at
+                        )
+                    }),
+            );
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
 #[test]
 fn quick_set_is_clean() {
     run(&["ply-3mm-20w"], &[120_000, 195_000, 260_000], &[3]);

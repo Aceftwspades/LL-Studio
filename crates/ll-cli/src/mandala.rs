@@ -94,6 +94,9 @@ pub(crate) struct Options {
     pub(crate) import: Option<(Vec<ll_engine::byo::DrawnLayer>, Vec<String>)>,
     /// `--replace-frame`, `--bridge`: how the drawing is made.
     pub(crate) import_opts: ll_engine::byo::Opts,
+    /// `--osm FILE`: a street map; its credit and what the map said (the
+    /// layers go in `import`).
+    pub(crate) map: Option<(String, Vec<String>)>,
     /// Saved offcuts of this material to cut spacers and fence arcs into
     /// (loaded by the caller; empty with `--no-offcuts`).
     pub(crate) offcuts: Vec<ll_model::offcut::Offcut>,
@@ -230,6 +233,7 @@ impl Default for Options {
             silhouette: None,
             import: None,
             import_opts: ll_engine::byo::Opts::default(),
+            map: None,
             offcuts: Vec::new(),
             no_offcuts: false,
             frame: false,
@@ -565,6 +569,12 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     }
     if let Some(p) = o.folk.as_deref().and_then(ll_gen::folk::preset) {
         report.push(format!("Folk paper-cut `{}`: {}.", p.name, p.credit));
+    }
+    if let Some((credit, notes)) = &o.map {
+        report.push(format!(
+            "info: map: {credit}: the credit is on the assembly sheet."
+        ));
+        report.extend(notes.iter().map(|n| format!("info: map: {n}.")));
     }
     for (i, layer) in eval.layers.iter().enumerate() {
         let name = format!("layer {} of {n}", i + 1);
@@ -1151,7 +1161,13 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         title: format!(
             "{} {}",
             if o.glued { "Glued" } else { "Spaced" },
-            if o.vortex {
+            if o.map.is_some() {
+                "street map"
+            } else if o.import.is_some() {
+                "piece of your own"
+            } else if o.landscape {
+                "landscape scene"
+            } else if o.vortex {
                 "vortex"
             } else if o.aligned {
                 "aligned mandala"
@@ -1203,7 +1219,10 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                     |(w, h, _)| format!("{} × {} mm", mm(w), mm(h))
                 )),
             assembly_words(o)
-        ),
+        ) + &o
+            .map
+            .as_ref()
+            .map_or_else(String::new, |(credit, _)| format!(". {credit}")),
         bom: bom.clone(),
         side: ll_engine::export::side(&p, o.thickness),
         solid_wood: material.grain_factor_milli > 1_000
@@ -1297,6 +1316,71 @@ pub(crate) fn sheet(val: Option<&String>) -> Result<(i32, i32), String> {
 }
 
 /// Parses options over the defaults; returns (options, output folder).
+/// The street map from OSM `data` (PLAN M7): its layers into `o.import`,
+/// LL Studio's frame, and the credit. The map's centre is `centre` or the
+/// middle of the data's bounds, its radius `radius` or half the bounds'
+/// shorter side; 2–4 layers.
+fn street_map(
+    o: &mut Options,
+    data: &ll_io::osm::Osm,
+    radius: Option<f64>,
+    centre: Option<(f64, f64)>,
+) -> Result<(), String> {
+    use ll_engine::streetmap::Rank;
+    let (a, b, c, d) = data.bounds.unwrap_or((0.0, 0.0, 0.0, 0.0));
+    let centre = centre.unwrap_or(((a + c) / 2.0, (b + d) / 2.0));
+    let half_ns = (c - a) / 2.0 * 110_574.0;
+    let half_ew = (d - b) / 2.0 * 111_320.0 * libm::cos(centre.0.to_radians());
+    let radius_m = radius.unwrap_or_else(|| half_ns.min(half_ew).max(50.0));
+    let rules = o.rules.profiles(o.thickness);
+    let wood = rules.as_ref().map_or(Wood::PLY, |p| {
+        Wood::of(p.min_width, p.min_gap, p.grain_milli)
+    });
+    let grain = rules
+        .as_ref()
+        .map_or(ll_gen::family::Grain::PLY, |p| ll_gen::family::Grain {
+            min_width: p.min_width,
+            milli: p.grain_milli,
+            along_x: p.grain_along_x,
+        });
+    let (w, h) = o.rect.map_or((o.diameter, 0), |(w, h, _)| (w, h));
+    let roads: Vec<(Rank, Vec<(f64, f64)>)> = data
+        .roads
+        .iter()
+        .map(|(c, l)| {
+            let r = match c {
+                ll_io::osm::Class::Major => Rank::Major,
+                ll_io::osm::Class::Main => Rank::Main,
+                ll_io::osm::Class::Street => Rank::Street,
+                ll_io::osm::Class::Service => Rank::Service,
+            };
+            (r, l.clone())
+        })
+        .collect();
+    let map = ll_engine::streetmap::Map {
+        w,
+        h,
+        rim: ll_engine::byo::BORDER,
+        centre,
+        radius_m,
+        layers: o.layers.min(4),
+        wall: wood.wall,
+        min_gap: wood.min_gap,
+        grain,
+    };
+    let (layers, mut notes) = ll_engine::streetmap::layers(&roads, &map)?;
+    if data.broken > 0 {
+        notes.push(format!(
+            "{} way(s) left out: the file doesn't have all their points",
+            data.broken
+        ));
+    }
+    o.import = Some((layers, Vec::new()));
+    o.import_opts.frame = ll_engine::byo::Frame::Border;
+    o.map = Some((ll_io::osm::CREDIT.to_owned(), notes));
+    Ok(())
+}
+
 pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     let mut o = Options::default();
     let mut dir = ".".to_owned();
@@ -1305,6 +1389,8 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     let mut shaped: Option<crate::piece::Shaped> = None;
     let mut imports: Vec<(String, String)> = Vec::new();
     let mut dpi = ll_io::svg_layers::Dpi::Css;
+    let mut osm: Option<ll_io::osm::Osm> = None;
+    let (mut osm_radius, mut osm_centre) = (None::<f64>, None::<(f64, f64)>);
     let mut i = 0;
     while i < args.len() {
         let name = args[i].as_str();
@@ -1337,6 +1423,29 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             }
             "--grain" => crate::piece::grain(&mut o.rules, val)?,
             "--software" => crate::piece::software(&mut o.rules, val)?,
+            "--osm" => {
+                let f = val.ok_or("--osm needs an .osm file (openstreetmap.org → Export)")?;
+                let text =
+                    crate::out::read_file(f).map_err(|e| format!("couldn't read {f}: {e}"))?;
+                osm = Some(ll_io::osm::read(&text).map_err(|e| format!("--osm {f}: {e}"))?);
+            }
+            "--osm-radius" => {
+                osm_radius = Some(
+                    val.and_then(|v| v.parse::<f64>().ok())
+                        .filter(|r| (50.0..=50_000.0).contains(r))
+                        .ok_or("--osm-radius needs metres from 50 to 50000")?,
+                );
+            }
+            "--osm-centre" => {
+                osm_centre = Some(
+                    val.and_then(|v| {
+                        let (a, b) = v.split_once(',')?;
+                        Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?))
+                    })
+                    .filter(|(la, lo)| la.abs() <= 85.0 && lo.abs() <= 180.0)
+                    .ok_or("--osm-centre needs LAT,LON in degrees, e.g. 51.5074,-0.1278")?,
+                );
+            }
             "--import" => {
                 let f = val.ok_or("--import needs an SVG file")?;
                 let text =
@@ -1935,7 +2044,16 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     if o.import.is_none() && o.import_opts != ll_engine::byo::Opts::default() {
         return Err("--replace-frame and --bridge go with --import".to_owned());
     }
-    if o.import.is_some() && (svg.is_some() || o.rect.is_some()) {
+    if osm.is_none() && (osm_radius.is_some() || osm_centre.is_some()) {
+        return Err("--osm-radius and --osm-centre go with --osm".to_owned());
+    }
+    if let Some(data) = osm {
+        if o.import.is_some() {
+            return Err("--osm and --import each bring their own layers: give one".to_owned());
+        }
+        street_map(&mut o, &data, osm_radius, osm_centre)?;
+    }
+    if o.import.is_some() && o.map.is_none() && (svg.is_some() || o.rect.is_some()) {
         return Err(
             "--import brings its own outline: leave out --outline-svg and --width/--height"
                 .to_owned(),
@@ -3409,6 +3527,91 @@ mod tests {
         );
         assert!(parse(&args(&["--seed", "4"])).is_err());
         assert!(parse(&args(&["--faceted"])).is_err());
+    }
+
+    #[test]
+    fn a_street_map_from_osm_cuts_clean_and_credits_osm() {
+        // A grid of streets 100 m apart round (51.5, 0), a main road
+        // across, a motorway slanting through, a footway (left out).
+        let (lat0, lon0) = (51.5_f64, 0.0_f64);
+        let dlat = 100.0 / 110_574.0;
+        let dlon = 100.0 / (111_320.0 * libm::cos(lat0.to_radians()));
+        let mut xml = String::from(
+            "<?xml version=\"1.0\"?>\n<osm version=\"0.6\">\n<bounds minlat=\"51.4946\" minlon=\"-0.0087\" maxlat=\"51.5054\" maxlon=\"0.0087\"/>\n",
+        );
+        let mut id = 0_u32;
+        let mut node = |xml: &mut String, lat: f64, lon: f64| -> u32 {
+            id += 1;
+            xml.push_str(&format!(
+                "<node id=\"{id}\" lat=\"{lat:.7}\" lon=\"{lon:.7}\"/>\n"
+            ));
+            id
+        };
+        let mut ways = Vec::new();
+        for i in -8..=8 {
+            let f = f64::from(i);
+            let (a, b) = (
+                node(&mut xml, lat0 + f * dlat, lon0 - 9.0 * dlon),
+                node(&mut xml, lat0 + f * dlat, lon0 + 9.0 * dlon),
+            );
+            ways.push((a, b, "residential"));
+            let (a, b) = (
+                node(&mut xml, lat0 - 9.0 * dlat, lon0 + f * dlon),
+                node(&mut xml, lat0 + 9.0 * dlat, lon0 + f * dlon),
+            );
+            ways.push((a, b, "residential"));
+        }
+        let (a, b) = (
+            node(&mut xml, lat0 + 0.5 * dlat, lon0 - 9.0 * dlon),
+            node(&mut xml, lat0 + 0.5 * dlat, lon0 + 9.0 * dlon),
+        );
+        ways.push((a, b, "primary"));
+        let (a, b) = (
+            node(&mut xml, lat0 - 9.0 * dlat, lon0 - 7.0 * dlon),
+            node(&mut xml, lat0 + 9.0 * dlat, lon0 + 6.0 * dlon),
+        );
+        ways.push((a, b, "motorway"));
+        ways.push((1, 2, "footway"));
+        for (k, (a, b, h)) in ways.iter().enumerate() {
+            xml.push_str(&format!("<way id=\"{}\"><nd ref=\"{a}\"/><nd ref=\"{b}\"/><tag k=\"highway\" v=\"{h}\"/></way>\n", 1_000 + k));
+        }
+        xml.push_str("</osm>\n");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/ll-test-town.osm").to_owned();
+        crate::out::write_file(&path, &xml).unwrap();
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&[
+            "--osm",
+            &path,
+            "--osm-radius",
+            "600",
+            "--diameter",
+            "200",
+            "--layers",
+            "3",
+        ]))
+        .unwrap();
+        let p = piece(&o);
+        assert_eq!(p.layers.len(), 3);
+        assert_eq!(p.outline.size(), (200_000, 200_000));
+        let out = run(&o).unwrap();
+        assert!(!out.sheets.is_empty());
+        assert!(
+            out.report
+                .iter()
+                .all(|l| !l.starts_with("error") && !l.starts_with("warning")),
+            "{:?}",
+            out.report
+        );
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.contains("© OpenStreetMap contributors")),
+            "{:?}",
+            out.report
+        );
+        // Bad flags: a radius without a map, a centre out of range.
+        assert!(parse(&args(&["--osm-radius", "500"])).is_err());
+        assert!(parse(&args(&["--osm", &path, "--osm-centre", "95,0"])).is_err());
     }
 
     #[test]

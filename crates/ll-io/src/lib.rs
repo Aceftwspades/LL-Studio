@@ -9,6 +9,7 @@ pub mod audio;
 pub mod bambu;
 pub mod dirs;
 pub mod offcuts;
+pub mod osm;
 pub mod project_file;
 pub mod recovery;
 pub mod svg_import;

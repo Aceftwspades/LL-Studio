@@ -373,7 +373,15 @@ fn fbm(t: f64, lattice: &[Vec<f64>]) -> f64 {
 /// ellipse `grain`'s factor × the width along the grain and the width
 /// across (a circle on ply), at least `wall` across. Squashed along the
 /// grain, opened by a circle, stretched back.
-fn open_land(land: &[Shape], wall: i32, grain: &Grain, tol: i32) -> Result<Vec<Shape>, OpError> {
+///
+/// # Errors
+/// A geometry failure.
+pub fn open_land(
+    land: &[Shape],
+    wall: i32,
+    grain: &Grain,
+    tol: i32,
+) -> Result<Vec<Shape>, OpError> {
     let a = i64::from(grain.milli.max(1_000));
     let scale = |v: i32, up: bool| {
         let v = i64::from(v);
