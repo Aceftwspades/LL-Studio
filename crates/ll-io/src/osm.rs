@@ -9,7 +9,9 @@
 //!   paths, steps and the like are left out (too fine to cut), as are
 //!   ways under construction.
 //! - **Water:** closed ways tagged `natural=water`, `waterway=riverbank`
-//!   or `landuse=reservoir`.
+//!   or `landuse=reservoir`, the outer rings of multipolygon relations so
+//!   tagged (their member ways chained end to end), and rivers and canals
+//!   mapped as lines (`waterway=river|canal`).
 //! - Every point is (latitude, longitude) in degrees, as in the file.
 
 use roxmltree::Document;
@@ -52,8 +54,11 @@ pub type Line = Vec<(f64, f64)>;
 pub struct Osm {
     /// Roads, by class.
     pub roads: Vec<(Class, Line)>,
-    /// Water outlines (closed).
+    /// Water outlines (closed): closed ways, and the outer rings of water
+    /// multipolygons (big rivers and lakes are mapped that way).
     pub water: Vec<Line>,
+    /// Rivers and canals mapped as lines (their centre lines).
+    pub rivers: Vec<Line>,
     /// The file's bounds (min lat, min lon, max lat, max lon), if it gives
     /// them, else the data's.
     pub bounds: Option<(f64, f64, f64, f64)>,
@@ -75,6 +80,37 @@ pub enum OsmError {
     NoRoads,
 }
 
+fn is_water(tags: &BTreeMap<&str, &str>) -> bool {
+    tags.get("natural") == Some(&"water")
+        || tags.get("waterway") == Some(&"riverbank")
+        || tags.get("landuse") == Some(&"reservoir")
+}
+
+/// Ways chained end to end (either way round) into closed rings; pieces
+/// that don't close are left out (the file was cut off mid-river).
+fn chain(mut parts: Vec<Line>) -> Vec<Line> {
+    let mut rings = Vec::new();
+    while let Some(mut ring) = parts.pop() {
+        loop {
+            if ring.len() >= 4 && ring.first() == ring.last() {
+                rings.push(ring);
+                break;
+            }
+            let Some(&end) = ring.last() else { break };
+            let next = parts
+                .iter()
+                .position(|p| p.first() == Some(&end) || p.last() == Some(&end));
+            let Some(k) = next else { break };
+            let mut p = parts.swap_remove(k);
+            if p.first() != Some(&end) {
+                p.reverse();
+            }
+            ring.extend(p.into_iter().skip(1));
+        }
+    }
+    rings
+}
+
 /// The roads and water in OSM XML `text`.
 ///
 /// # Errors
@@ -88,6 +124,7 @@ pub fn read(text: &str) -> Result<Osm, OsmError> {
     let num =
         |n: &roxmltree::Node<'_, '_>, k: &str| n.attribute(k).and_then(|v| v.parse::<f64>().ok());
     let mut nodes: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+    let mut way_pts: BTreeMap<&str, Line> = BTreeMap::new();
     let mut out = Osm::default();
     for n in root.children().filter(roxmltree::Node::is_element) {
         match n.tag_name().name() {
@@ -123,10 +160,13 @@ pub fn read(text: &str) -> Result<Osm, OsmError> {
             .filter_map(|c| c.attribute("ref"))
             .collect();
         let road = tags.get("highway").and_then(|h| Class::of(h));
-        let water = tags.get("natural") == Some(&"water")
-            || tags.get("waterway") == Some(&"riverbank")
-            || tags.get("landuse") == Some(&"reservoir");
-        if road.is_none() && !water {
+        let water = is_water(&tags);
+        let river = matches!(tags.get("waterway"), Some(&("river" | "canal")));
+        let pts: Option<Line> = refs.iter().map(|r| nodes.get(r).copied()).collect();
+        if let Some(p) = &pts {
+            way_pts.insert(w.attribute("id").unwrap_or(""), p.clone());
+        }
+        if road.is_none() && !water && !river {
             continue;
         }
         let pts: Option<Line> = refs.iter().map(|r| nodes.get(r).copied()).collect();
@@ -139,9 +179,32 @@ pub fn read(text: &str) -> Result<Osm, OsmError> {
         }
         if let Some(c) = road {
             out.roads.push((c, pts));
+        } else if river {
+            out.rivers.push(pts);
         } else if pts.len() >= 4 && pts.first() == pts.last() {
             out.water.push(pts);
         }
+    }
+    // Water multipolygons: their outer member ways chained into rings.
+    for r in root.children().filter(|n| n.has_tag_name("relation")) {
+        let tags: BTreeMap<&str, &str> = r
+            .children()
+            .filter(|c| c.has_tag_name("tag"))
+            .filter_map(|c| Some((c.attribute("k")?, c.attribute("v")?)))
+            .collect();
+        if tags.get("type") != Some(&"multipolygon") || !is_water(&tags) {
+            continue;
+        }
+        let outers: Vec<Line> = r
+            .children()
+            .filter(|c| {
+                c.has_tag_name("member")
+                    && c.attribute("type") == Some("way")
+                    && c.attribute("role") != Some("inner")
+            })
+            .filter_map(|c| way_pts.get(c.attribute("ref")?).cloned())
+            .collect();
+        out.water.extend(chain(outers));
     }
     if out.roads.is_empty() {
         return Err(OsmError::NoRoads);
@@ -178,11 +241,19 @@ mod tests {
   <way id="12"><nd ref="3"/><nd ref="4"/><tag k="highway" v="footway"/></way>
   <way id="13"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/><tag k="natural" v="water"/></way>
   <way id="14"><nd ref="1"/><nd ref="99"/><tag k="highway" v="motorway_link"/></way>
+  <way id="15"><nd ref="1"/><nd ref="3"/><tag k="waterway" v="river"/></way>
+  <way id="16"><nd ref="1"/><nd ref="2"/><nd ref="3"/></way>
+  <way id="17"><nd ref="1"/><nd ref="4"/><nd ref="3"/></way>
+  <relation id="20"><member type="way" ref="16" role="outer"/><member type="way" ref="17" role="outer"/>
+    <tag k="type" v="multipolygon"/><tag k="natural" v="water"/></relation>
 </osm>"#;
         let o = read(osm).unwrap_or_else(|e| unreachable!("{e}"));
         let classes: Vec<Class> = o.roads.iter().map(|(c, _)| *c).collect();
         assert_eq!(classes, [Class::Main, Class::Street]);
-        assert_eq!(o.water.len(), 1);
+        // The closed way, and the relation's two ways chained into a ring.
+        assert_eq!(o.water.len(), 2);
+        assert_eq!(o.water[1].len(), 5);
+        assert_eq!(o.rivers.len(), 1);
         assert_eq!(o.broken, 1);
         assert_eq!(o.bounds, Some((51.50, -0.13, 51.51, -0.12)));
         assert!(read("<svg/>").is_err());

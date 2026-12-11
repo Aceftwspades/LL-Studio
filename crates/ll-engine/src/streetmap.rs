@@ -17,13 +17,28 @@
 //!   a gap the validator would still find narrow is filled with a disc of
 //!   wood joining the two sides; road pieces the crop leaves loose (not
 //!   reaching the frame) are left off.
-//! - **Layers**, back first: a solid back plate, then the roads finest
+//! - **Water** (lakes and wide rivers as outlines, rivers and canals as
+//!   lines three walls wide) is cut through the back plate, a wall clear of
+//!   the frame; water narrower than a gap is filled and land between waters
+//!   thinner than the width rule cut away. A river that cuts the plate in
+//!   two is tied back by the bridger (`byo::Opts::bridge`), its bars hidden
+//!   behind the roads in front where they can be.
+//! - **Layers**, back first: the back plate, then the roads finest
 //!   class first, each layer dropping the finest class left, so the front
 //!   carries the main roads alone and each class stands proud of the next.
 
 use crate::byo::DrawnLayer;
 use ll_core::geom::Point;
 use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
+
+/// Water on a map, (lat, lon) degrees.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Water {
+    /// Lakes, wide rivers and the like: closed outlines.
+    pub areas: Vec<Vec<(f64, f64)>>,
+    /// Rivers and canals mapped as centre lines.
+    pub rivers: Vec<Vec<(f64, f64)>>,
+}
 
 /// A road's rank, widest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -242,6 +257,7 @@ fn rings(shapes: &[Shape]) -> Vec<Vec<(i32, i32)>> {
 /// A geometry failure, or no road crossing the window.
 pub fn layers(
     roads: &[(Rank, Vec<(f64, f64)>)],
+    water: &Water,
     map: &Map,
 ) -> Result<(Vec<DrawnLayer>, Vec<String>), String> {
     let geometry = |e: OpError| e.to_string();
@@ -286,9 +302,76 @@ pub fn layers(
         road_layers.push(kept.clone());
         kept.pop();
     }
-    let mut out: Vec<DrawnLayer> = vec![("Back plate".to_owned(), rings(&[vec![outline(map, 0)]]))];
     let mut notes = Vec::new();
     let half_gap = map.min_gap / 2 + 20;
+    // Water: holes through the back plate.
+    let mut plate = vec![vec![outline(map, 0)]];
+    let mut areas: Vec<Shape> = Vec::new();
+    for line in &water.areas {
+        let pts: Vec<(f64, f64)> = line.iter().map(|&p| to(p)).collect();
+        if pts.iter().all(|p| p.0.abs() > reach || p.1.abs() > reach) {
+            continue;
+        }
+        let mut r: Vec<Point> = simplify(&pts, SIMPLIFY)
+            .into_iter()
+            .map(|(x, y)| pt(x, y))
+            .collect();
+        r.dedup();
+        if r.len() >= 3 {
+            if ll_core::flatten::area2(&r) < 0 {
+                r.reverse();
+            }
+            areas.push(vec![r]);
+        }
+    }
+    for line in &water.rivers {
+        let pts: Vec<(f64, f64)> = line.iter().map(|&p| to(p)).collect();
+        if pts.iter().all(|p| p.0.abs() > reach || p.1.abs() > reach) {
+            continue;
+        }
+        areas.extend(band(&simplify(&pts, SIMPLIFY), 3.0 * wall));
+    }
+    if !areas.is_empty() {
+        // A wall clear of the frame, so the frame stays whole.
+        let inside: Vec<Shape> = vec![vec![outline(map, map.rim + map.wall)]];
+        let wet = boolean(
+            &boolean(&areas, &[], Bool::Union).map_err(geometry)?,
+            &inside,
+            Bool::Intersect,
+        )
+        .map_err(geometry)?;
+        let opened = |s: &[Shape]| -> Result<Vec<Shape>, String> {
+            offset(&offset(s, -half_gap, 10).map_err(geometry)?, half_gap, 10).map_err(geometry)
+        };
+        // Water narrower than a gap is filled, land between waters thinner
+        // than the wood's width rule is cut away, by turns, the land last.
+        let mut wet = opened(&wet)?;
+        for _ in 0..4 {
+            let dry = boolean(&inside, &wet, Bool::Difference).map_err(geometry)?;
+            let dry = boolean(&dry, &frame_ring, Bool::Union).map_err(geometry)?;
+            let kept =
+                ll_gen::landscape::open_land(&dry, map.wall, &map.grain, 10).map_err(geometry)?;
+            let next = opened(&boolean(&inside, &kept, Bool::Difference).map_err(geometry)?)?;
+            let moved = total_area2(&boolean(&next, &wet, Bool::Difference).map_err(geometry)?)
+                + total_area2(&boolean(&wet, &next, Bool::Difference).map_err(geometry)?);
+            wet = next;
+            if moved == 0 {
+                break;
+            }
+        }
+        let wet: Vec<Shape> = wet
+            .into_iter()
+            .filter(|w| total_area2(std::slice::from_ref(w)) / 2 >= ll_gen::web::HOLE_MIN)
+            .collect();
+        if !wet.is_empty() {
+            notes.push(format!(
+                "{} stretch(es) of water cut through the back plate",
+                wet.len()
+            ));
+            plate = boolean(&plate, &wet, Bool::Difference).map_err(geometry)?;
+        }
+    }
+    let mut out: Vec<DrawnLayer> = vec![("Back plate".to_owned(), rings(&plate))];
     for ranks in road_layers {
         let mut lines: Vec<(Rank, Vec<(f64, f64)>)> = Vec::new();
         for (r, line) in roads {
@@ -493,7 +576,8 @@ mod tests {
             min_gap: 2_500,
             grain: ll_gen::family::Grain::PLY,
         };
-        let (layers, notes) = layers(&town(), &map).unwrap_or_else(|e| unreachable!("{e}"));
+        let (layers, notes) =
+            layers(&town(), &Water::default(), &map).unwrap_or_else(|e| unreachable!("{e}"));
         let names: Vec<&str> = layers.iter().map(|l| l.0.as_str()).collect();
         // Under 2 km across, service roads are kept: the first road layer
         // has them all, each next drops the finest class.

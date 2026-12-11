@@ -1368,7 +1368,11 @@ fn street_map(
         min_gap: wood.min_gap,
         grain,
     };
-    let (layers, mut notes) = ll_engine::streetmap::layers(&roads, &map)?;
+    let water = ll_engine::streetmap::Water {
+        areas: data.water.clone(),
+        rivers: data.rivers.clone(),
+    };
+    let (layers, mut notes) = ll_engine::streetmap::layers(&roads, &water, &map)?;
     if data.broken > 0 {
         notes.push(format!(
             "{} way(s) left out: the file doesn't have all their points",
@@ -1377,6 +1381,8 @@ fn street_map(
     }
     o.import = Some((layers, Vec::new()));
     o.import_opts.frame = ll_engine::byo::Frame::Border;
+    // A river can cut the back plate in two: bridged, behind the roads.
+    o.import_opts.bridge = !water.areas.is_empty() || !water.rivers.is_empty();
     o.map = Some((ll_io::osm::CREDIT.to_owned(), notes));
     Ok(())
 }
@@ -3575,6 +3581,22 @@ mod tests {
         for (k, (a, b, h)) in ways.iter().enumerate() {
             xml.push_str(&format!("<way id=\"{}\"><nd ref=\"{a}\"/><nd ref=\"{b}\"/><tag k=\"highway\" v=\"{h}\"/></way>\n", 1_000 + k));
         }
+        // A river winding right across, between the streets.
+        let river: Vec<u32> = (0..19)
+            .map(|k| {
+                let x = f64::from(k) - 9.0;
+                node(
+                    &mut xml,
+                    lat0 + (-2.5 + 0.8 * libm::sin(x / 2.0)) * dlat,
+                    lon0 + x * dlon,
+                )
+            })
+            .collect();
+        xml.push_str("<way id=\"2000\">");
+        for r in &river {
+            xml.push_str(&format!("<nd ref=\"{r}\"/>"));
+        }
+        xml.push_str("<tag k=\"waterway\" v=\"river\"/></way>\n");
         xml.push_str("</osm>\n");
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/ll-test-town.osm").to_owned();
         crate::out::write_file(&path, &xml).unwrap();
@@ -3606,6 +3628,13 @@ mod tests {
             out.report
                 .iter()
                 .any(|l| l.contains("© OpenStreetMap contributors")),
+            "{:?}",
+            out.report
+        );
+        assert!(
+            out.report
+                .iter()
+                .any(|l| l.contains("water cut through the back plate")),
             "{:?}",
             out.report
         );

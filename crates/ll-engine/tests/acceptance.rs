@@ -319,7 +319,32 @@ fn street_maps_are_clean() {
                     along_x: true,
                 },
             };
-            let (drawn, _) = ll_engine::streetmap::layers(&roads, &map).expect("a map");
+            // A river right across the window and a lake: the plate is cut in
+            // two and tied back by the bridger.
+            let (lat0, lon0) = (51.5_f64, 0.0_f64);
+            let m_lat = 1.0 / 110_574.0;
+            let m_lon = 1.0 / (111_320.0 * libm::cos(lat0.to_radians()));
+            let at = |x: f64, y: f64| (lat0 - y * m_lat, lon0 + x * m_lon);
+            let water = ll_engine::streetmap::Water {
+                areas: vec![
+                    (0..24)
+                        .map(|k| {
+                            let a = core::f64::consts::TAU * f64::from(k) / 24.0;
+                            at(250.0 + 120.0 * libm::cos(a), -300.0 + 90.0 * libm::sin(a))
+                        })
+                        .chain(std::iter::once(at(370.0, -300.0)))
+                        .collect(),
+                ],
+                rivers: vec![
+                    (0..20)
+                        .map(|k| {
+                            let x = -1_000.0 + 100.0 * f64::from(k);
+                            at(x, 150.0 + 80.0 * libm::sin(x / 300.0))
+                        })
+                        .collect(),
+                ],
+            };
+            let (drawn, _) = ll_engine::streetmap::layers(&roads, &water, &map).expect("a map");
             let piece = ll_engine::byo::piece(
                 &drawn,
                 Assembly::Spaced {
@@ -327,7 +352,7 @@ fn street_maps_are_clean() {
                 },
                 ll_engine::byo::Opts {
                     frame: ll_engine::byo::Frame::Border,
-                    bridge: false,
+                    bridge: true,
                 },
             )
             .expect("a piece")
