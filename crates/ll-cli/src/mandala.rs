@@ -68,6 +68,8 @@ pub(crate) struct Options {
     pub(crate) ripple: Option<u32>,
     /// `--style landscape`: a scene of ridges under seeded skylines.
     pub(crate) landscape: bool,
+    /// `--style maze`: theta mazes, coarse in front of fine.
+    pub(crate) maze: bool,
     /// `--faceted`: a landscape's ridges straight-sided.
     pub(crate) faceted: bool,
     /// `--seed N`: a landscape's skylines.
@@ -222,6 +224,7 @@ impl Default for Options {
             ripple: None,
             shape: None,
             landscape: false,
+            maze: false,
             faceted: false,
             seed: 1,
             no_sun: false,
@@ -342,7 +345,9 @@ pub(crate) fn piece(o: &Options) -> Piece {
             });
         Wood::of(p.min_width, p.min_gap, p.grain_milli)
     });
-    let mut p = if o.landscape {
+    let mut p = if o.maze {
+        ll_gen::recipe::maze_piece(o.layers, d, gap, wood)
+    } else if o.landscape {
         let (w, h) = o.rect.map_or((o.diameter, 0), |(w, h, _)| (w, h));
         ll_gen::recipe::landscape_piece(
             o.layers,
@@ -1179,6 +1184,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "piece of your own"
             } else if o.landscape {
                 "landscape scene"
+            } else if o.maze {
+                "maze stack"
             } else if o.vortex {
                 "vortex"
             } else if o.aligned {
@@ -1573,7 +1580,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic" | "voronoi"
                     | "sunflower" | "guilloche" | "apollonian" | "kumiko" | "moire"
                     | "fractal" | "opart" | "doyle" | "bokeh" | "julia" | "chladni"
-                    | "ripple" | "shape" | "landscape"),
+                    | "ripple" | "shape" | "landscape" | "maze"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -1598,10 +1605,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     o.ripple = (st == "ripple").then(|| o.ripple.unwrap_or(6));
                     o.shape = (st == "shape").then(|| o.shape.take().flatten());
                     o.landscape = st == "landscape";
+                    o.maze = st == "maze";
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple, shape or landscape"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple, shape, landscape or maze"
                             .to_owned(),
                     );
                 }

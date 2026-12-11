@@ -54,8 +54,9 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 26] = [
+pub const FAMILIES: [&str; 27] = [
     "lace",
+    "maze",
     "landscape",
     "frame",
     "web",
@@ -1144,6 +1145,25 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 rim,
             };
             Ok(contours(vortex_holes(&spec, 0, 0)))
+        }
+        "maze" => {
+            let rim = p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?;
+            let rings = p.count("rings", 6, (0, 40))?;
+            // No rings: a plain backer behind the mazes.
+            if rings == 0 {
+                return Ok(BandHoles::default());
+            }
+            let spec = crate::maze::Spec {
+                radius: d / 2 - rim,
+                centre: p.len("centre", (d * 6 / 100).max(6_000), (2_000, d / 4))?,
+                rings,
+                wall: p.len("wall", 2_500, (500, 20_000))?,
+                seed: band.seed,
+            };
+            Ok(BandHoles {
+                shapes: crate::maze::holes(&spec, ctx.min_gap).map_err(FamilyError::Geometry)?,
+                ..BandHoles::default()
+            })
         }
         "landscape" => {
             let (_, h) = outline.size();

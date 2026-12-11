@@ -1255,6 +1255,59 @@ pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     )
 }
 
+/// A **maze stack** ([`crate::maze`]) `diameter` µm across, `layers` deep
+/// (2–9): a plain backer, then theta mazes coarse in front of fine (the
+/// front with the fewest rings), each carved from its own seed.
+pub fn maze_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    let n = layers.clamp(2, 9);
+    let rim = MANDALA_RIM;
+    let centre = (diameter * 6 / 100).max(6_000);
+    // The most rings that keep a passage and a wall in each, a little over.
+    let room = diameter / 2 - rim - centre;
+    let ring_min = wood.wall * 3 / 2 + wood.min_gap + 1_000;
+    let most = u32::try_from((room / ring_min.max(1)).max(2)).unwrap_or(2);
+    let plans: Vec<LayerPlan> = (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            // Back to front: the finest maze first, the coarsest in front.
+            let rings = if i == 0 {
+                0
+            } else {
+                let t = f64::from(i - 1) / f64::from((n - 2).max(1));
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a few rings"
+                )]
+                let r = (f64::from(most) - t * f64::from(most) * 0.55)
+                    .round()
+                    .max(2.0) as u32;
+                r
+            };
+            let mut b = (*band(
+                100 + i,
+                "maze",
+                vec![
+                    ("rim", len(rim)),
+                    ("rings", ParamValue::Int(i64::from(rings))),
+                    ("centre", len(centre)),
+                    ("wall", len(wood.wall)),
+                ],
+            ))
+            .clone();
+            b.seed = 1 + u64::from(i) * 7_919;
+            (role, vec![Arc::new(b)])
+        })
+        .collect();
+    piece_from(plans, diameter, gap)
+}
+
 /// A landscape scene's choices ([`landscape_piece`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scene {

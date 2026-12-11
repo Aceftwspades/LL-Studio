@@ -129,6 +129,8 @@ enum Style {
     Folk,
     /// A landscape scene: mountains and hills under seeded skylines.
     Landscape,
+    /// Theta mazes, coarse in front of fine.
+    Maze,
 }
 
 impl Style {
@@ -156,6 +158,7 @@ impl Style {
             Style::Shape => "Shape (SDF)",
             Style::Folk => "Folk paper-cut",
             Style::Landscape => "Landscape",
+            Style::Maze => "Maze",
         }
     }
 }
@@ -227,6 +230,7 @@ fn new_document_shaped(
         Style::Shape => ll_gen::recipe::shape_piece(layers, d, gap, wood, None),
         Style::Folk => ll_gen::recipe::folk_piece(layers, d, gap, wood, "lowicz")
             .unwrap_or_else(|| ll_gen::recipe::shape_piece(layers, d, gap, wood, None)),
+        Style::Maze => ll_gen::recipe::maze_piece(layers, d, gap, wood),
         Style::Landscape => {
             let (w, h) = if rect { (d, size) } else { (size, 0) };
             ll_gen::recipe::landscape_piece(
@@ -1811,6 +1815,7 @@ impl App {
                         Style::Shape,
                         Style::Folk,
                         Style::Landscape,
+                        Style::Maze,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,

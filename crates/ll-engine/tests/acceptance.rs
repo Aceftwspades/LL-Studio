@@ -18,7 +18,7 @@ use ll_gen::recipe::{
 use ll_model::issue::Severity;
 use ll_model::project::{Assembly, Piece};
 
-const STYLES: [&str; 20] = [
+const STYLES: [&str; 21] = [
     "lace",
     "rosette",
     "vortex",
@@ -39,6 +39,7 @@ const STYLES: [&str; 20] = [
     "ripple",
     "shape",
     "landscape",
+    "maze",
 ];
 
 fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
@@ -58,6 +59,7 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
         "chladni" => ll_gen::recipe::chladni_piece(layers, diameter, gap, wood),
         "ripple" => ll_gen::recipe::ripple_piece(layers, diameter, gap, wood, 6),
         "shape" => ll_gen::recipe::shape_piece(layers, diameter, gap, wood, None),
+        "maze" => ll_gen::recipe::maze_piece(layers, diameter, gap, wood),
         // A seed per size and depth, so the matrix sees many skylines.
         "landscape" => ll_gen::recipe::landscape_piece(
             layers,
