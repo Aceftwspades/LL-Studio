@@ -102,6 +102,13 @@ impl App {
                 self.sign.open = true;
             }
             if ui
+                .button("Street map…")
+                .on_hover_text("A layered map of a place's roads from an OpenStreetMap export (.osm): the main roads at the front, lakes and rivers through the back")
+                .clicked()
+            {
+                self.map.open = true;
+            }
+            if ui
                 .button("Import layers…")
                 .on_hover_text("A layered piece from your own SVG drawing (Inkscape or Illustrator layers, or a file per layer), cut as drawn")
                 .clicked()

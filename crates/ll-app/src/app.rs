@@ -48,6 +48,7 @@ mod home;
 mod import;
 mod inlay;
 mod lamp;
+mod map;
 mod palette;
 mod prefs;
 mod sign;
@@ -394,6 +395,8 @@ pub(crate) struct App {
     sign: sign::SignState,
     /// The import window (bring-your-own layers).
     import: import::ImportState,
+    /// The street map window.
+    map: map::MapState,
     /// First-run step (0 = done or skipped).
     first_run_step: u8,
     first_run_thickness: String,
@@ -598,6 +601,7 @@ impl App {
             stars: starmap::StarState::default(),
             sign: sign::SignState::default(),
             import: import::ImportState::default(),
+            map: map::MapState::default(),
             first_run_step: 0,
             first_run_thickness: String::new(),
             palette_open: false,
@@ -793,6 +797,24 @@ impl App {
     }
 
     /// What the current material asks of a new design (walls, gaps).
+    /// The wood's width rule (minimum width and grain), as [`Self::wood`].
+    fn grain(&self) -> ll_gen::family::Grain {
+        self.profiles
+            .as_ref()
+            .and_then(|b| b.material(&self.material))
+            .map_or(ll_gen::family::Grain::PLY, |m| {
+                let mut p = ProfilesIn::new(m, self.thickness());
+                if let Some(f) = self.front_material() {
+                    p = p.strictest(&ProfilesIn::new(&f, self.thickness()));
+                }
+                ll_gen::family::Grain {
+                    min_width: p.min_width,
+                    milli: p.grain_milli,
+                    along_x: p.grain_along_x,
+                }
+            })
+    }
+
     fn wood(&self) -> ll_gen::recipe::Wood {
         self.profiles
             .as_ref()
@@ -882,6 +904,21 @@ impl App {
     fn take_dropped_svg(&mut self, ctx: &egui::Context) {
         // The inlay window takes a dropped SVG as its motif.
         if self.inlay.open {
+            return;
+        }
+        // The street map window takes a dropped .osm file.
+        if self.map.open {
+            let dropped: Option<String> = ctx.input(|i| {
+                i.raw
+                    .dropped_files
+                    .iter()
+                    .map(|f| f.path().to_path_buf())
+                    .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osm")))
+                    .map(|p| p.display().to_string())
+            });
+            if let Some(d) = dropped {
+                self.map.path = d;
+            }
             return;
         }
         // The import window takes dropped SVGs as its drawing's files.
@@ -3531,6 +3568,7 @@ impl eframe::App for App {
         self.star_window(&ctx);
         self.sign_window(&ctx);
         self.import_window(&ctx);
+        self.map_window(&ctx);
         self.first_run_window(&ctx);
         self.palette_window(&ctx);
         self.poll();
@@ -3796,6 +3834,71 @@ mod tests {
         h.get_by_label("Curved sides").click();
         h.run_steps(3);
         assert!(h.query_by_label_contains("turned spectres").is_some());
+    }
+
+    #[test]
+    fn the_street_map_window_makes_a_map_from_an_osm_file() {
+        // A grid town 100 m apart round (51.5, 0) with a main road across.
+        let (lat0, lon0) = (51.5_f64, 0.0_f64);
+        let dlat = 100.0 / 110_574.0;
+        let dlon = 100.0 / (111_320.0 * libm::cos(lat0.to_radians()));
+        let mut xml = String::from("<osm version=\"0.6\">\n");
+        let mut ways = String::new();
+        let mut id = 0;
+        let mut line = |xml: &mut String, a: (f64, f64), b: (f64, f64), h: &str| {
+            id += 2;
+            xml.push_str(&format!(
+                "<node id=\"{}\" lat=\"{:.7}\" lon=\"{:.7}\"/><node id=\"{}\" lat=\"{:.7}\" lon=\"{:.7}\"/>\n",
+                id, a.0, a.1, id + 1, b.0, b.1
+            ));
+            ways.push_str(&format!(
+                "<way id=\"{id}\"><nd ref=\"{id}\"/><nd ref=\"{}\"/><tag k=\"highway\" v=\"{h}\"/></way>\n",
+                id + 1
+            ));
+        };
+        for i in -6..=6 {
+            let f = f64::from(i);
+            line(
+                &mut xml,
+                (lat0 + f * dlat, lon0 - 7.0 * dlon),
+                (lat0 + f * dlat, lon0 + 7.0 * dlon),
+                "residential",
+            );
+            line(
+                &mut xml,
+                (lat0 - 7.0 * dlat, lon0 + f * dlon),
+                (lat0 + 7.0 * dlat, lon0 + f * dlon),
+                "residential",
+            );
+        }
+        line(
+            &mut xml,
+            (lat0 + 0.5 * dlat, lon0 - 7.0 * dlon),
+            (lat0 + 0.5 * dlat, lon0 + 7.0 * dlon),
+            "primary",
+        );
+        xml.push_str(&ways);
+        xml.push_str("</osm>\n");
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/test-map");
+        let path = io::write_bytes(dir, "grid.osm", xml.as_bytes()).unwrap();
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(1440.0, 900.0))
+            .build_eframe(|cc| App::new(&cc.egui_ctx));
+        h.run_steps(2);
+        h.get_by_label("Street map…").click();
+        h.run_steps(2);
+        h.state_mut().map.path = path;
+        h.state_mut().map_radius_for_test(500.0);
+        h.run_steps(3);
+        let _ = h.get_by_label("1. Back plate");
+        h.get_by_label("Make the map").click();
+        h.run_steps(3);
+        let app = h.state();
+        assert_eq!(app.screen, Screen::Editor);
+        assert!(!app.map.open);
+        // The back plate, the streets, the main road.
+        assert_eq!(app.doc.project.piece.layers.len(), 3);
+        assert!(app.message.contains("OpenStreetMap"), "{}", app.message);
     }
 
     #[test]

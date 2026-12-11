@@ -84,7 +84,7 @@ fn tenth(um: i32) -> String {
 
 /// A layer's rings drawn in `rect`, at the scale of the whole drawing's
 /// box (so the thumbnails show how the layers register).
-fn thumbnail(
+pub(super) fn thumbnail(
     ui: &egui::Ui,
     rect: egui::Rect,
     rings: &[Vec<(i32, i32)>],
