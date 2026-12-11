@@ -15,9 +15,8 @@
 //!   landscapes, with a ring of frame; the stone is one piece.
 
 use crate::family::Grain;
-use crate::web::HOLE_MIN;
 use ll_core::geom::Point;
-use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
+use ll_core::ops::{Bool, OpError, Shape, boolean};
 
 /// A rose window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,42 +266,12 @@ pub fn holes(spec: &Spec, min_gap: i32, grain: &Grain, tol: i32) -> Result<Vec<S
         }));
     }
     let window: Vec<Shape> = vec![disc((0.0, 0.0), r)];
-    let frame = boolean(
-        &[disc((0.0, 0.0), r + 4.0 * f64::from(spec.wall + min_gap))],
+    let stone = boolean(
         &window,
+        &boolean(&glass, &[], Bool::Union)?,
         Bool::Difference,
     )?;
-    let glass = boolean(
-        &boolean(&glass, &[], Bool::Union)?,
-        &window,
-        Bool::Intersect,
-    )?;
-    let mut wood = boolean(
-        &boolean(&window, &glass, Bool::Difference)?,
-        &frame,
-        Bool::Union,
-    )?;
-    let half_gap = min_gap / 2 + 2 * tol;
-    for _ in 0..4 {
-        let closed = offset(&offset(&wood, half_gap, tol)?, -half_gap, tol)?;
-        let next = crate::landscape::open_land(&closed, spec.wall, grain, tol)?;
-        let moved = total_area2(&boolean(&next, &wood, Bool::Difference)?)
-            + total_area2(&boolean(&wood, &next, Bool::Difference)?);
-        wood = next;
-        if moved == 0 {
-            break;
-        }
-    }
-    let mut pieces: Vec<(i64, Shape)> = wood
-        .into_iter()
-        .map(|p| (total_area2(std::slice::from_ref(&p)), p))
-        .collect();
-    pieces.sort_by_key(|(a, _)| core::cmp::Reverse(*a));
-    let stone: Vec<Shape> = pieces.into_iter().take(1).map(|(_, p)| p).collect();
-    Ok(boolean(&window, &stone, Bool::Difference)?
-        .into_iter()
-        .filter(|h| total_area2(std::slice::from_ref(h)) / 2 >= HOLE_MIN)
-        .collect())
+    crate::tidy::holes(r, &stone, spec.wall, min_gap, grain, tol)
 }
 
 #[cfg(test)]

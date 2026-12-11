@@ -1255,6 +1255,46 @@ pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     )
 }
 
+/// An **art deco sunburst stack** ([`crate::deco`]) `diameter` µm
+/// across, `layers` deep (2–9): a plain backer, then sunbursts, more rays
+/// toward the back and fewer, wider ones in front, the sun growing and the
+/// tier ring moving out toward the front, each turned half a ray.
+pub fn deco_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    let n = layers.clamp(2, 9);
+    let plans: Vec<LayerPlan> = (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let t = f64::from(i) / f64::from(n - 1);
+            let rays = 6 + 2 * i64::from(n - 1 - i);
+            #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
+            let (sun, tier) = (
+                (140.0 + 160.0 * t).round() as i64,
+                (520.0 + 160.0 * t).round() as i64,
+            );
+            let params = if i == 0 {
+                vec![("rim", len(MANDALA_RIM)), ("rays", ParamValue::Int(0))]
+            } else {
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("rays", ParamValue::Int(rays)),
+                    ("sun", ParamValue::Int(sun)),
+                    ("tier", ParamValue::Int(tier)),
+                    ("turn", ParamValue::Int(i64::from(i) * 90_000 / rays)),
+                    ("wall", len(wood.wall)),
+                ]
+            };
+            (role, vec![band(100 + i, "deco", params)])
+        })
+        .collect();
+    piece_from(plans, diameter, gap)
+}
+
 /// A **rose window stack** ([`crate::tracery`]) `diameter` µm across,
 /// `layers` deep (2–9): a plain backer, then Gothic rose windows, fine at
 /// the back (more lancets, a smaller central oculus) and coarse in front,

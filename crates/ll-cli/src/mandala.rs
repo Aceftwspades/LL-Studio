@@ -80,6 +80,8 @@ pub(crate) struct Options {
     pub(crate) knot: bool,
     /// `--style tracery`: Gothic rose windows.
     pub(crate) tracery: bool,
+    /// `--style deco`: art deco sunbursts.
+    pub(crate) deco: bool,
     /// `--faceted`: a landscape's ridges straight-sided.
     pub(crate) faceted: bool,
     /// `--seed N`: a landscape's skylines.
@@ -240,6 +242,7 @@ impl Default for Options {
             lsystem: None,
             knot: false,
             tracery: false,
+            deco: false,
             faceted: false,
             seed: 1,
             no_sun: false,
@@ -360,7 +363,9 @@ pub(crate) fn piece(o: &Options) -> Piece {
             });
         Wood::of(p.min_width, p.min_gap, p.grain_milli)
     });
-    let mut p = if o.tracery {
+    let mut p = if o.deco {
+        ll_gen::recipe::deco_piece(o.layers, d, gap, wood)
+    } else if o.tracery {
         ll_gen::recipe::tracery_piece(o.layers, d, gap, wood)
     } else if o.knot {
         ll_gen::recipe::knot_piece(o.layers, d, gap, wood)
@@ -1221,6 +1226,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "Celtic knot stack"
             } else if o.tracery {
                 "rose window stack"
+            } else if o.deco {
+                "art deco sunburst stack"
             } else if o.vortex {
                 "vortex"
             } else if o.aligned {
@@ -1616,7 +1623,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     | "sunflower" | "guilloche" | "apollonian" | "kumiko" | "moire"
                     | "fractal" | "opart" | "doyle" | "bokeh" | "julia" | "chladni"
                     | "ripple" | "shape" | "landscape" | "maze" | "quasicrystal" | "reaction"
-                    | "lsystem" | "knot" | "tracery"),
+                    | "lsystem" | "knot" | "tracery" | "deco"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -1647,12 +1654,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                         .then(|| o.reaction.unwrap_or(ll_gen::reaction::Preset::Coral));
                     o.knot = st == "knot";
                     o.tracery = st == "tracery";
+                    o.deco = st == "deco";
                     o.lsystem = (st == "lsystem")
                         .then(|| o.lsystem.unwrap_or(ll_gen::lsystem::Preset::Tree));
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple, shape, landscape, maze, quasicrystal, reaction, lsystem, knot or tracery"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple, shape, landscape, maze, quasicrystal, reaction, lsystem, knot, tracery or deco"
                             .to_owned(),
                     );
                 }

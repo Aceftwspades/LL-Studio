@@ -4,6 +4,7 @@
 
 pub mod chladni;
 pub mod curve;
+pub mod deco;
 pub mod dotfield;
 pub mod doyle;
 pub mod family;
@@ -39,6 +40,7 @@ pub mod spectre;
 pub mod stack;
 pub mod starmap;
 pub mod text;
+pub mod tidy;
 pub mod tiles;
 pub mod tracery;
 pub mod truchet;

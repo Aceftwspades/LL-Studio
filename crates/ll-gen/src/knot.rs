@@ -17,9 +17,8 @@
 //!   parts cut back, as for the landscapes, with a ring of frame.
 
 use crate::family::Grain;
-use crate::web::HOLE_MIN;
 use ll_core::geom::{Contour, Point, Seg};
-use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
+use ll_core::ops::{OpError, Shape};
 
 /// A Turk's-head knot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,17 +230,6 @@ fn band(c: &[P], w: f64) -> Vec<Shape> {
         .collect()
 }
 
-fn circle(r: f64) -> Shape {
-    vec![
-        (0..256)
-            .map(|k| {
-                let a = core::f64::consts::TAU * f64::from(k) / 256.0;
-                pt((r * libm::cos(a), r * libm::sin(a)))
-            })
-            .collect(),
-    ]
-}
-
 /// `p` inside the shape (even–odd over its rings).
 fn inside(p: P, shape: &Shape) -> bool {
     let mut odd = false;
@@ -280,39 +268,7 @@ pub fn knot(spec: &Spec, min_gap: i32, grain: &Grain, tol: i32) -> Result<Knot, 
     let (m, a, q) = layout(spec);
     let c = centre_line(spec, m, a, q);
     let s = f64::from(spec.strand);
-    let window: Vec<Shape> = vec![circle(r)];
-    let ring = boolean(
-        &[circle(r + 4.0 * f64::from(spec.wall + min_gap))],
-        &window,
-        Bool::Difference,
-    )?;
-    let strand = boolean(
-        &boolean(&band(&c, s), &[], Bool::Union)?,
-        &window,
-        Bool::Intersect,
-    )?;
-    let half_gap = min_gap / 2 + 2 * tol;
-    let mut wood = boolean(&strand, &ring, Bool::Union)?;
-    for _ in 0..4 {
-        let closed = offset(&offset(&wood, half_gap, tol)?, -half_gap, tol)?;
-        let next = crate::landscape::open_land(&closed, spec.wall, grain, tol)?;
-        let moved = total_area2(&boolean(&next, &wood, Bool::Difference)?)
-            + total_area2(&boolean(&wood, &next, Bool::Difference)?);
-        wood = next;
-        if moved == 0 {
-            break;
-        }
-    }
-    let mut pieces: Vec<(i64, Shape)> = wood
-        .into_iter()
-        .map(|p| (total_area2(std::slice::from_ref(&p)), p))
-        .collect();
-    pieces.sort_by_key(|(a, _)| core::cmp::Reverse(*a));
-    let joined: Vec<Shape> = pieces.into_iter().take(1).map(|(_, p)| p).collect();
-    let holes: Vec<Shape> = boolean(&window, &joined, Bool::Difference)?
-        .into_iter()
-        .filter(|h| total_area2(std::slice::from_ref(h)) / 2 >= HOLE_MIN)
-        .collect();
+    let holes = crate::tidy::holes(r, &band(&c, s), spec.wall, min_gap, grain, tol)?;
     // The over strand's edges, across the under one.
     let cs = crossings(&c);
     let mut score = Vec::new();
@@ -357,6 +313,8 @@ pub fn knot(spec: &Spec, min_gap: i32, grain: &Grain, tol: i32) -> Result<Knot, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tidy::circle;
+    use ll_core::ops::{Bool, boolean};
 
     #[test]
     fn a_turks_head_alternates_and_is_one_piece() {

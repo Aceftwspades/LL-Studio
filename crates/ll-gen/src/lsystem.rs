@@ -15,9 +15,8 @@
 //!   wood not joined to the rim is left out.
 
 use crate::family::Grain;
-use crate::web::HOLE_MIN;
 use ll_core::geom::Point;
-use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
+use ll_core::ops::{OpError, Shape};
 
 /// A plant's rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,17 +166,6 @@ fn band(p: (f64, f64), q: (f64, f64), w: f64) -> Vec<Shape> {
     vec![vec![r], disc(p), disc(q)]
 }
 
-fn circle(r: f64) -> Shape {
-    vec![
-        (0..256)
-            .map(|k| {
-                let a = core::f64::consts::TAU * f64::from(k) / 256.0;
-                pt(r * libm::cos(a), r * libm::sin(a))
-            })
-            .collect(),
-    ]
-}
-
 /// The holes the wreath cuts in its window (the open space between the
 /// plants).
 ///
@@ -214,46 +202,14 @@ pub fn holes(spec: &Spec, min_gap: i32, grain: &Grain, tol: i32) -> Result<Vec<S
             bands.extend(band(place(*p), place(*q), width(*d)));
         }
     }
-    let window: Vec<Shape> = vec![circle(r)];
-    let ring = boolean(
-        &[circle(r + 4.0 * (wall + f64::from(min_gap)))],
-        &window,
-        Bool::Difference,
-    )?;
-    let plants = boolean(
-        &boolean(&bands, &[], Bool::Union)?,
-        &window,
-        Bool::Intersect,
-    )?;
-    let half_gap = min_gap / 2 + 2 * tol;
-    let mut wood = boolean(&plants, &ring, Bool::Union)?;
-    for _ in 0..4 {
-        let closed = offset(&offset(&wood, half_gap, tol)?, -half_gap, tol)?;
-        let next = crate::landscape::open_land(&closed, spec.wall, grain, tol)?;
-        let moved = total_area2(&boolean(&next, &wood, Bool::Difference)?)
-            + total_area2(&boolean(&wood, &next, Bool::Difference)?);
-        wood = next;
-        if moved == 0 {
-            break;
-        }
-    }
-    // The wood joined to the rim: the largest piece (the rim is in it).
-    let mut pieces: Vec<(i64, Shape)> = wood
-        .into_iter()
-        .map(|p| (total_area2(std::slice::from_ref(&p)), p))
-        .collect();
-    pieces.sort_by_key(|(a, _)| core::cmp::Reverse(*a));
-    let joined: Vec<Shape> = pieces.into_iter().take(1).map(|(_, p)| p).collect();
-    let open = boolean(&window, &joined, Bool::Difference)?;
-    Ok(open
-        .into_iter()
-        .filter(|s| total_area2(std::slice::from_ref(s)) / 2 >= HOLE_MIN)
-        .collect())
+    crate::tidy::holes(r, &bands, spec.wall, min_gap, grain, tol)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tidy::circle;
+    use ll_core::ops::{Bool, boolean};
 
     #[test]
     fn a_wreath_of_trees_is_one_piece_with_the_rim() {
