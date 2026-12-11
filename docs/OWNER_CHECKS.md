@@ -94,3 +94,18 @@ says why it matters and what to report. Remove an item once it's answered.
     what the checks flag. If an island stops the export, try **Bridge
     loose pieces** and say whether the bars land where you'd want them.
     If your rim is too thin for the spacers, try **LL Studio's frame**.
+
+## Landscapes and street maps (M7)
+
+18. **A landscape.** Make a few scenes (`ll-cli mandala --style landscape
+    --outline rect --width 260 --height 180 --seed N`, or Landscape in the
+    app) and cut the one you like best. Say whether the ridges, pines,
+    cabin, sun and birds read well in wood, whether the ombre stain plan
+    gives the depth you'd want, and which seeds looked best or worst (so
+    the defaults can be tuned).
+19. **A real street map.** Export a place you know from openstreetmap.org
+    (Export → the `.osm` file; a town centre about 1–2 km across) and make
+    it (`ll-cli mandala --osm FILE --diameter 220 --osm-title "Name"`, or
+    Street map… in the app). Say whether the roads, rail and water came
+    out right, whether anything important was left out or merged, how the
+    checks went, and whether the title reads once cut.
