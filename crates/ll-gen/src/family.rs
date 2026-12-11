@@ -54,8 +54,9 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 31] = [
+pub const FAMILIES: [&str; 32] = [
     "lace",
+    "tracery",
     "knot",
     "lsystem",
     "reaction",
@@ -1189,6 +1190,29 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
             Ok(BandHoles {
                 shapes: opened.holes,
                 solid: opened.solid,
+                ..BandHoles::default()
+            })
+        }
+        "tracery" => {
+            let lancets = p.count("lancets", 8, (0, 32))?;
+            // No lancets: a plain backer behind the roses.
+            if lancets == 0 {
+                return Ok(BandHoles::default());
+            }
+            let wall = p.len("wall", 2_500, (500, 20_000))?;
+            let spec = crate::tracery::Spec {
+                diameter: d,
+                rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
+                lancets: lancets.max(3),
+                foils: p.count("foils", 0, (0, 12))?,
+                centre: p.int("centre", 280, (50, 700))?,
+                bar: p.len("bar", (wall * 8 / 5).max(4_000), (wall, 30_000))?,
+                turn: p.int("turn", 0, (-360_000, 360_000))?,
+                wall,
+            };
+            Ok(BandHoles {
+                shapes: crate::tracery::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
+                    .map_err(|e| FamilyError::Geometry(e.to_string()))?,
                 ..BandHoles::default()
             })
         }

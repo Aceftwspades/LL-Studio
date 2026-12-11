@@ -158,6 +158,8 @@ On a Mac: unzip `ll-studio-…-macos-universal.zip` and drag `LL Studio.app` to 
 
 A maze: `ll-cli mandala --style maze --diameter 220` makes a stack of round theta mazes, rings of passages round an open centre, coarse in front of fine, so you look down through one into the next; each has exactly one way from the rim to the centre.
 
+Rose windows: `ll-cli mandala --style tracery` cuts Gothic tracery on every layer: pointed lancets round a foiled oculus, split into pairs of lights with a quatrefoil above where they're wide enough, trefoils between their heads. Fine at the back and coarse in front, so you look through the big front lights into the finer roses behind.
+
 Celtic knots: `ll-cli mandala --style knot` cuts a Turk's-head knot on every layer, one strand weaving over and under round a ring. The over-and-under is scored on the face rather than cut, so each layer stays in one piece; run the score layer first.
 
 L-system wreaths: `ll-cli mandala --style lsystem --lsystem fern` (or `tree`, `bush`) grows a ring of plants in from the rim of every layer by the classic rewriting rules, deepest at the back, on a plain backer.

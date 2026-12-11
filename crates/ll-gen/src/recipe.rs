@@ -1255,6 +1255,42 @@ pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     )
 }
 
+/// A **rose window stack** ([`crate::tracery`]) `diameter` µm across,
+/// `layers` deep (2–9): a plain backer, then Gothic rose windows, fine at
+/// the back (more lancets, a smaller central oculus) and coarse in front,
+/// each turned half a lancet.
+pub fn tracery_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    let n = layers.clamp(2, 9);
+    let plans: Vec<LayerPlan> = (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            // Front 6 lancets, two more for each layer behind it.
+            let lancets = 6 + 2 * i64::from(n - 1 - i);
+            #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
+            let centre = (180.0 + 140.0 * f64::from(i) / f64::from(n - 1)).round() as i64;
+            let params = if i == 0 {
+                vec![("rim", len(MANDALA_RIM)), ("lancets", ParamValue::Int(0))]
+            } else {
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("lancets", ParamValue::Int(lancets)),
+                    ("centre", ParamValue::Int(centre)),
+                    ("turn", ParamValue::Int(i64::from(i) * 180_000 / lancets)),
+                    ("wall", len(wood.wall)),
+                ]
+            };
+            (role, vec![band(100 + i, "tracery", params)])
+        })
+        .collect();
+    piece_from(plans, diameter, gap)
+}
+
 /// A **Celtic knot stack** ([`crate::knot`]) `diameter` µm across,
 /// `layers` deep (2–9): a plain backer, then Turk's-head knots, their
 /// inner edges reaching 25 % of the way to the centre at the back and 65 %

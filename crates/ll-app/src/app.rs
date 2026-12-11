@@ -139,6 +139,8 @@ enum Style {
     Lsystem,
     /// Celtic interlace: Turk's-head knots.
     Knot,
+    /// Gothic tracery: rose windows.
+    Tracery,
 }
 
 impl Style {
@@ -171,6 +173,7 @@ impl Style {
             Style::Reaction => "Reaction–diffusion",
             Style::Lsystem => "L-system wreath",
             Style::Knot => "Celtic knot",
+            Style::Tracery => "Rose window",
         }
     }
 }
@@ -248,6 +251,7 @@ fn new_document_shaped(
             ll_gen::recipe::reaction_piece(layers, d, gap, wood, ll_gen::reaction::Preset::Coral)
         }
         Style::Knot => ll_gen::recipe::knot_piece(layers, d, gap, wood),
+        Style::Tracery => ll_gen::recipe::tracery_piece(layers, d, gap, wood),
         Style::Lsystem => {
             ll_gen::recipe::lsystem_piece(layers, d, gap, wood, ll_gen::lsystem::Preset::Tree)
         }
@@ -1840,6 +1844,7 @@ impl App {
                         Style::Reaction,
                         Style::Lsystem,
                         Style::Knot,
+                        Style::Tracery,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,

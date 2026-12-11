@@ -18,7 +18,7 @@ use ll_gen::recipe::{
 use ll_model::issue::Severity;
 use ll_model::project::{Assembly, Piece};
 
-const STYLES: [&str; 25] = [
+const STYLES: [&str; 26] = [
     "lace",
     "rosette",
     "vortex",
@@ -44,6 +44,7 @@ const STYLES: [&str; 25] = [
     "reaction",
     "lsystem",
     "knot",
+    "tracery",
 ];
 
 fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
@@ -66,6 +67,7 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
         "maze" => ll_gen::recipe::maze_piece(layers, diameter, gap, wood),
         "quasicrystal" => ll_gen::recipe::multigrid_piece(layers, diameter, gap, wood),
         "knot" => ll_gen::recipe::knot_piece(layers, diameter, gap, wood),
+        "tracery" => ll_gen::recipe::tracery_piece(layers, diameter, gap, wood),
         "lsystem" => ll_gen::recipe::lsystem_piece(
             layers,
             diameter,
