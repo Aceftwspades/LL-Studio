@@ -1196,6 +1196,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 seed: band.seed,
                 trees: p.count("trees", 0, (0, 12))?,
                 tree: p.len("tree", h / 6, (0, h))?,
+                cabin: p.len("cabin", 0, (0, h / 3))?,
             };
             let sky = crate::landscape::sky(outline, &spec, ctx.min_gap, &ctx.grain, ctx.tol)
                 .map_err(FamilyError::Geometry)?;

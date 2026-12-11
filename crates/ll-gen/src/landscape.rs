@@ -16,6 +16,9 @@
 //! - **Trees:** `trees` groups of 1, 3 or 5 pines (odd groupings) stand on
 //!   the ridge, placed by dart throwing clear of the focal dip and each
 //!   other, each a broad triangle sunk into the ridge.
+//! - **Cabin:** the focal motif (v2.1 §8.1), a body and gable roof at the
+//!   focal point of the nearest ridge, with a square window cut through it
+//!   if every wall round it is a wall thick.
 //! - **Birds** ([`birds`]): a flock of gulls cut through the sky backdrop,
 //!   flying away from the sun.
 //! - **Cut clean:** the skyline keeps a gap and a wall inside the window's
@@ -71,6 +74,8 @@ pub struct Spec {
     pub trees: u32,
     /// A tree's height, µm.
     pub tree: i32,
+    /// A cabin's width at the focal point, µm (0: none).
+    pub cabin: i32,
 }
 
 /// The window inside `outline`'s rim, flattened within `tol`; `None` for
@@ -436,6 +441,51 @@ fn pine(x: f64, base: f64, h: f64) -> Shape {
     ]]
 }
 
+/// A cabin `cw` µm wide standing on `base` at `x` (y down): a body and a
+/// gable roof as one outline, sunk a quarter of its width into the ridge,
+/// and a square window at least 1.3 gaps across, if every wall round it is
+/// at least `wall` and a little; none if it would reach above `ceiling`.
+fn cabin(
+    x: f64,
+    base: f64,
+    cw: f64,
+    min_gap: i32,
+    wall: i32,
+    ceiling: Option<f64>,
+) -> Option<(Shape, Option<Shape>)> {
+    #[expect(clippy::cast_possible_truncation, reason = "µm")]
+    let pt = |px: f64, py: f64| Point::new(px.round() as i32, py.round() as i32);
+    let (half, body, roof) = (cw / 2.0, 0.55 * cw, 0.45 * cw);
+    let top = base - body - roof;
+    if ceiling.is_some_and(|c| top < c) {
+        return None;
+    }
+    // Clockwise on screen (y down), as the outlines are.
+    let outline = vec![vec![
+        pt(x - half, base + 0.25 * cw),
+        pt(x - half, base - body),
+        pt(x - 1.2 * half, base - body),
+        pt(x, top),
+        pt(x + 1.2 * half, base - body),
+        pt(x + half, base - body),
+        pt(x + half, base + 0.25 * cw),
+    ]];
+    let side = (1.3 * f64::from(min_gap)).max(0.22 * cw);
+    let (cy, s2) = (base - 0.32 * cw, side / 2.0);
+    let w = f64::from(wall) + 200.0;
+    let fits =
+        half - s2 >= w && (base - (cy + s2)) >= w && (cy - s2) - (base - body) >= -0.5 * roof;
+    let window = fits.then(|| {
+        vec![vec![
+            pt(x - s2, cy + s2),
+            pt(x - s2, cy - s2),
+            pt(x + s2, cy - s2),
+            pt(x + s2, cy + s2),
+        ]]
+    });
+    Some((outline, window))
+}
+
 /// The trees `spec` asks for on its ridge: `trees` groups of 1, 3 or 5
 /// pines (odd groupings), placed by dart throwing (Poisson-disc) along the
 /// window `x0`..`x0 + w`, clear of the focal dip and of each other, each
@@ -723,13 +773,52 @@ pub fn sky(
     // nearest each finding dropped, at most three times; then the ridge
     // goes bare, as it always cuts clean.
     let mut kept = trees(spec, x0, w, &skyline, &|x| room(x).map(|(t, _)| t + keep));
-    let reach = f64::from(spec.tree) * 0.6;
+    // The cabin at the focal point, and its window (cut once the land is
+    // settled, if it lies wholly in wood with a wall all round).
+    let mut window: Option<Shape> = None;
+    let mut cabin_x = None;
+    if spec.cabin > 0 {
+        let x = f64::from(x0) + f64::from(spec.focal) / 1_000.0 * w;
+        if let Some((c, win)) = cabin(
+            x,
+            skyline(x),
+            f64::from(spec.cabin),
+            min_gap,
+            spec.wall,
+            room(x).map(|(t, _)| t + keep),
+        ) {
+            kept.push((x, c));
+            window = win;
+            cabin_x = Some(x);
+        }
+    }
+    let with_window = |sky: Vec<Shape>, kept: &[(f64, Shape)]| -> Result<Vec<Shape>, String> {
+        let (Some(win), Some(cx)) = (&window, cabin_x) else {
+            return Ok(sky);
+        };
+        if !kept.iter().any(|(x, _)| (x - cx).abs() < 1.0) {
+            return Ok(sky);
+        }
+        let one = std::slice::from_ref(win);
+        let grown = offset(one, spec.wall, tol).map_err(geometry)?;
+        if boolean(&grown, &sky, Bool::Intersect)
+            .map_err(geometry)?
+            .is_empty()
+        {
+            let mut out = sky;
+            out.push(win.clone());
+            Ok(out)
+        } else {
+            Ok(sky)
+        }
+    };
+    let reach = f64::from(spec.tree.max(spec.cabin)) * 0.6;
     for attempt in 0..4 {
         if attempt == 3 {
             kept.clear();
         }
         let shapes: Vec<Shape> = kept.iter().map(|(_, t)| t.clone()).collect();
-        let sky = cut(&shapes)?;
+        let sky = with_window(cut(&shapes)?, &kept)?;
         if kept.is_empty() {
             return Ok(sky);
         }
@@ -811,6 +900,12 @@ pub fn plan(
                     0
                 },
                 tree: (f64::from(height) * (0.06 + 0.12 * t)).round() as i32,
+                // A cabin at the focal point of the nearest ridge.
+                cabin: if t > 0.99 {
+                    (f64::from(height) * 0.11).round() as i32
+                } else {
+                    0
+                },
             };
             Some(spec)
         })

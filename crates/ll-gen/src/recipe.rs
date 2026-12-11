@@ -1298,6 +1298,7 @@ pub fn landscape_piece(layers: u32, w: i32, h: i32, gap: i32, wood: Wood, scene:
     if !trees {
         for s in plan.iter_mut().flatten() {
             s.trees = 0;
+            s.cabin = 0;
         }
     }
     let plans: Vec<LayerPlan> = plan
@@ -1355,6 +1356,7 @@ pub fn landscape_piece(layers: u32, w: i32, h: i32, gap: i32, wood: Wood, scene:
                             ("ridged", ParamValue::Int(i64::from(s.ridged))),
                             ("trees", ParamValue::Int(i64::from(s.trees))),
                             ("tree", len(s.tree)),
+                            ("cabin", len(s.cabin)),
                             ("wall", len(s.wall)),
                         ],
                     ))
