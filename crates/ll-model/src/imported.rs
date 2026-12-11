@@ -21,6 +21,44 @@ pub const RINGS: &str = "rings";
 /// drawn).
 pub const BRIDGE: &str = "bridge";
 
+/// The parameter holding a title scored along the bottom of the frame
+/// (a street map's place name).
+pub const TITLE: &str = "title";
+/// Set (1) when the title follows a round frame; else it runs straight.
+pub const TITLE_ARC: &str = "title_arc";
+
+/// An imported band's title, and whether it follows a round frame.
+#[must_use]
+pub fn title(b: &Band) -> Option<(String, bool)> {
+    if b.family != FAMILY {
+        return None;
+    }
+    let Some(ParamValue::Text(t)) = b.params.get(&ParamKey(TITLE.to_owned())) else {
+        return None;
+    };
+    let arc = matches!(
+        b.params.get(&ParamKey(TITLE_ARC.to_owned())),
+        Some(ParamValue::Int(1))
+    );
+    (!t.trim().is_empty()).then(|| (t.trim().to_owned(), arc))
+}
+
+/// `b` with `text` scored along the bottom of the frame, following a round
+/// frame if `arc`.
+#[must_use]
+pub fn with_title(b: &Band, text: &str, arc: bool) -> Arc<Band> {
+    let mut b = b.clone();
+    b.params.insert(
+        ParamKey(TITLE.to_owned()),
+        ParamValue::Text(text.to_owned()),
+    );
+    b.params.insert(
+        ParamKey(TITLE_ARC.to_owned()),
+        ParamValue::Int(i64::from(arc)),
+    );
+    Arc::new(b)
+}
+
 /// Whether an imported band's loose pieces are bridged.
 #[must_use]
 pub fn bridged(b: &Band) -> bool {

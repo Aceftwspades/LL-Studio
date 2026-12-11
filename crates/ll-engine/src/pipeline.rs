@@ -926,11 +926,24 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
             )?;
             material = boolean(&sheet, &bridged.holes, Bool::Difference)?;
         }
+        // A title (a street map's place name) scored along the bottom of
+        // the frame.
+        let mut score = Vec::new();
+        if let (Some((text, arc)), Outline::Silhouette { frame, .. }) = (
+            i.bands.iter().find_map(|b| ll_model::imported::title(b)),
+            &i.outline,
+        ) && frame.get() > 0
+        {
+            match frame_title(&i.outline, frame.get(), &text, arc, tol(lod)) {
+                Ok(c) => score = c,
+                Err(e) => failures.push(e),
+            }
+        }
         return Ok(LayerGeom {
             material,
             filled: Vec::new(),
             failures,
-            score: Vec::new(),
+            score,
         });
     }
     if let Outline::Silhouette { frame, .. } = &i.outline {
@@ -1014,6 +1027,58 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
         failures,
         score,
     })
+}
+
+/// `text` as scored outlines along the bottom of a `frame` µm frame round
+/// `outline`, capitals 35% of the frame (2.5–6 mm, smaller to fit): round
+/// the circle if `arc`, else straight along the bottom edge.
+fn frame_title(
+    outline: &Outline,
+    frame: i32,
+    text: &str,
+    arc: bool,
+    tol: i32,
+) -> Result<Vec<Contour>, String> {
+    let (w, h) = outline.size();
+    let mut cap = (frame * 35 / 100).clamp(2_500, 6_000);
+    loop {
+        let l = ll_gen::text::line(text, cap)?;
+        let fits = if arc {
+            ll_gen::text::arc_half_angle(&l, w / 2 - (frame - cap) / 2) <= 1.2
+        } else {
+            l.width <= w - 2 * frame
+        };
+        if fits {
+            let shapes = if arc {
+                ll_gen::text::on_arc(&l, w / 2 - (frame - cap) / 2)
+            } else {
+                let (half, base) = (l.width / 2, h / 2 - (frame - cap) / 2);
+                l.shapes
+                    .iter()
+                    .map(|s| {
+                        s.iter()
+                            .map(|r| {
+                                r.iter()
+                                    .map(|p| Point::new(p.x - half, base - p.y))
+                                    .collect()
+                            })
+                            .collect()
+                    })
+                    .collect()
+            };
+            return Ok(shapes
+                .iter()
+                .flatten()
+                .filter_map(|r| ll_core::finalize::refit(r, true, tol.max(10)))
+                .collect());
+        }
+        if cap <= 2_500 {
+            return Err(format!(
+                "the title “{text}” is too long for the frame: shorten it"
+            ));
+        }
+        cap = (cap - 500).max(2_500);
+    }
 }
 
 /// S5, part 1: one front layer's S7 eroded by its view depth from this
@@ -2070,6 +2135,41 @@ fn issue_id(layer: LayerId, f: &Finding) -> Result<IssueId, CanonError> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn a_title_is_scored_along_the_bottom_of_the_frame() {
+        let um = |v: i32| Um::new_checked(i64::from(v)).unwrap();
+        let round = Outline::Silhouette {
+            w: um(200_000),
+            h: um(200_000),
+            frame: um(18_000),
+            points: Arc::new(vec![
+                (-100_000, -100_000),
+                (100_000, -100_000),
+                (100_000, 100_000),
+                (-100_000, 100_000),
+            ]),
+            regions: Arc::new(Vec::new()),
+        };
+        // Round: the letters in the bottom of the 18 mm frame, inside the
+        // outline and outside the window.
+        let c = super::frame_title(&round, 18_000, "Hackney", true, 10).unwrap();
+        assert!(c.len() >= 7, "{}", c.len());
+        for k in &c {
+            let p = k.start;
+            let r = libm::hypot(f64::from(p.x), f64::from(p.y));
+            assert!(
+                p.y > 0 && (82_000.0..=100_000.0).contains(&r),
+                "{p:?} at {r}"
+            );
+        }
+        // Straight on a rectangle; too long for the frame is said.
+        let s = super::frame_title(&round, 18_000, "Hackney", false, 10).unwrap();
+        assert!(s.iter().all(|k| (82_000..=100_000).contains(&k.start.y)));
+        // Even at the smallest capitals (2.5 mm) this won't go round.
+        let long = "A very long place name that goes on and on round the frame ".repeat(3);
+        assert!(super::frame_title(&round, 18_000, &long, true, 10).is_err());
+    }
+
     use super::*;
     use ll_model::ids::BandId;
     use ll_model::profiles::FaceKerf;

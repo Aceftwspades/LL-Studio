@@ -25,6 +25,8 @@ pub(super) struct MapState {
     centre: String,
     /// Layers, 2–4.
     layers: u32,
+    /// Scored along the bottom of the frame (empty: none).
+    pub(super) title: String,
     /// What the file and settings gave: the layers and notes, or why not;
     /// for the settings they were made with.
     made: Option<(String, Result<Made, String>)>,
@@ -38,6 +40,7 @@ impl Default for MapState {
             radius: 0.0,
             centre: String::new(),
             layers: 3,
+            title: String::new(),
             made: None,
         }
     }
@@ -162,6 +165,12 @@ impl App {
                     ui.add(egui::DragValue::new(&mut self.map.layers).range(2..=4)).labelled_by(n);
                     ui.weak(format!("{} mm round (the new piece's size)", self.new_diameter));
                 });
+                ui.horizontal(|ui| {
+                    let t = ui.label("Title").id;
+                    ui.add(egui::TextEdit::singleline(&mut self.map.title).desired_width(220.0))
+                        .labelled_by(t)
+                        .on_hover_text("The place's name, scored along the bottom of the frame (leave blank for none)");
+                });
                 ui.separator();
                 let Some((_, made)) = &self.map.made else {
                     return;
@@ -212,10 +221,24 @@ impl App {
             bridge: *wet,
         };
         match ll_engine::byo::piece(layers, assembly, opts) {
-            Ok(b) => {
+            Ok(mut b) => {
                 let n = b.piece.layers.len();
                 let notes = notes.join(". ");
-                let doc = super::document_of(b.piece, "Street map");
+                let title = self.map.title.trim();
+                if !title.is_empty()
+                    && let Some(front) = b.piece.layers.last_mut()
+                {
+                    let l = std::sync::Arc::make_mut(front);
+                    if let Some(band) = l.bands.first_mut() {
+                        *band = ll_model::imported::with_title(band, title, true);
+                    }
+                }
+                let name = if title.is_empty() {
+                    "Street map".to_owned()
+                } else {
+                    format!("Street map: {title}")
+                };
+                let doc = super::document_of(b.piece, &name);
                 self.open_document(doc, ctx, n.saturating_sub(1));
                 self.screen = Screen::Editor;
                 self.map.open = false;

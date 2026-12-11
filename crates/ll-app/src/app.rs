@@ -3889,6 +3889,7 @@ mod tests {
         h.run_steps(2);
         h.state_mut().map.path = path;
         h.state_mut().map_radius_for_test(500.0);
+        h.state_mut().map.title = "Gridton".to_owned();
         h.run_steps(3);
         let _ = h.get_by_label("1. Back plate");
         h.get_by_label("Make the map").click();
@@ -3899,6 +3900,7 @@ mod tests {
         // The back plate, the streets, the main road.
         assert_eq!(app.doc.project.piece.layers.len(), 3);
         assert!(app.message.contains("OpenStreetMap"), "{}", app.message);
+        assert_eq!(app.doc.project.name, "Street map: Gridton");
     }
 
     #[test]

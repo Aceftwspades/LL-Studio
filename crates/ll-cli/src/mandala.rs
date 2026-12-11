@@ -97,6 +97,8 @@ pub(crate) struct Options {
     /// `--osm FILE`: a street map; its credit and what the map said (the
     /// layers go in `import`).
     pub(crate) map: Option<(String, Vec<String>)>,
+    /// `--osm-title TEXT`: scored along the bottom of the map's frame.
+    pub(crate) map_title: Option<String>,
     /// Saved offcuts of this material to cut spacers and fence arcs into
     /// (loaded by the caller; empty with `--no-offcuts`).
     pub(crate) offcuts: Vec<ll_model::offcut::Offcut>,
@@ -234,6 +236,7 @@ impl Default for Options {
             import: None,
             import_opts: ll_engine::byo::Opts::default(),
             map: None,
+            map_title: None,
             offcuts: Vec::new(),
             no_offcuts: false,
             frame: false,
@@ -431,6 +434,15 @@ pub(crate) fn piece(o: &Options) -> Piece {
         p.layers = b.piece.layers;
         p.form = b.piece.form;
         p.next_id = b.piece.next_id;
+        // A street map's title, scored along the bottom of the front frame.
+        if let Some(t) = &o.map_title
+            && let Some(front) = p.layers.last_mut()
+        {
+            let l = std::sync::Arc::make_mut(front);
+            if let Some(band) = l.bands.first_mut() {
+                *band = ll_model::imported::with_title(band, t, o.rect.is_none());
+            }
+        }
     }
     p.make.fence = o.fence;
     p.make.frame = o.frame;
@@ -1436,6 +1448,12 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     crate::out::read_file(f).map_err(|e| format!("couldn't read {f}: {e}"))?;
                 osm = Some(ll_io::osm::read(&text).map_err(|e| format!("--osm {f}: {e}"))?);
             }
+            "--osm-title" => {
+                o.map_title = Some(
+                    val.ok_or("--osm-title needs the words, e.g. \"Hackney\"")?
+                        .clone(),
+                );
+            }
             "--osm-radius" => {
                 osm_radius = Some(
                     val.and_then(|v| v.parse::<f64>().ok())
@@ -2051,8 +2069,8 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     if o.import.is_none() && o.import_opts != ll_engine::byo::Opts::default() {
         return Err("--replace-frame and --bridge go with --import".to_owned());
     }
-    if osm.is_none() && (osm_radius.is_some() || osm_centre.is_some()) {
-        return Err("--osm-radius and --osm-centre go with --osm".to_owned());
+    if osm.is_none() && (osm_radius.is_some() || osm_centre.is_some() || o.map_title.is_some()) {
+        return Err("--osm-radius, --osm-centre and --osm-title go with --osm".to_owned());
     }
     if let Some(data) = osm {
         if o.import.is_some() {
@@ -3640,6 +3658,29 @@ mod tests {
             out.report
         );
         // Bad flags: a radius without a map, a centre out of range.
+        // A title scored on the frame still exports cleanly.
+        let (titled, _) = parse(&args(&[
+            "--osm",
+            &path,
+            "--osm-radius",
+            "600",
+            "--diameter",
+            "200",
+            "--layers",
+            "3",
+            "--osm-title",
+            "Testville",
+        ]))
+        .unwrap();
+        let out = run(&titled).unwrap();
+        assert!(
+            out.report
+                .iter()
+                .all(|l| !l.starts_with("error") && !l.starts_with("warning")),
+            "{:?}",
+            out.report
+        );
+        assert!(parse(&args(&["--osm-title", "X"])).is_err());
         assert!(parse(&args(&["--osm-radius", "500"])).is_err());
         assert!(parse(&args(&["--osm", &path, "--osm-centre", "95,0"])).is_err());
     }
