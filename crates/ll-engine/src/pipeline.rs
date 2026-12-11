@@ -1435,6 +1435,78 @@ fn glue(i: &GlueIn) -> Result<GlueGeom, EvalError> {
     Ok(GlueGeom { zone, findings })
 }
 
+/// S8 inputs: a layer and every layer in front of it.
+pub struct RevealIn {
+    /// S7 of layer i.
+    pub layer: Up,
+    /// S7 of each layer in front, back to front (the last is the front).
+    pub fronts: Vec<Up>,
+    /// The piece outline (the front window is it less the front layer).
+    pub outline: Outline,
+}
+
+impl Canon for RevealIn {
+    fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
+        e.field(&self.layer)?;
+        e.field(&self.fronts)?;
+        e.field(&self.outline)?;
+        e.field(&REVEAL_MIN_PPM)
+    }
+}
+
+impl StageInputs for RevealIn {
+    const STAGE: StageId = StageId::Reveal;
+}
+
+/// A layer showing less than this share of the front window, parts per
+/// million, gets a note (v2.1 §8.3: 5%).
+pub const REVEAL_MIN_PPM: i64 = 50_000;
+
+/// S8: what layer i shows past the layers in front, V_i = M_i \ U_i, and
+/// a note if that's under [`REVEAL_MIN_PPM`] of the front window.
+fn reveal(i: &RevealIn) -> Result<Vec<Finding>, EvalError> {
+    let Some(front) = i.fronts.last() else {
+        return Ok(Vec::new());
+    };
+    let Some(c) = outline_contour(&i.outline) else {
+        return Ok(Vec::new());
+    };
+    let mut ring = flatten(&c, TOL_FULL);
+    if area2(&ring) < 0 {
+        ring.reverse();
+    }
+    let window = boolean(&[vec![ring]], &front.written().material, Bool::Difference)?;
+    let window_area = ll_core::ops::total_area2(&window) / 2;
+    if window_area <= 0 {
+        return Ok(Vec::new());
+    }
+    let cover: Vec<Shape> = i
+        .fronts
+        .iter()
+        .flat_map(|f| f.written().material.iter().cloned())
+        .collect();
+    let mine = &i.layer.written().material;
+    let visible = boolean(mine, &cover, Bool::Difference)?;
+    let area = ll_core::ops::total_area2(&visible) / 2;
+    if i128::from(area) * 1_000_000 >= i128::from(window_area) * i128::from(REVEAL_MIN_PPM) {
+        return Ok(Vec::new());
+    }
+    // Where it shows at all, else its middle.
+    let at = visible
+        .iter()
+        .chain(mine.iter())
+        .flatten()
+        .flatten()
+        .next()
+        .copied()
+        .unwrap_or_else(|| Point::new(0, 0));
+    Ok(vec![Finding {
+        code: IssueCode::LayerHidden,
+        at,
+        area,
+    }])
+}
+
 /// S14 inputs.
 pub struct Mesh2DIn {
     /// S7 of this layer.
@@ -1526,6 +1598,9 @@ fn s_finalize(i: &FinalizeIn, lod: Lod) -> Result<Output, EvalError> {
 }
 fn s_validate_layer(i: &ValidateLayerIn, _: Lod) -> Result<Output, EvalError> {
     validate_layer(i).map(Output::Findings)
+}
+fn s_reveal(i: &RevealIn, _: Lod) -> Result<Output, EvalError> {
+    reveal(i).map(Output::Findings)
 }
 fn s_glue(i: &GlueIn, _: Lod) -> Result<Output, EvalError> {
     glue(i).map(Output::Glue)
@@ -1842,6 +1917,20 @@ impl Evaluator {
                 }
             }
         }
+        // S8: what each layer shows past the layers in front, Full LOD.
+        let mut reveals: Vec<Option<Up>> = vec![None; n];
+        if lod == Lod::Full && written.iter().all(Option::is_some) {
+            for i in 0..n.saturating_sub(1) {
+                if let Some(wr) = written[i].clone() {
+                    let input = RevealIn {
+                        layer: wr,
+                        fronts: written[i + 1..].iter().flatten().cloned().collect(),
+                        outline: piece.outline.clone(),
+                    };
+                    reveals[i] = self.need(w, Scope::Layer(i), input, s_reveal)?;
+                }
+            }
+        }
         // S11: glued pairs, Full LOD (background checks and the glue engrave).
         let glued = gap.is_none() && lod == Lod::Full;
         let mut glues: Vec<Option<Up>> = vec![None; n];
@@ -1867,6 +1956,7 @@ impl Evaluator {
                 || (lod == Lod::Full && validated[i].is_none())
                 || (self.meshes && meshes[i].is_none())
                 || (glued && i + 1 < n && glues[i].is_none())
+                || (lod == Lod::Full && i + 1 < n && reveals[i].is_none())
         });
         if missing {
             return Ok(Step::Pending(std::mem::take(&mut w.jobs)));
@@ -1894,6 +1984,11 @@ impl Evaluator {
             // Glue coverage is about the layer glued on top of the one below.
             if let Some(g) = index.checked_sub(1).and_then(|b| glues[b].as_ref()) {
                 findings.extend(g.glue().findings.iter().cloned());
+            }
+            if let Some(r) = &reveals[index]
+                && let Output::Findings(f) = &*r.value
+            {
+                findings.extend(f.iter().cloned());
             }
             if let Some(v) = &validated[index] {
                 if let Output::Findings(f) = &*v.value {
@@ -2401,9 +2496,13 @@ mod key_completeness {
         stages.iter().map(|&s| (s, Scope::Layer(layer))).collect()
     }
 
-    /// Everything downstream of a layer's composition (its own cover excluded).
+    /// The back layer's reveal: it reads both layers' S7.
+    const REVEAL: Ref = (StageId::Reveal, Scope::Layer(BACK));
+
+    /// Everything downstream of a layer's composition (its own cover
+    /// excluded), the back's reveal with it.
     fn after_compose(layer: usize) -> Vec<Ref> {
-        on(
+        let mut v = on(
             layer,
             &[
                 StageId::Compose,
@@ -2412,12 +2511,14 @@ mod key_completeness {
                 StageId::ValidateLayer,
                 StageId::Mesh2D,
             ],
-        )
+        );
+        v.push(REVEAL);
+        v
     }
 
-    /// Everything downstream of a layer's cover.
+    /// Everything downstream of a layer's cover, the back's reveal with it.
     fn after_cover(layer: usize) -> Vec<Ref> {
-        on(
+        let mut v = on(
             layer,
             &[
                 StageId::Cover,
@@ -2426,7 +2527,9 @@ mod key_completeness {
                 StageId::ValidateLayer,
                 StageId::Mesh2D,
             ],
-        )
+        );
+        v.push(REVEAL);
+        v
     }
 
     fn set_band_param(piece: &mut Piece, layer: usize, key: &str, v: ParamValue) {
@@ -2449,8 +2552,9 @@ mod key_completeness {
         let base_profiles = profiles();
         let base = keys(&base_piece, &base_profiles);
         // Sanity: every stage instance is there, and no two share a key.
-        // Profiles, 6 per-layer stages × 2, and one erosion (front seen from the back).
-        assert_eq!(base.len(), 1 + 2 * PER_LAYER.len() + 1);
+        // Profiles, 6 per-layer stages × 2, one erosion (front seen from the
+        // back), and the back's reveal.
+        assert_eq!(base.len(), 1 + 2 * PER_LAYER.len() + 1 + 1);
         let unique: BTreeSet<&StageKey> = base.values().collect();
         assert_eq!(unique.len(), base.len(), "two stages share a key");
 
@@ -2546,15 +2650,19 @@ mod key_completeness {
                         ..pc.make.clone()
                     };
                 }),
-                on(
-                    BACK,
-                    &[
-                        StageId::Construct,
-                        StageId::Finalize,
-                        StageId::ValidateLayer,
-                        StageId::Mesh2D,
-                    ],
-                ),
+                [
+                    on(
+                        BACK,
+                        &[
+                            StageId::Construct,
+                            StageId::Finalize,
+                            StageId::ValidateLayer,
+                            StageId::Mesh2D,
+                        ],
+                    ),
+                    vec![REVEAL],
+                ]
+                .concat(),
             ),
             (
                 "non-geometric while spaced: pins / glue map options and ids",

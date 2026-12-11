@@ -46,11 +46,14 @@ pub enum IssueCode {
     /// Glued: part of the upper layer is more than 35 mm from any glue (it can
     /// lift or rattle).
     GlueReach,
+    /// Little of a layer shows past the layers in front: under 5% of the
+    /// front window (v2.1 §8.3's invisible layer, a tier-1 aesthetic note).
+    LayerHidden,
 }
 
 impl IssueCode {
     /// Every code, for exhaustive tests.
-    pub const ALL: [IssueCode; 12] = [
+    pub const ALL: [IssueCode; 13] = [
         IssueCode::NotConnected,
         IssueCode::OpenPath,
         IssueCode::ThinWall,
@@ -63,6 +66,7 @@ impl IssueCode {
         IssueCode::FeatureVisible,
         IssueCode::GlueArea,
         IssueCode::GlueReach,
+        IssueCode::LayerHidden,
     ];
 
     /// Stable canonical tag. **Never reuse or renumber a tag.**
@@ -80,6 +84,7 @@ impl IssueCode {
             IssueCode::FeatureVisible => 10,
             IssueCode::GlueArea => 11,
             IssueCode::GlueReach => 12,
+            IssueCode::LayerHidden => 13,
         }
     }
 
@@ -97,7 +102,7 @@ impl IssueCode {
             | IssueCode::FeatureVisible
             | IssueCode::GlueArea
             | IssueCode::GlueReach => Severity::Advisory,
-            IssueCode::FaceFilled => Severity::Info,
+            IssueCode::FaceFilled | IssueCode::LayerHidden => Severity::Info,
         }
     }
 
@@ -124,6 +129,9 @@ impl IssueCode {
             IssueCode::GlueReach => {
                 "part of this layer is more than 35 mm from any glue: it may lift or rattle"
             }
+            IssueCode::LayerHidden => {
+                "little of this layer shows past the layers in front (under 5% of the window)"
+            }
         }
     }
 
@@ -139,6 +147,7 @@ impl IssueCode {
             IssueCode::UnsupportedOperation => StageId::ResolveProfiles,
             IssueCode::FaceFilled => StageId::Clean,
             IssueCode::GlueArea | IssueCode::GlueReach => StageId::Glue,
+            IssueCode::LayerHidden => StageId::Reveal,
         }
     }
 }

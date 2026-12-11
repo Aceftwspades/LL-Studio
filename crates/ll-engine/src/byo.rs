@@ -332,6 +332,46 @@ mod tests {
     }
 
     #[test]
+    fn a_layer_hidden_behind_the_ones_in_front_gets_a_note() {
+        // A landscape whose second ridge sits wholly behind a taller one in
+        // front: the reveal stage notes it (Info); the scene as made shows
+        // every layer.
+        use ll_model::project::{ParamKey, ParamValue};
+        let wood = ll_gen::recipe::Wood::PLY;
+        let p = ll_gen::recipe::landscape_piece(
+            4,
+            200_000,
+            160_000,
+            6_000,
+            wood,
+            ll_gen::recipe::Scene::default(),
+        );
+        let hidden = |p: &Piece| -> Vec<usize> {
+            let e = Evaluator::new(1 << 28)
+                .evaluate(p, &profiles(), Lod::Full)
+                .unwrap_or_else(|e| unreachable!("{e:?}"));
+            e.issues
+                .iter()
+                .filter(|i| i.finding.code == ll_model::issue::IssueCode::LayerHidden)
+                .map(|i| i.index)
+                .collect()
+        };
+        assert!(hidden(&p).is_empty());
+        let mut q = p.clone();
+        // The second ridge low and flat, the third high: it hides it.
+        let set = |q: &mut Piece, k: usize, key: &str, v: ParamValue| {
+            let l = Arc::make_mut(&mut q.layers[k]);
+            let b = Arc::make_mut(&mut l.bands[0]);
+            b.params.insert(ParamKey(key.to_owned()), v);
+        };
+        set(&mut q, 1, "horizon", ParamValue::Int(900));
+        set(&mut q, 1, "amp", ParamValue::Len(Um::ZERO));
+        set(&mut q, 1, "trees", ParamValue::Int(0));
+        set(&mut q, 2, "horizon", ParamValue::Int(300));
+        assert_eq!(hidden(&q), vec![1]);
+    }
+
+    #[test]
     fn a_layer_with_no_shape_is_refused() {
         assert!(
             piece(
