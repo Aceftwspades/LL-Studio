@@ -208,10 +208,11 @@ pub fn stain_strengths(preset: &str, n: usize) -> Option<Vec<f32>> {
 
 /// A stain plan for `n` layers (PLAN §7.4 presets), back to front:
 /// `tunnel` (dark back → light front), `ombre` (light back → dark front) or
-/// `alternate` (dark and light by turns, the front light). One stain, mixed
-/// to strengths (stain : clear base); `None` for an unknown preset.
+/// `alternate` (dark and light by turns, the front light), or `none` (no
+/// plan: an empty list). One stain, mixed to strengths (stain : clear
+/// base); `None` for an unknown preset.
 pub fn finish_plan(preset: &str, n: usize) -> Option<Vec<String>> {
-    if n == 0 {
+    if n == 0 || preset == "none" {
         return Some(Vec::new());
     }
     let step = |k: usize| -> u32 {

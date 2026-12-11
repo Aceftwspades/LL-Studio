@@ -1428,9 +1428,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 r.2 = v;
             }
             "--finish" => {
-                let v = val.ok_or("--finish needs tunnel, ombre or alternate")?;
+                let v = val.ok_or("--finish needs tunnel, ombre, alternate or none")?;
                 if ll_export::assembly::finish_plan(v, 2).is_none() {
-                    return Err("--finish must be tunnel, ombre or alternate".to_owned());
+                    return Err("--finish must be tunnel, ombre, alternate or none".to_owned());
                 }
                 o.finish = Some(v.clone());
             }
@@ -1920,6 +1920,12 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             read.layers.into_iter().map(|l| (l.name, l.rings)).collect(),
             read.notes,
         ));
+    }
+    // A landscape is stained atmospherically unless told otherwise: the
+    // sky clear, each ridge darker toward the front (v2.1 §8.2), so the
+    // far ridges read as distant.
+    if o.landscape && o.finish.is_none() {
+        o.finish = Some("ombre".to_owned());
     }
     if !o.landscape && (o.faceted || o.no_sun || o.no_trees || o.seed != 1) {
         return Err(
@@ -3381,6 +3387,14 @@ mod tests {
         ]))
         .unwrap();
         assert!(o.landscape && o.faceted && o.seed == 3 && o.layers == 4);
+        // Stained atmospherically by default; `--finish none` for no plan.
+        assert_eq!(o.finish.as_deref(), Some("ombre"));
+        let (plain, _) = parse(&args(&["--style", "landscape", "--finish", "none"])).unwrap();
+        assert_eq!(plain.finish.as_deref(), Some("none"));
+        assert_eq!(
+            ll_export::assembly::finish_plan("none", 4),
+            Some(Vec::new())
+        );
         let p = piece(&o);
         assert_eq!(p.outline.size(), (240_000, 180_000));
         assert_eq!(p.layers[0].bands[0].family, "landscape");

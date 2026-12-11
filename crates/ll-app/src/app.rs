@@ -967,6 +967,11 @@ impl App {
     }
 
     fn restart(&mut self, ctx: &egui::Context) {
+        // A landscape is stained atmospherically (light sky, darker toward
+        // the front) unless a plan is already chosen.
+        if self.new_style == Style::Landscape && self.finish.is_none() {
+            self.finish = Some("ombre");
+        }
         let mut doc = new_document_shaped(
             self.new_layers,
             self.new_diameter,

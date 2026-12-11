@@ -108,7 +108,7 @@ USAGE:
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
     ll-cli mandala [--import FILE.svg... [--import-dpi 96|72] [--replace-frame] [--bridge]] [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]|landscape [--faceted] [--no-sun] [--no-trees] [--seed N]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM] [--frame-wall MM] [--front-wash STRIP|WIDTH | --front-ring STRIP|WIDTH [--ring-standoff MM]] [--back-wash STRIP|WIDTH]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]] [--backlight STRIP [--backlight-distance MM] [--baffles]]] [--filament-price NAME=PRICE]... [--layer-gap N=MM]... [--led-ring N=STRIP|WIDTH]... [--led-clearance MM] [--ring-grooves] [--wled-board esp32s3|esp32|esp32s2|esp32c3|esp8266] [--print-filament NAME] [--bambu-project [--bambu-profiles DIR]] [--through-dots] [--tabs] [--sheet WxH] [--grain x|y]
-                   [--finish tunnel|ombre|alternate] [--layers N] [--diameter MM]
+                   [--finish tunnel|ombre|alternate|none] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
                    [--outline superformula [--size MM] [--m N --n1 X --n2 X --n3 X]]
@@ -253,7 +253,7 @@ USAGE:
                                         100 × 100 mm) and mirrored inserts (default walnut); --gap
                                         is your per-side gap from the T8c ladder (default 0)
     ll-cli mockup [--project FILE | mandala options] [--out FILE.png|.glb] [--size WxH] [--yaw DEG]
-                  [--pitch DEG] [--explode 0-1] [--stain tunnel|ombre|alternate] [--halo 0-1]
+                  [--pitch DEG] [--explode 0-1] [--stain tunnel|ombre|alternate|none] [--halo 0-1]
                   [--no-wall | --transparent] [--night] [--supersample N]
                                         a PNG mock-up of the assembled piece (1600 × 1200 px, up to
                                         8192 a side): every part at its true depth, wood-toned, soft

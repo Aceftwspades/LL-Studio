@@ -154,9 +154,9 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
     }
     if o.finish
         .as_deref()
-        .is_some_and(|f| !["tunnel", "ombre", "alternate"].contains(&f))
+        .is_some_and(|f| !["tunnel", "ombre", "alternate", "none"].contains(&f))
     {
-        return Err("--stain is tunnel, ombre or alternate".to_owned());
+        return Err("--stain is tunnel, ombre, alternate or none".to_owned());
     }
     o.view.grain_along_x = o.rules.grain_along_x;
     Ok(o)
