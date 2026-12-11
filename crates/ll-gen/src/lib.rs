@@ -19,6 +19,7 @@ pub mod kumiko;
 pub mod label;
 pub mod lace;
 pub mod landscape;
+pub mod lsystem;
 pub mod maze;
 pub mod moire;
 pub mod multigrid;

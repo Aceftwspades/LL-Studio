@@ -135,6 +135,8 @@ enum Style {
     Quasicrystal,
     /// A coral pattern grown by reaction–diffusion.
     Reaction,
+    /// Wreaths of L-system trees round the rim.
+    Lsystem,
 }
 
 impl Style {
@@ -165,6 +167,7 @@ impl Style {
             Style::Maze => "Maze",
             Style::Quasicrystal => "Quasicrystal",
             Style::Reaction => "Reaction–diffusion",
+            Style::Lsystem => "L-system wreath",
         }
     }
 }
@@ -240,6 +243,9 @@ fn new_document_shaped(
         Style::Quasicrystal => ll_gen::recipe::multigrid_piece(layers, d, gap, wood),
         Style::Reaction => {
             ll_gen::recipe::reaction_piece(layers, d, gap, wood, ll_gen::reaction::Preset::Coral)
+        }
+        Style::Lsystem => {
+            ll_gen::recipe::lsystem_piece(layers, d, gap, wood, ll_gen::lsystem::Preset::Tree)
         }
         Style::Landscape => {
             let (w, h) = if rect { (d, size) } else { (size, 0) };
@@ -1828,6 +1834,7 @@ impl App {
                         Style::Maze,
                         Style::Quasicrystal,
                         Style::Reaction,
+                        Style::Lsystem,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,

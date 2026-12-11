@@ -54,8 +54,9 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 29] = [
+pub const FAMILIES: [&str; 30] = [
     "lace",
+    "lsystem",
     "reaction",
     "multigrid",
     "maze",
@@ -1187,6 +1188,33 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
             Ok(BandHoles {
                 shapes: opened.holes,
                 solid: opened.solid,
+                ..BandHoles::default()
+            })
+        }
+        "lsystem" => {
+            let copies = p.count("copies", 6, (0, 16))?;
+            // No plants: a plain backer behind the wreaths.
+            if copies == 0 {
+                return Ok(BandHoles::default());
+            }
+            let preset = match band.params.get(&ParamKey("preset".to_owned())) {
+                None => crate::lsystem::Preset::Tree,
+                Some(ParamValue::Text(t)) => crate::lsystem::Preset::parse(t)
+                    .ok_or_else(|| bad("preset", "must be tree, fern or bush"))?,
+                Some(_) => return Err(bad("preset", "needs a preset's name")),
+            };
+            let spec = crate::lsystem::Spec {
+                diameter: d,
+                rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
+                preset,
+                copies: copies.max(3),
+                turn: f64::from(p.int("turn", 0, (-360_000, 360_000))?) / 1_000.0,
+                reach: p.int("reach", 550, (100, 950))?,
+                wall: p.len("wall", 2_500, (500, 20_000))?,
+            };
+            Ok(BandHoles {
+                shapes: crate::lsystem::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
+                    .map_err(|e| FamilyError::Geometry(e.to_string()))?,
                 ..BandHoles::default()
             })
         }

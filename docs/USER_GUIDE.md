@@ -158,6 +158,8 @@ On a Mac: unzip `ll-studio-…-macos-universal.zip` and drag `LL Studio.app` to 
 
 A maze: `ll-cli mandala --style maze --diameter 220` makes a stack of round theta mazes, rings of passages round an open centre, coarse in front of fine, so you look down through one into the next; each has exactly one way from the rim to the centre.
 
+L-system wreaths: `ll-cli mandala --style lsystem --lsystem fern` (or `tree`, `bush`) grows a ring of plants in from the rim of every layer by the classic rewriting rules, deepest at the back, on a plain backer.
+
 Reaction–diffusion: `ll-cli mandala --style reaction --reaction coral` (or `spots`, `labyrinth`) grows a Turing pattern, the kind seen on shells and animal coats, and cuts it at levels opening wider toward the front.
 
 A quasicrystal: `ll-cli mandala --style quasicrystal` makes lace from de Bruijn's multigrids, families of parallel lines crossing in patterns that never repeat, 5-fold at the back to 12-fold in front.

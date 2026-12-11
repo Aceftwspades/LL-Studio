@@ -74,6 +74,8 @@ pub(crate) struct Options {
     pub(crate) multigrid: bool,
     /// `--style reaction` (`--reaction PRESET`): a grown Turing pattern.
     pub(crate) reaction: Option<ll_gen::reaction::Preset>,
+    /// `--style lsystem` (`--lsystem PRESET`): wreaths of grown plants.
+    pub(crate) lsystem: Option<ll_gen::lsystem::Preset>,
     /// `--faceted`: a landscape's ridges straight-sided.
     pub(crate) faceted: bool,
     /// `--seed N`: a landscape's skylines.
@@ -231,6 +233,7 @@ impl Default for Options {
             maze: false,
             multigrid: false,
             reaction: None,
+            lsystem: None,
             faceted: false,
             seed: 1,
             no_sun: false,
@@ -351,7 +354,9 @@ pub(crate) fn piece(o: &Options) -> Piece {
             });
         Wood::of(p.min_width, p.min_gap, p.grain_milli)
     });
-    let mut p = if let Some(r) = o.reaction {
+    let mut p = if let Some(l) = o.lsystem {
+        ll_gen::recipe::lsystem_piece(o.layers, d, gap, wood, l)
+    } else if let Some(r) = o.reaction {
         ll_gen::recipe::reaction_piece(o.layers, d, gap, wood, r)
     } else if o.multigrid {
         ll_gen::recipe::multigrid_piece(o.layers, d, gap, wood)
@@ -1200,6 +1205,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "quasicrystal stack"
             } else if o.reaction.is_some() {
                 "reaction–diffusion stack"
+            } else if o.lsystem.is_some() {
+                "L-system wreath stack"
             } else if o.vortex {
                 "vortex"
             } else if o.aligned {
@@ -1594,7 +1601,8 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic" | "voronoi"
                     | "sunflower" | "guilloche" | "apollonian" | "kumiko" | "moire"
                     | "fractal" | "opart" | "doyle" | "bokeh" | "julia" | "chladni"
-                    | "ripple" | "shape" | "landscape" | "maze" | "quasicrystal" | "reaction"),
+                    | "ripple" | "shape" | "landscape" | "maze" | "quasicrystal" | "reaction"
+                    | "lsystem"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -1623,10 +1631,12 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     o.multigrid = st == "quasicrystal";
                     o.reaction = (st == "reaction")
                         .then(|| o.reaction.unwrap_or(ll_gen::reaction::Preset::Coral));
+                    o.lsystem = (st == "lsystem")
+                        .then(|| o.lsystem.unwrap_or(ll_gen::lsystem::Preset::Tree));
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple, shape, landscape, maze, quasicrystal or reaction"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple, shape, landscape, maze, quasicrystal, reaction or lsystem"
                             .to_owned(),
                     );
                 }
@@ -1692,6 +1702,12 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 (o.opart, o.bokeh, o.chladni) = (false, false, false);
                 o.shape = Some(o.shape.take().flatten());
                 o.folk = Some(p.name.to_owned());
+            }
+            "--lsystem" => {
+                o.lsystem = Some(
+                    val.and_then(|v| ll_gen::lsystem::Preset::parse(v))
+                        .ok_or("--lsystem must be tree, fern or bush")?,
+                );
             }
             "--reaction" => {
                 o.reaction = Some(

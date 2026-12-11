@@ -1255,6 +1255,57 @@ pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     )
 }
 
+/// An **L-system wreath stack** ([`crate::lsystem`]) `diameter` µm
+/// across, `layers` deep (2–9): a plain backer, then wreaths of `preset`
+/// plants growing in from the rim, reaching deepest at the back and least
+/// in front so each layer shows the one behind, each turned half a plant
+/// against the one behind it.
+pub fn lsystem_piece(
+    layers: u32,
+    diameter: i32,
+    gap: i32,
+    wood: Wood,
+    preset: crate::lsystem::Preset,
+) -> Piece {
+    let n = layers.clamp(2, 9);
+    let copies = 6_u32;
+    let plans: Vec<LayerPlan> = (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let t = if n > 2 {
+                f64::from(i.saturating_sub(1)) / f64::from(n - 2)
+            } else {
+                1.0
+            };
+            #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
+            let reach = (820.0 - 380.0 * t).round() as i64;
+            let params = if i == 0 {
+                vec![("rim", len(MANDALA_RIM)), ("copies", ParamValue::Int(0))]
+            } else {
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("preset", ParamValue::Text(preset.name().to_owned())),
+                    ("copies", ParamValue::Int(i64::from(copies))),
+                    (
+                        "turn",
+                        ParamValue::Int(i64::from(i) * 180_000 / i64::from(copies)),
+                    ),
+                    ("reach", ParamValue::Int(reach)),
+                    ("wall", len(wood.wall)),
+                ]
+            };
+            (role, vec![band(100 + i, "lsystem", params)])
+        })
+        .collect();
+    piece_from(plans, diameter, gap)
+}
+
 /// A **reaction–diffusion stack** ([`crate::reaction`]) `diameter` µm
 /// across, `layers` deep (2–9): one grown pattern (`preset`), cut at a
 /// level falling from the back (small holes) to the front (wide), so the
