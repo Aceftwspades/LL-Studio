@@ -30,6 +30,12 @@ fn len(v: i32) -> ParamValue {
     ParamValue::Len(Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO))
 }
 
+fn band_seeded(id: u32, family: &str, params: Vec<(&str, ParamValue)>, seed: u64) -> Arc<Band> {
+    let mut b = (*band(id, family, params)).clone();
+    b.seed = seed;
+    Arc::new(b)
+}
+
 fn band(id: u32, family: &str, params: Vec<(&str, ParamValue)>) -> Arc<Band> {
     Arc::new(Band {
         id: BandId::new(id),
@@ -1308,7 +1314,18 @@ pub fn landscape_piece(layers: u32, w: i32, h: i32, gap: i32, wood: Wood, scene:
             };
             let b = match s {
                 None => {
-                    let mut params = vec![("backdrop", ParamValue::Int(1)), ("rim", len(rim))];
+                    let mut params = vec![
+                        ("backdrop", ParamValue::Int(1)),
+                        ("rim", len(rim)),
+                        ("wall", len(wood.wall)),
+                    ];
+                    if trees {
+                        // Birds, if the scene has life in it: 3 or 5.
+                        params.extend([
+                            ("birds", ParamValue::Int(if seed % 2 == 0 { 3 } else { 5 })),
+                            ("bird", len(height * 12 / 100)),
+                        ]);
+                    }
                     if sun {
                         // On the focal point, a third of the way down, so
                         // the farthest ridge's dip half hides it.
@@ -1317,10 +1334,9 @@ pub fn landscape_piece(layers: u32, w: i32, h: i32, gap: i32, wood: Wood, scene:
                             ("sun", len(height * 9 / 100)),
                             ("sun_x", ParamValue::Int(i64::from(focal))),
                             ("sun_y", ParamValue::Int(330)),
-                            ("wall", len(wood.wall)),
                         ]);
                     }
-                    band(100 + i, "landscape", params)
+                    band_seeded(100 + i, "landscape", params, seed)
                 }
                 Some(s) => {
                     let mut b = (*band(

@@ -16,6 +16,8 @@
 //! - **Trees:** `trees` groups of 1, 3 or 5 pines (odd groupings) stand on
 //!   the ridge, placed by dart throwing clear of the focal dip and each
 //!   other, each a broad triangle sunk into the ridge.
+//! - **Birds** ([`birds`]): a flock of gulls cut through the sky backdrop,
+//!   flying away from the sun.
 //! - **Cut clean:** the skyline keeps a gap and a wall inside the window's
 //!   top and bottom, so ridges meet the frame only at the sides. Sky
 //!   narrower than the minimum gap is filled and land thinner than the
@@ -178,6 +180,151 @@ pub fn sun(
             });
     fits.then(|| crate::lace::circle(cx, cy, 2 * r, false))
 }
+
+/// A flock of `count` birds for the backdrop (v2.1 §8.1's bird flock on
+/// a designed line): gulls cut through the sky, dark against it unlit,
+/// glowing when lit from behind. They fly in a line rising away from the
+/// sun (`sun`: its centre ‰ of the window and radius µm, or `None`), on
+/// the far side of the window from it, the nearest `size` µm across and
+/// each further one smaller. Each gull's wings are 1.3 gaps thick and the
+/// hole is opened by half a gap, so nothing in it is narrower than the
+/// wood allows; birds that don't fit a wall clear of the sun and the
+/// window's edge are left out.
+///
+/// # Errors
+/// A geometry failure.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a flock's choices and the wood's rules"
+)]
+pub fn birds(
+    outline: &Outline,
+    rim: i32,
+    sun: Option<(i32, i32, i32)>,
+    count: u32,
+    size: i32,
+    min_gap: i32,
+    wall: i32,
+    seed: u64,
+    tol: i32,
+) -> Result<Vec<Shape>, OpError> {
+    let Some(win) = window(outline, rim, tol) else {
+        return Ok(Vec::new());
+    };
+    if count == 0 || size <= 0 {
+        return Ok(Vec::new());
+    }
+    let (x0, x1) = win
+        .iter()
+        .fold((i32::MAX, i32::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+    let (y0, y1) = win
+        .iter()
+        .fold((i32::MAX, i32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+    let (w, h) = (f64::from(x1 - x0), f64::from(y1 - y0));
+    let mut rng = Rng::new(seed ^ 0x6269_7264);
+    let (sx, sy, sr) = sun.map_or((0.5, 0.33, 0.0), |(x, y, r)| {
+        (f64::from(x) / 1_000.0, f64::from(y) / 1_000.0, f64::from(r))
+    });
+    // The far side from the sun, a little above it; rising away from it.
+    let side = if sx < 0.5 { 1.0 } else { -1.0 };
+    let start = (sx + side * 0.18, (sy - 0.06).max(0.16));
+    let s0 = f64::from(size);
+    let t = 1.3 * f64::from(min_gap);
+    let sun_c = (f64::from(x0) + sx * w, f64::from(y0) + sy * h);
+    #[expect(clippy::cast_possible_truncation, reason = "µm")]
+    let pt = |x: f64, y: f64| Point::new(x.round() as i32, y.round() as i32);
+    let mut chevrons: Vec<Shape> = Vec::new();
+    let (mut x, mut y) = (f64::from(x0) + start.0 * w, f64::from(y0) + start.1 * h);
+    // Each bird further off is smaller.
+    let mut fade = 1.0;
+    for _ in 0..count {
+        let sc = s0 * fade * rng.range_f64(0.9, 1.1);
+        fade *= 0.86;
+        let half = sc / 2.0;
+        // Clear of the window's edge and the sun by a wall, or left out.
+        let clear = f64::from(wall) + half + t;
+        let off_sun = libm::hypot(x - sun_c.0, y - sun_c.1) >= sr + clear;
+        let inside = span(&win, x - clear).is_some_and(|(top, _)| y - clear >= top)
+            && span(&win, x + clear).is_some_and(|(top, _)| y - clear >= top)
+            && x - clear >= f64::from(x0)
+            && x + clear <= f64::from(x1)
+            && y + clear <= f64::from(y0) + 0.45 * h;
+        if off_sun && inside && sc > 2.2 * t {
+            // A gull (y down): wing tips dipping, shoulders raised, the
+            // body the low point between; a band `t` wide round that line.
+            let (tip, shoulder) = (0.04 * sc, 0.26 * sc);
+            let line = [
+                (x - half, y - tip),
+                (x - 0.24 * sc, y - shoulder),
+                (x, y),
+                (x + 0.24 * sc, y - shoulder),
+                (x + half, y - tip),
+            ];
+            chevrons.push(vec![
+                stroke(&line, t / 2.0)
+                    .into_iter()
+                    .map(|(px, py)| pt(px, py))
+                    .collect(),
+            ]);
+        }
+        // Two walls of wood between one bird and the next, at least.
+        x += side * (sc * rng.range_f64(1.0, 1.4) + t + 2.0 * f64::from(wall));
+        y -= sc * rng.range_f64(-0.25, 0.5);
+    }
+    if chevrons.is_empty() {
+        return Ok(chevrons);
+    }
+    let half_gap = min_gap / 2 + 2 * tol;
+    let united = boolean(&chevrons, &[], Bool::Union)?;
+    let opened = offset(&offset(&united, -half_gap, tol)?, half_gap, tol)?;
+    // And closed by half a wall, so the wood between the shoulders, where
+    // the hole turns in, ends in a rounded point, not a sharp one.
+    let half_wall = wall / 2 + 2 * tol;
+    let opened = offset(&offset(&opened, half_wall, tol)?, -half_wall, tol)?;
+    Ok(opened
+        .into_iter()
+        .filter(|c| total_area2(std::slice::from_ref(c)) / 2 >= HOLE_MIN / 4)
+        .collect())
+}
+
+/// A band `hw` either side of the open line `line`, mitred at its joints
+/// (the miter capped at twice `hw`), as one closed ring.
+fn stroke(line: &[P2], hw: f64) -> Vec<P2> {
+    let n = line.len();
+    let normal = |a: P2, b: P2| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let l = libm::hypot(dx, dy).max(1e-9);
+        (-dy / l, dx / l)
+    };
+    let side = |sign: f64| -> Vec<P2> {
+        (0..n)
+            .map(|i| {
+                let m = if i == 0 {
+                    normal(line[0], line[1])
+                } else if i == n - 1 {
+                    normal(line[n - 2], line[n - 1])
+                } else {
+                    let (a, b) = (normal(line[i - 1], line[i]), normal(line[i], line[i + 1]));
+                    let (sx, sy) = (a.0 + b.0, a.1 + b.1);
+                    let l = libm::hypot(sx, sy).max(1e-9);
+                    // Lengthened by 1 / cos(half the turn), 2 / |a + b|,
+                    // so the band keeps its width round the joint; capped.
+                    let k = (2.0 / l).min(2.0);
+                    (sx / l * k, sy / l * k)
+                };
+                (line[i].0 + sign * hw * m.0, line[i].1 + sign * hw * m.1)
+            })
+            .collect()
+    };
+    let mut ring = side(1.0);
+    let mut back = side(-1.0);
+    back.reverse();
+    ring.extend(back);
+    ring
+}
+
+/// A point, f64 µm.
+type P2 = (f64, f64);
 
 /// Where the vertical line at `x` crosses the window `win`: its top and
 /// bottom, µm (y down); `None` outside it.

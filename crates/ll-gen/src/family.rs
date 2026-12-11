@@ -1150,24 +1150,36 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
             // The back of a scene is its sky: a backdrop, with a sun (or
             // moon) cut through it if asked.
             if p.count("backdrop", 0, (0, 1))? == 1 {
-                let r = p.len("sun", 0, (0, h / 2))?;
-                if r == 0 {
-                    return Ok(BandHoles::default());
-                }
                 let rim = p.len("rim", crate::recipe::MANDALA_RIM, (1_000, h / 3))?;
-                let disc = crate::landscape::sun(
-                    outline,
-                    rim,
+                let wall = p.len("wall", 2_500, (500, 20_000))?;
+                let r = p.len("sun", 0, (0, h / 2))?;
+                let (sun_x, sun_y) = (
                     p.int("sun_x", 500, (0, 1_000))?,
                     p.int("sun_y", 300, (0, 1_000))?,
-                    r,
-                    p.len("wall", 2_500, (500, 20_000))?,
+                );
+                let mut out = BandHoles::default();
+                if r > 0 {
+                    let disc = crate::landscape::sun(outline, rim, sun_x, sun_y, r, wall, ctx.tol)
+                        .ok_or_else(|| {
+                            FamilyError::Geometry(
+                                "the sun doesn't fit in the window there".to_owned(),
+                            )
+                        })?;
+                    out.contours.push(disc);
+                }
+                out.shapes = crate::landscape::birds(
+                    outline,
+                    rim,
+                    (r > 0).then_some((sun_x, sun_y, r)),
+                    p.count("birds", 0, (0, 9))?,
+                    p.len("bird", h / 16, (0, h / 4))?,
+                    ctx.min_gap,
+                    wall,
+                    band.seed,
                     ctx.tol,
                 )
-                .ok_or_else(|| {
-                    FamilyError::Geometry("the sun doesn't fit in the window there".to_owned())
-                })?;
-                return Ok(contours(vec![disc]));
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+                return Ok(out);
             }
             let spec = crate::landscape::Spec {
                 rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, h / 3))?,
