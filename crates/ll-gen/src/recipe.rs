@@ -1255,6 +1255,48 @@ pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     )
 }
 
+/// A **reaction–diffusion stack** ([`crate::reaction`]) `diameter` µm
+/// across, `layers` deep (2–9): one grown pattern (`preset`), cut at a
+/// level falling from the back (small holes) to the front (wide), so the
+/// windows nest.
+pub fn reaction_piece(
+    layers: u32,
+    diameter: i32,
+    gap: i32,
+    wood: Wood,
+    preset: crate::reaction::Preset,
+) -> Piece {
+    let n = layers.clamp(2, 9);
+    let plans: Vec<LayerPlan> = (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let t = f64::from(i) / f64::from((n - 1).max(1));
+            #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
+            let level = (320.0 - 200.0 * t).round() as i64;
+            let mut b = (*band(
+                100 + i,
+                "reaction",
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("preset", ParamValue::Text(preset.name().to_owned())),
+                    ("level", ParamValue::Int(level)),
+                    ("wall", len(wood.wall)),
+                ],
+            ))
+            .clone();
+            b.seed = 11;
+            (role, vec![Arc::new(b)])
+        })
+        .collect();
+    piece_from(plans, diameter, gap)
+}
+
 /// A **quasicrystal stack** ([`crate::multigrid`]) `diameter` µm across,
 /// `layers` deep (2–9): de Bruijn multigrids, fine at the back and coarse
 /// in front, the families going 5, 7, 8, 12 as the layers come forward,

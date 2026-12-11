@@ -133,6 +133,8 @@ enum Style {
     Maze,
     /// De Bruijn multigrids (quasicrystals), fine to coarse.
     Quasicrystal,
+    /// A coral pattern grown by reaction–diffusion.
+    Reaction,
 }
 
 impl Style {
@@ -162,6 +164,7 @@ impl Style {
             Style::Landscape => "Landscape",
             Style::Maze => "Maze",
             Style::Quasicrystal => "Quasicrystal",
+            Style::Reaction => "Reaction–diffusion",
         }
     }
 }
@@ -235,6 +238,9 @@ fn new_document_shaped(
             .unwrap_or_else(|| ll_gen::recipe::shape_piece(layers, d, gap, wood, None)),
         Style::Maze => ll_gen::recipe::maze_piece(layers, d, gap, wood),
         Style::Quasicrystal => ll_gen::recipe::multigrid_piece(layers, d, gap, wood),
+        Style::Reaction => {
+            ll_gen::recipe::reaction_piece(layers, d, gap, wood, ll_gen::reaction::Preset::Coral)
+        }
         Style::Landscape => {
             let (w, h) = if rect { (d, size) } else { (size, 0) };
             ll_gen::recipe::landscape_piece(
@@ -1821,6 +1827,7 @@ impl App {
                         Style::Landscape,
                         Style::Maze,
                         Style::Quasicrystal,
+                        Style::Reaction,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,

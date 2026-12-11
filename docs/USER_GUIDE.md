@@ -158,6 +158,8 @@ On a Mac: unzip `ll-studio-…-macos-universal.zip` and drag `LL Studio.app` to 
 
 A maze: `ll-cli mandala --style maze --diameter 220` makes a stack of round theta mazes, rings of passages round an open centre, coarse in front of fine, so you look down through one into the next; each has exactly one way from the rim to the centre.
 
+Reaction–diffusion: `ll-cli mandala --style reaction --reaction coral` (or `spots`, `labyrinth`) grows a Turing pattern, the kind seen on shells and animal coats, and cuts it at levels opening wider toward the front.
+
 A quasicrystal: `ll-cli mandala --style quasicrystal` makes lace from de Bruijn's multigrids, families of parallel lines crossing in patterns that never repeat, 5-fold at the back to 12-fold in front.
 
 A landscape: `ll-cli mandala --style landscape --outline rect --width 300 --height 200` makes a layered scene, a plain sky at the back and a ridge of land on each layer in front, peaked mountains far off and rolling hills near, each lower than the one behind. `--seed 7` gives another scene (the same seed always gives the same one), `--faceted` straight-sided ridges, and `--layers` how many. A sun is cut through the sky at the scene's focal point, setting behind the farthest ridge; light the piece from behind and it glows (`--no-sun` for a plain sky). Pines stand in groups of one, three or five on the nearest ridges, a cabin with a lit window sits in the nearest valley, and a flock of gulls flies across the sky away from the sun (`--no-trees` for bare hills and an empty sky). The assembly sheet gives an ombre stain plan, the sky clear and each ridge darker toward the front, so the far hills look distant; `--finish none` leaves it off. In the app, pick Landscape in the new piece's style.

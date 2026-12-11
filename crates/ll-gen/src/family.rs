@@ -54,8 +54,9 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 28] = [
+pub const FAMILIES: [&str; 29] = [
     "lace",
+    "reaction",
     "multigrid",
     "maze",
     "landscape",
@@ -212,7 +213,7 @@ impl Grain {
 
 /// The families whose bars tie loose pieces back ([`ll_core::bridge`]):
 /// given the layer in front's wood, they hide them behind it.
-pub const BRIDGED: [&str; 3] = ["chladni", "interference", "shape"];
+pub const BRIDGED: [&str; 4] = ["chladni", "interference", "shape", "reaction"];
 
 fn contours(c: Vec<Contour>) -> BandHoles {
     BandHoles {
@@ -1146,6 +1147,30 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 rim,
             };
             Ok(contours(vortex_holes(&spec, 0, 0)))
+        }
+        "reaction" => {
+            let preset = match band.params.get(&ParamKey("preset".to_owned())) {
+                None => crate::reaction::Preset::Coral,
+                Some(ParamValue::Text(t)) => crate::reaction::Preset::parse(t)
+                    .ok_or_else(|| bad("preset", "must be coral, spots or labyrinth"))?,
+                Some(_) => return Err(bad("preset", "needs a preset's name")),
+            };
+            let spec = crate::reaction::Spec {
+                diameter: d,
+                rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
+                preset,
+                level_milli: p.int("level", 200, (50, 450))?,
+                wall: p.len("wall", 2_500, (500, 20_000))?,
+                corner: p.len("corner", 1_500, (0, 20_000))?.max(ctx.min_gap / 2),
+                seed: band.seed,
+            };
+            let opened = crate::reaction::lace(&spec, ctx.min_gap, ctx.tol, ctx.cover)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                shapes: opened.holes,
+                solid: opened.solid,
+                ..BandHoles::default()
+            })
         }
         "multigrid" => {
             let spec = crate::multigrid::Spec {

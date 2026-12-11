@@ -38,7 +38,7 @@ use ll_core::ops::{Bool, OpError, Shape, boolean};
 
 /// How far an interference level is kept from the field's saddle values
 /// (the field runs −1 to 1).
-const SADDLE_CLEAR: f64 = 0.03;
+pub(crate) const SADDLE_CLEAR: f64 = 0.03;
 
 /// A Chladni figure's parameters, lengths in µm.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,12 +162,17 @@ fn wave_f(src: &[(f64, f64)], wavelength: f64, p: (f64, f64)) -> f64 {
 }
 
 /// The sampling step for these walls and gaps, µm.
-fn grid_step(wall: i32, gap: i32) -> f64 {
+pub(crate) fn grid_step(wall: i32, gap: i32) -> f64 {
     (f64::from(wall.min(gap)) / 10.0).clamp(150.0, 400.0)
 }
 
 /// The regions {f ≤ 0} inside radius `r`, as faces.
-fn cells(f: &dyn Fn(f64, f64) -> f64, r: f64, step: f64, tol: i32) -> Result<Vec<Face>, OpError> {
+pub(crate) fn cells(
+    f: &dyn Fn(f64, f64) -> f64,
+    r: f64,
+    step: f64,
+    tol: i32,
+) -> Result<Vec<Face>, OpError> {
     let masked = |x: f64, y: f64| {
         if libm::hypot(x, y) > r {
             f64::MAX
@@ -190,7 +195,7 @@ fn cells(f: &dyn Fn(f64, f64) -> f64, r: f64, step: f64, tol: i32) -> Result<Vec
 }
 
 /// The cells opened and the sheet bridged into one piece.
-fn open_and_bridge(
+pub(crate) fn open_and_bridge(
     faces: &[Face],
     diameter: i32,
     wall: i32,
