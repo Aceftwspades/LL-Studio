@@ -54,8 +54,9 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 27] = [
+pub const FAMILIES: [&str; 28] = [
     "lace",
+    "multigrid",
     "maze",
     "landscape",
     "frame",
@@ -1145,6 +1146,24 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 rim,
             };
             Ok(contours(vortex_holes(&spec, 0, 0)))
+        }
+        "multigrid" => {
+            let spec = crate::multigrid::Spec {
+                diameter: d,
+                rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
+                n: p.count("n", 5, (3, 12))?,
+                spacing: p.len("spacing", scaled(22_000, d, 200_000), (6_000, d / 2))?,
+                wall: p.len("wall", 2_500, (500, 20_000))?,
+                corner: p.len("corner", 1_500, (0, 20_000))?.max(ctx.min_gap / 2),
+                seed: band.seed,
+            };
+            let opened = crate::multigrid::lace(&spec, ctx.min_gap, ctx.tol)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                shapes: opened.holes,
+                solid: opened.solid,
+                ..BandHoles::default()
+            })
         }
         "maze" => {
             let rim = p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?;

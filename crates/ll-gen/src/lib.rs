@@ -21,6 +21,7 @@ pub mod lace;
 pub mod landscape;
 pub mod maze;
 pub mod moire;
+pub mod multigrid;
 pub mod nest;
 pub mod opart;
 pub mod outline;

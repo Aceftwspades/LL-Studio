@@ -131,6 +131,8 @@ enum Style {
     Landscape,
     /// Theta mazes, coarse in front of fine.
     Maze,
+    /// De Bruijn multigrids (quasicrystals), fine to coarse.
+    Quasicrystal,
 }
 
 impl Style {
@@ -159,6 +161,7 @@ impl Style {
             Style::Folk => "Folk paper-cut",
             Style::Landscape => "Landscape",
             Style::Maze => "Maze",
+            Style::Quasicrystal => "Quasicrystal",
         }
     }
 }
@@ -231,6 +234,7 @@ fn new_document_shaped(
         Style::Folk => ll_gen::recipe::folk_piece(layers, d, gap, wood, "lowicz")
             .unwrap_or_else(|| ll_gen::recipe::shape_piece(layers, d, gap, wood, None)),
         Style::Maze => ll_gen::recipe::maze_piece(layers, d, gap, wood),
+        Style::Quasicrystal => ll_gen::recipe::multigrid_piece(layers, d, gap, wood),
         Style::Landscape => {
             let (w, h) = if rect { (d, size) } else { (size, 0) };
             ll_gen::recipe::landscape_piece(
@@ -1816,6 +1820,7 @@ impl App {
                         Style::Folk,
                         Style::Landscape,
                         Style::Maze,
+                        Style::Quasicrystal,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,

@@ -1255,6 +1255,51 @@ pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     )
 }
 
+/// A **quasicrystal stack** ([`crate::multigrid`]) `diameter` µm across,
+/// `layers` deep (2–9): de Bruijn multigrids, fine at the back and coarse
+/// in front, the families going 5, 7, 8, 12 as the layers come forward,
+/// each symmetric about the centre.
+pub fn multigrid_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    let n = layers.clamp(2, 9);
+    let families = [5_u32, 7, 8, 12];
+    let plans: Vec<LayerPlan> = (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            // 0 at the back, 1 at the front.
+            let t = f64::from(i) / f64::from((n - 1).max(1));
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "an index, µm"
+            )]
+            let (k, spacing) = (
+                ((t * 3.0).round() as usize).min(3),
+                (f64::from(diameter) * (0.06 + 0.1 * t)).round() as i32,
+            );
+            (
+                role,
+                vec![band(
+                    100 + i,
+                    "multigrid",
+                    vec![
+                        ("rim", len(MANDALA_RIM)),
+                        ("n", ParamValue::Int(i64::from(families[k]))),
+                        ("spacing", len(spacing)),
+                        ("wall", len(wood.wall)),
+                    ],
+                )],
+            )
+        })
+        .collect();
+    piece_from(plans, diameter, gap)
+}
+
 /// A **maze stack** ([`crate::maze`]) `diameter` µm across, `layers` deep
 /// (2–9): a plain backer, then theta mazes coarse in front of fine (the
 /// front with the fewest rings), each carved from its own seed.

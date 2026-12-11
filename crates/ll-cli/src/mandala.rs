@@ -70,6 +70,8 @@ pub(crate) struct Options {
     pub(crate) landscape: bool,
     /// `--style maze`: theta mazes, coarse in front of fine.
     pub(crate) maze: bool,
+    /// `--style quasicrystal`: de Bruijn multigrids, fine to coarse.
+    pub(crate) multigrid: bool,
     /// `--faceted`: a landscape's ridges straight-sided.
     pub(crate) faceted: bool,
     /// `--seed N`: a landscape's skylines.
@@ -225,6 +227,7 @@ impl Default for Options {
             shape: None,
             landscape: false,
             maze: false,
+            multigrid: false,
             faceted: false,
             seed: 1,
             no_sun: false,
@@ -345,7 +348,9 @@ pub(crate) fn piece(o: &Options) -> Piece {
             });
         Wood::of(p.min_width, p.min_gap, p.grain_milli)
     });
-    let mut p = if o.maze {
+    let mut p = if o.multigrid {
+        ll_gen::recipe::multigrid_piece(o.layers, d, gap, wood)
+    } else if o.maze {
         ll_gen::recipe::maze_piece(o.layers, d, gap, wood)
     } else if o.landscape {
         let (w, h) = o.rect.map_or((o.diameter, 0), |(w, h, _)| (w, h));
@@ -1186,6 +1191,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "landscape scene"
             } else if o.maze {
                 "maze stack"
+            } else if o.multigrid {
+                "quasicrystal stack"
             } else if o.vortex {
                 "vortex"
             } else if o.aligned {
@@ -1580,7 +1587,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     st @ ("lace" | "vortex" | "aligned" | "rosette" | "islamic" | "voronoi"
                     | "sunflower" | "guilloche" | "apollonian" | "kumiko" | "moire"
                     | "fractal" | "opart" | "doyle" | "bokeh" | "julia" | "chladni"
-                    | "ripple" | "shape" | "landscape" | "maze"),
+                    | "ripple" | "shape" | "landscape" | "maze" | "quasicrystal"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -1606,10 +1613,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     o.shape = (st == "shape").then(|| o.shape.take().flatten());
                     o.landscape = st == "landscape";
                     o.maze = st == "maze";
+                    o.multigrid = st == "quasicrystal";
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple, shape, landscape or maze"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple, shape, landscape, maze or quasicrystal"
                             .to_owned(),
                     );
                 }
