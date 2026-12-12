@@ -95,7 +95,8 @@ pub fn holes(
     let half_gap = min_gap / 2 + 2 * tol;
     for _ in 0..4 {
         let closed = offset(&offset(&wood, half_gap, tol)?, -half_gap, tol)?;
-        let next = crate::landscape::open_land(&closed, wall, grain, tol)?;
+        let opened = crate::landscape::open_land(&closed, wall, grain, tol)?;
+        let next: Vec<Shape> = opened.iter().map(|p| thin(p, f64::from(tol))).collect();
         let moved = total_area2(&boolean(&next, &wood, Bool::Difference)?)
             + total_area2(&boolean(&wood, &next, Bool::Difference)?);
         wood = next;
@@ -109,8 +110,67 @@ pub fn holes(
         .collect();
     pieces.sort_by_key(|(a, _)| core::cmp::Reverse(*a));
     let joined: Vec<Shape> = pieces.into_iter().take(1).map(|(_, p)| p).collect();
-    Ok(boolean(&window, &joined, Bool::Difference)?
+    let raw = boolean(&window, &joined, Bool::Difference)?;
+    let thinned: Vec<Shape> = raw.iter().map(|h| thin(h, f64::from(tol))).collect();
+    Ok(boolean(&thinned, &[], Bool::Union)?
         .into_iter()
         .filter(|h| total_area2(std::slice::from_ref(h)) / 2 >= HOLE_MIN)
         .collect())
+}
+
+/// Douglas–Peucker on one closed ring: drops points within `tol` of the
+/// chord, splitting at the ring's two farthest-apart points.
+fn thin_ring(r: &[Point], tol: f64) -> Vec<Point> {
+    fn dp(p: &[Point], tol: f64, keep: &mut [bool], lo: usize, hi: usize) {
+        if hi <= lo + 1 {
+            return;
+        }
+        let (a, b) = (p[lo], p[hi % p.len()]);
+        let (dx, dy) = (f64::from(b.x - a.x), f64::from(b.y - a.y));
+        let l = libm::hypot(dx, dy);
+        let (mut far, mut at) = (0.0, lo);
+        for (k, q) in p.iter().enumerate().take(hi).skip(lo + 1) {
+            let (qx, qy) = (f64::from(q.x - a.x), f64::from(q.y - a.y));
+            let d = if l < 1e-9 {
+                libm::hypot(qx, qy)
+            } else {
+                (qx * dy - qy * dx).abs() / l
+            };
+            if d > far {
+                (far, at) = (d, k);
+            }
+        }
+        if far > tol {
+            keep[at] = true;
+            dp(p, tol, keep, lo, at);
+            dp(p, tol, keep, at, hi);
+        }
+    }
+    let n = r.len();
+    if n < 8 {
+        return r.to_vec();
+    }
+    let mut keep = vec![false; n];
+    keep[0] = true;
+    let mid = (1..n)
+        .max_by_key(|&k| {
+            let (dx, dy) = (i64::from(r[k].x - r[0].x), i64::from(r[k].y - r[0].y));
+            dx * dx + dy * dy
+        })
+        .unwrap_or(n / 2);
+    keep[mid] = true;
+    dp(r, tol, &mut keep, 0, mid);
+    dp(r, tol, &mut keep, mid, n);
+    let out: Vec<Point> = r
+        .iter()
+        .zip(keep)
+        .filter(|(_, k)| *k)
+        .map(|(p, _)| *p)
+        .collect();
+    if out.len() < 3 { r.to_vec() } else { out }
+}
+
+/// A shape thinned to within `tol` µm.
+fn thin(s: &Shape, tol: f64) -> Shape {
+    s.iter().map(|r| thin_ring(r, tol)).collect()
 }
