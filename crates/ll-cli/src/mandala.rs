@@ -96,7 +96,7 @@ pub(crate) struct Options {
     /// `--dem FILE.asc`: real ground for the topographic relief (a
     /// heightmap's text).
     pub(crate) dem: Option<String>,
-    /// `--photo FILE.png`: a photo stack (the photo's brightness).
+    /// `--photo FILE`: a photo stack (the photo's brightness; PNG or JPEG).
     pub(crate) photo: Option<String>,
     /// `--style topo`: a glued topographic relief.
     pub(crate) topo: bool,
@@ -1611,9 +1611,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--grain" => crate::piece::grain(&mut o.rules, val)?,
             "--software" => crate::piece::software(&mut o.rules, val)?,
             "--photo" => {
-                let f = val.ok_or("--photo needs a picture (.png)")?;
+                let f = val.ok_or("--photo needs a picture (.png or .jpg)")?;
                 let (w, h, v) =
-                    crate::out::read_png_luma(f).map_err(|e| format!("--photo {f}: {e}"))?;
+                    crate::out::read_photo(f).map_err(|e| format!("--photo {f}: {e}"))?;
                 o.photo = Some(
                     ll_gen::topo::Heights::from_samples(w, h, v, ll_gen::photo::PHOTO_MAX)
                         .ok_or_else(|| format!("--photo {f}: the picture is too small"))?

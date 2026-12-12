@@ -54,13 +54,13 @@ pub(crate) fn profile_dir() -> Option<std::path::PathBuf> {
     ll_io::dirs::this_user_dir("profiles")
 }
 
-/// A PNG photo's brightness ([`ll_io::photo::luma`]).
+/// A photo's brightness, PNG or JPEG ([`ll_io::photo::brightness`]).
 ///
 /// # Errors
-/// If the file can't be read or isn't a PNG it can decode.
-pub(crate) fn read_png_luma(path: &str) -> Result<(usize, usize, Vec<f64>), String> {
+/// If the file can't be read or isn't a picture it can decode.
+pub(crate) fn read_photo(path: &str) -> Result<(usize, usize, Vec<f64>), String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    ll_io::photo::luma(&bytes)
+    ll_io::photo::brightness(&bytes)
 }
 
 /// Reads a text file.

@@ -2322,6 +2322,8 @@ dependencies = [
  "symphonia-opus",
  "thiserror 2.0.21",
  "zip",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

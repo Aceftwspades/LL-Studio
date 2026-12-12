@@ -1009,7 +1009,13 @@ impl App {
                 .dropped_files
                 .iter()
                 .map(|f| f.path().to_path_buf())
-                .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")))
+                .find(|p| {
+                    p.extension().is_some_and(|e| {
+                        ["png", "jpg", "jpeg"]
+                            .iter()
+                            .any(|x| e.eq_ignore_ascii_case(x))
+                    })
+                })
         });
         if let Some(p) = photo {
             self.new_photo_path = p.display().to_string();
@@ -1111,7 +1117,7 @@ impl App {
         if self.new_style == Style::Photo {
             let path = self.new_photo_path.trim().to_owned();
             let photo = io::read_bytes(&path)
-                .and_then(|b| ll_io::photo::luma(&b).map_err(|e| format!("{path}: {e}")))
+                .and_then(|b| ll_io::photo::brightness(&b).map_err(|e| format!("{path}: {e}")))
                 .and_then(|(w, h, v)| {
                     ll_gen::topo::Heights::from_samples(w, h, v, ll_gen::photo::PHOTO_MAX)
                         .ok_or_else(|| format!("{path}: the picture is too small"))
@@ -1132,7 +1138,7 @@ impl App {
                 }
                 Err(e) => {
                     self.message = if path.is_empty() {
-                        "Type or drop the path of a .png photo first.".to_owned()
+                        "Type or drop the path of a .png or .jpg photo first.".to_owned()
                     } else {
                         e
                     };
@@ -2070,10 +2076,10 @@ impl App {
             if self.new_style == Style::Photo {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.new_photo_path)
-                        .hint_text("path to a .png photo")
+                        .hint_text("path to a .png or .jpg photo")
                         .desired_width(180.0),
                 )
-                .on_hover_text("A photo's light and shade cut in layers: bright parts at the front, shadows deep. Strong, simple lighting cuts best; crop so the subject fills the circle. You can drop a .png on the window");
+                .on_hover_text("A photo's light and shade cut in layers: bright parts at the front, shadows deep. Strong, simple lighting cuts best; crop so the subject fills the circle. You can drop a .png or .jpg on the window");
             }
             // Ornaments are small; layered pieces 120–290 mm.
             let range = if self.new_style == Style::Ornament {
