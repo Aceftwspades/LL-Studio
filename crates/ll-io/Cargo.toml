@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 jiff = { version = "=1.0.3", default-features = false, features = ["std", "alloc", "tzdb-bundle-always"] }
 libm = "=0.2.16"
+png = "=0.18.1"
 ll-model.workspace = true
 ron = "0.12.3"
 roxmltree = "=0.21.2"

@@ -155,6 +155,8 @@ enum Style {
     Kolam,
     /// A glued topographic relief.
     Topo,
+    /// A photo's light and shade.
+    Photo,
 }
 
 impl Style {
@@ -195,6 +197,7 @@ impl Style {
             Style::RegionFill => "Region fills",
             Style::Kolam => "Kolam",
             Style::Topo => "Topographic relief",
+            Style::Photo => "Photo",
         }
     }
 }
@@ -280,6 +283,8 @@ fn new_document_shaped(
         Style::RegionFill => ll_gen::recipe::regionfill_piece(layers, d, gap, wood),
         Style::Kolam => ll_gen::recipe::kolam_piece(layers, d, gap, wood),
         Style::Topo => ll_gen::recipe::topo_piece(layers, d, gap, wood),
+        // The photo is read when the piece is made (`restart`).
+        Style::Photo => ll_gen::recipe::mandala_piece(layers, d, gap, wood),
         Style::Lsystem => {
             ll_gen::recipe::lsystem_piece(layers, d, gap, wood, ll_gen::lsystem::Preset::Tree)
         }
@@ -404,6 +409,8 @@ pub(crate) struct App {
     region_fills: Vec<(String, String, usize)>,
     /// The SVG path typed in the New bar.
     new_svg_path: String,
+    /// The New bar's photo (a PNG) for the Photo style.
+    new_photo_path: String,
     /// "From an SVG…" is chosen in the New bar.
     new_shape_svg: bool,
     /// The offcuts offered to the export in flight.
@@ -624,6 +631,7 @@ impl App {
             new_svg: None,
             region_fills: Vec::new(),
             new_svg_path: String::new(),
+            new_photo_path: String::new(),
             new_shape_svg: false,
             export_offcuts: Vec::new(),
             new_diameter: 260,
@@ -996,6 +1004,23 @@ impl App {
             }
             return;
         }
+        let photo = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")))
+        });
+        if let Some(p) = photo {
+            self.new_photo_path = p.display().to_string();
+            self.new_style = Style::Photo;
+            self.screen = Screen::Editor;
+            self.message = format!(
+                "Photo {}: choose the size and layers in the New bar, then Create.",
+                self.new_photo_path
+            );
+            return;
+        }
         let dropped = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -1082,6 +1107,38 @@ impl App {
                 &mut Arc::make_mut(&mut Arc::make_mut(&mut doc.project).piece).outline
         {
             *r = Arc::new(regions.clone());
+        }
+        if self.new_style == Style::Photo {
+            let path = self.new_photo_path.trim().to_owned();
+            let photo = io::read_bytes(&path)
+                .and_then(|b| ll_io::photo::luma(&b).map_err(|e| format!("{path}: {e}")))
+                .and_then(|(w, h, v)| {
+                    ll_gen::topo::Heights::from_samples(w, h, v, ll_gen::photo::PHOTO_MAX)
+                        .ok_or_else(|| format!("{path}: the picture is too small"))
+                });
+            match photo {
+                Ok(h) => {
+                    let project = Arc::make_mut(&mut doc.project);
+                    let piece = Arc::make_mut(&mut project.piece);
+                    let assembly = piece.assembly;
+                    *piece = ll_gen::recipe::photo_piece(
+                        self.new_layers,
+                        self.new_diameter * 1_000,
+                        2 * THICKNESS,
+                        self.wood(),
+                        &h,
+                    );
+                    piece.assembly = assembly;
+                }
+                Err(e) => {
+                    self.message = if path.is_empty() {
+                        "Type or drop the path of a .png photo first.".to_owned()
+                    } else {
+                        e
+                    };
+                    return;
+                }
+            }
         }
         if let Some(kind) = self
             .new_texture
@@ -1933,6 +1990,7 @@ impl App {
                         Style::RegionFill,
                         Style::Kolam,
                         Style::Topo,
+                        Style::Photo,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,
@@ -2008,6 +2066,14 @@ impl App {
                         .hint_text("path to an .svg")
                         .desired_width(180.0),
                 );
+            }
+            if self.new_style == Style::Photo {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_photo_path)
+                        .hint_text("path to a .png photo")
+                        .desired_width(180.0),
+                )
+                .on_hover_text("A photo's light and shade cut in layers: bright parts at the front, shadows deep. Strong, simple lighting cuts best; crop so the subject fills the circle. You can drop a .png on the window");
             }
             // Ornaments are small; layered pieces 120–290 mm.
             let range = if self.new_style == Style::Ornament {

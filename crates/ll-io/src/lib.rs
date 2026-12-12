@@ -10,6 +10,7 @@ pub mod bambu;
 pub mod dirs;
 pub mod offcuts;
 pub mod osm;
+pub mod photo;
 pub mod project_file;
 pub mod recovery;
 pub mod svg_import;
