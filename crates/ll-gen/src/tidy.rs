@@ -7,7 +7,12 @@
 //! - Narrow gaps (under the profile's minimum) are filled by a closing and
 //!   parts thinner than the wood's grain-aware width rule cut back by
 //!   [`crate::landscape::open_land`], by turns until neither changes (at
-//!   most four rounds; the opening last).
+//!   most four rounds), then a last closing fills the notches the opening
+//!   leaves. Where that closing brings back a wall the opening took (two
+//!   holes nearly meeting), the wall is thickened to the wall rule and
+//!   the closing repeated (at most six times; wood only grows).
+//! - Outlines are thinned (Douglas–Peucker) to the arc tolerance after
+//!   each round, or the rounding piles up points.
 //! - Only the wood joined to the rim (the largest piece, the frame being
 //!   in it) is kept; holes under [`HOLE_MIN`] are dropped.
 
@@ -104,6 +109,31 @@ pub fn holes(
             break;
         }
     }
+    // The opening leaves V-notches between the discs it rounds wood
+    // with; a last closing fills them (it can't narrow anything). Where
+    // two holes nearly meet, the closing brings back the thin wall the
+    // opening took (a waist too narrow to cut, between walls too thin to
+    // keep): there the wall is thickened to the wall rule instead, and
+    // the clean-up tried again (wood only grows, so it settles).
+    let mut closed = offset(&offset(&wood, half_gap, tol)?, -half_gap, tol)?;
+    for _ in 0..6 {
+        let opened = crate::landscape::open_land(&closed, wall, grain, tol)?;
+        // Only walls as big as the width check reports (half the width
+        // rule squared, halved); the rest is rounding between two passes.
+        let w = grain.min_width.min(wall) / 2;
+        let least = i64::from(w) * i64::from(w) / 2;
+        let bridges: Vec<Shape> = boolean(&closed, &opened, Bool::Difference)?
+            .into_iter()
+            .filter(|b| total_area2(std::slice::from_ref(b)) / 2 >= least)
+            .collect();
+        if bridges.is_empty() {
+            break;
+        }
+        let thick = offset(&bridges, wall / 2 + 2 * tol, tol)?;
+        let grown = boolean(&closed, &thick, Bool::Union)?;
+        closed = offset(&offset(&grown, half_gap, tol)?, -half_gap, tol)?;
+    }
+    let wood: Vec<Shape> = closed.iter().map(|p| thin(p, f64::from(tol))).collect();
     let mut pieces: Vec<(i64, Shape)> = wood
         .into_iter()
         .map(|p| (total_area2(std::slice::from_ref(&p)), p))
