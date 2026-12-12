@@ -161,11 +161,15 @@ fn threads() -> usize {
 }
 
 fn run(materials: &[&str], sizes: &[i32], layers: &[u32]) {
+    run_styles(materials, &STYLES, sizes, layers);
+}
+
+fn run_styles(materials: &[&str], styles: &[&str], sizes: &[i32], layers: &[u32]) {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let mut jobs = Vec::new();
     for &m in materials {
-        for s in STYLES {
+        for &s in styles {
             for &d in sizes {
                 for &n in layers {
                     jobs.push((m, s, n, d));
@@ -416,8 +420,28 @@ fn quick_set_is_clean() {
 }
 
 fn full(material: &str) {
+    full_styles(material, &STYLES);
+}
+
+fn full_styles(material: &str, styles: &[&str]) {
     let sizes: Vec<i32> = (120..=290).step_by(10).map(|d| d * 1_000).collect();
-    run(&[material], &sizes, &[2, 3, 4, 5, 6, 7, 8, 9]);
+    run_styles(&[material], styles, &sizes, &[2, 3, 4, 5, 6, 7, 8, 9]);
+}
+
+/// The ply matrix in two halves, each short enough to run on its own
+/// (together they are `full_matrix_ply`).
+const HALF: usize = STYLES.len() / 2;
+
+#[test]
+#[ignore = "half the ply matrix: run with --ignored"]
+fn full_matrix_ply_first_half() {
+    full_styles("ply-3mm-20w", &STYLES[..HALF]);
+}
+
+#[test]
+#[ignore = "half the ply matrix: run with --ignored"]
+fn full_matrix_ply_second_half() {
+    full_styles("ply-3mm-20w", &STYLES[HALF..]);
 }
 
 #[test]
