@@ -26,6 +26,7 @@ pub mod names;
 pub mod pipeline;
 pub mod print_check;
 pub mod puzzle;
+pub mod relief;
 pub mod scene;
 pub mod sign;
 pub mod soundwave;

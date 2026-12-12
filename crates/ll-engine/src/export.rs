@@ -385,6 +385,30 @@ pub fn assembly_steps(
     thickness: i32,
 ) -> Vec<String> {
     let mut steps = assembly_steps_without_frame(piece, sheets, stock, thickness);
+    if !piece.make.printed_layers.is_empty() {
+        // A mixed stack: the printed plates take their layers' places.
+        let mut l: Vec<String> = piece
+            .make
+            .printed_layers
+            .iter()
+            .map(|p| {
+                format!(
+                    "{} (L{}_plate.3mf, {})",
+                    p.layer + 1,
+                    p.layer + 1,
+                    p.filament.name
+                )
+            })
+            .collect();
+        l.sort();
+        steps.insert(
+            1,
+            format!(
+                "Printed layers: {} are printed, not cut. Print each plate face up as it comes, and stack it in its layer's place, the same way up as the cut layers.",
+                l.join(", ")
+            ),
+        );
+    }
     if piece.make.backlit {
         let discs = |gap: i32| {
             if thickness > 0 {
@@ -817,6 +841,10 @@ pub fn export(
         }
     }
     for (i, (layer, &at)) in eval.layers.iter().zip(&layout.layer_at).enumerate() {
+        // A printed layer (a mixed stack) isn't cut.
+        if piece.make.printed(i).is_some() {
+            continue;
+        }
         let w = layer.written.written();
         let tabbed = piece.make.tabs
             && !matches!(piece.outline, Outline::Silhouette { .. })
@@ -2223,7 +2251,12 @@ pub fn plan_sheets_woods(
     let (w, h) = piece.outline.size();
     let fence = fenced(piece, stock);
     let n = piece.layers.len();
-    let mut kinds: Vec<PartKind> = (0..n).rev().map(PartKind::Layer).collect();
+    // Printed layers (a mixed stack) aren't cut.
+    let mut kinds: Vec<PartKind> = (0..n)
+        .rev()
+        .filter(|&i| piece.make.printed(i).is_none())
+        .map(PartKind::Layer)
+        .collect();
     let frame = frame_rings(piece, stock, thickness);
     if let Some(extra) = frame {
         // After the layers: the plain rings, then the lip.

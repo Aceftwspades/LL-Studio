@@ -67,10 +67,25 @@ pub(crate) const RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// whose mesh isn't watertight, [`ThreeMfError::TooLarge`] past `u32`
 /// indices, [`ThreeMfError::Zip`] if packaging fails.
 pub fn three_mf(parts: &[Part<'_>]) -> Result<Vec<u8>, ThreeMfError> {
+    package(parts, None)
+}
+
+/// Parts as one object named `name`, each a component of it placed at its
+/// own `at` (a slicer keeps them where they are relative to each other, as
+/// parts of one model it can give each a filament: a colour relief's
+/// bands, stacked).
+///
+/// # Errors
+/// As [`three_mf`].
+pub fn three_mf_assembly(name: &str, parts: &[Part<'_>]) -> Result<Vec<u8>, ThreeMfError> {
+    package(parts, Some(name))
+}
+
+fn package(parts: &[Part<'_>], assembly: Option<&str>) -> Result<Vec<u8>, ThreeMfError> {
     if parts.is_empty() {
         return Err(ThreeMfError::Empty);
     }
-    let model = model(parts)?;
+    let model = model(parts, assembly)?;
     let zerr = |e: &dyn std::fmt::Display| ThreeMfError::Zip(e.to_string());
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, body) in [
@@ -108,8 +123,9 @@ fn options() -> SimpleFileOptions {
         .system(zip::System::Unix)
 }
 
-/// The model part's XML.
-fn model(parts: &[Part<'_>]) -> Result<String, ThreeMfError> {
+/// The model part's XML: each part its own build item, or with an
+/// `assembly` name, all of them components of one object.
+fn model(parts: &[Part<'_>], assembly: Option<&str>) -> Result<String, ThreeMfError> {
     // Materials in first-use order.
     let mut materials: Vec<(&str, [u8; 4])> = Vec::new();
     let index: Vec<usize> = parts
@@ -173,6 +189,29 @@ fn model(parts: &[Part<'_>]) -> Result<String, ThreeMfError> {
             );
         }
         s.push_str("    </triangles>\n   </mesh>\n  </object>\n");
+    }
+    if let Some(name) = assembly {
+        let id = parts.len() + 2;
+        let _ = writeln!(
+            s,
+            "  <object id=\"{id}\" type=\"model\" name=\"{}\">\n   <components>",
+            escape(name)
+        );
+        for (k, p) in parts.iter().enumerate() {
+            let _ = writeln!(
+                s,
+                "    <component objectid=\"{}\" transform=\"1 0 0 0 1 0 0 0 1 {} {} {}\"/>",
+                k + 2,
+                dec(p.at[0]),
+                dec(p.at[1]),
+                dec(p.at[2])
+            );
+        }
+        s.push_str("   </components>\n  </object>\n");
+        s.push_str(" </resources>\n <build>\n");
+        let _ = writeln!(s, "  <item objectid=\"{id}\"/>");
+        s.push_str(" </build>\n</model>\n");
+        return Ok(s);
     }
     s.push_str(" </resources>\n <build>\n");
     for (k, p) in parts.iter().enumerate() {
@@ -269,6 +308,32 @@ mod tests {
                 &rest[..rest.find('"').unwrap_or(0)]
             })
             .collect()
+    }
+
+    #[test]
+    fn an_assembly_is_one_object_of_stacked_parts() {
+        let (a, b) = (block(10_000, 3_000), block(10_000, 3_000));
+        let part = |name: &str, solid, z| Part {
+            name: name.to_owned(),
+            solid,
+            material: "PLA".to_owned(),
+            colour: [0, 0, 0, 255],
+            at: [1_000, 2_000, z],
+        };
+        let bytes = three_mf_assembly("relief", &[part("L1", &a, 0), part("L2", &b, 0)])
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        let files = unzip(&bytes);
+        let model = &files
+            .iter()
+            .find(|(n, _)| n == "3D/3dmodel.model")
+            .unwrap_or_else(|| unreachable!())
+            .1;
+        // Two meshes, one object of two components, one build item.
+        assert_eq!(model.matches("<mesh>").count(), 2);
+        assert_eq!(model.matches("<component ").count(), 2);
+        assert_eq!(attrs(model, "objectid"), ["2", "3", "4"]);
+        assert!(model.contains("name=\"relief\""));
+        assert!(model.contains("transform=\"1 0 0 0 1 0 0 0 1 1 2 0\""));
     }
 
     #[test]

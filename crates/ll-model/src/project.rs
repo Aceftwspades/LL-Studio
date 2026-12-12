@@ -238,6 +238,10 @@ pub struct MakeOptions {
     /// (None: Bambu PLA Basic Black). Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub print_filament: Option<PrintFilament>,
+    /// Layers printed as plates instead of cut from wood (a mixed stack,
+    /// PLAN M8), each in its own filament. Not written when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub printed_layers: Vec<PrintedLayer>,
     /// Rings of LEDs in the gaps (PLAN §9.2's room for LEDs): which gap
     /// and which strip. The gaps' depths are the piece's own
     /// (`Piece::gaps`); these say what goes in them. Not written when
@@ -320,6 +324,25 @@ impl MakeOptions {
     }
 }
 
+/// A layer printed instead of cut (a mixed stack).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintedLayer {
+    /// The layer, 0 the back.
+    pub layer: u32,
+    /// Its filament.
+    pub filament: PrintFilament,
+}
+
+impl MakeOptions {
+    /// Whether layer `i` (0 the back) is printed rather than cut.
+    #[must_use]
+    pub fn printed(&self, i: usize) -> Option<&PrintedLayer> {
+        self.printed_layers
+            .iter()
+            .find(|p| usize::try_from(p.layer).is_ok_and(|l| l == i))
+    }
+}
+
 /// A filament picked for printed parts (PLAN §9.2's catalogue).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrintFilament {
@@ -358,6 +381,7 @@ impl Default for MakeOptions {
             comb_fit_um: None,
             diffuser_um: None,
             print_filament: None,
+            printed_layers: Vec::new(),
             led_rings: Vec::new(),
             led_clearance_um: None,
             backlight_strip: None,

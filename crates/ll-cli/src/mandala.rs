@@ -84,6 +84,11 @@ pub(crate) struct Options {
     pub(crate) deco: bool,
     /// `--style hyperbolic`: {p, q} tilings of the Poincaré disc.
     pub(crate) hyperbolic: bool,
+    /// `--print-layer N[=FILAMENT]`: layers printed as plates instead of
+    /// cut (layer number, 1 = back, 0 = the front; the filament's name).
+    pub(crate) print_layers: Vec<(usize, Option<String>)>,
+    /// `--relief`: the layers as one printed colour relief, too.
+    pub(crate) relief: bool,
     /// `--texture`: an engrave texture on the back layer.
     pub(crate) texture: Option<ll_gen::texture::Kind>,
     /// `--texture-tone`: where the texture is dark.
@@ -260,6 +265,8 @@ impl Default for Options {
             isohedral: false,
             regionfill: false,
             texture: None,
+            relief: false,
+            print_layers: Vec::new(),
             texture_tone: ll_gen::texture::Tone::Sun,
             faceted: false,
             seed: 1,
@@ -617,6 +624,27 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         let f = crate::filaments::pick(name, o.bambu_profiles.as_deref())?;
         p.make.print_filament = Some(ll_engine::filament::record(&f));
     }
+    // A mixed stack: the layers printed instead of cut.
+    for (k, name) in &o.print_layers {
+        let n = p.layers.len();
+        let layer = if *k == 0 { n } else { *k };
+        if layer > n {
+            return Err(format!(
+                "--print-layer: there is no layer {layer} (the piece has {n})"
+            ));
+        }
+        let f = match name {
+            Some(name) => crate::filaments::pick(name, o.bambu_profiles.as_deref())?,
+            None => ll_print::printer::PLA_BASIC_JADE_WHITE,
+        };
+        p.make
+            .printed_layers
+            .retain(|l| l.layer as usize != layer - 1);
+        p.make.printed_layers.push(ll_model::project::PrintedLayer {
+            layer: u32::try_from(layer - 1).unwrap_or(0),
+            filament: ll_engine::filament::record(&f),
+        });
+    }
     let others = other_woods(o)?;
     let wood_of = wood_of_layers(o, p.layers.len(), &others)?;
     // Checked with the strictest rules of every wood used.
@@ -844,6 +872,31 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "info: jig corners: not needed; the piece gets a whole fence ring (or arcs, if round) on the sheet."
                     .to_owned(),
             );
+        }
+    }
+    for pl in &p.make.printed_layers {
+        let i = pl.layer as usize;
+        match ll_engine::relief::layer_plate(&p, &eval, i, o.thickness) {
+            Ok((_, bytes, words)) => {
+                report.push(format!(
+                    "info: printed layer {}: L{}_plate.3mf, printed instead of cut (no sheet for it): {words}.",
+                    i + 1,
+                    i + 1
+                ));
+                prints.push((format!("L{}_plate.3mf", i + 1), bytes));
+            }
+            Err(e) => return Err(format!("--print-layer: {e}")),
+        }
+    }
+    if o.relief {
+        match ll_engine::relief::relief(&p, &eval, o.thickness) {
+            Ok((_, bytes, words)) => {
+                report.push(format!(
+                    "info: colour relief: relief.3mf, the layers as one print, face up: {words}. Give each band its filament in the slicer (back dark, front light by default)."
+                ));
+                prints.push(("relief.3mf".to_owned(), bytes));
+            }
+            Err(e) => report.push(format!("warning: colour relief: {e}.")),
         }
     }
     if p.make.printed_diffuser {
@@ -1715,6 +1768,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 _ => return Err("--assembly must be spaced or glued".to_owned()),
             },
             "--out-dir" => dir = val.ok_or("--out-dir needs a folder")?.clone(),
+            "--relief" => {
+                o.relief = true;
+                i += 1;
+                continue;
+            }
             "--tabs" => {
                 o.tabs = true;
                 i += 1;
@@ -1896,6 +1954,22 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 };
                 o.region_fills
                     .push((name.to_owned(), family.to_owned(), at));
+            }
+            "--print-layer" => {
+                let v = val
+                    .ok_or("--print-layer needs N or N=FILAMENT, e.g. 3 or front=PLA Basic Red")?;
+                let (n, f) = v
+                    .split_once('=')
+                    .map_or((v.as_str(), None), |(n, f)| (n, Some(f.to_owned())));
+                let n = if n == "front" {
+                    0
+                } else {
+                    n.parse::<usize>()
+                        .ok()
+                        .filter(|&k| k >= 1)
+                        .ok_or("--print-layer: N is a layer number (1 = back) or `front`")?
+                };
+                o.print_layers.push((n, f));
             }
             "--layer-material" => {
                 let v = val.ok_or("--layer-material needs N=ID, e.g. front=walnut-3mm-20w")?;

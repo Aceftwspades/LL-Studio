@@ -19,6 +19,7 @@
 //! - [`keyhole`]: the frame back's printed keyhole insert.
 //! - [`pack`]: several parts on as few plates as they fit, in 45° turns.
 //! - [`printer`]: printer and filament built-ins (the X2D).
+//! - [`relief`]: a layered piece as one colour relief, a band per layer.
 //! - [`stl`]: binary STL, one solid per file (the last resort, PLAN §9.2
 //!   Exports 3).
 //! - [`threemf`]: generic 3MF (core specification 1.3), several named,
@@ -40,6 +41,7 @@ pub mod jig;
 pub mod keyhole;
 pub mod pack;
 pub mod printer;
+pub mod relief;
 pub mod stl;
 pub mod threemf;
 

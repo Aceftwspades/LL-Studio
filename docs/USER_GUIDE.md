@@ -158,6 +158,10 @@ On a Mac: unzip `ll-studio-…-macos-universal.zip` and drag `LL Studio.app` to 
 
 A maze: `ll-cli mandala --style maze --diameter 220` makes a stack of round theta mazes, rings of passages round an open centre, coarse in front of fine, so you look down through one into the next; each has exactly one way from the rim to the centre.
 
+Mixed stacks: add `--print-layer N` to print layer N (1 is the back, or `front`) instead of cutting it, as a plate as thick as the wood; add `=` and a filament to choose its colour, e.g. `--print-layer front=PLA Basic Red`. Repeat it for more layers. The printed layer drops out of the cut files and comes as `LN_plate.3mf`; it stacks on the same spacers as the wood.
+
+Colour relief: add `--relief` to a mandala (up to 246 mm) and you also get `relief.3mf`, the whole piece as one print made face up, a band of colour per layer. Open it in Bambu Studio, give each band (`L1_relief` at the back to the front band) a filament from the AMS, and print: it changes filament once per layer. Nothing needs supports: each band is filled in under the layers in front of it.
+
 Engrave textures: add `--texture stipple`, `--texture halftone` or `--texture hatch` to any mandala to engrave a tone into the back layer where it shows through the layers in front (nothing is engraved under wood that hides it). `--texture-tone` chooses where it is dark: `sun` (the centre, the default), `rim`, `rings` or `flat`. The engraving is a filled black layer in the cut file; set it to Fill in LightBurn with your engrave settings, and run it before the cuts.
 
 Region fills: `ll-cli mandala --style regionfill` crosses each layer with a few smooth strings that cut it into regions, and fills every region with its own small pattern (orbs, stripes, scales, honeycomb, waves, diamonds, bricks or checks), each region keeping a border of wood along its strings; coarse patterns in front, fine at the back.
