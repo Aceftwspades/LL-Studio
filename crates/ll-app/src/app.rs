@@ -153,6 +153,8 @@ enum Style {
     RegionFill,
     /// Single-line kolams.
     Kolam,
+    /// A glued topographic relief.
+    Topo,
 }
 
 impl Style {
@@ -192,6 +194,7 @@ impl Style {
             Style::Isohedral => "Isohedral tessellation",
             Style::RegionFill => "Region fills",
             Style::Kolam => "Kolam",
+            Style::Topo => "Topographic relief",
         }
     }
 }
@@ -276,6 +279,7 @@ fn new_document_shaped(
         Style::Isohedral => ll_gen::recipe::isohedral_piece(layers, d, gap, wood),
         Style::RegionFill => ll_gen::recipe::regionfill_piece(layers, d, gap, wood),
         Style::Kolam => ll_gen::recipe::kolam_piece(layers, d, gap, wood),
+        Style::Topo => ll_gen::recipe::topo_piece(layers, d, gap, wood),
         Style::Lsystem => {
             ll_gen::recipe::lsystem_piece(layers, d, gap, wood, ll_gen::lsystem::Preset::Tree)
         }
@@ -1928,6 +1932,7 @@ impl App {
                         Style::Isohedral,
                         Style::RegionFill,
                         Style::Kolam,
+                        Style::Topo,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,

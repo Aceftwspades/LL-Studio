@@ -48,6 +48,7 @@ pub mod text;
 pub mod texture;
 pub mod tidy;
 pub mod tiles;
+pub mod topo;
 pub mod tracery;
 pub mod truchet;
 pub mod voronoi;

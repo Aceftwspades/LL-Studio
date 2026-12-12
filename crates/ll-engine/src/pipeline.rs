@@ -1476,13 +1476,28 @@ pub struct ValidateLayerIn {
     pub written: Up,
     /// S1.
     pub setup: Up,
+    /// The layer may be several pieces, each resting on the layer below
+    /// (a glued topographic relief's islands): not checked for loose
+    /// pieces (the glue stage checks each is held).
+    pub islands: bool,
 }
 
 impl Canon for ValidateLayerIn {
     fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
         e.field(&self.written)?;
-        e.field(&self.setup)
+        e.field(&self.setup)?;
+        e.field(&self.islands)
     }
+}
+
+/// Whether `layer` of `piece` may be islands: a glued piece whose layer is
+/// all topographic bands.
+fn islands(piece: &Piece, layer: usize) -> bool {
+    piece.assembly == ll_model::project::Assembly::Glued
+        && piece
+            .layers
+            .get(layer)
+            .is_some_and(|l| !l.bands.is_empty() && l.bands.iter().all(|b| b.family == "topo"))
 }
 
 impl StageInputs for ValidateLayerIn {
@@ -1492,7 +1507,11 @@ impl StageInputs for ValidateLayerIn {
 fn validate_layer(i: &ValidateLayerIn) -> Result<Vec<Finding>, EvalError> {
     let m = &i.written.written().material;
     let s = i.setup.setup();
-    let mut f = connectivity(m);
+    let mut f = if i.islands {
+        Vec::new()
+    } else {
+        connectivity(m)
+    };
     // Grain-aware: walls bridging across the grain need a × w on solid wood.
     f.extend(min_width_grain(
         m,
@@ -2011,6 +2030,7 @@ impl Evaluator {
                     let input = ValidateLayerIn {
                         written: wr,
                         setup: setup.clone(),
+                        islands: islands(piece, i),
                     };
                     validated[i] = self.need(w, Scope::Layer(i), input, s_validate_layer)?;
                 }

@@ -27,7 +27,7 @@ use crate::vortex::{VortexSpec, holes as vortex_holes};
 use crate::web::{WebSpec, web};
 use ll_core::geom::Contour;
 use ll_core::geom::Point;
-use ll_core::ops::Shape;
+use ll_core::ops::{OpError, Shape};
 use ll_model::project::{Band, Outline, ParamKey, ParamValue};
 use std::collections::BTreeMap;
 
@@ -54,8 +54,9 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 39] = [
+pub const FAMILIES: [&str; 40] = [
     "lace",
+    "topo",
     "kolam",
     "texture",
     "regionfill",
@@ -1233,6 +1234,34 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
             Ok(BandHoles {
                 shapes: crate::growth::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
                     .map_err(|e| FamilyError::Geometry(e.to_string()))?,
+                ..BandHoles::default()
+            })
+        }
+        "topo" => {
+            let levels = p.count("levels", 6, (1, 12))?;
+            let level = p.count("level", 1, (0, 12))?;
+            let spec = crate::topo::Spec {
+                diameter: d,
+                rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
+                level: level.max(1),
+                levels,
+                seed: band.seed,
+                wall: p.len("wall", 2_500, (500, 20_000))?,
+            };
+            let geometry = |e: OpError| FamilyError::Geometry(e.to_string());
+            if level == 0 {
+                // The backer: whole, scored with the first level's outline.
+                return Ok(BandHoles {
+                    score: crate::topo::guides(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
+                        .map_err(geometry)?,
+                    ..BandHoles::default()
+                });
+            }
+            let (holes, guides) =
+                crate::topo::layer(&spec, ctx.min_gap, &ctx.grain, ctx.tol).map_err(geometry)?;
+            Ok(BandHoles {
+                shapes: holes,
+                score: guides,
                 ..BandHoles::default()
             })
         }

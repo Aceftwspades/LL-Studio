@@ -109,13 +109,40 @@ pub fn holes(
             break;
         }
     }
-    // The opening leaves V-notches between the discs it rounds wood
-    // with; a last closing fills them (it can't narrow anything). Where
-    // two holes nearly meet, the closing brings back the thin wall the
-    // opening took (a waist too narrow to cut, between walls too thin to
-    // keep): there the wall is thickened to the wall rule instead, and
-    // the clean-up tried again (wood only grows, so it settles).
-    let mut closed = offset(&offset(&wood, half_gap, tol)?, -half_gap, tol)?;
+    let closed = settle(&wood, wall, min_gap, grain, tol)?;
+    let wood: Vec<Shape> = closed.iter().map(|p| thin(p, f64::from(tol))).collect();
+    let mut pieces: Vec<(i64, Shape)> = wood
+        .into_iter()
+        .map(|p| (total_area2(std::slice::from_ref(&p)), p))
+        .collect();
+    pieces.sort_by_key(|(a, _)| core::cmp::Reverse(*a));
+    let joined: Vec<Shape> = pieces.into_iter().take(1).map(|(_, p)| p).collect();
+    let raw = boolean(&window, &joined, Bool::Difference)?;
+    let thinned: Vec<Shape> = raw.iter().map(|h| thin(h, f64::from(tol))).collect();
+    Ok(boolean(&thinned, &[], Bool::Union)?
+        .into_iter()
+        .filter(|h| total_area2(std::slice::from_ref(h)) / 2 >= HOLE_MIN)
+        .collect())
+}
+
+/// After an opening: a last closing fills the V-notches left between the
+/// discs it rounds wood with (it can't narrow anything). Where two holes
+/// nearly meet, the closing brings back the thin wall the opening took (a
+/// waist too narrow to cut, between walls too thin to keep): there the
+/// wall is thickened to the wall rule instead, and the closing repeated
+/// (wood only grows, so it settles; at most six times).
+///
+/// # Errors
+/// A geometry failure.
+pub fn settle(
+    wood: &[Shape],
+    wall: i32,
+    min_gap: i32,
+    grain: &Grain,
+    tol: i32,
+) -> Result<Vec<Shape>, OpError> {
+    let half_gap = min_gap / 2 + 2 * tol;
+    let mut closed = offset(&offset(wood, half_gap, tol)?, -half_gap, tol)?;
     for _ in 0..6 {
         let opened = crate::landscape::open_land(&closed, wall, grain, tol)?;
         // Only walls as big as the width check reports (half the width
@@ -133,19 +160,7 @@ pub fn holes(
         let grown = boolean(&closed, &thick, Bool::Union)?;
         closed = offset(&offset(&grown, half_gap, tol)?, -half_gap, tol)?;
     }
-    let wood: Vec<Shape> = closed.iter().map(|p| thin(p, f64::from(tol))).collect();
-    let mut pieces: Vec<(i64, Shape)> = wood
-        .into_iter()
-        .map(|p| (total_area2(std::slice::from_ref(&p)), p))
-        .collect();
-    pieces.sort_by_key(|(a, _)| core::cmp::Reverse(*a));
-    let joined: Vec<Shape> = pieces.into_iter().take(1).map(|(_, p)| p).collect();
-    let raw = boolean(&window, &joined, Bool::Difference)?;
-    let thinned: Vec<Shape> = raw.iter().map(|h| thin(h, f64::from(tol))).collect();
-    Ok(boolean(&thinned, &[], Bool::Union)?
-        .into_iter()
-        .filter(|h| total_area2(std::slice::from_ref(h)) / 2 >= HOLE_MIN)
-        .collect())
+    Ok(closed)
 }
 
 /// Douglas–Peucker on one closed ring: drops points within `tol` of the

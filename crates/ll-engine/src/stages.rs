@@ -91,7 +91,7 @@ pub const STAGE_VERSION_VALIDATE_QUICK: u32 = 1;
 /// S10 ValidateFull.
 pub const STAGE_VERSION_VALIDATE_FULL: u32 = 1;
 /// S10b ValidateLayer.
-pub const STAGE_VERSION_VALIDATE_LAYER: u32 = 4;
+pub const STAGE_VERSION_VALIDATE_LAYER: u32 = 5;
 /// S11 Glue.
 pub const STAGE_VERSION_GLUE: u32 = 3;
 /// S12 Nest.

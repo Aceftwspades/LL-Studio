@@ -1364,6 +1364,41 @@ pub fn with_texture(
     piece
 }
 
+/// A **topographic relief** ([`crate::topo`]) `diameter` µm across,
+/// `layers` deep (2–9), **glued**: a backer scored with the first level's
+/// outline, then each layer the land above its contour level of one
+/// seeded island terrain, every layer a step inside the one below and
+/// scored with the outline of the layer above (so its islands go back in
+/// place). A layer may be several pieces, each resting on the one below.
+pub fn topo_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    let n = layers.clamp(2, 9);
+    let levels = i64::from(n - 1);
+    let plans: Vec<LayerPlan> = (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let params = vec![
+                ("rim", len(MANDALA_RIM)),
+                ("level", ParamValue::Int(i64::from(i))),
+                ("levels", ParamValue::Int(levels)),
+                ("wall", len(wood.wall)),
+            ];
+            let mut b = (*band(100 + i, "topo", params)).clone();
+            // One terrain for every layer.
+            b.seed = 97;
+            (role, vec![Arc::new(b)])
+        })
+        .collect();
+    let mut p = piece_from(plans, diameter, gap);
+    p.assembly = Assembly::Glued;
+    p
+}
+
 /// A **kolam stack** ([`crate::kolam`]) `diameter` µm across, `layers`
 /// deep (2–9): a plain backer, then single-line kolams on diamond grids of
 /// dots, 3 a side in front and one more on each layer going back (as many
