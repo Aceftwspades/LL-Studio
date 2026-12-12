@@ -158,6 +158,8 @@ On a Mac: unzip `ll-studio-…-macos-universal.zip` and drag `LL Studio.app` to 
 
 A maze: `ll-cli mandala --style maze --diameter 220` makes a stack of round theta mazes, rings of passages round an open centre, coarse in front of fine, so you look down through one into the next; each has exactly one way from the rim to the centre.
 
+Engrave textures: add `--texture stipple`, `--texture halftone` or `--texture hatch` to any mandala to engrave a tone into the back layer where it shows through the layers in front (nothing is engraved under wood that hides it). `--texture-tone` chooses where it is dark: `sun` (the centre, the default), `rim`, `rings` or `flat`. The engraving is a filled black layer in the cut file; set it to Fill in LightBurn with your engrave settings, and run it before the cuts.
+
 Region fills: `ll-cli mandala --style regionfill` crosses each layer with a few smooth strings that cut it into regions, and fills every region with its own small pattern (orbs, stripes, scales, honeycomb, waves, diamonds, bricks or checks), each region keeping a border of wood along its strings; coarse patterns in front, fine at the back.
 
 Isohedral tessellations: `ll-cli mandala --style isohedral` covers each layer with copies of one tile whose edges are bent into waves that interlock with its neighbours, as in tessellation art; every layer uses its own symmetry (wallpaper group), the biggest tiles in front. Thin legs and tails are trimmed to what the wood can hold.

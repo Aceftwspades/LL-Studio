@@ -84,6 +84,10 @@ pub(crate) struct Options {
     pub(crate) deco: bool,
     /// `--style hyperbolic`: {p, q} tilings of the Poincaré disc.
     pub(crate) hyperbolic: bool,
+    /// `--texture`: an engrave texture on the back layer.
+    pub(crate) texture: Option<ll_gen::texture::Kind>,
+    /// `--texture-tone`: where the texture is dark.
+    pub(crate) texture_tone: ll_gen::texture::Tone,
     /// `--style regionfill`: region fills.
     pub(crate) regionfill: bool,
     /// `--style isohedral`: isohedral tessellations.
@@ -255,6 +259,8 @@ impl Default for Options {
             growth: false,
             isohedral: false,
             regionfill: false,
+            texture: None,
+            texture_tone: ll_gen::texture::Tone::Sun,
             faceted: false,
             seed: 1,
             no_sun: false,
@@ -498,6 +504,11 @@ pub(crate) fn piece(o: &Options) -> Piece {
                 *band = ll_model::imported::with_title(band, t, o.rect.is_none());
             }
         }
+    }
+    // An engrave texture on the back layer, where the layers in front
+    // let it show.
+    if let Some(kind) = o.texture {
+        p = ll_gen::recipe::with_texture(p, kind, o.texture_tone);
     }
     p.make.fence = o.fence;
     p.make.frame = o.frame;
@@ -1759,6 +1770,17 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 (o.opart, o.bokeh, o.chladni) = (false, false, false);
                 o.shape = Some(o.shape.take().flatten());
                 o.folk = Some(p.name.to_owned());
+            }
+            "--texture" => {
+                o.texture = Some(
+                    val.and_then(|v| ll_gen::texture::Kind::parse(v))
+                        .ok_or("--texture must be stipple, halftone or hatch")?,
+                );
+            }
+            "--texture-tone" => {
+                o.texture_tone = val
+                    .and_then(|v| ll_gen::texture::Tone::parse(v))
+                    .ok_or("--texture-tone must be sun, rim, rings or flat")?;
             }
             "--lsystem" => {
                 o.lsystem = Some(

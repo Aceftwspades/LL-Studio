@@ -54,8 +54,9 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 37] = [
+pub const FAMILIES: [&str; 38] = [
     "lace",
+    "texture",
     "regionfill",
     "isohedral",
     "growth",
@@ -179,6 +180,8 @@ pub struct BandHoles {
     pub solid: Vec<Point>,
     /// Lines to score on the face, not cut (an engraved curve).
     pub score: Vec<Contour>,
+    /// Areas to engrave on the face (filled), not cut: engrave textures.
+    pub engrave: Vec<Shape>,
 }
 
 /// Rules a band needs from the profiles, and what it may know of the
@@ -285,6 +288,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 shapes: opened.holes,
                 solid: opened.solid,
                 score: Vec::new(),
+                engrave: Vec::new(),
             })
         }
         "dots" => {
@@ -366,6 +370,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 shapes: opened.holes,
                 solid: opened.solid,
                 score: Vec::new(),
+                engrave: Vec::new(),
             })
         }
         "penrose" => {
@@ -398,6 +403,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 shapes: opened.holes,
                 solid: opened.solid,
                 score: Vec::new(),
+                engrave: Vec::new(),
             })
         }
         "kumiko" => {
@@ -450,6 +456,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 shapes: opened.holes,
                 solid: opened.solid,
                 score: Vec::new(),
+                engrave: Vec::new(),
             })
         }
         "checker" => {
@@ -481,6 +488,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 shapes: opened.holes,
                 solid: opened.solid,
                 score: Vec::new(),
+                engrave: Vec::new(),
             })
         }
         "curve" => {
@@ -541,6 +549,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 shapes,
                 solid: Vec::new(),
                 score: Vec::new(),
+                engrave: Vec::new(),
             })
         }
         "moire" => {
@@ -588,6 +597,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 shapes: opened.holes,
                 solid: opened.solid,
                 score: Vec::new(),
+                engrave: Vec::new(),
             })
         }
         "dotfield" => {
@@ -862,6 +872,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 shapes: opened.holes,
                 solid: opened.solid,
                 score: Vec::new(),
+                engrave: Vec::new(),
             })
         }
         "interference" => {
@@ -894,6 +905,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 shapes: opened.holes,
                 solid: opened.solid,
                 score: Vec::new(),
+                engrave: Vec::new(),
             })
         }
         "doyle" => {
@@ -992,6 +1004,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 shapes: opened.holes,
                 solid: opened.solid,
                 score: Vec::new(),
+                engrave: Vec::new(),
             })
         }
         "islamic" => {
@@ -1042,6 +1055,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 shapes: opened.holes,
                 solid: opened.solid,
                 score: Vec::new(),
+                engrave: Vec::new(),
             })
         }
         "rosette" => {
@@ -1096,6 +1110,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 shapes: opened.holes,
                 solid: opened.solid,
                 score: Vec::new(),
+                engrave: Vec::new(),
             })
         }
         "flower" => {
@@ -1134,6 +1149,7 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 shapes: opened.holes,
                 solid: opened.solid,
                 score: Vec::new(),
+                engrave: Vec::new(),
             })
         }
         "vortex" => {
@@ -1216,6 +1232,35 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
             Ok(BandHoles {
                 shapes: crate::growth::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
                     .map_err(|e| FamilyError::Geometry(e.to_string()))?,
+                ..BandHoles::default()
+            })
+        }
+        "texture" => {
+            let named = |key: &str| match band.params.get(&ParamKey(key.to_owned())) {
+                None => Ok(None),
+                Some(ParamValue::Text(t)) => Ok(Some(t.clone())),
+                Some(_) => Err(bad(key, "needs a name")),
+            };
+            let kind = match named("kind")? {
+                None => crate::texture::Kind::Stipple,
+                Some(t) => crate::texture::Kind::parse(&t)
+                    .ok_or_else(|| bad("kind", "must be stipple, halftone or hatch"))?,
+            };
+            let tone = match named("tone")? {
+                None => crate::texture::Tone::Sun,
+                Some(t) => crate::texture::Tone::parse(&t)
+                    .ok_or_else(|| bad("tone", "must be sun, rim, rings or flat"))?,
+            };
+            let m = crate::texture::marks(&crate::texture::Spec {
+                radius: d / 2,
+                kind,
+                tone,
+                spacing: p.len("spacing", 1_500, (500, 20_000))?,
+                dot: p.len("dot", 500, (250, 5_000))?,
+                seed: band.seed,
+            });
+            Ok(BandHoles {
+                engrave: m,
                 ..BandHoles::default()
             })
         }

@@ -20,7 +20,7 @@ use crate::key::{Lod, StageInputs, StageKey, stage_key};
 use ll_core::compose::cut_holes;
 use ll_core::flatten::{area2, flatten};
 use ll_core::geom::{Contour, Point};
-use ll_core::ops::{Bool, OpError, Shape, boolean};
+use ll_core::ops::{Bool, OpError, Shape, boolean, offset};
 use ll_core::validate::{
     Finding, connectivity, erode_for_view, glue_coverage, glue_zone, min_gap, min_width_grain,
     outside,
@@ -236,6 +236,9 @@ pub struct LayerGeom {
     /// Lines the bands score on the face rather than cut (a family's
     /// engraved curve), at design size.
     pub score: Vec<Contour>,
+    /// Areas the bands engrave on the face (engrave textures), kept 0.5 mm
+    /// clear of every cut edge and off wood the layer in front hides.
+    pub engrave: Vec<Shape>,
 }
 
 /// S5 output: H_i, the area hidden by the layers in front (not yet clipped to
@@ -266,6 +269,8 @@ pub struct Written {
     pub material: Vec<Shape>,
     /// Score lines on the top face (spacer locators).
     pub score: Vec<Contour>,
+    /// Areas engraved on the top face (filled; engrave textures).
+    pub engrave: Vec<Shape>,
 }
 
 /// S11 output for a glued pair (layer i and the layer glued on it).
@@ -308,11 +313,12 @@ impl Output {
     pub fn bytes(&self) -> u64 {
         64 + match self {
             Output::Setup(_) => 0,
-            Output::Layer(l) => shape_bytes(&l.material),
+            Output::Layer(l) => shape_bytes(&l.material) + shape_bytes(&l.engrave),
             Output::Cover(c) => shape_bytes(&c.hidden),
             Output::Construct(c) => u64::try_from(c.spacers.len() * 8).unwrap_or(0),
             Output::Written(w) => {
                 shape_bytes(&w.material)
+                    + shape_bytes(&w.engrave)
                     + u64::try_from(w.score.iter().map(|c| c.segs.len() * 32).sum::<usize>())
                         .unwrap_or(0)
             }
@@ -437,6 +443,10 @@ impl Canon for ComposeIn {
 /// holes lie inside the front's, so the front's wood never covers them and
 /// waiting for it would only slow the layers down.
 fn reads_front(bands: &[Arc<Band>], front: &[Arc<Band>]) -> bool {
+    // An engrave texture is kept to what the layer in front leaves in view.
+    if bands.iter().any(|b| b.family == "texture") {
+        return true;
+    }
     if bands.iter().any(|b| ll_model::imported::bridged(b)) {
         return true;
     }
@@ -850,6 +860,7 @@ fn compose_silhouette(
         filled: solid,
         failures,
         score: Vec::new(),
+        engrave: Vec::new(),
     })
 }
 
@@ -862,6 +873,7 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
             filled: Vec::new(),
             failures: vec!["only round outlines are supported for now".to_owned()],
             score: Vec::new(),
+            engrave: Vec::new(),
         });
     };
     let ctx = Ctx {
@@ -944,6 +956,7 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
             filled: Vec::new(),
             failures,
             score,
+            engrave: Vec::new(),
         });
     }
     if let Outline::Silhouette { frame, .. } = &i.outline {
@@ -998,6 +1011,7 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
     }
     let (mut all, mut shapes, mut solid) = (Vec::new(), Vec::new(), Vec::new());
     let mut score = Vec::new();
+    let mut engrave = Vec::new();
     for b in &i.bands {
         match holes(b, &i.outline, &ctx) {
             Ok(h) => {
@@ -1005,6 +1019,7 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
                 shapes.extend(h.shapes);
                 solid.extend(h.solid);
                 score.extend(h.score);
+                engrave.extend(h.engrave);
             }
             Err(e) => failures.push(format!("the {} pattern: {e}", b.family)),
         }
@@ -1021,13 +1036,26 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
         c.material = boolean(&c.material, &shapes, Bool::Difference)?;
     }
     c.filled.extend(solid);
+    if !engrave.is_empty() {
+        // On the wood only, 0.5 mm clear of every cut edge (a burn at the
+        // edge chars it), and not where the layer in front hides it.
+        let inset = offset(&c.material, -ENGRAVE_CLEAR, tol(lod))?;
+        engrave = boolean(&engrave, &inset, Bool::Intersect)?;
+        if let Some(front) = ctx.cover {
+            engrave = boolean(&engrave, front, Bool::Difference)?;
+        }
+    }
     Ok(LayerGeom {
         material: c.material,
         filled: c.filled,
         failures,
         score,
+        engrave,
     })
 }
+
+/// How far engraving keeps from a cut edge, µm.
+const ENGRAVE_CLEAR: i32 = 500;
 
 /// `text` as scored outlines along the bottom of a `frame` µm frame round
 /// `outline`, capitals 35% of the frame (2.5–6 mm, smaller to fit): round
@@ -1416,6 +1444,7 @@ fn finalize(i: &FinalizeIn, lod: Lod) -> Result<Written, EvalError> {
     // M_i keeps the composed material; snapping arrives with the arrangement.
     // Pin holes are cut out of the material: they become inner cuts.
     let mut material = i.layer.layer().material.clone();
+    let mut engrave = i.layer.layer().engrave.clone();
     if !i.pins.is_empty() {
         let holes: Vec<Shape> = i
             .pins
@@ -1423,9 +1452,14 @@ fn finalize(i: &FinalizeIn, lod: Lod) -> Result<Written, EvalError> {
             .map(|&c| vec![flatten(&pin_hole(c), tol(lod))])
             .collect();
         material = boolean(&material, &holes, Bool::Difference)?;
+        if !engrave.is_empty() {
+            let clear = offset(&holes, ENGRAVE_CLEAR, tol(lod))?;
+            engrave = boolean(&engrave, &clear, Bool::Difference)?;
+        }
     }
     Ok(Written {
         material,
+        engrave,
         score: i
             .spacers
             .iter()
@@ -2314,6 +2348,39 @@ pub(crate) mod tests {
                 ll_core::ops::total_area2(material).abs()
             );
         }
+    }
+
+    #[test]
+    fn an_engrave_texture_shows_only_where_the_back_is_in_view() {
+        use ll_gen::recipe::{Wood, mandala_piece, with_texture};
+        let plain = mandala_piece(3, 160_000, 6_000, Wood::PLY);
+        let p = with_texture(
+            plain.clone(),
+            ll_gen::texture::Kind::Halftone,
+            ll_gen::texture::Tone::Flat,
+        );
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        let back = e.layers[0].written.written();
+        let a = ll_core::ops::total_area2(&back.engrave);
+        assert!(a > 0, "the back is engraved");
+        // On its own wood, 0.5 mm clear of every edge.
+        let inset = offset(&back.material, -ENGRAVE_CLEAR + 20, TOL_FULL).unwrap();
+        let off = boolean(&back.engrave, &inset, Bool::Difference).unwrap();
+        assert!(ll_core::ops::total_area2(&off) < a / 1_000);
+        // Never under the wood of the layer in front.
+        let front = &e.layers[1].written.written().material;
+        let hidden = boolean(&back.engrave, front, Bool::Intersect).unwrap();
+        assert!(ll_core::ops::total_area2(&hidden) < a / 1_000);
+        // Only the back: the other layers are untouched.
+        for l in &e.layers[1..] {
+            assert!(l.written.written().engrave.is_empty());
+        }
+        let without = Evaluator::new(64 << 20)
+            .evaluate(&plain, &profiles(), Lod::Full)
+            .unwrap();
+        assert_eq!(without.layers[0].written.written().material, back.material);
     }
 
     #[test]

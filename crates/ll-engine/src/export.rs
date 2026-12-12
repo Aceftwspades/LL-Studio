@@ -343,6 +343,19 @@ fn emit_tabbed(
     Ok((pick(&inner, true), release))
 }
 
+/// A layer's face engraving (engrave textures; op 00, on its top face,
+/// before its cuts), filled.
+fn face_engrave(layer: &LayerResult) -> Vec<Contour> {
+    layer
+        .written
+        .written()
+        .engrave
+        .iter()
+        .flatten()
+        .filter_map(|p| refit(p, true, TOL_FULL))
+        .collect()
+}
+
 /// The glue-zone engrave for a layer (op 00, on its top face, before its
 /// cuts): bares the wood under the glue through any pre-sealing (PLAN §6.5).
 /// Empty unless the piece is glued with the glue map on.
@@ -814,6 +827,7 @@ pub fn export(
         // Score lines are written at design size: a locator, not a cut.
         score.extend(place(&w.score, at));
         engrave.extend(place(&glue_engrave(piece, layer), at));
+        engrave.extend(place(&face_engrave(layer), at));
     }
     // Cut order within each layer (PLAN §7.1): every contour starts at a
     // corner; holes are spread sheet-wide so heat can leave between nearby cuts.
@@ -2659,6 +2673,7 @@ pub fn export_sheets_woods(
                     release.extend(place(&r, at));
                     score.extend(place(&wr.score, at));
                     engrave.extend(place(&glue_engrave(piece, &eval.layers[*i]), at));
+                    engrave.extend(place(&face_engrave(&eval.layers[*i]), at));
                     let fenced_here = ringed(fence, frame, *i, n);
                     if fenced_here {
                         // After the layer's outline: cut inside out.

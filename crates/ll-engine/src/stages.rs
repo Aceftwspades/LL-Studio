@@ -75,7 +75,7 @@ pub const STAGE_VERSION_PROFILES: u32 = 3;
 /// S2 Arrange.
 pub const STAGE_VERSION_ARRANGE: u32 = 1;
 /// S3 Compose.
-pub const STAGE_VERSION_COMPOSE: u32 = 7;
+pub const STAGE_VERSION_COMPOSE: u32 = 8;
 /// S4 Clean.
 pub const STAGE_VERSION_CLEAN: u32 = 1;
 /// S5 Cover.
@@ -83,7 +83,7 @@ pub const STAGE_VERSION_COVER: u32 = 3;
 /// S6 Construct.
 pub const STAGE_VERSION_CONSTRUCT: u32 = 5;
 /// S7 Finalize.
-pub const STAGE_VERSION_FINALIZE: u32 = 4;
+pub const STAGE_VERSION_FINALIZE: u32 = 5;
 /// S8 Reveal.
 pub const STAGE_VERSION_REVEAL: u32 = 1;
 /// S9 ValidateQuick.
@@ -97,7 +97,7 @@ pub const STAGE_VERSION_GLUE: u32 = 3;
 /// S12 Nest.
 pub const STAGE_VERSION_NEST: u32 = 1;
 /// S13 Export.
-pub const STAGE_VERSION_EXPORT: u32 = 9;
+pub const STAGE_VERSION_EXPORT: u32 = 10;
 /// S14 Mesh2D.
 pub const STAGE_VERSION_MESH2D: u32 = 1;
 /// S15 Thumbs.

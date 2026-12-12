@@ -44,6 +44,7 @@ pub mod spectre;
 pub mod stack;
 pub mod starmap;
 pub mod text;
+pub mod texture;
 pub mod tidy;
 pub mod tiles;
 pub mod tracery;

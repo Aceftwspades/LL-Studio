@@ -1336,6 +1336,34 @@ pub fn hyperbolic_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Pie
     piece_from(plans, diameter, gap)
 }
 
+/// `piece` with an **engrave texture** ([`crate::texture`]) on its back
+/// layer: `kind` toned by `tone`, as fine as the laser's spot allows
+/// (1.5 mm spacing, 0.5 mm stipple dots). The engine keeps it to what the
+/// layer in front leaves in view.
+#[must_use]
+pub fn with_texture(
+    mut piece: Piece,
+    kind: crate::texture::Kind,
+    tone: crate::texture::Tone,
+) -> Piece {
+    let id = piece.next_id;
+    if let Some(back) = piece.layers.first_mut() {
+        let mut b = (*band(
+            id,
+            "texture",
+            vec![
+                ("kind", ParamValue::Text(kind.name().to_owned())),
+                ("tone", ParamValue::Text(tone.name().to_owned())),
+            ],
+        ))
+        .clone();
+        b.seed = 61;
+        Arc::make_mut(back).bands.push(Arc::new(b));
+        piece.next_id += 1;
+    }
+    piece
+}
+
 /// A **region fill stack** ([`crate::regionfill`]) `diameter` µm across,
 /// `layers` deep (2–9): a plain backer, then on each layer a few strings
 /// cutting the window into regions, each filled with its own pattern, the
