@@ -158,6 +158,10 @@ On a Mac: unzip `ll-studio-…-macos-universal.zip` and drag `LL Studio.app` to 
 
 A maze: `ll-cli mandala --style maze --diameter 220` makes a stack of round theta mazes, rings of passages round an open centre, coarse in front of fine, so you look down through one into the next; each has exactly one way from the rim to the centre.
 
+Region fills: `ll-cli mandala --style regionfill` crosses each layer with a few smooth strings that cut it into regions, and fills every region with its own small pattern (orbs, stripes, scales, honeycomb, waves, diamonds, bricks or checks), each region keeping a border of wood along its strings; coarse patterns in front, fine at the back.
+
+Isohedral tessellations: `ll-cli mandala --style isohedral` covers each layer with copies of one tile whose edges are bent into waves that interlock with its neighbours, as in tessellation art; every layer uses its own symmetry (wallpaper group), the biggest tiles in front. Thin legs and tails are trimmed to what the wood can hold.
+
 Leaf veins: `ll-cli mandala --style growth` grows a leaf's veins in from the rim of every layer, tapering as real veins do and joined into closed loops so nothing hangs loose; finer cells at the back.
 
 Hyperbolic tilings: `ll-cli mandala --style hyperbolic` cuts {p, q} tilings of the Poincaré disc, the tiles shrinking into the rim like Escher's *Circle Limit* prints, the biggest tiles in front.

@@ -1,0 +1,615 @@
+//! **Isohedral tessellations** (PLAN M8): one tile, its edges bent into
+//! curves, covering the plane with copies of itself and no gaps, cut as
+//! lace (each tile a hole, the bars between them wood).
+//!
+//! - **Edge rules (Heesch types):** a tile starts as a polygon. Each edge
+//!   is paired with another (or itself) by the isometry that carries the
+//!   tile onto its neighbour across that edge: a translation (T), a half
+//!   turn about the edge's midpoint (C), a turn about the corner two
+//!   edges share (C₃, C₄, C₆), a glide reflection (G), or a mirror in the
+//!   edge (which keeps it straight). One edge of each pair is drawn
+//!   freely, a wave that dies away at both corners; its partner is its
+//!   image, so neighbours fit exactly.
+//! - **Groups:** the kinds are named after the wallpaper group the
+//!   tiling has: `p1` (hexagon TTTTTT), `p2` (square TCTC), `pg` (TGTG),
+//!   `pgg` (CGCG), `cm` (a rhombus symmetric in its long diagonal,
+//!   translated), `p3` (hexagon C₃C₃C₃C₃C₃C₃), `p31m` (120° triangle,
+//!   C₃C₃ and a mirror), `p4` (square C₄C₄C₄C₄), `p4g` (right triangle,
+//!   C₄C₄ and a mirror) and `p6` (equilateral triangle C₆C₆C).
+//! - **Tiling:** grown outward from the centre by the neighbour maps,
+//!   each new tile kept once (by where its centre lands), until tiles
+//!   lie wholly outside the window.
+//! - **Cut clean:** each tile is shrunk by half a bar and cut out; the
+//!   shared clean-up ([`crate::tidy`]) closes narrow gaps and opens thin
+//!   necks (legs and tails cut back to the wood's width rule).
+
+use crate::family::Grain;
+use ll_core::geom::Point;
+use ll_core::ops::{Bool, OpError, Shape, boolean, offset};
+use std::collections::BTreeSet;
+
+/// The tiling's kind, by its wallpaper group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Hexagon, opposite edges translated.
+    P1,
+    /// Square: one pair translated, the other two edges half-turned.
+    P2,
+    /// Square: one pair translated, the other glide-reflected.
+    Pg,
+    /// Square: two edges half-turned, the other two glide-reflected.
+    Pgg,
+    /// Rhombus symmetric in its long diagonal, translated.
+    Cm,
+    /// Hexagon, edge pairs turned a third about alternate corners.
+    P3,
+    /// 120° triangle: legs turned a third about the apex, base a mirror.
+    P31m,
+    /// Square, edge pairs turned a quarter about opposite corners.
+    P4,
+    /// Right triangle: legs turned a quarter about the apex, base a mirror.
+    P4g,
+    /// Equilateral triangle: two edges turned a sixth about the apex, the
+    /// third half-turned.
+    P6,
+}
+
+impl Kind {
+    /// Every kind.
+    pub const ALL: [Self; 10] = [
+        Self::P1,
+        Self::P2,
+        Self::Pg,
+        Self::Pgg,
+        Self::Cm,
+        Self::P3,
+        Self::P31m,
+        Self::P4,
+        Self::P4g,
+        Self::P6,
+    ];
+
+    /// Its wallpaper group's name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::P1 => "p1",
+            Self::P2 => "p2",
+            Self::Pg => "pg",
+            Self::Pgg => "pgg",
+            Self::Cm => "cm",
+            Self::P3 => "p3",
+            Self::P31m => "p31m",
+            Self::P4 => "p4",
+            Self::P4g => "p4g",
+            Self::P6 => "p6",
+        }
+    }
+
+    /// The kind named `s`.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.name() == s)
+    }
+}
+
+/// A tessellation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spec {
+    /// Pattern diameter, µm.
+    pub diameter: i32,
+    /// Solid rim, µm.
+    pub rim: i32,
+    /// The tiling.
+    pub kind: Kind,
+    /// The base polygon's edge, µm.
+    pub size: i32,
+    /// How far the edges bend, ‰ of an edge (0 = straight, up to 300).
+    pub bend: i32,
+    /// Turn of the whole tiling, millidegrees.
+    pub turn: i32,
+    /// The edges' waves: the same seed bends them the same way.
+    pub seed: u64,
+    /// Bar between tiles, µm.
+    pub bar: i32,
+    /// Wall, µm.
+    pub wall: i32,
+}
+
+type P = (f64, f64);
+
+/// An isometry x′ = A·x + t, A = [a, b; c, d].
+#[derive(Clone, Copy, Debug)]
+struct Iso {
+    a: f64,
+    b: f64,
+    c: f64,
+    d: f64,
+    t: P,
+}
+
+impl Iso {
+    const ID: Self = Self {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        t: (0.0, 0.0),
+    };
+
+    fn at(&self, p: P) -> P {
+        (
+            self.a * p.0 + self.b * p.1 + self.t.0,
+            self.c * p.0 + self.d * p.1 + self.t.1,
+        )
+    }
+
+    /// `self` after `o`.
+    fn then(&self, o: &Self) -> Self {
+        Self {
+            a: self.a * o.a + self.b * o.c,
+            b: self.a * o.b + self.b * o.d,
+            c: self.c * o.a + self.d * o.c,
+            d: self.c * o.b + self.d * o.d,
+            t: self.at(o.t),
+        }
+    }
+
+    fn inverse(&self) -> Self {
+        // A is orthogonal: its inverse is its transpose.
+        let (a, b, c, d) = (self.a, self.c, self.b, self.d);
+        let t = (
+            -(a * self.t.0 + b * self.t.1),
+            -(c * self.t.0 + d * self.t.1),
+        );
+        Self { a, b, c, d, t }
+    }
+
+    /// The isometry taking p0 to q0 and p1 to q1 (|p0p1| = |q0q1|),
+    /// keeping or reversing handedness.
+    fn from_pairs(p0: P, p1: P, q0: P, q1: P, reverse: bool) -> Self {
+        let fp = libm::atan2(p1.1 - p0.1, p1.0 - p0.0);
+        let fq = libm::atan2(q1.1 - q0.1, q1.0 - q0.0);
+        let (a, b, c, d) = if reverse {
+            // A reflection maps direction φ to 2θ − φ.
+            let t2 = fp + fq;
+            (libm::cos(t2), libm::sin(t2), libm::sin(t2), -libm::cos(t2))
+        } else {
+            let r = fq - fp;
+            (libm::cos(r), -libm::sin(r), libm::sin(r), libm::cos(r))
+        };
+        let m = Self {
+            a,
+            b,
+            c,
+            d,
+            t: (0.0, 0.0),
+        };
+        let at = m.at(p0);
+        Self {
+            t: (q0.0 - at.0, q0.1 - at.1),
+            ..m
+        }
+    }
+}
+
+/// How an edge's curve is made.
+#[derive(Clone, Copy, Debug)]
+enum Rule {
+    /// A free wave.
+    Free,
+    /// A wave symmetric under a half turn about its midpoint.
+    Centred,
+    /// Straight (a mirror).
+    Straight,
+    /// The image of edge `from`'s curve under the neighbour map of edge
+    /// `from` onto this one (`reverse`: handedness reversed).
+    Image { from: usize, reverse: bool },
+    /// The image of edge `from` in the tile's own mirror `m` (cm only).
+    Mirror { from: usize },
+}
+
+/// A tile type: base corners, each edge's rule, the neighbour maps.
+struct Type {
+    corners: Vec<P>,
+    rules: Vec<Rule>,
+    /// Pairs (i, j, reverse): edge i carried onto edge j.
+    pairs: Vec<(usize, usize, bool)>,
+    /// The tile's own mirror (cm).
+    mirror: Option<Iso>,
+}
+
+fn regular(n: u32, r: f64, start: f64) -> Vec<P> {
+    (0..n)
+        .map(|k| {
+            let a = start + core::f64::consts::TAU * f64::from(k) / f64::from(n);
+            (r * libm::cos(a), r * libm::sin(a))
+        })
+        .collect()
+}
+
+/// The tile type with edges `a` long, corners counter-clockwise (y up).
+fn tile_type(kind: Kind, a: f64) -> Type {
+    use Rule::{Centred, Free, Image, Mirror, Straight};
+    let sq = vec![(0.0, 0.0), (a, 0.0), (a, a), (0.0, a)];
+    let s3 = libm::sqrt(3.0);
+    // An isosceles triangle with its apex (corner 1) `apex` degrees.
+    let iso = |apex: f64| {
+        let h = (apex / 2.0).to_radians();
+        let (c, s) = (a * libm::sin(h), a * libm::cos(h));
+        vec![(c, 0.0), (0.0, s), (-c, 0.0)]
+    };
+    let img = |from: usize, reverse: bool| Image { from, reverse };
+    match kind {
+        Kind::P1 => Type {
+            corners: regular(6, a, 0.0),
+            rules: vec![
+                Free,
+                Free,
+                Free,
+                img(0, false),
+                img(1, false),
+                img(2, false),
+            ],
+            pairs: vec![(0, 3, false), (1, 4, false), (2, 5, false)],
+            mirror: None,
+        },
+        Kind::P2 => Type {
+            corners: sq,
+            rules: vec![Free, Centred, img(0, false), Centred],
+            pairs: vec![(0, 2, false), (1, 1, false), (3, 3, false)],
+            mirror: None,
+        },
+        Kind::Pg => Type {
+            corners: sq,
+            rules: vec![Free, Free, img(0, false), img(1, true)],
+            pairs: vec![(0, 2, false), (1, 3, true)],
+            mirror: None,
+        },
+        Kind::Pgg => Type {
+            corners: sq,
+            rules: vec![Centred, Free, Centred, img(1, true)],
+            pairs: vec![(0, 0, false), (2, 2, false), (1, 3, true)],
+            mirror: None,
+        },
+        Kind::Cm => {
+            let (w, h) = (a * s3 / 2.0, a / 2.0);
+            Type {
+                corners: vec![(0.0, -h), (w, 0.0), (0.0, h), (-w, 0.0)],
+                rules: vec![Free, img(3, false), img(0, false), Mirror { from: 0 }],
+                pairs: vec![(0, 2, false), (3, 1, false)],
+                mirror: Some(Iso {
+                    a: -1.0,
+                    b: 0.0,
+                    c: 0.0,
+                    d: 1.0,
+                    t: (0.0, 0.0),
+                }),
+            }
+        }
+        Kind::P3 => Type {
+            corners: regular(6, a, 0.0),
+            rules: vec![
+                Free,
+                img(0, false),
+                Free,
+                img(2, false),
+                Free,
+                img(4, false),
+            ],
+            pairs: vec![(0, 1, false), (2, 3, false), (4, 5, false)],
+            mirror: None,
+        },
+        Kind::P31m => Type {
+            corners: iso(120.0),
+            rules: vec![Free, img(0, false), Straight],
+            pairs: vec![(0, 1, false), (2, 2, true)],
+            mirror: None,
+        },
+        Kind::P4 => Type {
+            corners: sq,
+            rules: vec![Free, img(0, false), Free, img(2, false)],
+            pairs: vec![(0, 1, false), (2, 3, false)],
+            mirror: None,
+        },
+        Kind::P4g => Type {
+            corners: iso(90.0),
+            rules: vec![Free, img(0, false), Straight],
+            pairs: vec![(0, 1, false), (2, 2, true)],
+            mirror: None,
+        },
+        Kind::P6 => Type {
+            corners: iso(60.0),
+            rules: vec![Free, img(0, false), Centred],
+            pairs: vec![(0, 1, false), (2, 2, false)],
+            mirror: None,
+        },
+    }
+}
+
+/// The map carrying the tile onto its neighbour across edge j, from the
+/// pair (i, j): handedness kept, v_i → v_{j+1} and v_{i+1} → v_j; reversed,
+/// v_i → v_j and v_{i+1} → v_{j+1}.
+fn pair_map(c: &[P], i: usize, j: usize, reverse: bool) -> Iso {
+    let n = c.len();
+    let (p0, p1) = (c[i], c[(i + 1) % n]);
+    let (q0, q1) = (c[j], c[(j + 1) % n]);
+    if reverse {
+        Iso::from_pairs(p0, p1, q0, q1, true)
+    } else {
+        Iso::from_pairs(p0, p1, q1, q0, false)
+    }
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        #[expect(clippy::cast_precision_loss, reason = "53 bits of a uniform")]
+        let u = (z >> 11) as f64 / (1_u64 << 53) as f64;
+        u
+    }
+}
+
+/// Points along each edge's curve (both corners included).
+const STEPS: u32 = 32;
+
+/// A wave from p to q: offset sideways by amp·sin(πt)·Σ cₖ·sin(kπt), so
+/// it leaves both corners along the edge (no crossing at a sharp corner).
+/// `centred` keeps even k only, so a half turn about the midpoint maps
+/// the curve onto itself.
+fn wave(p: P, q: P, amp: f64, rng: &mut Rng, centred: bool) -> Vec<P> {
+    let ks: &[u32] = if centred { &[2, 4] } else { &[1, 2, 3] };
+    let cs: Vec<(u32, f64)> = ks
+        .iter()
+        .map(|&k| (k, (2.0 * rng.next() - 1.0) / f64::from(k)))
+        .collect();
+    let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+    let (nx, ny) = (-dy, dx);
+    (0..=STEPS)
+        .map(|s| {
+            let t = f64::from(s) / f64::from(STEPS);
+            let pi = core::f64::consts::PI;
+            let w = amp
+                * libm::sin(pi * t)
+                * cs.iter()
+                    .map(|&(k, c)| c * libm::sin(f64::from(k) * pi * t))
+                    .sum::<f64>();
+            (p.0 + dx * t + nx * w, p.1 + dy * t + ny * w)
+        })
+        .collect()
+}
+
+/// The tile's outline (corners counter-clockwise, y up) and its neighbour
+/// maps.
+fn tile(kind: Kind, a: f64, bend: f64, seed: u64) -> (Vec<P>, Vec<Iso>) {
+    let ty = tile_type(kind, a);
+    let c = &ty.corners;
+    let n = c.len();
+    let mut rng = Rng(seed ^ 0x1505_4ED2_A1B0_0000);
+    let mut curves: Vec<Option<Vec<P>>> = vec![None; n];
+    // Free edges first, then images (an image's source always comes
+    // earlier in this pass or is free).
+    for (e, rule) in ty.rules.iter().enumerate() {
+        let (p, q) = (c[e], c[(e + 1) % n]);
+        curves[e] = match rule {
+            Rule::Free => Some(wave(p, q, bend, &mut rng, false)),
+            Rule::Centred => Some(wave(p, q, bend, &mut rng, true)),
+            Rule::Straight => Some(wave(p, q, 0.0, &mut rng, false)),
+            _ => None,
+        };
+    }
+    for _ in 0..n {
+        for (e, rule) in ty.rules.iter().enumerate() {
+            if curves[e].is_some() {
+                continue;
+            }
+            curves[e] = match *rule {
+                Rule::Image { from, reverse } => curves[from].as_ref().map(|src| {
+                    let g = pair_map(c, from, e, reverse);
+                    let mut img: Vec<P> = src.iter().map(|&p| g.at(p)).collect();
+                    if !reverse {
+                        img.reverse();
+                    }
+                    img
+                }),
+                Rule::Mirror { from } => curves[from].as_ref().zip(ty.mirror).map(|(src, m)| {
+                    // The mirror carries edge `from` onto this edge run
+                    // backwards.
+                    let mut img: Vec<P> = src.iter().map(|&p| m.at(p)).collect();
+                    img.reverse();
+                    img
+                }),
+                _ => None,
+            };
+        }
+    }
+    let mut ring = Vec::new();
+    for curve in curves.into_iter().flatten() {
+        ring.extend(curve.iter().take(usize::try_from(STEPS).unwrap_or(0)));
+    }
+    let maps = ty
+        .pairs
+        .iter()
+        .flat_map(|&(i, j, r)| {
+            let g = pair_map(c, i, j, r);
+            [g, g.inverse()]
+        })
+        .collect();
+    (ring, maps)
+}
+
+/// Every copy of the tile whose centre lies within `reach` of the origin:
+/// grown outward from the first by the neighbour maps.
+fn copies(ring: &[P], maps: &[Iso], reach: f64, cap: usize) -> Vec<Iso> {
+    #[expect(clippy::cast_precision_loss, reason = "a few dozen corners")]
+    let m = ring.len().max(1) as f64;
+    let centre = ring
+        .iter()
+        .fold((0.0, 0.0), |s, p| (s.0 + p.0 / m, s.1 + p.1 / m));
+    #[expect(clippy::cast_possible_truncation, reason = "a key, µm/10")]
+    let key = |p: P| ((p.0 / 10.0).round() as i64, (p.1 / 10.0).round() as i64);
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut queue = std::collections::VecDeque::new();
+    // The tiling is centred on the first tile's centre.
+    let first = Iso {
+        t: (-centre.0, -centre.1),
+        ..Iso::ID
+    };
+    seen.insert(key(first.at(centre)));
+    queue.push_back(first);
+    while let Some(g) = queue.pop_front() {
+        out.push(g);
+        if out.len() >= cap {
+            break;
+        }
+        for h in maps {
+            let n = g.then(h);
+            let at = n.at(centre);
+            if libm::hypot(at.0, at.1) > reach || !seen.insert(key(at)) {
+                continue;
+            }
+            queue.push_back(n);
+        }
+    }
+    out
+}
+
+/// The holes the tessellation cuts in its window.
+///
+/// # Errors
+/// A geometry failure.
+pub fn holes(spec: &Spec, min_gap: i32, grain: &Grain, tol: i32) -> Result<Vec<Shape>, OpError> {
+    let r = f64::from(spec.diameter / 2 - spec.rim);
+    let a = f64::from(spec.size.max(4 * spec.bar.max(spec.wall)));
+    let bend = f64::from(spec.bend.clamp(0, 300)) / 1_000.0;
+    let (ring, maps) = tile(spec.kind, a, bend, spec.seed);
+    let reach = r + 2.0 * a;
+    let turn = (f64::from(spec.turn) / 1_000.0).to_radians();
+    let (ct, st) = (libm::cos(turn), libm::sin(turn));
+    let bar = spec.bar.max(spec.wall);
+    let mut glass = Vec::new();
+    for g in copies(&ring, &maps, reach, 20_000) {
+        #[expect(clippy::cast_possible_truncation, reason = "µm on a piece")]
+        let mut pts: Vec<Point> = ring
+            .iter()
+            .map(|&p| {
+                let (x, y) = g.at(p);
+                // y up to the piece's y down, turned.
+                let (x, y) = (x * ct - y * st, -(x * st + y * ct));
+                Point::new(x.round() as i32, y.round() as i32)
+            })
+            .collect();
+        pts.dedup();
+        if ll_core::flatten::area2(&pts) < 0 {
+            pts.reverse();
+        }
+        // Self-crossings (a strongly bent edge) settle into one outline.
+        let tile = boolean(&[vec![pts]], &[], Bool::Union)?;
+        glass.extend(offset(&tile, -bar / 2, tol)?);
+    }
+    let window: Vec<Shape> = vec![crate::tidy::circle(r)];
+    let stone = boolean(
+        &window,
+        &boolean(&glass, &[], Bool::Union)?,
+        Bool::Difference,
+    )?;
+    crate::tidy::holes(r, &stone, spec.wall, min_gap, grain, tol)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tidy::circle;
+    use ll_core::ops::total_area2;
+
+    fn shape(ring: &[P], g: &Iso) -> Shape {
+        #[expect(clippy::cast_possible_truncation, reason = "µm")]
+        let mut pts: Vec<Point> = ring
+            .iter()
+            .map(|&p| {
+                let (x, y) = g.at(p);
+                Point::new(x.round() as i32, y.round() as i32)
+            })
+            .collect();
+        if ll_core::flatten::area2(&pts) < 0 {
+            pts.reverse();
+        }
+        vec![pts]
+    }
+
+    /// Every kind tiles: copies don't overlap and leave no gaps near the
+    /// centre.
+    #[test]
+    fn every_kind_tiles_the_plane() {
+        let a = 20_000.0;
+        for kind in Kind::ALL {
+            let (ring, maps) = tile(kind, a, 0.2, 7);
+            let gs = copies(&ring, &maps, 4.0 * a, 2_000);
+            assert!(gs.len() > 12, "{}: {} tiles", kind.name(), gs.len());
+            let one = total_area2(
+                &boolean(&[shape(&ring, &Iso::ID)], &[], Bool::Union)
+                    .unwrap_or_else(|e| unreachable!("{e}")),
+            );
+            let tiles: Vec<Shape> = gs.iter().map(|g| shape(&ring, g)).collect();
+            // Each copy has the tile's area.
+            for t in &tiles {
+                let at = total_area2(
+                    &boolean(std::slice::from_ref(t), &[], Bool::Union)
+                        .unwrap_or_else(|e| unreachable!("{e}")),
+                );
+                assert!((at - one).abs() < one / 1_000, "{}", kind.name());
+            }
+            let sum: i64 = i64::try_from(tiles.len()).unwrap_or(0) * one;
+            let union = boolean(&tiles, &[], Bool::Union).unwrap_or_else(|e| unreachable!("{e}"));
+            // No overlaps: the union is as big as the copies together
+            // (within rounding along the shared edges).
+            let u = total_area2(&union);
+            assert!(
+                (sum - u).abs() < sum / 2_000,
+                "{}: overlap {} of {}",
+                kind.name(),
+                sum - u,
+                sum
+            );
+            // No gaps: a disc round the centre is covered.
+            let disc = vec![circle(1.5 * a)];
+            let gap = total_area2(
+                &boolean(&disc, &union, Bool::Difference).unwrap_or_else(|e| unreachable!("{e}")),
+            );
+            assert!(
+                gap < total_area2(&disc) / 2_000,
+                "{}: gap {gap}",
+                kind.name()
+            );
+        }
+    }
+
+    #[test]
+    fn a_tessellation_is_one_piece_of_wood() {
+        for kind in [Kind::P4, Kind::Pgg, Kind::P31m] {
+            let spec = Spec {
+                diameter: 200_000,
+                rim: 18_000,
+                kind,
+                size: 30_000,
+                bend: 200,
+                turn: 0,
+                seed: 3,
+                bar: 3_500,
+                wall: 2_500,
+            };
+            let h = holes(&spec, 2_500, &Grain::PLY, 10).unwrap_or_else(|e| unreachable!("{e}"));
+            assert!(h.len() > 8, "{}: {} holes", kind.name(), h.len());
+            let wood = boolean(&[circle(100_000.0)], &h, Bool::Difference)
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            assert_eq!(wood.len(), 1, "{}", kind.name());
+        }
+    }
+}

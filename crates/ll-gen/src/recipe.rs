@@ -1336,6 +1336,82 @@ pub fn hyperbolic_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Pie
     piece_from(plans, diameter, gap)
 }
 
+/// A **region fill stack** ([`crate::regionfill`]) `diameter` µm across,
+/// `layers` deep (2–9): a plain backer, then on each layer a few strings
+/// cutting the window into regions, each filled with its own pattern, the
+/// patterns coarse in front and fine at the back.
+pub fn regionfill_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    let n = layers.clamp(2, 9);
+    let plans: Vec<LayerPlan> = (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let t = f64::from(i) / f64::from(n - 1);
+            #[expect(clippy::cast_possible_truncation, reason = "µm")]
+            let cell = (6_500.0 + 6_000.0 * t).round() as i32;
+            let params = if i == 0 {
+                vec![("rim", len(MANDALA_RIM)), ("strings", ParamValue::Int(0))]
+            } else {
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("strings", ParamValue::Int(2 + i64::from(i % 3))),
+                    ("cell", len(cell)),
+                    ("wall", len(wood.wall)),
+                ]
+            };
+            let mut b = (*band(100 + i, "regionfill", params)).clone();
+            b.seed = 41 + u64::from(i) * 15_485_863;
+            (role, vec![Arc::new(b)])
+        })
+        .collect();
+    piece_from(plans, diameter, gap)
+}
+
+/// An **isohedral tessellation stack** ([`crate::isohedral`])
+/// `diameter` µm across, `layers` deep (2–9): a plain backer, then one
+/// tiling per layer, each in its own wallpaper group (p4, p3, pgg, p6,
+/// p2, cm, p31m, pg from the front), the tiles largest in front, each
+/// layer's edges bent by its own seed and turned.
+pub fn isohedral_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    const FRONT_TO_BACK: [&str; 8] = ["p4", "p3", "pgg", "p6", "p2", "cm", "p31m", "pg"];
+    let n = layers.clamp(2, 9);
+    let plans: Vec<LayerPlan> = (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let t = f64::from(i) / f64::from(n - 1);
+            #[expect(clippy::cast_possible_truncation, reason = "µm")]
+            let size = (f64::from(diameter) * (0.08 + 0.05 * t)).round() as i32;
+            let params = if i == 0 {
+                vec![("rim", len(MANDALA_RIM)), ("size", len(0))]
+            } else {
+                let group = FRONT_TO_BACK[usize::try_from(n - 1 - i).unwrap_or(0) % 8];
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("group", ParamValue::Text(group.to_owned())),
+                    ("size", len(size.max(14_000))),
+                    ("turn", ParamValue::Int(i64::from(i) * 23_000)),
+                    ("wall", len(wood.wall)),
+                ]
+            };
+            let mut b = (*band(100 + i, "isohedral", params)).clone();
+            b.seed = 29 + u64::from(i) * 104_729;
+            (role, vec![Arc::new(b)])
+        })
+        .collect();
+    piece_from(plans, diameter, gap)
+}
+
 /// An **art deco sunburst stack** ([`crate::deco`]) `diameter` µm
 /// across, `layers` deep (2–9): a plain backer, then sunbursts, more rays
 /// toward the back and fewer, wider ones in front, the sun growing and the

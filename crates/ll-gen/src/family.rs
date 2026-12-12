@@ -54,8 +54,10 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 35] = [
+pub const FAMILIES: [&str; 37] = [
     "lace",
+    "regionfill",
+    "isohedral",
     "growth",
     "hyperbolic",
     "deco",
@@ -1213,6 +1215,62 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
             };
             Ok(BandHoles {
                 shapes: crate::growth::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
+                    .map_err(|e| FamilyError::Geometry(e.to_string()))?,
+                ..BandHoles::default()
+            })
+        }
+        "regionfill" => {
+            let strings = p.count("strings", 3, (0, 9))?;
+            // No strings: a plain backer behind the region fills.
+            if strings == 0 {
+                return Ok(BandHoles::default());
+            }
+            let wall = p.len("wall", 2_500, (500, 20_000))?;
+            let spec = crate::regionfill::Spec {
+                diameter: d,
+                rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
+                strings,
+                cell: p.len("cell", 9_000, (4_000, 60_000))?,
+                seed: band.seed,
+                bar: p.len("bar", (wall * 7 / 5).max(3_500), (wall, 30_000))?,
+                wall,
+            };
+            Ok(BandHoles {
+                shapes: crate::regionfill::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
+                    .map_err(|e| FamilyError::Geometry(e.to_string()))?,
+                ..BandHoles::default()
+            })
+        }
+        "isohedral" => {
+            let size = p.len("size", 30_000, (0, 120_000))?;
+            // No size: a plain backer behind the tessellations.
+            if size == 0 {
+                return Ok(BandHoles::default());
+            }
+            let kind = match band.params.get(&ParamKey("group".to_owned())) {
+                None => crate::isohedral::Kind::P4,
+                Some(ParamValue::Text(t)) => crate::isohedral::Kind::parse(t).ok_or_else(|| {
+                    bad(
+                        "group",
+                        "must be p1, p2, pg, pgg, cm, p3, p31m, p4, p4g or p6",
+                    )
+                })?,
+                Some(_) => return Err(bad("group", "needs a wallpaper group's name")),
+            };
+            let wall = p.len("wall", 2_500, (500, 20_000))?;
+            let spec = crate::isohedral::Spec {
+                diameter: d,
+                rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
+                kind,
+                size: size.max(8_000),
+                bend: p.int("bend", 220, (0, 300))?,
+                turn: p.int("turn", 0, (-360_000, 360_000))?,
+                seed: band.seed,
+                bar: p.len("bar", (wall * 7 / 5).max(3_500), (wall, 30_000))?,
+                wall,
+            };
+            Ok(BandHoles {
+                shapes: crate::isohedral::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
                     .map_err(|e| FamilyError::Geometry(e.to_string()))?,
                 ..BandHoles::default()
             })

@@ -84,6 +84,10 @@ pub(crate) struct Options {
     pub(crate) deco: bool,
     /// `--style hyperbolic`: {p, q} tilings of the Poincaré disc.
     pub(crate) hyperbolic: bool,
+    /// `--style regionfill`: region fills.
+    pub(crate) regionfill: bool,
+    /// `--style isohedral`: isohedral tessellations.
+    pub(crate) isohedral: bool,
     /// `--style growth`: leaf venations grown in from the rim.
     pub(crate) growth: bool,
     /// `--faceted`: a landscape's ridges straight-sided.
@@ -249,6 +253,8 @@ impl Default for Options {
             deco: false,
             hyperbolic: false,
             growth: false,
+            isohedral: false,
+            regionfill: false,
             faceted: false,
             seed: 1,
             no_sun: false,
@@ -369,7 +375,11 @@ pub(crate) fn piece(o: &Options) -> Piece {
             });
         Wood::of(p.min_width, p.min_gap, p.grain_milli)
     });
-    let mut p = if o.growth {
+    let mut p = if o.regionfill {
+        ll_gen::recipe::regionfill_piece(o.layers, d, gap, wood)
+    } else if o.isohedral {
+        ll_gen::recipe::isohedral_piece(o.layers, d, gap, wood)
+    } else if o.growth {
         ll_gen::recipe::growth_piece(o.layers, d, gap, wood)
     } else if o.hyperbolic {
         ll_gen::recipe::hyperbolic_piece(o.layers, d, gap, wood)
@@ -1242,6 +1252,10 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "hyperbolic tiling stack"
             } else if o.growth {
                 "organic growth stack"
+            } else if o.isohedral {
+                "isohedral tessellation stack"
+            } else if o.regionfill {
+                "region fill stack"
             } else if o.vortex {
                 "vortex"
             } else if o.aligned {
@@ -1637,7 +1651,8 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     | "sunflower" | "guilloche" | "apollonian" | "kumiko" | "moire"
                     | "fractal" | "opart" | "doyle" | "bokeh" | "julia" | "chladni"
                     | "ripple" | "shape" | "landscape" | "maze" | "quasicrystal" | "reaction"
-                    | "lsystem" | "knot" | "tracery" | "deco" | "hyperbolic" | "growth"),
+                    | "lsystem" | "knot" | "tracery" | "deco" | "hyperbolic" | "growth"
+                    | "isohedral" | "regionfill"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -1671,12 +1686,14 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     o.deco = st == "deco";
                     o.hyperbolic = st == "hyperbolic";
                     o.growth = st == "growth";
+                    o.isohedral = st == "isohedral";
+                    o.regionfill = st == "regionfill";
                     o.lsystem = (st == "lsystem")
                         .then(|| o.lsystem.unwrap_or(ll_gen::lsystem::Preset::Tree));
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple, shape, landscape, maze, quasicrystal, reaction, lsystem, knot, tracery, deco, hyperbolic or growth"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple, shape, landscape, maze, quasicrystal, reaction, lsystem, knot, tracery, deco, hyperbolic, growth, isohedral or regionfill"
                             .to_owned(),
                     );
                 }

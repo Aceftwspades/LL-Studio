@@ -147,6 +147,10 @@ enum Style {
     Hyperbolic,
     /// Organic growth: leaf venations.
     Growth,
+    /// Isohedral tessellations.
+    Isohedral,
+    /// Region fills.
+    RegionFill,
 }
 
 impl Style {
@@ -183,6 +187,8 @@ impl Style {
             Style::Deco => "Art deco sunburst",
             Style::Hyperbolic => "Hyperbolic tiling",
             Style::Growth => "Leaf veins",
+            Style::Isohedral => "Isohedral tessellation",
+            Style::RegionFill => "Region fills",
         }
     }
 }
@@ -264,6 +270,8 @@ fn new_document_shaped(
         Style::Deco => ll_gen::recipe::deco_piece(layers, d, gap, wood),
         Style::Hyperbolic => ll_gen::recipe::hyperbolic_piece(layers, d, gap, wood),
         Style::Growth => ll_gen::recipe::growth_piece(layers, d, gap, wood),
+        Style::Isohedral => ll_gen::recipe::isohedral_piece(layers, d, gap, wood),
+        Style::RegionFill => ll_gen::recipe::regionfill_piece(layers, d, gap, wood),
         Style::Lsystem => {
             ll_gen::recipe::lsystem_piece(layers, d, gap, wood, ll_gen::lsystem::Preset::Tree)
         }
@@ -1860,6 +1868,8 @@ impl App {
                         Style::Deco,
                         Style::Hyperbolic,
                         Style::Growth,
+                        Style::Isohedral,
+                        Style::RegionFill,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,
