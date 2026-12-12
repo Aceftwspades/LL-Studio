@@ -69,6 +69,27 @@ pub fn lace(
     )
 }
 
+/// How much of the brightness range the background keeps when a subject
+/// is marked: it is squeezed into the darkest quarter, so it opens on the
+/// front layers and lies on the deepest planes.
+pub const BACKGROUND_SHARE: f64 = 0.25;
+
+/// `photo` with its subject brought forward (PLAN M9's assisted subject
+/// cut): `mask` (white the subject, black the background, grey between,
+/// stretched to fit the photo) lifts the subject's brightness into the
+/// top three quarters of the range and squeezes the background into the
+/// darkest quarter. With levels at brightness quantiles the subject then
+/// stands on the front layers and the background lies behind it.
+#[must_use]
+pub fn with_subject(photo: &Heights, mask: &Heights) -> Heights {
+    photo.with_mask(mask, |l, m| {
+        let m = m.clamp(0.0, 1.0);
+        let subject = BACKGROUND_SHARE + (1.0 - BACKGROUND_SHARE) * l;
+        let background = BACKGROUND_SHARE * l;
+        m * subject + (1.0 - m) * background
+    })
+}
+
 /// A made-up picture for tests and the acceptance matrix: a bright face
 /// (an oval, two dark eyes with highlights, a darker mouth) on a dark
 /// ground with a soft light from the left, 96 × 96.
@@ -133,6 +154,21 @@ mod tests {
             })
             .collect();
         Heights::from_samples(64, 64, v, PHOTO_MAX).unwrap_or_else(|| unreachable!())
+    }
+
+    #[test]
+    fn a_marked_subject_stands_in_front_of_its_background() {
+        let p = photo();
+        // The subject: the left half.
+        let mask = Heights::from_levels(2, 2, vec![1.0, 0.0, 1.0, 0.0], PHOTO_MAX)
+            .unwrap_or_else(|| unreachable!());
+        let s = with_subject(&p, &mask);
+        // Even the subject's darkest part is brighter than the
+        // background's brightest.
+        assert!(s.at(-0.9, 0.9) >= BACKGROUND_SHARE - 0.01);
+        // (A 2 × 2 mask blends across the picture: at the far right it is
+        // almost all background.)
+        assert!(s.at(0.95, 0.95) <= BACKGROUND_SHARE + 0.05);
     }
 
     #[test]

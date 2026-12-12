@@ -96,6 +96,9 @@ pub(crate) struct Options {
     /// `--dem FILE.asc`: real ground for the topographic relief (a
     /// heightmap's text).
     pub(crate) dem: Option<String>,
+    /// `--subject FILE`: the photo's subject (a mask: white the subject),
+    /// brought forward.
+    pub(crate) subject: Option<String>,
     /// `--photo FILE`: a photo stack (the photo's brightness; PNG or JPEG).
     pub(crate) photo: Option<String>,
     /// `--style topo`: a glued topographic relief.
@@ -277,6 +280,7 @@ impl Default for Options {
             topo: false,
             dem: None,
             photo: None,
+            subject: None,
             texture: None,
             relief: false,
             print_layers: Vec::new(),
@@ -401,7 +405,16 @@ pub(crate) fn piece(o: &Options) -> Piece {
             });
         Wood::of(p.min_width, p.min_gap, p.grain_milli)
     });
-    let photo = o.photo.as_deref().and_then(ll_gen::topo::Heights::decode);
+    let photo = o
+        .photo
+        .as_deref()
+        .and_then(ll_gen::topo::Heights::decode)
+        .map(
+            |p| match o.subject.as_deref().and_then(ll_gen::topo::Heights::decode) {
+                Some(mask) => ll_gen::photo::with_subject(&p, &mask),
+                None => p,
+            },
+        );
     let mut p = if let Some(photo) = &photo {
         ll_gen::recipe::photo_piece(o.layers, d, gap, wood, photo)
     } else if o.topo {
@@ -1617,6 +1630,16 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 o.photo = Some(
                     ll_gen::topo::Heights::from_samples(w, h, v, ll_gen::photo::PHOTO_MAX)
                         .ok_or_else(|| format!("--photo {f}: the picture is too small"))?
+                        .encode(),
+                );
+            }
+            "--subject" => {
+                let f = val.ok_or("--subject needs a mask picture (white the subject)")?;
+                let (w, h, v) =
+                    crate::out::read_photo(f).map_err(|e| format!("--subject {f}: {e}"))?;
+                o.subject = Some(
+                    ll_gen::topo::Heights::from_levels(w, h, v, ll_gen::photo::PHOTO_MAX)
+                        .ok_or_else(|| format!("--subject {f}: the picture is too small"))?
                         .encode(),
                 );
             }

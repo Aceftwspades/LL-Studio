@@ -220,6 +220,20 @@ impl Heights {
         (w >= 2 && h >= 2 && v.len() == w * h).then(|| Self { w, h, v }.normalised().shrunk(most))
     }
 
+    /// From samples already 0–1 (a mask: kept as they are, not stretched
+    /// to the full range), averaged down to at most `most` a side.
+    #[must_use]
+    pub fn from_levels(w: usize, h: usize, v: Vec<f64>, most: usize) -> Option<Self> {
+        (w >= 2 && h >= 2 && v.len() == w * h).then(|| {
+            Self {
+                w,
+                h,
+                v: v.into_iter().map(|x| x.clamp(0.0, 1.0)).collect(),
+            }
+            .shrunk(most)
+        })
+    }
+
     /// The value below which share `q` (0–1) of the samples inside the
     /// window's circle lie.
     #[must_use]
@@ -246,6 +260,52 @@ impl Heights {
         )]
         let k = ((inside.len().saturating_sub(1)) as f64 * q.clamp(0.0, 1.0)).round() as usize;
         inside.get(k).copied().unwrap_or(0.5)
+    }
+
+    /// The value at (`fx`, `fy`), each 0–1 across the grid (bilinear).
+    fn rel(&self, fx: f64, fy: f64) -> f64 {
+        #[expect(clippy::cast_precision_loss, reason = "a grid's sides")]
+        let (gx, gy) = (
+            fx.clamp(0.0, 1.0) * (self.w - 1) as f64,
+            fy.clamp(0.0, 1.0) * (self.h - 1) as f64,
+        );
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "inside the grid"
+        )]
+        let (i, j) = (
+            (gx.floor() as usize).min(self.w - 2),
+            (gy.floor() as usize).min(self.h - 2),
+        );
+        #[expect(clippy::cast_precision_loss, reason = "grid indices")]
+        let (tx, ty) = (gx - i as f64, gy - j as f64);
+        let at = |x: usize, y: usize| self.v[y * self.w + x];
+        let a = at(i, j) + (at(i + 1, j) - at(i, j)) * tx;
+        let b = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * tx;
+        a + (b - a) * ty
+    }
+
+    /// Each sample as `f(value, other)`, `other` read from `mask` at the
+    /// same place across the picture (the two stretched to fit).
+    #[must_use]
+    pub fn with_mask(&self, mask: &Self, f: impl Fn(f64, f64) -> f64) -> Self {
+        let mut v = Vec::with_capacity(self.v.len());
+        for j in 0..self.h {
+            for i in 0..self.w {
+                #[expect(clippy::cast_precision_loss, reason = "grid indices")]
+                let (fx, fy) = (
+                    i as f64 / (self.w - 1) as f64,
+                    j as f64 / (self.h - 1) as f64,
+                );
+                v.push(f(self.v[j * self.w + i], mask.rel(fx, fy)));
+            }
+        }
+        Self {
+            w: self.w,
+            h: self.h,
+            v,
+        }
     }
 
     /// As a band parameter's text: `w h` then each sample 0–9999.
