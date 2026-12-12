@@ -96,6 +96,8 @@ pub(crate) struct Options {
     /// `--dem FILE.asc`: real ground for the topographic relief (a
     /// heightmap's text).
     pub(crate) dem: Option<String>,
+    /// `--photo FILE.png`: a photo stack (the photo's brightness).
+    pub(crate) photo: Option<String>,
     /// `--style topo`: a glued topographic relief.
     pub(crate) topo: bool,
     /// `--style kolam`: single-line kolams.
@@ -274,6 +276,7 @@ impl Default for Options {
             kolam: false,
             topo: false,
             dem: None,
+            photo: None,
             texture: None,
             relief: false,
             print_layers: Vec::new(),
@@ -398,7 +401,10 @@ pub(crate) fn piece(o: &Options) -> Piece {
             });
         Wood::of(p.min_width, p.min_gap, p.grain_milli)
     });
-    let mut p = if o.topo {
+    let photo = o.photo.as_deref().and_then(ll_gen::topo::Heights::decode);
+    let mut p = if let Some(photo) = &photo {
+        ll_gen::recipe::photo_piece(o.layers, d, gap, wood, photo)
+    } else if o.topo {
         ll_gen::recipe::topo_piece_from(o.layers, d, gap, wood, o.dem.as_deref())
     } else if o.kolam {
         ll_gen::recipe::kolam_piece(o.layers, d, gap, wood)
@@ -1337,6 +1343,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "region fill stack"
             } else if o.kolam {
                 "kolam stack"
+            } else if o.photo.is_some() {
+                "photo stack"
             } else if o.topo {
                 "topographic relief"
             } else if o.vortex {
@@ -1602,6 +1610,16 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             }
             "--grain" => crate::piece::grain(&mut o.rules, val)?,
             "--software" => crate::piece::software(&mut o.rules, val)?,
+            "--photo" => {
+                let f = val.ok_or("--photo needs a picture (.png)")?;
+                let (w, h, v) =
+                    crate::out::read_png_luma(f).map_err(|e| format!("--photo {f}: {e}"))?;
+                o.photo = Some(
+                    ll_gen::topo::Heights::from_samples(w, h, v, ll_gen::photo::PHOTO_MAX)
+                        .ok_or_else(|| format!("--photo {f}: the picture is too small"))?
+                        .encode(),
+                );
+            }
             "--dem" => {
                 let f = val.ok_or("--dem needs an elevation grid (.asc, ESRI ASCII)")?;
                 let text =

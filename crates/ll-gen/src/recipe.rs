@@ -1364,6 +1364,50 @@ pub fn with_texture(
     piece
 }
 
+/// A **photo stack** ([`crate::photo`]) `diameter` µm across, `layers`
+/// deep (2–9): a plain backer, then layers cut from `photo`'s brightness
+/// (a [`crate::topo::Heights`]), each opening an equal share more of the
+/// picture's dark parts than the layer behind it, so bright areas stand
+/// at the front and shadows go deep.
+pub fn photo_piece(
+    layers: u32,
+    diameter: i32,
+    gap: i32,
+    wood: Wood,
+    photo: &crate::topo::Heights,
+) -> Piece {
+    let n = layers.clamp(2, 9);
+    let levels = crate::photo::levels(photo, n);
+    let text = photo.encode();
+    let plans: Vec<LayerPlan> = (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let params = if i == 0 {
+                vec![("rim", len(MANDALA_RIM)), ("level", ParamValue::Int(0))]
+            } else {
+                let level = levels
+                    .get(usize::try_from(i - 1).unwrap_or(0))
+                    .copied()
+                    .unwrap_or(500);
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("level", ParamValue::Int(i64::from(level))),
+                    ("photo", ParamValue::Text(text.clone())),
+                    ("wall", len(wood.wall)),
+                ]
+            };
+            (role, vec![band(100 + i, "photo", params)])
+        })
+        .collect();
+    piece_from(plans, diameter, gap)
+}
+
 /// A **topographic relief** ([`crate::topo`]) `diameter` µm across,
 /// `layers` deep (2–9), **glued**: a backer scored with the first level's
 /// outline, then each layer the land above its contour level of one

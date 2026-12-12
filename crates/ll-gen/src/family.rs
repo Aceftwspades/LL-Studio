@@ -54,8 +54,9 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 40] = [
+pub const FAMILIES: [&str; 41] = [
     "lace",
+    "photo",
     "topo",
     "kolam",
     "texture",
@@ -226,7 +227,7 @@ impl Grain {
 
 /// The families whose bars tie loose pieces back ([`ll_core::bridge`]):
 /// given the layer in front's wood, they hide them behind it.
-pub const BRIDGED: [&str; 4] = ["chladni", "interference", "shape", "reaction"];
+pub const BRIDGED: [&str; 5] = ["chladni", "interference", "shape", "reaction", "photo"];
 
 fn contours(c: Vec<Contour>) -> BandHoles {
     BandHoles {
@@ -1173,6 +1174,32 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 rim,
             };
             Ok(contours(vortex_holes(&spec, 0, 0)))
+        }
+        "photo" => {
+            let level = p.int("level", 500, (0, 1_000))?;
+            // No level: a plain backer behind the photo's layers.
+            if level == 0 {
+                return Ok(BandHoles::default());
+            }
+            let photo = match band.params.get(&ParamKey("photo".to_owned())) {
+                Some(ParamValue::Text(t)) => crate::topo::Heights::decode(t)
+                    .ok_or_else(|| bad("photo", "isn't a photo's brightness"))?,
+                _ => return Err(bad("photo", "needs a photo")),
+            };
+            let spec = crate::photo::Spec {
+                diameter: d,
+                rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
+                level_milli: level,
+                wall: p.len("wall", 2_500, (500, 20_000))?,
+                corner: p.len("corner", 1_500, (0, 20_000))?.max(ctx.min_gap / 2),
+            };
+            let opened = crate::photo::lace(&spec, &photo, ctx.min_gap, ctx.tol, ctx.cover)
+                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            Ok(BandHoles {
+                shapes: opened.holes,
+                solid: opened.solid,
+                ..BandHoles::default()
+            })
         }
         "reaction" => {
             let preset = match band.params.get(&ParamKey("preset".to_owned())) {

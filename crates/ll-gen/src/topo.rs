@@ -212,6 +212,42 @@ impl Heights {
         Self { w, h, v }
     }
 
+    /// From samples (`w` × `h`, rows top first; any scale), normalised to
+    /// 0–1 and averaged down to at most `most` a side: a photo's
+    /// brightness, say.
+    #[must_use]
+    pub fn from_samples(w: usize, h: usize, v: Vec<f64>, most: usize) -> Option<Self> {
+        (w >= 2 && h >= 2 && v.len() == w * h).then(|| Self { w, h, v }.normalised().shrunk(most))
+    }
+
+    /// The value below which share `q` (0–1) of the samples inside the
+    /// window's circle lie.
+    #[must_use]
+    pub fn quantile(&self, q: f64) -> f64 {
+        let mut inside: Vec<f64> = Vec::new();
+        let n = 64;
+        for j in 0..=n {
+            for i in 0..=n {
+                let (u, v) = (
+                    2.0 * f64::from(i) / f64::from(n) - 1.0,
+                    2.0 * f64::from(j) / f64::from(n) - 1.0,
+                );
+                if u * u + v * v <= 1.0 {
+                    inside.push(self.at(u, v));
+                }
+            }
+        }
+        inside.sort_by(f64::total_cmp);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "an index into a few thousand samples"
+        )]
+        let k = ((inside.len().saturating_sub(1)) as f64 * q.clamp(0.0, 1.0)).round() as usize;
+        inside.get(k).copied().unwrap_or(0.5)
+    }
+
     /// As a band parameter's text: `w h` then each sample 0–9999.
     #[must_use]
     pub fn encode(&self) -> String {
@@ -244,7 +280,8 @@ impl Heights {
     /// The height at (u, v) (the window's radius = 1, v down = south): the
     /// grid's centre at the window's, its shorter side across the window,
     /// bilinear between samples; off the grid, the lowest ground.
-    fn height(&self, u: f64, v: f64) -> f64 {
+    #[must_use]
+    pub fn at(&self, u: f64, v: f64) -> f64 {
         #[expect(clippy::cast_precision_loss, reason = "a grid's sides")]
         let (w, h) = (self.w as f64, self.h as f64);
         let s = (w.min(h) - 1.0) / 2.0;
@@ -280,7 +317,7 @@ impl Ground<'_> {
     fn height(&self, u: f64, v: f64) -> f64 {
         match self {
             Ground::Noise(n) => n.height(u, v),
-            Ground::Heights(h) => h.height(u, v),
+            Ground::Heights(h) => h.at(u, v),
         }
     }
 }
@@ -476,8 +513,8 @@ mod tests {
         let h = Heights::from_asc(asc).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!((h.w, h.h), (6, 5));
         // Highest along the ridge, lowest at the sides and the gap.
-        assert!(h.height(0.0, 0.0) > 0.99);
-        assert!(h.height(-1.0, 0.0) < 0.6);
+        assert!(h.at(0.0, 0.0) > 0.99);
+        assert!(h.at(-1.0, 0.0) < 0.6);
         assert_eq!(
             Heights::decode(&h.encode()).map(|d| (d.w, d.h)),
             Some((6, 5))

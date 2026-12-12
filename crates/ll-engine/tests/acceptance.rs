@@ -18,7 +18,7 @@ use ll_gen::recipe::{
 use ll_model::issue::Severity;
 use ll_model::project::{Assembly, Piece};
 
-const STYLES: [&str; 33] = [
+const STYLES: [&str; 34] = [
     "lace",
     "rosette",
     "vortex",
@@ -52,6 +52,7 @@ const STYLES: [&str; 33] = [
     "regionfill",
     "kolam",
     "topo",
+    "photo",
 ];
 
 fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
@@ -81,6 +82,13 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
         "regionfill" => ll_gen::recipe::regionfill_piece(layers, diameter, gap, wood),
         "kolam" => ll_gen::recipe::kolam_piece(layers, diameter, gap, wood),
         "topo" => ll_gen::recipe::topo_piece(layers, diameter, gap, wood),
+        "photo" => ll_gen::recipe::photo_piece(
+            layers,
+            diameter,
+            gap,
+            wood,
+            &ll_gen::photo::sample_portrait(),
+        ),
         "growth" => ll_gen::recipe::growth_piece(layers, diameter, gap, wood),
         "lsystem" => ll_gen::recipe::lsystem_piece(
             layers,

@@ -34,6 +34,7 @@ pub mod opart;
 pub mod outline;
 pub mod packing;
 pub mod penrose;
+pub mod photo;
 pub mod qr;
 pub mod reaction;
 pub mod recipe;

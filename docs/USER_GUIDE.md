@@ -164,6 +164,8 @@ Colour relief: add `--relief` to a mandala (up to 246 mm) and you also get `reli
 
 Engrave textures: add `--texture stipple`, `--texture halftone` or `--texture hatch` to any mandala to engrave a tone into the back layer where it shows through the layers in front (nothing is engraved under wood that hides it). `--texture-tone` chooses where it is dark: `sun` (the centre, the default), `rim`, `rings` or `flat`. The engraving is a filled black layer in the cut file; set it to Fill in LightBurn with your engrave settings, and run it before the cuts.
 
+Photos: `ll-cli mandala --photo face.png` cuts a photo's light and shade as a layered stack: the brightest parts stay at the front, the darkest go back to the solid backer, each layer in between opening an equal share more of the dark parts. Strong, simple lighting (a face lit from one side, a silhouette against the sky) cuts best; crop the picture so the subject fills the circle. PNG only for now.
+
 Real places: `ll-cli mandala --dem hills.asc` cuts real ground instead of the made-up island. Download an elevation grid as ESRI ASCII (`.asc`), the square or rectangle you want centred on the place (its shorter side becomes the piece's window); the levels are spread between its lowest and highest ground in the window.
 
 Topographic reliefs: `ll-cli mandala --style topo` cuts a made-up island in contour layers for gluing: each layer is the land above its height, and some layers come out as several pieces (a peak on its own). Each layer is scored with the outline of the layer that goes on it: glue the pieces inside their scored lines, back to front.
