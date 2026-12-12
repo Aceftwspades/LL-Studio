@@ -1255,6 +1255,43 @@ pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     )
 }
 
+/// An **organic growth stack** ([`crate::growth`]) `diameter` µm across,
+/// `layers` deep (2–9): a plain backer, then leaf venations grown in from
+/// the rim, fine cells at the back and coarse in front, each from its own
+/// seed and its roots turned.
+pub fn growth_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    let n = layers.clamp(2, 9);
+    let plans: Vec<LayerPlan> = (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let t = f64::from(i) / f64::from(n - 1);
+            #[expect(clippy::cast_possible_truncation, reason = "µm")]
+            let spacing = (6_000.0 + 5_000.0 * t).round() as i32;
+            let params = if i == 0 {
+                vec![("rim", len(MANDALA_RIM)), ("spacing", len(0))]
+            } else {
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("spacing", len(spacing)),
+                    ("roots", ParamValue::Int(5 + i64::from(i % 3))),
+                    ("turn", ParamValue::Int(i64::from(i) * 37_000)),
+                    ("wall", len(wood.wall)),
+                ]
+            };
+            let mut b = (*band(100 + i, "growth", params)).clone();
+            b.seed = 17 + u64::from(i) * 7_919;
+            (role, vec![Arc::new(b)])
+        })
+        .collect();
+    piece_from(plans, diameter, gap)
+}
+
 /// A **hyperbolic tiling stack** ([`crate::hyperbolic`]) `diameter` µm
 /// across, `layers` deep (2–9): a plain backer, then {p, q} tilings of
 /// the Poincaré disc, the biggest tiles in front ({6,4}, then {8,3},

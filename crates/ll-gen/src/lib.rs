@@ -13,6 +13,7 @@ pub mod flow;
 pub mod flower;
 pub mod folk;
 pub mod fractal;
+pub mod growth;
 pub mod hat;
 pub mod hyperbolic;
 pub mod islamic;

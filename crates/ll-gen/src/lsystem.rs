@@ -15,7 +15,6 @@
 //!   wood not joined to the rim is left out.
 
 use crate::family::Grain;
-use ll_core::geom::Point;
 use ll_core::ops::{OpError, Shape};
 
 /// A plant's rules.
@@ -131,41 +130,6 @@ fn branches(preset: Preset) -> Vec<Branch> {
     out
 }
 
-#[expect(clippy::cast_possible_truncation, reason = "µm on a piece")]
-fn pt(x: f64, y: f64) -> Point {
-    Point::new(x.round() as i32, y.round() as i32)
-}
-
-/// A band `w` wide from `p` to `q` with round ends.
-fn band(p: (f64, f64), q: (f64, f64), w: f64) -> Vec<Shape> {
-    let h = w / 2.0;
-    let (dx, dy) = (q.0 - p.0, q.1 - p.1);
-    let l = libm::hypot(dx, dy).max(1e-9);
-    let (nx, ny) = (-dy / l * h, dx / l * h);
-    let mut r = vec![
-        pt(p.0 + nx, p.1 + ny),
-        pt(q.0 + nx, q.1 + ny),
-        pt(q.0 - nx, q.1 - ny),
-        pt(p.0 - nx, p.1 - ny),
-    ];
-    if ll_core::flatten::area2(&r) < 0 {
-        r.reverse();
-    }
-    let disc = |c: (f64, f64)| -> Shape {
-        let mut d: Vec<Point> = (0..12)
-            .map(|k| {
-                let a = core::f64::consts::TAU * f64::from(k) / 12.0;
-                pt(c.0 + h * libm::cos(a), c.1 + h * libm::sin(a))
-            })
-            .collect();
-        if ll_core::flatten::area2(&d) < 0 {
-            d.reverse();
-        }
-        vec![d]
-    };
-    vec![vec![r], disc(p), disc(q)]
-}
-
 /// The holes the wreath cuts in its window (the open space between the
 /// plants).
 ///
@@ -199,7 +163,7 @@ pub fn holes(spec: &Spec, min_gap: i32, grain: &Grain, tol: i32) -> Result<Vec<S
             (rr * ca - across * sa, rr * sa + across * ca)
         };
         for (p, q, d) in &segs {
-            bands.extend(band(place(*p), place(*q), width(*d)));
+            bands.extend(crate::tidy::stroke(place(*p), place(*q), width(*d)));
         }
     }
     crate::tidy::holes(r, &bands, spec.wall, min_gap, grain, tol)

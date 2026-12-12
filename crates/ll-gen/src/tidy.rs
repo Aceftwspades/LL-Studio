@@ -33,6 +33,43 @@ pub fn circle(r: f64) -> Shape {
     ]
 }
 
+#[expect(clippy::cast_possible_truncation, reason = "µm on a piece")]
+fn pt(x: f64, y: f64) -> Point {
+    Point::new(x.round() as i32, y.round() as i32)
+}
+
+/// A band `w` µm wide from `p` to `q` with round ends (a rectangle and
+/// two 12-sided discs), for drawn veins, branches and strands.
+#[must_use]
+pub fn stroke(p: (f64, f64), q: (f64, f64), w: f64) -> Vec<Shape> {
+    let h = w / 2.0;
+    let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+    let l = libm::hypot(dx, dy).max(1e-9);
+    let (nx, ny) = (-dy / l * h, dx / l * h);
+    let mut r = vec![
+        pt(p.0 + nx, p.1 + ny),
+        pt(q.0 + nx, q.1 + ny),
+        pt(q.0 - nx, q.1 - ny),
+        pt(p.0 - nx, p.1 - ny),
+    ];
+    if ll_core::flatten::area2(&r) < 0 {
+        r.reverse();
+    }
+    let disc = |c: (f64, f64)| -> Shape {
+        let mut d: Vec<Point> = (0..12)
+            .map(|k| {
+                let a = core::f64::consts::TAU * f64::from(k) / 12.0;
+                pt(c.0 + h * libm::cos(a), c.1 + h * libm::sin(a))
+            })
+            .collect();
+        if ll_core::flatten::area2(&d) < 0 {
+            d.reverse();
+        }
+        vec![d]
+    };
+    vec![vec![r], disc(p), disc(q)]
+}
+
 /// The holes in a round window `r` µm across that leave `wood` (drawn
 /// inside it), cleaned to cut: gaps filled, thin parts cut back, loose
 /// wood dropped.

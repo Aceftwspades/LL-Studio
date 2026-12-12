@@ -54,8 +54,9 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 34] = [
+pub const FAMILIES: [&str; 35] = [
     "lace",
+    "growth",
     "hyperbolic",
     "deco",
     "tracery",
@@ -1192,6 +1193,27 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
             Ok(BandHoles {
                 shapes: opened.holes,
                 solid: opened.solid,
+                ..BandHoles::default()
+            })
+        }
+        "growth" => {
+            let spacing = p.len("spacing", 10_000, (0, 40_000))?;
+            // No spacing: a plain backer behind the venations.
+            if spacing == 0 {
+                return Ok(BandHoles::default());
+            }
+            let spec = crate::growth::Spec {
+                diameter: d,
+                rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
+                roots: p.count("roots", 6, (1, 24))?,
+                spacing: spacing.max(5_000),
+                turn: p.int("turn", 0, (-360_000, 360_000))?,
+                wall: p.len("wall", 2_500, (500, 20_000))?,
+                seed: band.seed,
+            };
+            Ok(BandHoles {
+                shapes: crate::growth::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
+                    .map_err(|e| FamilyError::Geometry(e.to_string()))?,
                 ..BandHoles::default()
             })
         }
