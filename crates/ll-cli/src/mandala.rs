@@ -93,6 +93,8 @@ pub(crate) struct Options {
     pub(crate) texture: Option<ll_gen::texture::Kind>,
     /// `--texture-tone`: where the texture is dark.
     pub(crate) texture_tone: ll_gen::texture::Tone,
+    /// `--style kolam`: single-line kolams.
+    pub(crate) kolam: bool,
     /// `--style regionfill`: region fills.
     pub(crate) regionfill: bool,
     /// `--style isohedral`: isohedral tessellations.
@@ -264,6 +266,7 @@ impl Default for Options {
             growth: false,
             isohedral: false,
             regionfill: false,
+            kolam: false,
             texture: None,
             relief: false,
             print_layers: Vec::new(),
@@ -388,7 +391,9 @@ pub(crate) fn piece(o: &Options) -> Piece {
             });
         Wood::of(p.min_width, p.min_gap, p.grain_milli)
     });
-    let mut p = if o.regionfill {
+    let mut p = if o.kolam {
+        ll_gen::recipe::kolam_piece(o.layers, d, gap, wood)
+    } else if o.regionfill {
         ll_gen::recipe::regionfill_piece(o.layers, d, gap, wood)
     } else if o.isohedral {
         ll_gen::recipe::isohedral_piece(o.layers, d, gap, wood)
@@ -1321,6 +1326,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 "isohedral tessellation stack"
             } else if o.regionfill {
                 "region fill stack"
+            } else if o.kolam {
+                "kolam stack"
             } else if o.vortex {
                 "vortex"
             } else if o.aligned {
@@ -1717,7 +1724,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     | "fractal" | "opart" | "doyle" | "bokeh" | "julia" | "chladni"
                     | "ripple" | "shape" | "landscape" | "maze" | "quasicrystal" | "reaction"
                     | "lsystem" | "knot" | "tracery" | "deco" | "hyperbolic" | "growth"
-                    | "isohedral" | "regionfill"),
+                    | "isohedral" | "regionfill" | "kolam"),
                 ) => {
                     o.vortex = st == "vortex";
                     o.aligned = st == "aligned";
@@ -1753,12 +1760,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     o.growth = st == "growth";
                     o.isohedral = st == "isohedral";
                     o.regionfill = st == "regionfill";
+                    o.kolam = st == "kolam";
                     o.lsystem = (st == "lsystem")
                         .then(|| o.lsystem.unwrap_or(ll_gen::lsystem::Preset::Tree));
                 }
                 _ => {
                     return Err(
-                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple, shape, landscape, maze, quasicrystal, reaction, lsystem, knot, tracery, deco, hyperbolic, growth, isohedral or regionfill"
+                        "--style must be lace, vortex, aligned, rosette, islamic, voronoi, sunflower, guilloche, apollonian, doyle, bokeh, kumiko, moire, fractal, opart, julia, chladni, ripple, shape, landscape, maze, quasicrystal, reaction, lsystem, knot, tracery, deco, hyperbolic, growth, isohedral, regionfill or kolam"
                             .to_owned(),
                     );
                 }

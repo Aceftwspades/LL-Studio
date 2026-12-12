@@ -18,7 +18,7 @@ use ll_gen::recipe::{
 use ll_model::issue::Severity;
 use ll_model::project::{Assembly, Piece};
 
-const STYLES: [&str; 31] = [
+const STYLES: [&str; 32] = [
     "lace",
     "rosette",
     "vortex",
@@ -50,6 +50,7 @@ const STYLES: [&str; 31] = [
     "growth",
     "isohedral",
     "regionfill",
+    "kolam",
 ];
 
 fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
@@ -77,6 +78,7 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
         "hyperbolic" => ll_gen::recipe::hyperbolic_piece(layers, diameter, gap, wood),
         "isohedral" => ll_gen::recipe::isohedral_piece(layers, diameter, gap, wood),
         "regionfill" => ll_gen::recipe::regionfill_piece(layers, diameter, gap, wood),
+        "kolam" => ll_gen::recipe::kolam_piece(layers, diameter, gap, wood),
         "growth" => ll_gen::recipe::growth_piece(layers, diameter, gap, wood),
         "lsystem" => ll_gen::recipe::lsystem_piece(
             layers,

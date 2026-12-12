@@ -54,8 +54,9 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 38] = [
+pub const FAMILIES: [&str; 39] = [
     "lace",
+    "kolam",
     "texture",
     "regionfill",
     "isohedral",
@@ -1231,6 +1232,29 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
             };
             Ok(BandHoles {
                 shapes: crate::growth::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
+                    .map_err(|e| FamilyError::Geometry(e.to_string()))?,
+                ..BandHoles::default()
+            })
+        }
+        "kolam" => {
+            let dots = p.count("dots", 5, (0, 15))?;
+            // No dots: a plain backer behind the kolams.
+            if dots == 0 {
+                return Ok(BandHoles::default());
+            }
+            let wall = p.len("wall", 2_500, (500, 20_000))?;
+            let spec = crate::kolam::Spec {
+                diameter: d,
+                rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
+                dots: dots.max(2),
+                mirrors: p.int("mirrors", 300, (0, 900))?,
+                strand: p.len("strand", wall + wall / 8, (wall, 20_000))?,
+                turn: p.int("turn", 0, (-360_000, 360_000))?,
+                seed: band.seed,
+                wall,
+            };
+            Ok(BandHoles {
+                shapes: crate::kolam::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
                     .map_err(|e| FamilyError::Geometry(e.to_string()))?,
                 ..BandHoles::default()
             })

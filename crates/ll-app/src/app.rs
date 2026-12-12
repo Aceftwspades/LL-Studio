@@ -151,6 +151,8 @@ enum Style {
     Isohedral,
     /// Region fills.
     RegionFill,
+    /// Single-line kolams.
+    Kolam,
 }
 
 impl Style {
@@ -189,6 +191,7 @@ impl Style {
             Style::Growth => "Leaf veins",
             Style::Isohedral => "Isohedral tessellation",
             Style::RegionFill => "Region fills",
+            Style::Kolam => "Kolam",
         }
     }
 }
@@ -272,6 +275,7 @@ fn new_document_shaped(
         Style::Growth => ll_gen::recipe::growth_piece(layers, d, gap, wood),
         Style::Isohedral => ll_gen::recipe::isohedral_piece(layers, d, gap, wood),
         Style::RegionFill => ll_gen::recipe::regionfill_piece(layers, d, gap, wood),
+        Style::Kolam => ll_gen::recipe::kolam_piece(layers, d, gap, wood),
         Style::Lsystem => {
             ll_gen::recipe::lsystem_piece(layers, d, gap, wood, ll_gen::lsystem::Preset::Tree)
         }
@@ -1923,6 +1927,7 @@ impl App {
                         Style::Growth,
                         Style::Isohedral,
                         Style::RegionFill,
+                        Style::Kolam,
                         Style::OpArt,
                         Style::Vortex,
                         Style::Aligned,

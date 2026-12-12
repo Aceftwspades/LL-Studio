@@ -20,6 +20,7 @@ pub mod islamic;
 pub mod isohedral;
 pub mod julia;
 pub mod knot;
+pub mod kolam;
 pub mod kumiko;
 pub mod label;
 pub mod lace;

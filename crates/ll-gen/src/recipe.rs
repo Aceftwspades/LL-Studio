@@ -1364,6 +1364,43 @@ pub fn with_texture(
     piece
 }
 
+/// A **kolam stack** ([`crate::kolam`]) `diameter` µm across, `layers`
+/// deep (2–9): a plain backer, then single-line kolams on diamond grids of
+/// dots, 3 a side in front and one more on each layer going back (as many
+/// as the piece holds at 22 mm a dot), each woven from its own seed and
+/// turned.
+pub fn kolam_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    let n = layers.clamp(2, 9);
+    let most = u32::try_from(diameter / 22_000).unwrap_or(3).max(3);
+    let plans: Vec<LayerPlan> = (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let params = if i == 0 {
+                vec![("rim", len(MANDALA_RIM)), ("dots", ParamValue::Int(0))]
+            } else {
+                let dots = (3 + (n - 1 - i)).min(most);
+                vec![
+                    ("rim", len(MANDALA_RIM)),
+                    ("dots", ParamValue::Int(i64::from(dots))),
+                    ("mirrors", ParamValue::Int(250 + 50 * i64::from(i % 3))),
+                    ("turn", ParamValue::Int(i64::from(i) * 15_000)),
+                    ("wall", len(wood.wall)),
+                ]
+            };
+            let mut b = (*band(100 + i, "kolam", params)).clone();
+            b.seed = 71 + u64::from(i) * 6_421;
+            (role, vec![Arc::new(b)])
+        })
+        .collect();
+    piece_from(plans, diameter, gap)
+}
+
 /// A **region fill stack** ([`crate::regionfill`]) `diameter` µm across,
 /// `layers` deep (2–9): a plain backer, then on each layer a few strings
 /// cutting the window into regions, each filled with its own pattern, the
