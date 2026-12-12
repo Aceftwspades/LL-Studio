@@ -367,6 +367,8 @@ pub(crate) struct App {
     new_backlit: bool,
     /// New pieces get the through-dots ring.
     new_dots: bool,
+    /// An engrave texture on new pieces' back layer.
+    new_texture: Option<ll_gen::texture::Kind>,
     /// The wgpu device and renderer (None with the OpenGL renderer).
     render_state: Option<eframe::egui_wgpu::RenderState>,
     /// The 3D view.
@@ -599,6 +601,7 @@ impl App {
             through: None,
             new_backlit: false,
             new_dots: false,
+            new_texture: None,
             render_state: None,
             view3d: view3d::View3D::default(),
             front_wood: None,
@@ -1072,6 +1075,14 @@ impl App {
         {
             *r = Arc::new(regions.clone());
         }
+        if let Some(kind) = self
+            .new_texture
+            .filter(|_| self.new_style != Style::Ornament)
+        {
+            let project = Arc::make_mut(&mut doc.project);
+            let piece = Arc::make_mut(&mut project.piece);
+            *piece = ll_gen::recipe::with_texture(piece.clone(), kind, ll_gen::texture::Tone::Sun);
+        }
         if self.new_style != Style::Ornament && (self.new_backlit || self.new_dots) {
             let project = Arc::make_mut(&mut doc.project);
             let piece = Arc::make_mut(&mut project.piece);
@@ -1453,6 +1464,7 @@ impl App {
         };
         let mut combs_msg = self.write_combs();
         combs_msg.push_str(&self.write_diffuser());
+        combs_msg.push_str(&self.write_printed());
         combs_msg.push_str(&self.write_ring_band());
         combs_msg.push_str(&self.write_keyhole());
         combs_msg.push_str(&self.write_jig());
@@ -1694,6 +1706,47 @@ impl App {
         }
     }
 
+    /// A mixed stack's printed layers and the colour relief, from the
+    /// latest evaluation.
+    fn write_printed(&self) -> String {
+        let piece = &self.doc.project.piece;
+        if piece.make.printed_layers.is_empty() && !piece.make.relief {
+            return String::new();
+        }
+        let Some((_, _, e)) = &self.eval else {
+            return " The printed layers wait for the piece to finish evaluating: export again."
+                .to_owned();
+        };
+        let mut msg = String::new();
+        for pl in &piece.make.printed_layers {
+            let i = usize::try_from(pl.layer).unwrap_or(0);
+            let name = format!("L{}_plate.3mf", i + 1);
+            match ll_engine::relief::layer_plate(piece, e, i, self.thickness()).and_then(
+                |(_, bytes, words)| {
+                    io::write_bytes(&self.export_dir, &name, &bytes)?;
+                    Ok(words)
+                },
+            ) {
+                Ok(words) => {
+                    msg.push_str(&format!(" Print layer {} from {name} ({words}).", i + 1));
+                }
+                Err(e) => msg.push_str(&format!(" Layer {} couldn't be written: {e}.", i + 1)),
+            }
+        }
+        if piece.make.relief {
+            match ll_engine::relief::relief(piece, e, self.thickness()).and_then(
+                |(_, bytes, words)| {
+                    io::write_bytes(&self.export_dir, "relief.3mf", &bytes)?;
+                    Ok(words)
+                },
+            ) {
+                Ok(words) => msg.push_str(&format!(" The colour relief is relief.3mf ({words}).")),
+                Err(e) => msg.push_str(&format!(" The colour relief couldn't be written: {e}.")),
+            }
+        }
+        msg
+    }
+
     fn write_diffuser(&self) -> String {
         let piece = &self.doc.project.piece;
         if !(piece.make.backlit && piece.make.printed_diffuser) {
@@ -1887,6 +1940,18 @@ impl App {
                 ui.checkbox(&mut self.new_dots, "Dots").on_hover_text(
                     "A ring of small holes through every layer's rim, lined up, clear of the spacers, pins, number and hang hole: backlit, a halo of light dots",
                 );
+                let tex = ui.label("texture").id;
+                egui::ComboBox::from_id_salt("texture")
+                    .selected_text(self.new_texture.map_or("none", ll_gen::texture::Kind::name))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.new_texture, None, "none");
+                        for k in ll_gen::texture::Kind::ALL {
+                            ui.selectable_value(&mut self.new_texture, Some(k), k.name());
+                        }
+                    })
+                    .response
+                    .labelled_by(tex)
+                    .on_hover_text("Engrave the back layer where the layers in front let it show: stipple (dots), halftone (a dot grid sized by tone) or hatch (lines along a flow), dark at the centre. The cut file gets a filled engrave layer: run it before the cuts");
             }
             let asm = ui.label("assembly").id;
             egui::ComboBox::from_id_salt("assembly")
@@ -2758,6 +2823,35 @@ impl App {
             .response
             .on_hover_text("Printed on the assembly sheet: tunnel = dark back to light front, ombre = the reverse, alternate = dark and light by turns")
             .labelled_by(stain);
+        // A mixed stack: layers printed instead of cut, and the colour
+        // relief (both need the printer).
+        if printer && stacked && ll_engine::relief::fits(piece) {
+            ui.horizontal(|ui| {
+                ui.label("Print layers").on_hover_text("Layers printed as plates as thick as the wood, instead of cut (1 = back): they drop out of the cut files and Export writes LN_plate.3mf for each, in the structural filament (Preferences) or Jade White");
+                for i in 0..piece.layers.len() {
+                    let mut on = m.printed(i).is_some();
+                    if ui.toggle_value(&mut on, (i + 1).to_string()).changed() {
+                        m.printed_layers
+                            .retain(|l| usize::try_from(l.layer).is_ok_and(|k| k != i));
+                        if on {
+                            let f = m.print_filament.clone().unwrap_or_else(|| {
+                                ll_engine::filament::record(
+                                    &ll_print::printer::PLA_BASIC_JADE_WHITE,
+                                )
+                            });
+                            m.printed_layers.push(ll_model::project::PrintedLayer {
+                                layer: u32::try_from(i).unwrap_or(0),
+                                filament: f,
+                            });
+                        }
+                    }
+                }
+            });
+            ui.checkbox(&mut m.relief, "Colour relief").on_hover_text("Export also writes relief.3mf: the whole piece as one print, face up, a band of colour per layer (each filled in under the layers in front, so nothing overhangs; one filament change per layer). Give each band its filament in the slicer");
+        } else {
+            m.printed_layers.clear();
+            m.relief = false;
+        }
         // The printer's measured fit and diffuser thickness (Preferences)
         // are recorded in the piece, so its exports and 3D view use them.
         if m.combs && self.shell.comb_fit_um.is_some() {

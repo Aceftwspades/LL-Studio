@@ -242,6 +242,10 @@ pub struct MakeOptions {
     /// PLAN M8), each in its own filament. Not written when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub printed_layers: Vec<PrintedLayer>,
+    /// Also write the layers as one printed colour relief (PLAN M8). Not
+    /// written when off.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub relief: bool,
     /// Rings of LEDs in the gaps (PLAN §9.2's room for LEDs): which gap
     /// and which strip. The gaps' depths are the piece's own
     /// (`Piece::gaps`); these say what goes in them. Not written when
@@ -382,6 +386,7 @@ impl Default for MakeOptions {
             diffuser_um: None,
             print_filament: None,
             printed_layers: Vec::new(),
+            relief: false,
             led_rings: Vec::new(),
             led_clearance_um: None,
             backlight_strip: None,

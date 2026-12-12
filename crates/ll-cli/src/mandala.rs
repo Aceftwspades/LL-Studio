@@ -624,6 +624,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         let f = crate::filaments::pick(name, o.bambu_profiles.as_deref())?;
         p.make.print_filament = Some(ll_engine::filament::record(&f));
     }
+    p.make.relief = o.relief;
     // A mixed stack: the layers printed instead of cut.
     for (k, name) in &o.print_layers {
         let n = p.layers.len();
@@ -888,7 +889,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             Err(e) => return Err(format!("--print-layer: {e}")),
         }
     }
-    if o.relief {
+    if p.make.relief {
         match ll_engine::relief::relief(&p, &eval, o.thickness) {
             Ok((_, bytes, words)) => {
                 report.push(format!(
