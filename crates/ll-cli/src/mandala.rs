@@ -93,6 +93,9 @@ pub(crate) struct Options {
     pub(crate) texture: Option<ll_gen::texture::Kind>,
     /// `--texture-tone`: where the texture is dark.
     pub(crate) texture_tone: ll_gen::texture::Tone,
+    /// `--dem FILE.asc`: real ground for the topographic relief (a
+    /// heightmap's text).
+    pub(crate) dem: Option<String>,
     /// `--style topo`: a glued topographic relief.
     pub(crate) topo: bool,
     /// `--style kolam`: single-line kolams.
@@ -270,6 +273,7 @@ impl Default for Options {
             regionfill: false,
             kolam: false,
             topo: false,
+            dem: None,
             texture: None,
             relief: false,
             print_layers: Vec::new(),
@@ -395,7 +399,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
         Wood::of(p.min_width, p.min_gap, p.grain_milli)
     });
     let mut p = if o.topo {
-        ll_gen::recipe::topo_piece(o.layers, d, gap, wood)
+        ll_gen::recipe::topo_piece_from(o.layers, d, gap, wood, o.dem.as_deref())
     } else if o.kolam {
         ll_gen::recipe::kolam_piece(o.layers, d, gap, wood)
     } else if o.regionfill {
@@ -1598,6 +1602,16 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             }
             "--grain" => crate::piece::grain(&mut o.rules, val)?,
             "--software" => crate::piece::software(&mut o.rules, val)?,
+            "--dem" => {
+                let f = val.ok_or("--dem needs an elevation grid (.asc, ESRI ASCII)")?;
+                let text =
+                    crate::out::read_file(f).map_err(|e| format!("couldn't read {f}: {e}"))?;
+                let h = ll_gen::topo::Heights::from_asc(&text)
+                    .map_err(|e| format!("--dem {f}: {e}"))?;
+                o.dem = Some(h.encode());
+                // Real ground is cut as a topographic relief.
+                o.topo = true;
+            }
             "--osm" => {
                 let f = val.ok_or("--osm needs an .osm file (openstreetmap.org → Export)")?;
                 let text =

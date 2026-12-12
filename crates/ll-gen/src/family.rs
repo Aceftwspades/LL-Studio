@@ -1249,16 +1249,32 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
                 wall: p.len("wall", 2_500, (500, 20_000))?,
             };
             let geometry = |e: OpError| FamilyError::Geometry(e.to_string());
+            // Real ground, if the band carries a heightmap.
+            let heights = match band.params.get(&ParamKey("heights".to_owned())) {
+                None => None,
+                Some(ParamValue::Text(t)) => Some(
+                    crate::topo::Heights::decode(t)
+                        .ok_or_else(|| bad("heights", "isn't a heightmap"))?,
+                ),
+                Some(_) => return Err(bad("heights", "needs a heightmap's text")),
+            };
             if level == 0 {
                 // The backer: whole, scored with the first level's outline.
                 return Ok(BandHoles {
-                    score: crate::topo::guides(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
-                        .map_err(geometry)?,
+                    score: crate::topo::guides(
+                        &spec,
+                        heights.as_ref(),
+                        ctx.min_gap,
+                        &ctx.grain,
+                        ctx.tol,
+                    )
+                    .map_err(geometry)?,
                     ..BandHoles::default()
                 });
             }
             let (holes, guides) =
-                crate::topo::layer(&spec, ctx.min_gap, &ctx.grain, ctx.tol).map_err(geometry)?;
+                crate::topo::layer(&spec, heights.as_ref(), ctx.min_gap, &ctx.grain, ctx.tol)
+                    .map_err(geometry)?;
             Ok(BandHoles {
                 shapes: holes,
                 score: guides,

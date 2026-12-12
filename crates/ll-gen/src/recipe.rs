@@ -1371,6 +1371,19 @@ pub fn with_texture(
 /// scored with the outline of the layer above (so its islands go back in
 /// place). A layer may be several pieces, each resting on the one below.
 pub fn topo_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    topo_piece_from(layers, diameter, gap, wood, None)
+}
+
+/// [`topo_piece`] of real ground: `heights` (a heightmap's text,
+/// [`crate::topo::Heights::encode`]) on every layer in place of the seeded
+/// island.
+pub fn topo_piece_from(
+    layers: u32,
+    diameter: i32,
+    gap: i32,
+    wood: Wood,
+    heights: Option<&str>,
+) -> Piece {
     let n = layers.clamp(2, 9);
     let levels = i64::from(n - 1);
     let plans: Vec<LayerPlan> = (0..n)
@@ -1382,12 +1395,15 @@ pub fn topo_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
             } else {
                 LayerRole::Body
             };
-            let params = vec![
+            let mut params = vec![
                 ("rim", len(MANDALA_RIM)),
                 ("level", ParamValue::Int(i64::from(i))),
                 ("levels", ParamValue::Int(levels)),
                 ("wall", len(wood.wall)),
             ];
+            if let Some(h) = heights {
+                params.push(("heights", ParamValue::Text(h.to_owned())));
+            }
             let mut b = (*band(100 + i, "topo", params)).clone();
             // One terrain for every layer.
             b.seed = 97;

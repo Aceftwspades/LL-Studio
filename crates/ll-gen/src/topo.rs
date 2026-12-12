@@ -64,13 +64,14 @@ impl Rng {
 /// Value noise lattice: `N` × `N` random heights, wrapped.
 const N: usize = 64;
 
-/// The terrain's height at (u, v) (the window's radius = 1), about 0–1.
-struct Terrain {
+/// The seeded terrain: its height at (u, v) (the window's radius = 1),
+/// about 0–1.
+struct Noise {
     lattice: Vec<f64>,
     shift: (f64, f64),
 }
 
-impl Terrain {
+impl Noise {
     fn new(seed: u64) -> Self {
         let mut rng = Rng(seed ^ 0x70B0_5EED_0000_0001);
         let lattice = (0..N * N).map(|_| rng.next()).collect();
@@ -114,6 +115,176 @@ impl Terrain {
     }
 }
 
+/// A heightmap: real ground (an elevation model), rows north to south,
+/// `w` × `h` samples normalised to 0–1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Heights {
+    w: usize,
+    h: usize,
+    v: Vec<f64>,
+}
+
+/// The largest side a heightmap is kept at (samples): finer ground than a
+/// 3 mm layer can show is averaged away, and the project stays small.
+pub const HEIGHTS_MAX: usize = 128;
+
+impl Heights {
+    /// An ESRI ASCII grid (`.asc`, as elevation downloads come): its header
+    /// (`ncols`, `nrows`, optional `nodata_value`; the corner and cell size
+    /// are read past) and its rows, north first. Missing cells take the
+    /// lowest ground. Averaged down to at most [`HEIGHTS_MAX`] a side.
+    ///
+    /// # Errors
+    /// A header or a value that doesn't read, or too few values.
+    pub fn from_asc(text: &str) -> Result<Self, String> {
+        let mut words = text.split_whitespace().peekable();
+        let (mut w, mut h, mut nodata) = (0_usize, 0_usize, None);
+        while let Some(&k) = words.peek() {
+            if k.parse::<f64>().is_ok() {
+                break;
+            }
+            let key = k.to_ascii_lowercase();
+            words.next();
+            let val = words
+                .next()
+                .ok_or_else(|| format!("`{key}` has no value"))?;
+            match key.as_str() {
+                "ncols" => w = val.parse().map_err(|_| format!("ncols `{val}`"))?,
+                "nrows" => h = val.parse().map_err(|_| format!("nrows `{val}`"))?,
+                "nodata_value" => nodata = val.parse::<f64>().ok(),
+                _ => {}
+            }
+        }
+        if w < 2 || h < 2 {
+            return Err("an elevation grid needs ncols and nrows of at least 2".to_owned());
+        }
+        let mut v = Vec::with_capacity(w * h);
+        for word in words.take(w * h) {
+            let x: f64 = word.parse().map_err(|_| format!("value `{word}`"))?;
+            v.push(
+                if nodata.is_some_and(|n| (x - n).abs() < 1e-9) || !x.is_finite() {
+                    f64::NAN
+                } else {
+                    x
+                },
+            );
+        }
+        if v.len() < w * h {
+            return Err(format!("{} values for a {w} × {h} grid", v.len()));
+        }
+        Ok(Self { w, h, v }.normalised().shrunk(HEIGHTS_MAX))
+    }
+
+    /// Scaled to 0–1, missing cells at the lowest ground.
+    fn normalised(mut self) -> Self {
+        let (lo, hi) = self
+            .v
+            .iter()
+            .filter(|x| x.is_finite())
+            .fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+        let span = (hi - lo).max(1e-9);
+        for x in &mut self.v {
+            *x = if x.is_finite() { (*x - lo) / span } else { 0.0 };
+        }
+        self
+    }
+
+    /// Averaged down by whole blocks to at most `most` a side.
+    fn shrunk(self, most: usize) -> Self {
+        let k = self.w.max(self.h).div_ceil(most.max(2)).max(1);
+        if k == 1 {
+            return self;
+        }
+        let (w, h) = (self.w / k, self.h / k);
+        let mut v = Vec::with_capacity(w * h);
+        for j in 0..h {
+            for i in 0..w {
+                let mut sum = 0.0;
+                for y in 0..k {
+                    for x in 0..k {
+                        sum += self.v[(j * k + y) * self.w + i * k + x];
+                    }
+                }
+                #[expect(clippy::cast_precision_loss, reason = "a block of a few cells")]
+                v.push(sum / (k * k) as f64);
+            }
+        }
+        Self { w, h, v }
+    }
+
+    /// As a band parameter's text: `w h` then each sample 0–9999.
+    #[must_use]
+    pub fn encode(&self) -> String {
+        let mut s = format!("{} {}", self.w, self.h);
+        for &x in &self.v {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "0–9999"
+            )]
+            let q = (x.clamp(0.0, 1.0) * 9_999.0).round() as u32;
+            s.push(' ');
+            s.push_str(&q.to_string());
+        }
+        s
+    }
+
+    /// From [`Heights::encode`]'s text.
+    #[must_use]
+    pub fn decode(text: &str) -> Option<Self> {
+        let mut it = text.split_whitespace();
+        let w: usize = it.next()?.parse().ok()?;
+        let h: usize = it.next()?.parse().ok()?;
+        let v: Vec<f64> = it
+            .map(|x| x.parse::<u32>().ok().map(|q| f64::from(q) / 9_999.0))
+            .collect::<Option<_>>()?;
+        (w >= 2 && h >= 2 && v.len() == w * h).then_some(Self { w, h, v })
+    }
+
+    /// The height at (u, v) (the window's radius = 1, v down = south): the
+    /// grid's centre at the window's, its shorter side across the window,
+    /// bilinear between samples; off the grid, the lowest ground.
+    fn height(&self, u: f64, v: f64) -> f64 {
+        #[expect(clippy::cast_precision_loss, reason = "a grid's sides")]
+        let (w, h) = (self.w as f64, self.h as f64);
+        let s = (w.min(h) - 1.0) / 2.0;
+        let (gx, gy) = ((w - 1.0) / 2.0 + u * s, (h - 1.0) / 2.0 + v * s);
+        if gx < 0.0 || gy < 0.0 || gx > w - 1.0 || gy > h - 1.0 {
+            return 0.0;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "inside the grid"
+        )]
+        let (i, j) = (
+            (gx.floor() as usize).min(self.w - 2),
+            (gy.floor() as usize).min(self.h - 2),
+        );
+        #[expect(clippy::cast_precision_loss, reason = "grid indices")]
+        let (tx, ty) = (gx - i as f64, gy - j as f64);
+        let at = |x: usize, y: usize| self.v[y * self.w + x];
+        let a = at(i, j) + (at(i + 1, j) - at(i, j)) * tx;
+        let b = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * tx;
+        a + (b - a) * ty
+    }
+}
+
+/// The ground: the seeded island, or real ground from a heightmap.
+enum Ground<'a> {
+    Noise(Noise),
+    Heights(&'a Heights),
+}
+
+impl Ground<'_> {
+    fn height(&self, u: f64, v: f64) -> f64 {
+        match self {
+            Ground::Noise(n) => n.height(u, v),
+            Ground::Heights(h) => h.height(u, v),
+        }
+    }
+}
+
 /// The coastlines of a layer's land (joined to the frame ring outside
 /// the window of radius `r`) as contours: every ring but the frame's own,
 /// which lies outside the window.
@@ -133,13 +304,14 @@ fn outlines(shapes: &[Shape], r: f64) -> Vec<Contour> {
 /// level k), each cleaned and a step inside the one below.
 fn lands(
     spec: &Spec,
+    heights: Option<&Heights>,
     top: u32,
     min_gap: i32,
     grain: &Grain,
     tol: i32,
 ) -> Result<Vec<Vec<Shape>>, OpError> {
     let r = f64::from(spec.diameter / 2 - spec.rim);
-    let t = Terrain::new(spec.seed);
+    let t = heights.map_or_else(|| Ground::Noise(Noise::new(spec.seed)), Ground::Heights);
     let step = (r / 120.0).max(400.0);
     let grid = Grid::sample((-r, -r), (r, r), step, |x, y| -t.height(x / r, y / r));
     // The window's lowest and highest ground, from the samples.
@@ -210,12 +382,13 @@ fn lands(
 /// A geometry failure.
 pub fn layer(
     spec: &Spec,
+    heights: Option<&Heights>,
     min_gap: i32,
     grain: &Grain,
     tol: i32,
 ) -> Result<(Vec<Shape>, Vec<Contour>), OpError> {
     let k = spec.level.clamp(1, spec.levels.max(1));
-    let lands = lands(spec, k + 1, min_gap, grain, tol)?;
+    let lands = lands(spec, heights, k + 1, min_gap, grain, tol)?;
     let r = f64::from(spec.diameter / 2 - spec.rim);
     let window = vec![crate::tidy::circle(r)];
     let idx = usize::try_from(k).unwrap_or(1);
@@ -232,10 +405,16 @@ pub fn layer(
 ///
 /// # Errors
 /// A geometry failure.
-pub fn guides(spec: &Spec, min_gap: i32, grain: &Grain, tol: i32) -> Result<Vec<Contour>, OpError> {
+pub fn guides(
+    spec: &Spec,
+    heights: Option<&Heights>,
+    min_gap: i32,
+    grain: &Grain,
+    tol: i32,
+) -> Result<Vec<Contour>, OpError> {
     let k = spec.level.clamp(1, spec.levels.max(1));
     let r = f64::from(spec.diameter / 2 - spec.rim);
-    let lands = lands(spec, k, min_gap, grain, tol)?;
+    let lands = lands(spec, heights, k, min_gap, grain, tol)?;
     Ok(lands
         .get(usize::try_from(k).unwrap_or(1))
         .map(|l| outlines(l, r))
@@ -259,7 +438,8 @@ mod tests {
 
     #[test]
     fn each_layer_rests_on_the_one_below() {
-        let l = lands(&spec(6), 6, 2_500, &Grain::PLY, 10).unwrap_or_else(|e| unreachable!("{e}"));
+        let l = lands(&spec(6), None, 6, 2_500, &Grain::PLY, 10)
+            .unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(l.len(), 7);
         let area = |s: &[Shape]| total_area2(s);
         for k in 1..l.len() {
@@ -280,11 +460,32 @@ mod tests {
         // The same seed, the same layer; the guides are the next layer's
         // outline.
         let (h, g) =
-            layer(&spec(2), 2_500, &Grain::PLY, 10).unwrap_or_else(|e| unreachable!("{e}"));
+            layer(&spec(2), None, 2_500, &Grain::PLY, 10).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(
             (h.clone(), g.clone()),
-            layer(&spec(2), 2_500, &Grain::PLY, 10).unwrap_or_else(|e| unreachable!("{e}"))
+            layer(&spec(2), None, 2_500, &Grain::PLY, 10).unwrap_or_else(|e| unreachable!("{e}"))
         );
         assert!(!g.is_empty());
+    }
+
+    #[test]
+    fn an_elevation_grid_reads_and_round_trips() {
+        // A 6 × 5 grid: a ridge running north–south, a missing cell.
+        let asc = "ncols 6\nnrows 5\nxllcorner 0\nyllcorner 0\ncellsize 30\nNODATA_value -9999\n\
+                   1 5 9 9 5 1\n1 5 9 9 5 1\n1 5 9 9 5 -9999\n1 5 9 9 5 1\n1 5 9 9 5 1\n";
+        let h = Heights::from_asc(asc).unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!((h.w, h.h), (6, 5));
+        // Highest along the ridge, lowest at the sides and the gap.
+        assert!(h.height(0.0, 0.0) > 0.99);
+        assert!(h.height(-1.0, 0.0) < 0.6);
+        assert_eq!(
+            Heights::decode(&h.encode()).map(|d| (d.w, d.h)),
+            Some((6, 5))
+        );
+        assert!(Heights::from_asc("ncols 6\nnrows 5\n1 2 3").is_err());
+        // A ridge's land: a layer cut from it is one band across the window.
+        let (holes, _) = layer(&spec(3), Some(&h), 2_500, &Grain::PLY, 10)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(!holes.is_empty());
     }
 }
