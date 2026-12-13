@@ -1,8 +1,9 @@
 # LL Studio in the browser
 
-A first cut of the web build (PLAN M10): pick a style, a size and a number
-of layers, see each layer, and download the cut files. Everything runs in
-the page; nothing is uploaded.
+The web build (PLAN M10): pick a style, a built-in wood, a size and a
+number of layers, see the whole stack or each layer with the cutting time,
+and download the cut files as SVG, LightBurn projects or GRBL G-code.
+Everything runs in the page; nothing is uploaded.
 
 ## Building
 
