@@ -1,0 +1,28 @@
+[package]
+name = "ll-web"
+description = "LL Studio in the browser (PLAN M10's web build): pick a style, see the layers, download the cut files."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+eframe = "=0.37.0"
+ll-core.workspace = true
+ll-engine.workspace = true
+ll-export.workspace = true
+ll-gen.workspace = true
+ll-model.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "=0.3.107"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+web-sys = { version = "=0.3.107", features = ["Blob", "BlobPropertyBag", "Document", "Element", "HtmlAnchorElement", "HtmlCanvasElement", "Url", "Window"] }
+
+[lints]
+workspace = true

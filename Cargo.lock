@@ -2374,6 +2374,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ll-web"
+version = "0.0.0"
+dependencies = [
+ "eframe",
+ "js-sys",
+ "ll-core",
+ "ll-engine",
+ "ll-export",
+ "ll-gen",
+ "ll-model",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"

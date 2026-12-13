@@ -33,6 +33,10 @@ jobs:
       - run: cargo xtask gen-clippy-toml --check
       - run: cargo xtask lint-canary
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Web build (wasm32)
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo clippy -p ll-web --target wasm32-unknown-unknown --locked -- -D warnings
       - run: cargo deny check
       - run: cargo about generate about.hbs > /dev/null
       - run: cargo machete
