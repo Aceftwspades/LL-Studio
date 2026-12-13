@@ -126,3 +126,10 @@ says why it matters and what to report. Remove an item once it's answered.
     compare with yours. Then save a project with your A20 Pro settings on
     layers 00–03 as a template, run `--lbrn2 your-template.lbrn2`, and say
     whether your settings came through.
+22. **A G-code dry run.** Add `--gcode` (with your `$30` if it isn't 1000,
+    e.g. `--gcode 255`) to a small mandala. Before cutting anything, run
+    one `.gcode` file with the laser's power at 0 (or the beam off, with
+    the head clear of the wood): say whether the head traces the shapes
+    the right way round and in the right place on the bed, and whether
+    it stays off on every travel. Only then try it on scrap with your own
+    speeds and powers.

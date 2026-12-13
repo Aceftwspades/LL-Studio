@@ -87,6 +87,9 @@ pub(crate) struct Options {
     /// `--print-layer N[=FILAMENT]`: layers printed as plates instead of
     /// cut (layer number, 1 = back, 0 = the front; the filament's name).
     pub(crate) print_layers: Vec<(usize, Option<String>)>,
+    /// `--gcode [S_MAX]`: also write each sheet as GRBL G-code, powers
+    /// scaled to the controller's `$30` (default 1000).
+    pub(crate) gcode: Option<u32>,
     /// `--lbrn2 [TEMPLATE.lbrn2]`: also write each sheet as a LightBurn
     /// project (`Some(None)`: seed settings; `Some(Some(text))`: the
     /// saved template's layer settings).
@@ -288,6 +291,7 @@ impl Default for Options {
             texture: None,
             relief: false,
             lbrn2: None,
+            gcode: None,
             print_layers: Vec::new(),
             texture_tone: ll_gen::texture::Tone::Sun,
             faceted: false,
@@ -1850,6 +1854,15 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--gcode" => match val.and_then(|v| v.parse::<u32>().ok()) {
+                Some(s) if (1..=100_000).contains(&s) => o.gcode = Some(s),
+                Some(_) => return Err("--gcode S_MAX must be 1–100000 (your $30)".to_owned()),
+                None => {
+                    o.gcode = Some(1_000);
+                    i += 1;
+                    continue;
+                }
+            },
             "--lbrn2" => match val.filter(|v| v.ends_with(".lbrn2")) {
                 Some(t) => {
                     let text = crate::out::read_file(t)

@@ -107,7 +107,7 @@ USAGE:
                                         2-layer spaced test stack on one sheet: back lace layer,
                                         front frame layer, spacers (checked hidden at 30°);
                                         defaults: 120 mm, 2 spacers per gap, 3 mm ply
-    ll-cli mandala [--import FILE.svg... [--import-dpi 96|72] [--replace-frame] [--bridge]] [--osm FILE.osm [--osm-radius M] [--osm-centre LAT,LON]] [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]|landscape [--faceted] [--no-sun] [--no-trees] [--seed N]|maze|quasicrystal|reaction [--reaction coral|spots|labyrinth]|lsystem [--lsystem tree|fern|bush]|knot|tracery|deco|hyperbolic|growth|isohedral|regionfill|kolam|topo [--dem FILE.asc]] [--photo FILE.png|.jpg [--subject MASK.png]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM] [--frame-wall MM] [--front-wash STRIP|WIDTH | --front-ring STRIP|WIDTH [--ring-standoff MM]] [--back-wash STRIP|WIDTH]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]] [--backlight STRIP [--backlight-distance MM] [--baffles]]] [--filament-price NAME=PRICE]... [--layer-gap N=MM]... [--led-ring N=STRIP|WIDTH]... [--led-clearance MM] [--ring-grooves] [--wled-board esp32s3|esp32|esp32s2|esp32c3|esp8266] [--print-filament NAME] [--bambu-project [--bambu-profiles DIR]] [--through-dots] [--tabs] [--lbrn2 [TEMPLATE.lbrn2]] [--print-layer N[=FILAMENT]]... [--relief] [--texture stipple|halftone|hatch [--texture-tone sun|rim|rings|flat]] [--sheet WxH] [--grain x|y]
+    ll-cli mandala [--import FILE.svg... [--import-dpi 96|72] [--replace-frame] [--bridge]] [--osm FILE.osm [--osm-radius M] [--osm-centre LAT,LON]] [--style lace|vortex|aligned|rosette|islamic|voronoi|sunflower|guilloche|apollonian|doyle|bokeh|kumiko [--kumiko NAME]|moire [--moire lines|rings|spokes|waves]|fractal [--fractal carpet|triangle]|opart|julia [--julia C]|chladni|ripple [--sources K]|shape [--shape EXPR | --folk NAME]|landscape [--faceted] [--no-sun] [--no-trees] [--seed N]|maze|quasicrystal|reaction [--reaction coral|spots|labyrinth]|lsystem [--lsystem tree|fern|bush]|knot|tracery|deco|hyperbolic|growth|isohedral|regionfill|kolam|topo [--dem FILE.asc]] [--photo FILE.png|.jpg [--subject MASK.png]] [--assembly spaced|glued] [--fence [--printed-jig]] [--ring-frame [--frame-back [--printed-keyhole]] | --printed-frame [--frame-joint MM] [--frame-wall MM] [--front-wash STRIP|WIDTH | --front-ring STRIP|WIDTH [--ring-standoff MM]] [--back-wash STRIP|WIDTH]] [--combs [--layer-thickness N=MM]... [--comb-fit MM] [--crush-ribs]] [--backlit [--printed-diffuser [--diffuser-thickness MM]] [--backlight STRIP [--backlight-distance MM] [--baffles]]] [--filament-price NAME=PRICE]... [--layer-gap N=MM]... [--led-ring N=STRIP|WIDTH]... [--led-clearance MM] [--ring-grooves] [--wled-board esp32s3|esp32|esp32s2|esp32c3|esp8266] [--print-filament NAME] [--bambu-project [--bambu-profiles DIR]] [--through-dots] [--tabs] [--lbrn2 [TEMPLATE.lbrn2]] [--gcode [S_MAX]] [--print-layer N[=FILAMENT]]... [--relief] [--texture stipple|halftone|hatch [--texture-tone sun|rim|rings|flat]] [--sheet WxH] [--grain x|y]
                    [--finish tunnel|ombre|alternate|none] [--layers N] [--diameter MM]
                    [--outline round|rect --width MM --height MM [--corner MM] [--fill [--frame MM]]]
                    [--outline superellipse [--width MM --height MM] [--exponent E]]
@@ -277,6 +277,10 @@ USAGE:
                                         --lbrn2 also writes each sheet as a LightBurn project
                                         (layers 00–03 with speed, power and passes), from your
                                         saved template's settings if you give one;
+                                        --gcode also writes each sheet as GRBL G-code (laser
+                                        off on every travel, dynamic power M4, powers as a
+                                        share of S_MAX, your $30, default 1000; seed settings:
+                                        dry-run it at power 0 first);
                                         --relief also writes relief.3mf: the layers printed as
                                         one solid face up, a band of colour per layer (each band
                                         filled under the layers in front, so nothing overhangs;
@@ -1132,6 +1136,22 @@ fn run(args: &[String]) -> ExitCode {
                             if code != ExitCode::SUCCESS {
                                 return code;
                             }
+                            // The sheet as GRBL G-code too.
+                            if let (Some(s_max), Some(cut)) = (opts.gcode, cut) {
+                                let text = ll_export::gcode::write(&sheet.doc, cut, s_max);
+                                let p =
+                                    format!("{}.gcode", path.strip_suffix(".svg").unwrap_or(&path));
+                                match out::write_file(&p, &text) {
+                                    Ok(()) => {
+                                        out::line(&format!("wrote {p}"));
+                                    }
+                                    Err(e) => {
+                                        out::err_line(&format!("couldn't write {p}: {e}"));
+                                        return ExitCode::FAILURE;
+                                    }
+                                }
+                                seeded = true;
+                            }
                             // The sheet as a LightBurn project too.
                             if let (Some(template), Some(cut)) = (&opts.lbrn2, cut) {
                                 let (text, seeds) =
@@ -1153,7 +1173,7 @@ fn run(args: &[String]) -> ExitCode {
                         }
                         if seeded {
                             out::line(
-                                "note: the .lbrn2 projects' layer settings are seeds (the material's speed and passes, powers 100 % cut, 15 % score, 20 % engrave): check them in LightBurn, or save your own settings as a template and pass it to --lbrn2.",
+                                "note: the .lbrn2 and .gcode settings are seeds (the material's speed and passes, powers 100 % cut, 15 % score, 20 % engrave): check them before cutting, run a .gcode once at power 0 first, or for LightBurn save your own settings as a template and pass it to --lbrn2.",
                             );
                         }
                         out::line(&format!("Cutting time in all: {}.", outcome.total_time));

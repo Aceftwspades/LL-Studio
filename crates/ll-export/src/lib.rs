@@ -7,6 +7,7 @@ pub mod adapter;
 pub mod assembly;
 pub mod bom;
 pub mod builtins;
+pub mod gcode;
 pub mod lbrn2;
 pub mod order;
 pub mod shapes;
