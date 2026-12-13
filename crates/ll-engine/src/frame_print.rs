@@ -522,6 +522,8 @@ pub struct PrintedFrame {
     pub solids: Vec<Solid>,
     /// Filament, time and plates in words.
     pub words: String,
+    /// Each plate's print time, seconds (our estimate), in `plates`' order.
+    pub seconds: Vec<f64>,
 }
 
 /// Room round the edge of a plate and between parts on it, µm.
@@ -838,7 +840,8 @@ pub fn printed_frame(
         };
         files.push((file, ll_print::stl::stl(s)));
     }
-    let (mut grams, mut metres, mut secs) = (0.0, 0.0, 0.0);
+    let (mut grams, mut metres) = (0.0, 0.0);
+    let mut seconds = Vec::with_capacity(n_plates);
     for plate in 0..n_plates {
         let on: Vec<(&Solid, u32)> = solids
             .iter()
@@ -851,12 +854,13 @@ pub fn printed_frame(
             grams += e.grams;
             metres += e.metres;
         }
-        secs += ll_print::estimate::plate_time(
+        seconds.push(ll_print::estimate::plate_time(
             &on,
             ll_print::estimate::STRUCTURAL,
             ll_print::estimate::X2D_STANDARD,
-        );
+        ));
     }
+    let secs: f64 = seconds.iter().sum();
     let lead = match (split, n_plates) {
         (false, _) => String::new(),
         (true, 1) => format!("{} pieces on one plate: ", solids.len()),
@@ -872,6 +876,7 @@ pub fn printed_frame(
         plates,
         solids,
         words,
+        seconds,
     })
 }
 

@@ -12,7 +12,7 @@ use ll_gen::recipe::{Wood, mandala_piece};
 use ll_model::issue::{IssueCode, IssueId, Severity};
 use ll_model::profiles::MaterialProfile;
 use ll_model::project::{LayerRole, Piece};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Command options (µm).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -771,6 +771,9 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         });
     }
     let mut prints = Vec::new();
+    // Our print-time estimate for each 3MF, seconds, to set beside
+    // Bambu Studio's when `--slice` slices them.
+    let mut ours: BTreeMap<String, f64> = BTreeMap::new();
     if p.make.combs {
         let mut t = vec![o.thickness; n];
         for &(k, v) in &o.layer_thickness {
@@ -827,6 +830,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             },
             ll_engine::combs::filament_words(&c)
         ));
+        ours.insert("combs.3mf".to_owned(), ll_engine::combs::print_seconds(&c));
         prints.push(("combs.3mf".to_owned(), ll_engine::combs::three_mf(&c)?));
         prints.push(("comb.stl".to_owned(), ll_engine::combs::stl(&c)));
     }
@@ -837,6 +841,10 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         report.push(format!(
             "info: keyhole insert: printed in place of the hanger plates; {words}."
         ));
+        ours.insert(
+            "keyhole.3mf".to_owned(),
+            ll_engine::hanger::keyhole_seconds(&solid),
+        );
         prints.push(("keyhole.3mf".to_owned(), bytes));
         prints.push(("keyhole.stl".to_owned(), ll_print::stl::stl(&solid)));
     }
@@ -881,6 +889,12 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                     "warning: frame: no back panel: {why}. It hangs from the back layer's hang hole instead."
                 ));
             }
+            ours.extend(
+                made.plates
+                    .iter()
+                    .cloned()
+                    .zip(made.seconds.iter().copied()),
+            );
             prints.extend(made.files);
         } else if p.make.combs
             && (ll_engine::frame_print::fits(&p)
@@ -911,6 +925,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                     if let Some(w) = &j.check {
                         report.push(format!("warning: jig corners: {w}"));
                     }
+                    ours.insert("jig.3mf".to_owned(), ll_engine::jig::print_seconds(&j));
                     prints.push(("jig.3mf".to_owned(), ll_engine::jig::three_mf(&j)?));
                     prints.push(("jig.stl".to_owned(), ll_engine::jig::stl(&j)));
                 }
@@ -929,7 +944,11 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     for pl in &p.make.printed_layers {
         let i = pl.layer as usize;
         match ll_engine::relief::layer_plate(&p, &eval, i, o.thickness) {
-            Ok((_, bytes, words)) => {
+            Ok((solid, bytes, words)) => {
+                ours.insert(
+                    format!("L{}_plate.3mf", i + 1),
+                    ll_engine::relief::print_seconds(core::slice::from_ref(&solid)),
+                );
                 report.push(format!(
                     "info: printed layer {}: L{}_plate.3mf, printed instead of cut (no sheet for it): {words}.",
                     i + 1,
@@ -942,7 +961,11 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     }
     if p.make.relief {
         match ll_engine::relief::relief(&p, &eval, o.thickness) {
-            Ok((_, bytes, words)) => {
+            Ok((bands, bytes, words)) => {
+                ours.insert(
+                    "relief.3mf".to_owned(),
+                    ll_engine::relief::print_seconds(&bands),
+                );
                 report.push(format!(
                     "info: colour relief: relief.3mf, the layers as one print, face up: {words}. Give each band its filament in the slicer (back dark, front light by default)."
                 ));
@@ -961,6 +984,10 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             if let Some(w) = ll_engine::backlit::diffuser_check(&p)? {
                 report.push(format!("warning: diffuser: {w}"));
             }
+            ours.insert(
+                "diffuser.3mf".to_owned(),
+                ll_engine::backlit::diffuser_seconds(&solid),
+            );
             prints.push(("diffuser.3mf".to_owned(), bytes));
             prints.push(("diffuser.stl".to_owned(), ll_print::stl::stl(&solid)));
         } else {
@@ -979,7 +1006,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             &ll_engine::filament::structural(&p),
         )?;
         if let Some(exe) = &o.slice {
-            slice_projects(&prints, &mut report, exe.as_deref())?;
+            slice_projects(&prints, &ours, &mut report, exe.as_deref())?;
         }
     }
     if let Some(st) = ll_engine::frame_print::back_wash(&p) {
@@ -2808,6 +2835,30 @@ fn bambu_projects(
     Ok(())
 }
 
+/// Our print-time estimate for `name` beside Bambu Studio's slice: PLAN
+/// §13 9 asks ours to be within ±30 % of it, and a warning says when it
+/// isn't.
+fn estimate_line(name: &str, mine: f64, theirs: u64) -> String {
+    #[expect(clippy::cast_precision_loss, reason = "seconds, far under 2^52")]
+    let t = theirs as f64;
+    let off = if t > 0.0 { (mine - t) / t * 100.0 } else { 0.0 };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a print's seconds, never negative"
+    )]
+    let ours = ll_io::slicer::hours(libm::round(mine.max(0.0)) as u64);
+    if off.abs() <= 30.0 {
+        format!(
+            "info: {name}: our estimate was {ours}, {off:+.0} % from Bambu Studio's (within ±30 %)."
+        )
+    } else {
+        format!(
+            "warning: {name}: our estimate was {ours}, {off:+.0} % from Bambu Studio's; go by Bambu Studio's (ours should be within ±30 %; please report it)."
+        )
+    }
+}
+
 /// Every Bambu project in `prints` sliced by the owner's Bambu Studio
 /// (`ll_io::slicer`), its plates' predicted times and filament reported:
 /// exact where the app's own figures are estimates (PLAN §9.2, item 4).
@@ -2819,6 +2870,7 @@ fn bambu_projects(
 )]
 fn slice_projects(
     prints: &[(String, Vec<u8>)],
+    ours: &BTreeMap<String, f64>,
     report: &mut Vec<String>,
     exe: Option<&str>,
 ) -> Result<(), String> {
@@ -2874,6 +2926,10 @@ fn slice_projects(
                         .collect::<Vec<_>>()
                         .join(", ")
                 ));
+            }
+            if let Some(&mine) = ours.get(name.as_str()) {
+                let theirs: u64 = plates.iter().map(|p| p.seconds).sum();
+                report.push(estimate_line(name, mine, theirs));
             }
         }
         Ok(())
@@ -3154,6 +3210,13 @@ mod tests {
         let projects = out.prints.iter().filter(|p| p.0.ends_with(".3mf")).count();
         assert!(projects > 0);
         assert_eq!(reported, projects, "{:?}", out.report);
+        // Our estimate is set beside Bambu Studio's for each project.
+        let compared = out
+            .report
+            .iter()
+            .filter(|l| l.contains("our estimate was") && l.contains("from Bambu Studio's"))
+            .count();
+        assert_eq!(compared, projects, "{:?}", out.report);
         // A slicer that fails is reported, not ignored.
         std::fs::write(&exe, "#!/bin/sh\necho 'no printer preset' >&2\nexit 2\n").unwrap();
         let err = run(&o).err().unwrap();
@@ -3166,6 +3229,21 @@ mod tests {
         b.push("--slice");
         assert!(parse(&args(&b)).unwrap_err().contains("--bambu-project"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn our_estimate_is_held_to_30_percent_of_bambu_studios() {
+        let l = estimate_line("frame.3mf", 5_400.0, 5_000);
+        assert_eq!(
+            l,
+            "info: frame.3mf: our estimate was 1 h 30 min, +8 % from Bambu Studio's (within ±30 %)."
+        );
+        let l = estimate_line("frame.3mf", 3_000.0, 5_000);
+        assert!(
+            l.starts_with("warning: frame.3mf: our estimate was 50 min, -40 % "),
+            "{l}"
+        );
+        assert!(estimate_line("x.3mf", 60.0, 0).starts_with("info: "));
     }
 
     #[test]

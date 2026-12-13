@@ -30,6 +30,16 @@ pub fn keyhole_printed(piece: &Piece) -> bool {
         && piece.make.printed_keyhole
 }
 
+/// The seconds to print the keyhole insert `solid` (our estimate).
+#[must_use]
+pub fn keyhole_seconds(solid: &Solid) -> f64 {
+    ll_print::estimate::plate_time(
+        &[(solid, 1)],
+        ll_print::estimate::STRUCTURAL,
+        ll_print::estimate::X2D_STANDARD,
+    )
+}
+
 /// The keyhole insert's solid, its 3MF (in the middle of the X2D's plate,
 /// PETG HF Black) and its filament estimate in words.
 ///
@@ -51,11 +61,7 @@ pub fn keyhole_insert() -> Result<(Solid, Vec<u8>, String), String> {
     }])
     .map_err(|e| e.to_string())?;
     let e = ll_print::estimate::filament(&solid, 1, ll_print::estimate::STRUCTURAL, &PETG_HF_BLACK);
-    let t = ll_print::estimate::plate_time(
-        &[(&solid, 1)],
-        ll_print::estimate::STRUCTURAL,
-        ll_print::estimate::X2D_STANDARD,
-    );
+    let t = keyhole_seconds(&solid);
     let words = format!(
         "about {:.0} g ({:.1} m) of {}, {}, an estimate",
         e.grams,

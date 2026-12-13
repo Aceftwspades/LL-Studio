@@ -129,12 +129,7 @@ pub fn relief(
         .zip(&filaments)
         .map(|(s, f)| ll_print::estimate::filament(s, 1, ll_print::estimate::STRUCTURAL, f).grams)
         .sum();
-    let parts_time: Vec<(&Solid, u32)> = bands.iter().map(|s| (s, 1)).collect();
-    let secs = ll_print::estimate::plate_time(
-        &parts_time,
-        ll_print::estimate::STRUCTURAL,
-        ll_print::estimate::X2D_STANDARD,
-    );
+    let secs = print_seconds(&bands);
     let words = format!(
         "{n} bands of {} mm, one colour each ({} filament changes), about {grams:.0} g, {}, an estimate before purges",
         ll_export::svg::write::mm(t),
@@ -142,6 +137,18 @@ pub fn relief(
         ll_print::estimate::time_words(secs)
     );
     Ok((bands, bytes, words))
+}
+
+/// The seconds to print `solids` on one plate (our estimate): a relief's
+/// bands or a printed layer.
+#[must_use]
+pub fn print_seconds(solids: &[Solid]) -> f64 {
+    let parts: Vec<(&Solid, u32)> = solids.iter().map(|s| (s, 1)).collect();
+    ll_print::estimate::plate_time(
+        &parts,
+        ll_print::estimate::STRUCTURAL,
+        ll_print::estimate::X2D_STANDARD,
+    )
 }
 
 /// Layer `i` of `piece` printed as a plate (a mixed stack, PLAN M8):
@@ -213,11 +220,7 @@ pub fn layer_plate(
     }])
     .map_err(|e| e.to_string())?;
     let e = ll_print::estimate::filament(&solid, 1, ll_print::estimate::STRUCTURAL, &f);
-    let secs = ll_print::estimate::plate_time(
-        &[(&solid, 1)],
-        ll_print::estimate::STRUCTURAL,
-        ll_print::estimate::X2D_STANDARD,
-    );
+    let secs = print_seconds(core::slice::from_ref(&solid));
     let rules = ll_print::dfm::X2D_04;
     let issues = ll_print::dfm::check(&shapes, rules, (0, t)).map_err(|e| e.to_string())?;
     let mut words = format!(

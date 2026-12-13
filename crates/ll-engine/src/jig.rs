@@ -176,6 +176,17 @@ pub fn stl(j: &JigCorners) -> Vec<u8> {
     ll_print::stl::stl(&all)
 }
 
+/// The seconds to print both corners on one plate (our estimate).
+#[must_use]
+pub fn print_seconds(j: &JigCorners) -> f64 {
+    let parts: Vec<_> = j.solids.iter().map(|s| (s, 1)).collect();
+    ll_print::estimate::plate_time(
+        &parts,
+        ll_print::estimate::STRUCTURAL,
+        ll_print::estimate::X2D_STANDARD,
+    )
+}
+
 /// Filament for both corners, in words.
 #[must_use]
 pub fn filament_words(j: &JigCorners) -> String {
@@ -185,11 +196,7 @@ pub fn filament_words(j: &JigCorners) -> String {
         g += e.grams;
         m += e.metres;
     }
-    let t = ll_print::estimate::plate_time(
-        &[(&j.solids[0], 1), (&j.solids[1], 1)],
-        ll_print::estimate::STRUCTURAL,
-        ll_print::estimate::X2D_STANDARD,
-    );
+    let t = print_seconds(j);
     format!(
         "about {g:.0} g ({m:.1} m) of {}, {}, an estimate",
         j.filament.name,

@@ -130,6 +130,16 @@ pub fn diffuser_check(piece: &Piece) -> Result<Option<String>, String> {
     crate::print_check::sentence("printed diffuser", &slabs)
 }
 
+/// The seconds to print the diffuser `solid` (our estimate).
+#[must_use]
+pub fn diffuser_seconds(solid: &ll_mesh::solid::Solid) -> f64 {
+    ll_print::estimate::plate_time(
+        &[(solid, 1)],
+        ll_print::diffuser::SOLID,
+        ll_print::estimate::X2D_STANDARD,
+    )
+}
+
 /// The printed diffuser: the outline, flat, [`diffuser_thickness`] thick, with its 3MF (in the middle of the X2D's plate, Jade White) and
 /// filament estimate in words.
 ///
@@ -158,11 +168,7 @@ pub fn printed_diffuser(piece: &Piece) -> Result<(ll_mesh::solid::Solid, Vec<u8>
     }])
     .map_err(|e| e.to_string())?;
     let e = ll_print::estimate::filament(&solid, 1, ll_print::diffuser::SOLID, &white);
-    let t = ll_print::estimate::plate_time(
-        &[(&solid, 1)],
-        ll_print::diffuser::SOLID,
-        ll_print::estimate::X2D_STANDARD,
-    );
+    let t = diffuser_seconds(&solid);
     let words = format!(
         "about {:.0} g ({:.1} m) of {}, {}, an estimate",
         e.grams,

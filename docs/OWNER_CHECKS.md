@@ -137,7 +137,9 @@ says why it matters and what to report. Remove an item once it's answered.
     `--bambu-project --slice` to a mandala with a printed frame (or
     `--slice` and the program's path if it isn't found). Say whether the
     report's time and grams per plate match what Bambu Studio shows when
-    you open the same project and slice it, and paste any error it gives
+    you open the same project and slice it, paste any "our estimate
+    was … % from Bambu Studio's" lines (they show how far LL Studio's
+    own estimates are off), and paste any error it gives
     (the reader takes Bambu Studio's `slice_info.config` as recent
     versions write it, which hasn't been checked against your version).
 24. **A chamfered frame edge.** Print a small printed frame with
