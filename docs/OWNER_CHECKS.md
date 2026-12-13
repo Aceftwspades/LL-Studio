@@ -133,3 +133,10 @@ says why it matters and what to report. Remove an item once it's answered.
     the right way round and in the right place on the bed, and whether
     it stays off on every travel. Only then try it on scrap with your own
     speeds and powers.
+23. **Bambu Studio's estimates.** On the computer with Bambu Studio, add
+    `--bambu-project --slice` to a mandala with a printed frame (or
+    `--slice` and the program's path if it isn't found). Say whether the
+    report's time and grams per plate match what Bambu Studio shows when
+    you open the same project and slice it, and paste any error it gives
+    (the reader takes Bambu Studio's `slice_info.config` as recent
+    versions write it, which hasn't been checked against your version).

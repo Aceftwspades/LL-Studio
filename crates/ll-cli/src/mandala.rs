@@ -166,6 +166,10 @@ pub(crate) struct Options {
     /// `--bambu-profiles DIR`: where Bambu Studio's presets are (a folder
     /// holding `BBL.json`), when not where Bambu Studio keeps them.
     pub(crate) bambu_profiles: Option<String>,
+    /// `--slice [BAMBU_STUDIO]`: each Bambu project sliced by the owner's
+    /// Bambu Studio for its exact time and filament (`Some(None)`: found
+    /// where it's usually installed).
+    pub(crate) slice: Option<Option<String>>,
     /// `--print-filament NAME`: the filament for the printed structural
     /// parts (combs, frame, jig corners).
     pub(crate) print_filament: Option<String>,
@@ -316,6 +320,7 @@ impl Default for Options {
             printed_keyhole: false,
             bambu_project: false,
             bambu_profiles: None,
+            slice: None,
             print_filament: None,
             printed_jig: false,
             printed_frame: false,
@@ -969,6 +974,9 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             o.bambu_profiles.as_deref(),
             &ll_engine::filament::structural(&p),
         )?;
+        if let Some(exe) = &o.slice {
+            slice_projects(&prints, &mut report, exe.as_deref())?;
+        }
     }
     if let Some(st) = ll_engine::frame_print::back_wash(&p) {
         report.push(format!(
@@ -2325,6 +2333,14 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--slice" => match val.filter(|v| !v.starts_with("--")) {
+                Some(exe) => o.slice = Some(Some(exe.to_owned())),
+                None => {
+                    o.slice = Some(None);
+                    i += 1;
+                    continue;
+                }
+            },
             "--no-offcuts" => {
                 o.no_offcuts = true;
                 i += 1;
@@ -2414,6 +2430,9 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     }
     if o.printed_jig && !(o.fence && o.glued) {
         return Err("--printed-jig goes with --fence on a glued piece".to_owned());
+    }
+    if o.slice.is_some() && !o.bambu_project {
+        return Err("--slice slices the Bambu projects: it goes with --bambu-project".to_owned());
     }
     if o.bambu_profiles.is_some() && !o.bambu_project && o.print_filament.is_none() {
         return Err("--bambu-profiles goes with --bambu-project or --print-filament".to_owned());
@@ -2772,6 +2791,80 @@ fn bambu_projects(
     Ok(())
 }
 
+/// Every Bambu project in `prints` sliced by the owner's Bambu Studio
+/// (`ll_io::slicer`), its plates' predicted times and filament reported:
+/// exact where the app's own figures are estimates (PLAN §9.2, item 4).
+/// The projects go to a scratch folder, Bambu Studio slices them there,
+/// and the folder is removed; the projects written out are unchanged.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the shell runs the owner's Bambu Studio on projects in a scratch folder"
+)]
+fn slice_projects(
+    prints: &[(String, Vec<u8>)],
+    report: &mut Vec<String>,
+    exe: Option<&str>,
+) -> Result<(), String> {
+    use ll_io::slicer;
+    let candidates = exe.map_or_else(slicer::default_executables, |e| vec![e.into()]);
+    let program = slicer::find(&candidates).ok_or_else(|| match exe {
+        Some(e) => format!("--slice: {e} isn't a file"),
+        None => "--slice runs Bambu Studio, and didn't find it where it's usually installed: give --slice its program's path".to_owned(),
+    })?;
+    let dir = std::env::temp_dir().join(format!("ll-cli-slice-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("--slice: {}: {e}", dir.display()))?;
+    let result = (|| {
+        for (k, (name, bytes)) in prints
+            .iter()
+            .filter(|(n, _)| n.ends_with(".3mf"))
+            .enumerate()
+        {
+            let input = dir.join(format!("in{k}.3mf"));
+            let output = dir.join(format!("out{k}.3mf"));
+            std::fs::write(&input, bytes)
+                .map_err(|e| format!("--slice: {}: {e}", input.display()))?;
+            let run = std::process::Command::new(&program)
+                .args(slicer::args(&input, &output))
+                .current_dir(&dir)
+                .output()
+                .map_err(|e| format!("--slice: couldn't run {}: {e}", program.display()))?;
+            let sliced = std::fs::read(&output).map_err(|_| {
+                let said = String::from_utf8_lossy(&run.stderr);
+                let said = said
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("");
+                format!(
+                    "--slice: Bambu Studio didn't slice {name} ({}{}{said})",
+                    run.status,
+                    if said.is_empty() { "" } else { ": " }
+                )
+            })?;
+            let plates = slicer::plates(&sliced).map_err(|e| format!("--slice: {name}: {e}"))?;
+            for p in &plates {
+                report.push(format!(
+                    "info: {name}: Bambu Studio's slice, plate {}: {}, {:.1} g ({}).",
+                    p.index,
+                    slicer::hours(p.seconds),
+                    p.grams,
+                    p.filaments
+                        .iter()
+                        .map(|f| format!(
+                            "{} {} {:.2} m {:.1} g",
+                            f.kind, f.colour, f.metres, f.grams
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2973,6 +3066,89 @@ mod tests {
                 .contains("no filament \"PLA Basic Plaid\"")
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "writes and removes its stand-in slicer"
+    )]
+    fn slice_reports_bambu_studios_times_and_filament() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let dir = bambu_profiles("slice");
+        // A stand-in for Bambu Studio: copies a sliced project to the
+        // --export-3mf path, after checking it was given a project.
+        let sliced = dir.join("sliced.3mf");
+        {
+            let mut bytes = Vec::new();
+            let mut w = zip::ZipWriter::new(std::io::Cursor::new(&mut bytes));
+            w.start_file(
+                ll_io::slicer::SLICE_INFO,
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            w.write_all(
+                br##"<config><plate><metadata key="index" value="1"/>
+                  <metadata key="prediction" value="5025"/>
+                  <metadata key="weight" value="40.11"/>
+                  <filament id="1" type="PLA" color="#000000" used_m="13.07" used_g="40.11"/>
+                  </plate></config>"##,
+            )
+            .unwrap();
+            w.finish().unwrap();
+            std::fs::write(&sliced, bytes).unwrap();
+        }
+        let exe = dir.join("bambu-studio");
+        std::fs::write(
+            &exe,
+            format!(
+                "#!/bin/sh\n[ \"$1 $2 $5\" = \"--slice 0 --export-3mf\" ] && [ -s \"$7\" ] || exit 3\ncp '{}' \"$6\"\n",
+                sliced.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let common = [
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--printed-frame",
+            "--bambu-project",
+            "--bambu-profiles",
+            dir.to_str().unwrap(),
+        ];
+        let mut a = common.to_vec();
+        a.extend(["--slice", exe.to_str().unwrap()]);
+        let (o, _) = parse(&args(&a)).unwrap();
+        let out = run(&o).unwrap();
+        let reported = out
+            .report
+            .iter()
+            .filter(|l| {
+                l.ends_with(
+                    ": Bambu Studio's slice, plate 1: 1 h 24 min, 40.1 g (PLA #000000 13.07 m 40.1 g).",
+                )
+            })
+            .count();
+        let projects = out.prints.iter().filter(|p| p.0.ends_with(".3mf")).count();
+        assert!(projects > 0);
+        assert_eq!(reported, projects, "{:?}", out.report);
+        // A slicer that fails is reported, not ignored.
+        std::fs::write(&exe, "#!/bin/sh\necho 'no printer preset' >&2\nexit 2\n").unwrap();
+        let err = run(&o).err().unwrap();
+        assert!(
+            err.contains("didn't slice") && err.contains("no printer preset"),
+            "{err}"
+        );
+        // --slice needs the projects.
+        let mut b = common[..5].to_vec();
+        b.push("--slice");
+        assert!(parse(&args(&b)).unwrap_err().contains("--bambu-project"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
