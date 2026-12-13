@@ -109,3 +109,20 @@ says why it matters and what to report. Remove an item once it's answered.
     Street map… in the app). Say whether the roads, rail and water came
     out right, whether anything important was left out or merged, how the
     checks went, and whether the title reads once cut.
+
+## Photos and LightBurn projects (M9–M10)
+
+20. **A photo stack.** Pick a photo with strong, simple lighting (a face lit
+    from one side, a silhouette against the sky), crop it so the subject
+    fills a circle, and make it (`ll-cli mandala --photo face.jpg --layers 5
+    --diameter 220`, or Photo in the app). If the background is busy, make
+    a mask (the subject white on black) and add `--subject mask.png`. Say
+    whether it reads as the picture once stacked and lit from the front,
+    and whether a phone photo came in the right way up.
+21. **A LightBurn project.** Add `--lbrn2` to a mandala and open one of the
+    `.lbrn2` files in LightBurn next to its SVG (import the SVG over it):
+    say whether they line up exactly (not mirrored or upside down), whether
+    the layers 00–03 and their order look right, and how the seed settings
+    compare with yours. Then save a project with your A20 Pro settings on
+    layers 00–03 as a template, run `--lbrn2 your-template.lbrn2`, and say
+    whether your settings came through.

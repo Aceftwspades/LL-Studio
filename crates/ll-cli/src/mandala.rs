@@ -87,6 +87,10 @@ pub(crate) struct Options {
     /// `--print-layer N[=FILAMENT]`: layers printed as plates instead of
     /// cut (layer number, 1 = back, 0 = the front; the filament's name).
     pub(crate) print_layers: Vec<(usize, Option<String>)>,
+    /// `--lbrn2 [TEMPLATE.lbrn2]`: also write each sheet as a LightBurn
+    /// project (`Some(None)`: seed settings; `Some(Some(text))`: the
+    /// saved template's layer settings).
+    pub(crate) lbrn2: Option<Option<String>>,
     /// `--relief`: the layers as one printed colour relief, too.
     pub(crate) relief: bool,
     /// `--texture`: an engrave texture on the back layer.
@@ -283,6 +287,7 @@ impl Default for Options {
             subject: None,
             texture: None,
             relief: false,
+            lbrn2: None,
             print_layers: Vec::new(),
             texture_tone: ll_gen::texture::Tone::Sun,
             faceted: false,
@@ -1845,6 +1850,18 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--lbrn2" => match val.filter(|v| v.ends_with(".lbrn2")) {
+                Some(t) => {
+                    let text = crate::out::read_file(t)
+                        .map_err(|e| format!("--lbrn2: couldn't read {t}: {e}"))?;
+                    o.lbrn2 = Some(Some(text));
+                }
+                None => {
+                    o.lbrn2 = Some(None);
+                    i += 1;
+                    continue;
+                }
+            },
             "--tabs" => {
                 o.tabs = true;
                 i += 1;
