@@ -447,6 +447,11 @@ pub(crate) struct App {
     names_path: String,
     /// The laser software the files are for.
     software: LaserSoftware,
+    /// Also write each sheet as a LightBurn project (`.lbrn2`, seed
+    /// settings).
+    export_lbrn2: bool,
+    /// Also write each sheet as GRBL G-code (seed settings).
+    export_gcode: bool,
     /// The last export: (file, contents, time), and the total time.
     last_export: Vec<(String, String, String)>,
     last_total: String,
@@ -655,6 +660,8 @@ impl App {
             view: View::Stack,
             view_2d: View::Stack,
             mockup_on_export: false,
+            export_lbrn2: false,
+            export_gcode: false,
             copies: 1,
             names_path: String::new(),
             software,
@@ -1487,6 +1494,21 @@ impl App {
                     format!("{stem}_{suffix}.svg")
                 };
                 if let Err(e) = io::write_sheet(&self.export_dir, &file, &d) {
+                    self.message = e;
+                    return;
+                }
+            }
+            // A LightBurn project and G-code beside the SVG, if asked.
+            if self.export_lbrn2 {
+                let (text, _) = ll_export::lbrn2::write(&s.doc, cut, None);
+                if let Err(e) = io::write_text(&self.export_dir, &format!("{stem}.lbrn2"), &text) {
+                    self.message = e;
+                    return;
+                }
+            }
+            if self.export_gcode {
+                let text = ll_export::gcode::write(&s.doc, cut, 1_000);
+                if let Err(e) = io::write_text(&self.export_dir, &format!("{stem}.gcode"), &text) {
                     self.message = e;
                     return;
                 }
@@ -3314,6 +3336,10 @@ impl App {
             {
                 self.export_sheets();
             }
+            ui.checkbox(&mut self.export_lbrn2, "+ LightBurn")
+                .on_hover_text("Also write each sheet as a LightBurn project (.lbrn2): layers 00–03 with the material's speed and passes and seed powers (100 % cut, 15 % score, 20 % engrave) to check in LightBurn");
+            ui.checkbox(&mut self.export_gcode, "+ G-code")
+                .on_hover_text("Also write each sheet as GRBL G-code (.gcode): laser off on every travel, dynamic power, seed settings. Run it once at power 0 (a dry run) before cutting");
             ui.checkbox(&mut self.mockup_on_export, "Mock-up")
                 .on_hover_text("Save a mock-up picture (a 2400 × 1800 PNG of the 3D view) with the sheets");
             if ui.button("Save project").clicked() {
