@@ -44,6 +44,12 @@ const TOL: i32 = 5;
 pub const JOINT: i32 = 200;
 /// The joint clearances [`split`] takes, µm.
 pub const JOINT_RANGE: core::ops::RangeInclusive<i32> = 50..=500;
+/// The front edge chamfers a frame may have, µm.
+pub const CHAMFER_RANGE: core::ops::RangeInclusive<i32> = 400..=3_000;
+/// The layer height a chamfer is stepped at, µm: the structural process's
+/// 0.20 mm layers (`estimate::STRUCTURAL`), so each step is one printed
+/// layer and the print is the smooth 45° face.
+pub const CHAMFER_STEP: i32 = 200;
 /// The joint coupon's clearances, µm.
 pub const JOINT_STEPS: [i32; 5] = [100, 150, 200, 250, 300];
 /// The joint coupon's pieces' height, µm.
@@ -251,6 +257,9 @@ pub struct Extras {
     /// Grooves round the walls' inside (LED strips pressed in): each its
     /// material taken out and its z range from the front face, µm.
     pub grooves: Vec<(Vec<Shape>, i32, i32)>,
+    /// The front face's outer edge chamfered this far (45°, in
+    /// [`CHAMFER_RANGE`]; 0: square), µm ([`chamfered`]).
+    pub chamfer: i32,
 }
 
 /// A light channel round the inside of the walls (z from the front face,
@@ -363,10 +372,74 @@ pub fn padded(whole: Vec<SlabSpec>, pads: &[Shape], height: i32) -> Result<Vec<S
 /// # Errors
 /// As [`slabs_with`] and [`dressed`].
 pub fn built(outline: &[Shape], depth: i32, x: &Extras) -> Result<Vec<SlabSpec>, String> {
-    dressed(
+    let s = dressed(
         slabs_walled(outline, depth, x.overlap.unwrap_or(OVERLAP), x.wall())?,
         x,
-    )
+    )?;
+    edged(s, outline, x)
+}
+
+/// `slabs` with `x`'s chamfer on the outer edge of the frame round
+/// `outline`, if it has one.
+fn edged(slabs: Vec<SlabSpec>, outline: &[Shape], x: &Extras) -> Result<Vec<SlabSpec>, String> {
+    if x.chamfer == 0 {
+        return Ok(slabs);
+    }
+    let outer = offset(outline, FIT + x.wall(), TOL).map_err(|e| e.to_string())?;
+    chamfered(slabs, &outer, x.chamfer)
+}
+
+/// `slabs` (bottom up, the front face at z 0) with the outer edge of the
+/// front face chamfered `c` µm at 45°: below `c`, the slabs are split
+/// into [`CHAMFER_STEP`] layers, each kept inside `outer` (the frame's
+/// outside) inset by `c` less the layer's middle height. A printer
+/// slices each layer at its middle, so the print has the even 45° face;
+/// face down, it's an overhang no steeper than 45° and needs no support.
+/// Everything inside the outer edge (window, relief, rabbet) is kept.
+///
+/// # Errors
+/// When `c` is outside [`CHAMFER_RANGE`] or a boolean fails.
+pub fn chamfered(slabs: Vec<SlabSpec>, outer: &[Shape], c: i32) -> Result<Vec<SlabSpec>, String> {
+    if !CHAMFER_RANGE.contains(&c) {
+        return Err(format!("a frame's chamfer must be 0.4–3 mm, not {c} µm"));
+    }
+    let e = |e: ll_core::ops::OpError| e.to_string();
+    let mut out =
+        Vec::with_capacity(slabs.len() + 2 * usize::try_from(c / CHAMFER_STEP).unwrap_or(0));
+    for s in slabs {
+        if s.z0 >= c {
+            out.push(s);
+            continue;
+        }
+        let mut bounds = vec![s.z0];
+        let mut z = (s.z0 / CHAMFER_STEP + 1) * CHAMFER_STEP;
+        while z < s.z1.min(c) {
+            bounds.push(z);
+            z += CHAMFER_STEP;
+        }
+        if c < s.z1 && bounds.last() != Some(&c) {
+            bounds.push(c);
+        }
+        bounds.push(s.z1);
+        for w in bounds.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let shapes = if a < c {
+                let inset = c - (a + b) / 2;
+                let edge = offset(outer, -inset, TOL).map_err(e)?;
+                boolean(&s.shapes, &edge, Bool::Intersect).map_err(e)?
+            } else {
+                s.shapes.clone()
+            };
+            if !shapes.is_empty() {
+                out.push(SlabSpec {
+                    shapes,
+                    z0: a,
+                    z1: b,
+                });
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// `whole` with `x`'s notches and pockets.
@@ -684,7 +757,15 @@ pub fn split_with(
         return Err("the cuts must increase within one turn".to_owned());
     }
     let e = |e: ll_core::ops::OpError| e.to_string();
-    let whole = built(outline, depth, extras)?;
+    let whole = dressed(
+        slabs_walled(
+            outline,
+            depth,
+            extras.overlap.unwrap_or(OVERLAP),
+            extras.wall(),
+        )?,
+        extras,
+    )?;
     let wall = extras.wall();
     let overlap = extras.overlap.unwrap_or(OVERLAP);
     let middle = offset(outline, FIT + wall / 2, TOL).map_err(e)?;
@@ -796,6 +877,7 @@ pub fn split_with(
                 z1: relief.0,
             },
         );
+        let piece = edged(piece, outline, extras)?;
         // Turned after meshing, so rounding the turn can't open the mesh.
         let mut solid = slab_stack(&piece).map_err(|e| e.to_string())?;
         let (c, s) = (libm::cos(turn), libm::sin(turn));
@@ -981,6 +1063,86 @@ mod tests {
                 .map(|k| super::at(f64::from(r), core::f64::consts::TAU * f64::from(k) / 720.0))
                 .collect(),
         ]
+    }
+
+    #[test]
+    fn a_chamfer_bevels_the_front_faces_outer_edge_at_45_degrees() {
+        let r = 100_000;
+        let outline = vec![circle(r)];
+        let chamfer = 1_000;
+        let x = Extras {
+            chamfer,
+            ..Extras::default()
+        };
+        let square = built(&outline, 12_000, &Extras::default()).unwrap();
+        let bevelled = built(&outline, 12_000, &x).unwrap();
+        // Each layer below the chamfer reaches out to the frame's outside
+        // less the chamfer left at its middle height; above it, all the way.
+        let outside = f64::from(r + FIT + WALL);
+        let reach = |s: &SlabSpec| {
+            s.shapes
+                .iter()
+                .flatten()
+                .flatten()
+                .map(|p| libm::hypot(f64::from(p.x), f64::from(p.y)))
+                .fold(0.0, f64::max)
+        };
+        let low: Vec<&SlabSpec> = bevelled.iter().filter(|s| s.z0 < chamfer).collect();
+        assert!(low.len() >= 5, "{}", low.len());
+        for s in &low {
+            assert!(s.z1 - s.z0 <= CHAMFER_STEP, "{} {}", s.z0, s.z1);
+            let want = outside - f64::from(chamfer) + f64::from(s.z0 + s.z1) / 2.0;
+            assert!(
+                (reach(s) - want).abs() < 30.0,
+                "{} {} {want}",
+                s.z0,
+                reach(s)
+            );
+        }
+        for s in bevelled.iter().filter(|s| s.z0 >= chamfer) {
+            assert!((reach(s) - outside).abs() < 30.0);
+        }
+        // The window is untouched, the frame still meshes, and it lost
+        // the bevel's triangle of material all round: 2πR × c²/2.
+        let a = slab_stack(&square).unwrap();
+        let b = slab_stack(&bevelled).unwrap();
+        assert!(b.is_watertight());
+        let lost = (a.volume6() - b.volume6()) as f64 / 6.0;
+        let want = core::f64::consts::TAU * outside * f64::from(chamfer * chamfer) / 2.0;
+        assert!((lost / want - 1.0).abs() < 0.08, "{lost} vs {want}");
+        // Out of range: refused.
+        let bad = Extras {
+            chamfer: 5_000,
+            ..Extras::default()
+        };
+        assert!(built(&outline, 12_000, &bad).is_err());
+    }
+
+    #[test]
+    fn a_split_frames_pieces_are_chamfered_like_the_whole() {
+        let outline = vec![circle(150_000)];
+        let x = Extras {
+            chamfer: 1_000,
+            ..Extras::default()
+        };
+        let cuts = [0.3, 0.3 + core::f64::consts::FRAC_PI_2 * 2.0];
+        let plain = split_with(&outline, 12_000, &cuts, JOINT, &Extras::default()).unwrap();
+        let bevelled = split_with(&outline, 12_000, &cuts, JOINT, &x).unwrap();
+        let whole_lost = slab_stack(&built(&outline, 12_000, &Extras::default()).unwrap())
+            .unwrap()
+            .volume6()
+            - slab_stack(&built(&outline, 12_000, &x).unwrap())
+                .unwrap()
+                .volume6();
+        let mut lost = 0;
+        for (p, q) in plain.iter().zip(&bevelled) {
+            assert!(q.solid.is_watertight());
+            lost += p.solid.volume6() - q.solid.volume6();
+        }
+        // The pieces lose what the whole frame loses, to within the laps'
+        // end clearances.
+        let (lost, whole) = (lost as f64, whole_lost as f64);
+        assert!((lost / whole - 1.0).abs() < 0.02, "{lost} vs {whole}");
     }
 
     #[test]

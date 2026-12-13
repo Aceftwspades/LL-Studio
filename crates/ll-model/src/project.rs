@@ -279,6 +279,10 @@ pub struct MakeOptions {
     /// `ll_print::frame::WALL`). Not written when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_wall_um: Option<i32>,
+    /// The printed frame's front edge chamfer, µm (None: a square edge;
+    /// `ll_print::frame::CHAMFER_RANGE`). Not written when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_chamfer_um: Option<i32>,
     /// Forward ring: a ring of LED strip lying flat in a channel in the
     /// printed frame's walls round the front layer, facing forward through
     /// a printed white band (its `gap` is unused). Not written when unset.
@@ -394,6 +398,7 @@ impl Default for MakeOptions {
             back_wash: None,
             led_controller: None,
             frame_wall_um: None,
+            frame_chamfer_um: None,
             front_ring: None,
             backlight_distance_um: None,
             ring_standoff_um: None,

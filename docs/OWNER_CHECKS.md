@@ -140,3 +140,8 @@ says why it matters and what to report. Remove an item once it's answered.
     you open the same project and slice it, and paste any error it gives
     (the reader takes Bambu Studio's `slice_info.config` as recent
     versions write it, which hasn't been checked against your version).
+24. **A chamfered frame edge.** Print a small printed frame with
+    `--frame-chamfer 1` (Make → Chamfered front edge). Say whether the
+    bevel's face is smooth (no visible steps) and clean without supports,
+    and whether it hides the first layer's squash better than a square
+    edge.

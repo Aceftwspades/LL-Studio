@@ -181,6 +181,8 @@ pub(crate) struct Options {
     pub(crate) frame_joint: Option<i32>,
     /// `--frame-wall`: the printed frame's wall thickness, µm.
     pub(crate) frame_wall: Option<i32>,
+    /// `--frame-chamfer MM`: the printed frame's front edge chamfered.
+    pub(crate) frame_chamfer: Option<i32>,
     /// `--insert-hole`: the printed frame's M3 insert pocket diameter, µm.
     pub(crate) insert_hole: Option<i32>,
     /// `--filament-price`: prices per kg, as given (checked when parsed).
@@ -326,6 +328,7 @@ impl Default for Options {
             printed_frame: false,
             frame_joint: None,
             frame_wall: None,
+            frame_chamfer: None,
             insert_hole: None,
             filament_prices: String::new(),
             combs: false,
@@ -585,6 +588,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
     p.make.printed_frame = o.printed_frame;
     p.make.frame_joint_um = o.frame_joint.filter(|_| o.printed_frame);
     p.make.frame_wall_um = o.frame_wall.filter(|_| o.printed_frame);
+    p.make.frame_chamfer_um = o.frame_chamfer.filter(|_| o.printed_frame);
     if o.comb_fit_given {
         p.make.comb_fit_um = Some(o.comb_fit);
     }
@@ -2304,6 +2308,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 }
                 o.frame_joint = Some(t);
             }
+            "--frame-chamfer" => {
+                let t = crate::piece::um(val, "--frame-chamfer")?;
+                if !ll_print::frame::CHAMFER_RANGE.contains(&t) {
+                    return Err("--frame-chamfer must be 0.4 to 3 mm".to_owned());
+                }
+                o.frame_chamfer = Some(t);
+            }
             "--frame-wall" => {
                 let t = crate::piece::um(val, "--frame-wall")?;
                 if !ll_print::frame::WALL_RANGE.contains(&t) {
@@ -2409,6 +2420,12 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     if o.insert_hole.is_some() && !(o.printed_frame && o.frame_back) {
         return Err(
             "--insert-hole sizes the printed frame's insert pockets: it needs --printed-frame --frame-back"
+                .to_owned(),
+        );
+    }
+    if o.frame_chamfer.is_some() && !o.printed_frame {
+        return Err(
+            "--frame-chamfer bevels the printed frame's front edge: it needs --printed-frame"
                 .to_owned(),
         );
     }
@@ -4214,6 +4231,48 @@ mod tests {
         };
         assert_eq!(frame.get(), 18_000);
         assert!(parse(&args(&["--import", &path, "--import-dpi", "300"])).is_err());
+    }
+
+    #[test]
+    fn a_frame_chamfer_bevels_the_printed_frames_front_edge() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        // The frame's STL: its x extent overall and on the bed (z 0).
+        let build = |extra: &[&str]| {
+            let mut a = vec!["--layers", "3", "--diameter", "150", "--printed-frame"];
+            a.extend_from_slice(extra);
+            let (o, _) = parse(&args(&a)).unwrap();
+            let p = piece(&o);
+            let out = run(&o).unwrap();
+            let stl = &out.prints.iter().find(|f| f.0 == "frame.stl").unwrap().1;
+            let n = u32::from_le_bytes([stl[80], stl[81], stl[82], stl[83]]) as usize;
+            let f =
+                |at: usize| f32::from_le_bytes([stl[at], stl[at + 1], stl[at + 2], stl[at + 3]]);
+            let (mut lo, mut hi, mut blo, mut bhi) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+            for t in 0..n {
+                for v in 0..3 {
+                    let at = 84 + t * 50 + 12 + v * 12;
+                    let (x, z) = (f(at), f(at + 8));
+                    (lo, hi) = (lo.min(x), hi.max(x));
+                    if z.abs() < 1e-3 {
+                        (blo, bhi) = (blo.min(x), bhi.max(x));
+                    }
+                }
+            }
+            (p, hi - lo, bhi - blo)
+        };
+        let (p0, w0, b0) = build(&[]);
+        let (p1, w1, b1) = build(&["--frame-chamfer", "1"]);
+        assert_eq!(p0.make.frame_chamfer_um, None);
+        assert_eq!(p1.make.frame_chamfer_um, Some(1_000));
+        // Square: the bed face is the frame's full width less the
+        // first-layer relief. Chamfered: the same width, its first layer
+        // 0.9 mm in each side (the 45° face at the layer's middle height).
+        let relief = f32::from(u16::try_from(ll_print::comb::RELIEF.1).unwrap()) / 1_000.0;
+        assert!((w0 - b0 - 2.0 * relief).abs() < 0.05, "{w0} {b0}");
+        assert!((w1 - w0).abs() < 0.05, "{w0} {w1}");
+        assert!((w1 - b1 - 1.8).abs() < 0.1, "{w1} {b1}");
+        assert!(parse(&args(&["--frame-chamfer", "1"])).is_err());
+        assert!(parse(&args(&["--printed-frame", "--frame-chamfer", "5"])).is_err());
     }
 
     #[test]

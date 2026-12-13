@@ -32,6 +32,18 @@ pub fn wall(piece: &Piece) -> i32 {
         .min(ll_print::frame::WALL_MAX)
 }
 
+/// The printed frame's front edge chamfer for `piece`, µm: the one asked
+/// for (`make.frame_chamfer_um`, within `frame::CHAMFER_RANGE`), else 0
+/// (square).
+#[must_use]
+pub fn chamfer(piece: &Piece) -> i32 {
+    piece
+        .make
+        .frame_chamfer_um
+        .filter(|c| ll_print::frame::CHAMFER_RANGE.contains(c))
+        .unwrap_or(0)
+}
+
 /// The gap rings' strips that get grooves: with `make.ring_grooves`, each
 /// ring's strip, its gap.
 fn grooved(piece: &Piece) -> Vec<(usize, ll_model::led::Strip)> {
@@ -612,6 +624,7 @@ fn extras(
         wall: Some(wall(piece)),
         channel: crate::front_ring::channel(piece)?,
         grooves: grooves(piece, thickness)?,
+        chamfer: chamfer(piece),
     })
 }
 

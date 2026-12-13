@@ -2507,8 +2507,33 @@ impl App {
                         m.frame_wall_um = (um != ll_print::frame::WALL).then_some(um);
                     }
                 });
+                let mut on = m.frame_chamfer_um.is_some();
+                let mut c = f64::from(m.frame_chamfer_um.unwrap_or(1_000)) / 1_000.0;
+                ui.horizontal(|ui| {
+                    let mut changed = ui
+                        .checkbox(&mut on, "Chamfered front edge")
+                        .on_hover_text("Bevels the frame's front outer edge at 45°: it prints face down without supports, and stops the first layer's squash showing")
+                        .changed();
+                    if on {
+                        changed |= ui
+                            .add(
+                                egui::DragValue::new(&mut c)
+                                    .speed(0.1)
+                                    .range(0.4..=3.0)
+                                    .suffix(" mm"),
+                            )
+                            .on_hover_text("How far the bevel goes in, and up, from the edge")
+                            .changed();
+                    }
+                    if changed {
+                        #[expect(clippy::cast_possible_truncation, reason = "0.4–3 mm")]
+                        let um = (c * 1_000.0).round() as i32;
+                        m.frame_chamfer_um = on.then_some(um);
+                    }
+                });
             } else {
                 m.frame_wall_um = None;
+                m.frame_chamfer_um = None;
             }
             if m.frame || m.printed_frame {
                 let deep = ll_engine::frame_print::frame_depth(piece, self.thickness())
