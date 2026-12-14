@@ -286,6 +286,30 @@ impl Heights {
         a + (b - a) * ty
     }
 
+    /// Each sample replaced by its rank among all of them, 0–1 (lowest 0,
+    /// highest 1; ties in grid order): the same ordering, spread evenly
+    /// over the range, so two fields mixed by weight count by order, not
+    /// by how their values happen to bunch.
+    #[must_use]
+    pub fn equalised(&self) -> Self {
+        let n = self.v.len();
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&a, &b| self.v[a].total_cmp(&self.v[b]).then(a.cmp(&b)));
+        let mut v = vec![0.0; n];
+        #[expect(clippy::cast_precision_loss, reason = "a grid's sample count")]
+        let last = n.saturating_sub(1).max(1) as f64;
+        for (rank, &k) in order.iter().enumerate() {
+            #[expect(clippy::cast_precision_loss, reason = "a grid's sample count")]
+            let r = rank as f64;
+            v[k] = r / last;
+        }
+        Self {
+            w: self.w,
+            h: self.h,
+            v,
+        }
+    }
+
     /// Each sample as `f(value, other)`, `other` read from `mask` at the
     /// same place across the picture (the two stretched to fit).
     #[must_use]

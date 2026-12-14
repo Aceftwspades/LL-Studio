@@ -23,6 +23,9 @@ lipo -create -output "$out/ll-cli" \
 sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
+# The depth model for photo stacks' depth planes (ll_io::depth looks in
+# Contents/Resources/models, for the app and for ll-cli beside it).
+packaging/models/fetch.sh "$app/Contents/Resources/models"
 # Ad-hoc signatures: Apple silicon runs nothing unsigned, and lipo's
 # output needs one of its own.
 codesign --force --sign - "$out/ll-cli"
@@ -30,7 +33,8 @@ codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 lipo -archs "$app/Contents/MacOS/ll-studio"
 "$out/ll-cli" --version
-# The zip: the app, the command line and the licences, as the Windows zip.
+# The zip: the app (with the depth model), the command line and the
+# licences, as the Windows zip.
 stage="$out/ll-studio-$version"
 rm -rf "$stage"
 mkdir -p "$stage"

@@ -74,13 +74,13 @@ fn orientation(exif: &[u8]) -> Option<u16> {
 }
 
 /// `v` (`w` × `h`) turned upright from EXIF orientation `o`.
-fn upright(w: usize, h: usize, v: Vec<f64>, o: u16) -> (usize, usize, Vec<f64>) {
+fn upright<T: Copy + Default>(w: usize, h: usize, v: Vec<T>, o: u16) -> (usize, usize, Vec<T>) {
     if !(2..=8).contains(&o) {
         return (w, h, v);
     }
     // Orientations 5–8 swap the sides.
     let (ow, oh) = if o >= 5 { (h, w) } else { (w, h) };
-    let mut out = vec![0.0; w * h];
+    let mut out = vec![T::default(); w * h];
     for y in 0..oh {
         for x in 0..ow {
             // The stored pixel shown at (x, y).
@@ -97,6 +97,74 @@ fn upright(w: usize, h: usize, v: Vec<f64>, o: u16) -> (usize, usize, Vec<f64>) 
         }
     }
     (ow, oh, out)
+}
+
+/// A photo's colours (PNG or JPEG): width, height and RGB per pixel, rows
+/// top first, the picture the way up it was taken (transparency over
+/// white). For depth estimation, which looks at colour.
+///
+/// # Errors
+/// If the bytes aren't a PNG or JPEG it can decode.
+pub fn rgb(bytes: &[u8]) -> Result<(usize, usize, Vec<[u8; 3]>), String> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+        dec.set_transformations(png::Transformations::normalize_to_color8());
+        let mut reader = dec.read_info().map_err(|e| e.to_string())?;
+        let size = reader
+            .output_buffer_size()
+            .ok_or_else(|| "the picture is too large".to_owned())?;
+        let mut buf = vec![0; size];
+        let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+        let (w, h) = (info.width as usize, info.height as usize);
+        let ch = match info.color_type {
+            png::ColorType::Grayscale => 1,
+            png::ColorType::GrayscaleAlpha => 2,
+            png::ColorType::Rgb => 3,
+            png::ColorType::Rgba => 4,
+            png::ColorType::Indexed => return Err("an indexed PNG wasn't expanded".to_owned()),
+        };
+        let mut v = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let row = &buf[y * info.line_size..];
+            for x in 0..w {
+                let p = &row[x * ch..x * ch + ch];
+                let (c, a) = match ch {
+                    1 => ([p[0]; 3], 255),
+                    2 => ([p[0]; 3], p[1]),
+                    3 => ([p[0], p[1], p[2]], 255),
+                    _ => ([p[0], p[1], p[2]], p[3]),
+                };
+                // Over white: c·a + 255·(1 − a), in 0–255.
+                let over = |c: u8| {
+                    let (c, a) = (u32::from(c), u32::from(a));
+                    u8::try_from((c * a + 255 * (255 - a) + 127) / 255).unwrap_or(u8::MAX)
+                };
+                v.push(c.map(over));
+            }
+        }
+        Ok((w, h, v))
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        use zune_core::colorspace::ColorSpace;
+        use zune_core::options::DecoderOptions;
+        let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+        let mut dec =
+            zune_jpeg::JpegDecoder::new_with_options(std::io::Cursor::new(bytes), options);
+        let pixels = dec.decode().map_err(|e| format!("{e:?}"))?;
+        let (w, h) = dec
+            .dimensions()
+            .ok_or_else(|| "the picture has no size".to_owned())?;
+        if pixels.len() < w * h * 3 {
+            return Err("the picture is cut short".to_owned());
+        }
+        let v: Vec<[u8; 3]> = pixels[..w * h * 3]
+            .chunks_exact(3)
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        let turn = dec.exif().and_then(|e| orientation(e)).unwrap_or(1);
+        Ok(upright(w, h, v, turn))
+    } else {
+        Err("isn't a PNG or JPEG picture".to_owned())
+    }
 }
 
 /// A PNG photo's brightness: its width, height and Rec. 709 luma per
@@ -191,5 +259,20 @@ mod tests {
             .unwrap_or_else(|e| unreachable!("{e}"));
         assert!(v[0] > 0.99);
         assert!(luma(b"not a png").is_err());
+    }
+
+    #[test]
+    fn colours_read_as_rgb_transparency_over_white() {
+        let (w, h, v) = rgb(&png(2, 1, png::ColorType::Rgb, &[255, 0, 0, 0, 0, 255]))
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(v, [[255, 0, 0], [0, 0, 255]]);
+        let (_, _, v) = rgb(&png(1, 1, png::ColorType::Rgba, &[0, 0, 0, 0]))
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(v, [[255, 255, 255]]);
+        let (_, _, v) = rgb(&png(1, 1, png::ColorType::Grayscale, &[128]))
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(v, [[128, 128, 128]]);
+        assert!(rgb(b"GIF89a").is_err());
     }
 }

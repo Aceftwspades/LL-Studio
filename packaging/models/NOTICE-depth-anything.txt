@@ -1,0 +1,14 @@
+depth_anything_v2_vits.pth
+
+LL Studio's depth planes (photo stacks) use Depth Anything V2 Small, a
+depth estimation model by Lihe Yang, Bingyi Kang, Zilong Huang, Zhen
+Zhao, Xiaogang Xu, Jiashi Feng and Hengshuang Zhao ("Depth Anything V2",
+2024), with a DINOv2 backbone by Meta AI.
+
+The model file is distributed unmodified, as published at
+https://huggingface.co/depth-anything/Depth-Anything-V2-Small
+(revision 03876f8651c73a60fe4c2c48294e09fcb6838fcf), under the Apache
+License, Version 2.0: see LICENSE-APACHE beside LL Studio, or
+https://www.apache.org/licenses/LICENSE-2.0.
+
+LL Studio runs it on your computer only; nothing is uploaded.

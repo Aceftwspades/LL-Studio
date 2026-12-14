@@ -411,6 +411,8 @@ pub(crate) struct App {
     new_svg_path: String,
     /// The New bar's photo (a PNG) for the Photo style.
     new_photo_path: String,
+    /// The New bar's photo laid out in depth planes (`ll_io::depth`).
+    new_photo_depth: bool,
     /// "From an SVG…" is chosen in the New bar.
     new_shape_svg: bool,
     /// The offcuts offered to the export in flight.
@@ -637,6 +639,7 @@ impl App {
             region_fills: Vec::new(),
             new_svg_path: String::new(),
             new_photo_path: String::new(),
+            new_photo_depth: false,
             new_shape_svg: false,
             export_offcuts: Vec::new(),
             new_diameter: 260,
@@ -1129,6 +1132,18 @@ impl App {
                     ll_gen::topo::Heights::from_samples(w, h, v, ll_gen::photo::PHOTO_MAX)
                         .ok_or_else(|| format!("{path}: the picture is too small"))
                 });
+            let photo = if self.new_photo_depth {
+                photo.and_then(|h| {
+                    let depth = photo_depth(&path)?;
+                    Ok(ll_gen::photo::with_depth(
+                        &h,
+                        &depth,
+                        ll_gen::photo::DEPTH_DETAIL,
+                    ))
+                })
+            } else {
+                photo
+            };
             match photo {
                 Ok(h) => {
                     let project = Arc::make_mut(&mut doc.project);
@@ -2102,6 +2117,8 @@ impl App {
                         .desired_width(180.0),
                 )
                 .on_hover_text("A photo's light and shade cut in layers: bright parts at the front, shadows deep. Strong, simple lighting cuts best; crop so the subject fills the circle. You can drop a .png or .jpg on the window");
+                ui.checkbox(&mut self.new_photo_depth, "Depth planes")
+                    .on_hover_text("Lay the photo out by how near things are instead: the nearest share of the picture on the front layer, each layer behind it the next share back, light and shade breaking each plane's edge. LL Studio estimates the depth on this computer (Depth Anything V2 Small, which comes with the install) when you press Create; it takes a few seconds");
             }
             // Ornaments are small; layered pieces 120–290 mm.
             let range = if self.new_style == Style::Ornament {
@@ -3896,6 +3913,29 @@ impl App {
             let _ignored = r.release(&h);
         }
     }
+}
+
+/// The depth of the photo at `path` (near 1), estimated by the model that
+/// comes with the install (`ll_io::depth`).
+fn photo_depth(path: &str) -> Result<ll_gen::topo::Heights, String> {
+    use ll_io::depth;
+    let places = depth::default_locations();
+    let model = depth::find(&places).ok_or_else(|| {
+        format!(
+            "Depth planes need the depth model ({}), which comes with the install, and it wasn't found beside LL Studio. Reinstall, or put the file in {}.",
+            depth::MODEL_FILE,
+            places
+                .last()
+                .and_then(|p| p.parent())
+                .map_or_else(|| "the models folder".to_owned(), |p| p.display().to_string())
+        )
+    })?;
+    let net = depth::Model::load(&model)?;
+    let bytes = io::read_bytes(path)?;
+    let (w, h, px) = ll_io::photo::rgb(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    let (n, d) = net.depth(w, h, &px)?;
+    ll_gen::topo::Heights::from_levels(n, n, d, ll_gen::photo::PHOTO_MAX)
+        .ok_or_else(|| "the depth came back empty".to_owned())
 }
 
 #[cfg(test)]

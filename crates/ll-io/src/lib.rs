@@ -7,6 +7,8 @@ pub mod atomic;
 #[cfg(feature = "audio")]
 pub mod audio;
 pub mod bambu;
+#[cfg(feature = "depth")]
+pub mod depth;
 pub mod dirs;
 pub mod offcuts;
 pub mod osm;

@@ -108,6 +108,13 @@ pub(crate) struct Options {
     pub(crate) subject: Option<String>,
     /// `--photo FILE`: a photo stack (the photo's brightness; PNG or JPEG).
     pub(crate) photo: Option<String>,
+    /// The `--photo` file's path (for `--depth-planes`, which reads its colours).
+    pub(crate) photo_path: Option<String>,
+    /// `--depth-planes [MODEL]`: depth planes, the model file if given.
+    pub(crate) depth: Option<Option<String>>,
+    /// The photo's estimated depth (encoded heights, near 1), made from
+    /// `--depth-planes` once the options are read.
+    pub(crate) depth_map: Option<String>,
     /// `--style topo`: a glued topographic relief.
     pub(crate) topo: bool,
     /// `--style kolam`: single-line kolams.
@@ -293,6 +300,9 @@ impl Default for Options {
             topo: false,
             dem: None,
             photo: None,
+            photo_path: None,
+            depth: None,
+            depth_map: None,
             subject: None,
             texture: None,
             relief: false,
@@ -426,6 +436,16 @@ pub(crate) fn piece(o: &Options) -> Piece {
         .photo
         .as_deref()
         .and_then(ll_gen::topo::Heights::decode)
+        .map(|p| {
+            match o
+                .depth_map
+                .as_deref()
+                .and_then(ll_gen::topo::Heights::decode)
+            {
+                Some(depth) => ll_gen::photo::with_depth(&p, &depth, ll_gen::photo::DEPTH_DETAIL),
+                None => p,
+            }
+        })
         .map(
             |p| match o.subject.as_deref().and_then(ll_gen::topo::Heights::decode) {
                 Some(mask) => ll_gen::photo::with_subject(&p, &mask),
@@ -1680,6 +1700,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                         .ok_or_else(|| format!("--photo {f}: the picture is too small"))?
                         .encode(),
                 );
+                o.photo_path = Some(f.to_owned());
             }
             "--subject" => {
                 let f = val.ok_or("--subject needs a mask picture (white the subject)")?;
@@ -2371,6 +2392,14 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 i += 1;
                 continue;
             }
+            "--depth-planes" => match val.filter(|v| !v.starts_with("--")) {
+                Some(model) => o.depth = Some(Some(model.to_owned())),
+                None => {
+                    o.depth = Some(None);
+                    i += 1;
+                    continue;
+                }
+            },
             "--slice" => match val.filter(|v| !v.starts_with("--")) {
                 Some(exe) => o.slice = Some(Some(exe.to_owned())),
                 None => {
@@ -2474,6 +2503,14 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     }
     if o.printed_jig && !(o.fence && o.glued) {
         return Err("--printed-jig goes with --fence on a glued piece".to_owned());
+    }
+    if let Some(model) = &o.depth {
+        let Some(photo) = o.photo_path.as_deref() else {
+            return Err(
+                "--depth-planes lays a --photo out by depth: it goes with --photo".to_owned(),
+            );
+        };
+        o.depth_map = Some(crate::out::depth_map(photo, model.as_deref())?);
     }
     if o.slice.is_some() && !o.bambu_project {
         return Err("--slice slices the Bambu projects: it goes with --bambu-project".to_owned());
@@ -3228,6 +3265,85 @@ mod tests {
         let mut b = common[..5].to_vec();
         b.push("--slice");
         assert!(parse(&args(&b)).unwrap_err().contains("--bambu-project"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "writes and removes a test photo")]
+    fn depth_planes_put_the_near_half_of_a_photo_on_the_front_layer() {
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        // A photo: bright on the left, dark on the right.
+        let dir = std::env::temp_dir().join(format!("ll-cli-depth-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("photo.png");
+        {
+            let mut bytes = Vec::new();
+            let mut enc = png::Encoder::new(&mut bytes, 64, 64);
+            enc.set_color(png::ColorType::Grayscale);
+            let px: Vec<u8> = (0..64 * 64)
+                .map(|k| if k % 64 < 32 { 230 } else { 40 })
+                .collect();
+            enc.write_header().unwrap().write_image_data(&px).unwrap();
+            std::fs::write(&photo, bytes).unwrap();
+        }
+        let common = [
+            "--layers",
+            "3",
+            "--diameter",
+            "150",
+            "--photo",
+            photo.to_str().unwrap(),
+        ];
+        // --depth-planes needs a photo, and says when its model isn't there.
+        let err = parse(&args(&["--layers", "3", "--depth-planes"]))
+            .err()
+            .unwrap();
+        assert!(err.contains("--photo"), "{err}");
+        let mut a = common.to_vec();
+        a.extend(["--depth-planes", "/no/such/model.pth"]);
+        let err = parse(&args(&a)).err().unwrap();
+        assert!(err.contains("no such model file"), "{err}");
+        // The front layer's wood: by brightness the bright left half; with
+        // the right half nearer (a depth map as the model would give),
+        // the right half.
+        let wood_right = |o: &Options| {
+            use ll_core::geom::Point;
+            use ll_core::ops::{Bool, boolean, total_area2};
+            let p = piece(o);
+            let eval = Evaluator::new(256 << 20)
+                .evaluate(&p, &o.rules.profiles(o.thickness).unwrap(), Lod::Full)
+                .unwrap();
+            let front = &eval.layers.last().unwrap().written.written().material;
+            let right = boolean(
+                front,
+                &[vec![vec![
+                    Point::new(0, -100_000),
+                    Point::new(100_000, -100_000),
+                    Point::new(100_000, 100_000),
+                    Point::new(0, 100_000),
+                ]]],
+                Bool::Intersect,
+            )
+            .unwrap();
+            (total_area2(&right), total_area2(front))
+        };
+        let (o, _) = parse(&args(&common)).unwrap();
+        let (r, all) = wood_right(&o);
+        assert!(
+            2 * r < all,
+            "by brightness the front keeps the bright left: {r} of {all}"
+        );
+        let mut o = o;
+        o.depth_map = Some(
+            ll_gen::topo::Heights::from_levels(2, 2, vec![0.0, 1.0, 0.0, 1.0], 160)
+                .unwrap()
+                .encode(),
+        );
+        let (r, all) = wood_right(&o);
+        assert!(
+            2 * r > all,
+            "with depth the front keeps the near right: {r} of {all}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

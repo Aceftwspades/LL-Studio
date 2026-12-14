@@ -147,3 +147,10 @@ says why it matters and what to report. Remove an item once it's answered.
     bevel's face is smooth (no visible steps) and clean without supports,
     and whether it hides the first layer's squash better than a square
     edge.
+25. **Depth planes.** From the release zip (or the CI test build, which
+    has the model in `models/`), make a photo stack of a scene with a
+    clear foreground, middle and distance with `--depth-planes` (or tick
+    Depth planes in the app). Say whether it found the model without
+    being told where, how long Create or the run took, and whether the
+    front layer holds the nearest things and the far ones fall back
+    layer by layer. Compare it with the same photo without depth planes.

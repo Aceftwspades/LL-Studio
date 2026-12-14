@@ -54,6 +54,49 @@ pub(crate) fn profile_dir() -> Option<std::path::PathBuf> {
     ll_io::dirs::this_user_dir("profiles")
 }
 
+/// The depth of the photo at `photo` (`ll_io::depth`), encoded as heights
+/// (near 1) for the options: the model file `model`, or the one that
+/// comes with the install.
+///
+/// # Errors
+/// If the model isn't found or can't be loaded, or the photo can't be
+/// read.
+pub(crate) fn depth_map(photo: &str, model: Option<&str>) -> Result<String, String> {
+    use ll_io::depth;
+    let path = match model {
+        Some(m) => {
+            let p = std::path::PathBuf::from(m);
+            if !p.is_file() {
+                return Err(format!("--depth-planes {m}: no such model file"));
+            }
+            p
+        }
+        None => {
+            let places = depth::default_locations();
+            depth::find(&places).ok_or_else(|| {
+                format!(
+                    "--depth-planes needs the depth model ({}), which comes with the install, and it wasn't found ({}); give its path, --depth-planes FILE",
+                    depth::MODEL_FILE,
+                    places
+                        .iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?
+        }
+    };
+    let net = depth::Model::load(&path).map_err(|e| format!("--depth-planes: {e}"))?;
+    let bytes = std::fs::read(photo).map_err(|e| format!("--photo {photo}: {e}"))?;
+    let (w, h, px) = ll_io::photo::rgb(&bytes).map_err(|e| format!("--photo {photo}: {e}"))?;
+    let (n, d) = net
+        .depth(w, h, &px)
+        .map_err(|e| format!("--depth-planes: {e}"))?;
+    ll_gen::topo::Heights::from_levels(n, n, d, ll_gen::photo::PHOTO_MAX)
+        .map(|h| h.encode())
+        .ok_or_else(|| "--depth-planes: the depth came back empty".to_owned())
+}
+
 /// A photo's brightness, PNG or JPEG ([`ll_io::photo::brightness`]).
 ///
 /// # Errors

@@ -90,6 +90,25 @@ pub fn with_subject(photo: &Heights, mask: &Heights) -> Heights {
     })
 }
 
+/// How much of a depth-planed field is the photo's brightness, the rest
+/// its depth ([`with_depth`]).
+pub const DEPTH_DETAIL: f64 = 0.25;
+
+/// `photo` laid out in depth planes (PLAN M9): `depth` (near 1, far 0,
+/// stretched to fit the photo, as `ll_io::depth` estimates it) leads and
+/// the photo's brightness adds `detail` (0–1) of light and shade. Both are
+/// taken by rank first, so the mix is of order, not of raw values: with
+/// levels at quantiles, the front layer keeps the nearest share of the
+/// picture, each layer behind it the next share back, and brightness
+/// breaks each plane's edge with the picture's own light and shade.
+#[must_use]
+pub fn with_depth(photo: &Heights, depth: &Heights, detail: f64) -> Heights {
+    let b = detail.clamp(0.0, 1.0);
+    photo
+        .equalised()
+        .with_mask(&depth.equalised(), |l, z| (1.0 - b) * z + b * l)
+}
+
 /// A made-up picture for tests and the acceptance matrix: a bright face
 /// (an oval, two dark eyes with highlights, a darker mouth) on a dark
 /// ground with a soft light from the left, 96 × 96.
@@ -169,6 +188,46 @@ mod tests {
         // (A 2 × 2 mask blends across the picture: at the far right it is
         // almost all background.)
         assert!(s.at(0.95, 0.95) <= BACKGROUND_SHARE + 0.05);
+    }
+
+    #[test]
+    fn depth_planes_put_the_near_in_front_whatever_its_brightness() {
+        // The photo: dark centre, bright edge. The depth: the right half
+        // near, the left far.
+        let p = photo();
+        let depth = Heights::from_levels(2, 2, vec![0.0, 1.0, 0.0, 1.0], PHOTO_MAX)
+            .unwrap_or_else(|| unreachable!());
+        let d = with_depth(&p, &depth, DEPTH_DETAIL);
+        // Near and dark beats far and bright.
+        assert!(
+            d.at(0.6, 0.0) > d.at(-0.95, 0.95),
+            "{} {}",
+            d.at(0.6, 0.0),
+            d.at(-0.95, 0.95)
+        );
+        // The front layer (the highest level) keeps mostly the near half.
+        let lv = levels(&d, 5);
+        let front = f64::from(lv[3]) / 1_000.0;
+        let kept = |x0: f64, x1: f64| {
+            let mut n = 0;
+            for k in 0..40 {
+                for j in 0..40 {
+                    let x = x0 + (x1 - x0) * f64::from(k) / 39.0;
+                    let y = -0.95 + 1.9 * f64::from(j) / 39.0;
+                    n += i32::from(d.at(x, y) > front);
+                }
+            }
+            n
+        };
+        assert!(kept(0.1, 0.95) > 4 * kept(-0.95, -0.1).max(1));
+        // With no detail, the depth alone orders the field.
+        let flat = with_depth(&p, &depth, 0.0);
+        assert!(flat.at(0.9, 0.0) > flat.at(-0.9, 0.0));
+        // Ranks: equalised samples run from 0 (the dark centre) to 1 (the
+        // corners), in the same order.
+        let e = p.equalised();
+        assert!(e.at(0.0, 0.0) < 0.01 && e.at(1.0, 1.0) > 0.99);
+        assert!(e.at(0.3, 0.0) < e.at(0.6, 0.0));
     }
 
     #[test]
