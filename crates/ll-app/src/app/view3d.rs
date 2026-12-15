@@ -157,28 +157,23 @@ impl App {
     }
 
     pub(super) fn canvas_3d(&mut self, ui: &mut egui::Ui) {
-        let n_layers = self.doc.project.piece.layers.len();
+        // Solo is the Layers panel's (S on a layer).
+        self.view3d.view.solo = self.solo.and_then(|id| {
+            let k = self
+                .doc
+                .project
+                .piece
+                .layers
+                .iter()
+                .position(|l| l.id == id)?;
+            u32::try_from(k).ok()
+        });
         ui.horizontal(|ui| {
             let v = &mut self.view3d.view;
             let l = ui.label("Exploded").id;
             ui.add(egui::Slider::new(&mut v.explode, 0.0..=1.0).show_value(false))
                 .labelled_by(l)
                 .on_hover_text("Spread the layers apart to see how the piece goes together");
-            let solo = ui.label("Layer").id;
-            egui::ComboBox::from_id_salt("solo")
-                .selected_text(
-                    v.solo
-                        .map_or_else(|| "all".to_owned(), |s| format!("{} only", s + 1)),
-                )
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut v.solo, None, "all");
-                    for k in 0..n_layers {
-                        let k = u32::try_from(k).unwrap_or(0);
-                        ui.selectable_value(&mut v.solo, Some(k), format!("{} only", k + 1));
-                    }
-                })
-                .response
-                .labelled_by(solo);
             let mut cut = v.cut.is_some();
             ui.checkbox(&mut cut, "Cut away")
                 .on_hover_text("Slice the piece to see its layers in section");
@@ -346,15 +341,27 @@ impl App {
             {
                 h = h.rotate_left(5) ^ u64::from(b);
             }
+            for id in &self.hidden {
+                h = h.rotate_left(7) ^ u64::from(id.get());
+            }
             h ^ u64::from(self.view3d.view.night)
         };
         if self.view3d.built == Some(key) && self.view3d.renderer.is_some() {
             return true;
         }
+        // Layers hidden in the Layers panel aren't drawn.
+        let ids: Vec<ll_model::ids::LayerId> =
+            self.doc.project.piece.layers.iter().map(|l| l.id).collect();
         let meshes: Vec<Option<&ll_mesh::Mesh2D>> = e
             .layers
             .iter()
-            .map(|l| l.mesh.as_ref().map(ll_engine::pipeline::Up::mesh))
+            .enumerate()
+            .map(|(k, l)| {
+                l.mesh
+                    .as_ref()
+                    .map(ll_engine::pipeline::Up::mesh)
+                    .filter(|_| ids.get(k).is_none_or(|id| !self.hidden.contains(id)))
+            })
             .collect();
         if meshes.iter().all(Option::is_none) {
             return false;

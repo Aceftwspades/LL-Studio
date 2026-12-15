@@ -38,6 +38,8 @@ const SHADES: [Color32; 9] = [
     Color32::from_rgb(0xd9, 0xaa, 0x79),
     Color32::from_rgb(0xe8, 0xc1, 0x93),
 ];
+/// The selection's accent (the selected layer in the views).
+const SELECTED: Color32 = Color32::from_rgb(0x3a, 0x7b, 0xd5);
 /// 12″ × 12″ stock, µm.
 const STOCK: (i32, i32) = (304_800, 304_800);
 /// Stock thickness until Job setup lands, µm.
@@ -48,8 +50,11 @@ mod home;
 mod import;
 mod inlay;
 mod lamp;
+mod layers;
 mod map;
+mod new_piece;
 mod palette;
+mod piece;
 mod prefs;
 mod sign;
 mod soundwave;
@@ -160,6 +165,55 @@ enum Style {
 }
 
 impl Style {
+    /// A new piece's name.
+    const fn untitled(self) -> &'static str {
+        match self {
+            Style::Ornament => "Untitled ornament",
+            Style::Landscape => "Untitled landscape",
+            _ => "Untitled mandala",
+        }
+    }
+
+    /// Every style, in the New piece window's order.
+    const ALL: [Style; 36] = [
+        Style::Lace,
+        Style::Rosette,
+        Style::Islamic,
+        Style::Voronoi,
+        Style::Sunflower,
+        Style::Guilloche,
+        Style::Apollonian,
+        Style::Doyle,
+        Style::Bokeh,
+        Style::Kumiko,
+        Style::Moire,
+        Style::Fractal,
+        Style::Julia,
+        Style::Chladni,
+        Style::Ripple,
+        Style::Shape,
+        Style::Folk,
+        Style::Landscape,
+        Style::Maze,
+        Style::Quasicrystal,
+        Style::Reaction,
+        Style::Lsystem,
+        Style::Knot,
+        Style::Tracery,
+        Style::Deco,
+        Style::Hyperbolic,
+        Style::Growth,
+        Style::Isohedral,
+        Style::RegionFill,
+        Style::Kolam,
+        Style::Topo,
+        Style::Photo,
+        Style::OpArt,
+        Style::Vortex,
+        Style::Aligned,
+        Style::Ornament,
+    ];
+
     const fn word(self) -> &'static str {
         match self {
             Style::Lace => "Lace mandala",
@@ -356,6 +410,101 @@ pub(super) fn document_of(piece: ll_model::project::Piece, name: &str) -> Docume
     }
 }
 
+/// What the open piece was made from (the New piece window's choices),
+/// kept so the Piece section can make it again live: at another size or
+/// layer count, in another style, backlit or not.
+#[derive(Clone)]
+struct Made {
+    style: Style,
+    layers: u32,
+    /// mm.
+    diameter: i32,
+    glued: bool,
+    rect: bool,
+    backlit: bool,
+    dots: bool,
+    texture: Option<ll_gen::texture::Kind>,
+    /// An SVG shape, its regions, and the size (mm) it was read at.
+    silhouette: Option<(
+        ll_io::svg_import::Imported,
+        Vec<ll_model::project::Region>,
+        i32,
+    )>,
+    /// Region fills: (region, family, layer number, 1 = back).
+    fills: Vec<(String, String, usize)>,
+    /// A photo stack's picture (brightness, or depth and brightness).
+    photo: Option<Arc<ll_gen::topo::Heights>>,
+}
+
+/// A piece from its recipe, in `wood`.
+fn build_piece(m: &Made, wood: ll_gen::recipe::Wood) -> ll_model::project::Piece {
+    // An SVG shape scales with the size: it was read at `at` mm.
+    let shape = m.silhouette.as_ref().map(|((pts, w, h), regions, at)| {
+        let k = |v: i32| -> i32 {
+            i32::try_from(i64::from(v) * i64::from(m.diameter) / i64::from((*at).max(1)))
+                .unwrap_or(v)
+        };
+        let pts: Vec<(i32, i32)> = pts.iter().map(|&(x, y)| (k(x), k(y))).collect();
+        let regions: Vec<ll_model::project::Region> = regions
+            .iter()
+            .map(|(n, p)| (n.clone(), p.iter().map(|&(x, y)| (k(x), k(y))).collect()))
+            .collect();
+        ((pts, k(*w), k(*h)), regions)
+    });
+    let doc = new_document_shaped(
+        m.layers,
+        m.diameter,
+        m.style,
+        m.glued,
+        wood,
+        m.rect,
+        shape.as_ref().map(|(i, _)| i),
+    );
+    let mut piece = (*doc.project.piece).clone();
+    if let Some((_, regions)) = shape
+        && let Outline::Silhouette { regions: r, .. } = &mut piece.outline
+    {
+        *r = Arc::new(regions);
+    }
+    if let Some(h) = &m.photo {
+        let assembly = piece.assembly;
+        piece = ll_gen::recipe::photo_piece(m.layers, m.diameter * 1_000, 2 * THICKNESS, wood, h);
+        piece.assembly = assembly;
+    }
+    if m.style != Style::Ornament {
+        if let Some(kind) = m.texture {
+            piece = ll_gen::recipe::with_texture(piece, kind, ll_gen::texture::Tone::Sun);
+        }
+        if m.backlit {
+            ll_gen::recipe::backlit(&mut piece);
+        }
+        if m.dots {
+            ll_gen::recipe::with_through_dots(&mut piece);
+        }
+    }
+    if !m.fills.is_empty() && m.silhouette.is_some() {
+        let n = piece.layers.len();
+        let fills: Vec<(String, String, usize)> = m
+            .fills
+            .iter()
+            .map(|(r, f, k)| (r.clone(), f.clone(), (*k).clamp(1, n) - 1))
+            .collect();
+        ll_gen::recipe::with_regions(&mut piece, &fills);
+    }
+    piece
+}
+
+/// A layer's name by its place in the stack (0 = back).
+fn place_word(i: usize, n: usize) -> &'static str {
+    if n == 1 || i + 1 == n {
+        "Front"
+    } else if i == 0 {
+        "Back"
+    } else {
+        "Middle"
+    }
+}
+
 fn role_word(r: LayerRole) -> &'static str {
     match r {
         LayerRole::Back => "Back",
@@ -407,13 +556,13 @@ pub(crate) struct App {
     /// Region fills for new silhouette pieces: (region, family, layer
     /// number, 1 = back), "" family = none.
     region_fills: Vec<(String, String, usize)>,
-    /// The SVG path typed in the New bar.
+    /// The SVG path typed in the New piece window.
     new_svg_path: String,
-    /// The New bar's photo (a PNG) for the Photo style.
+    /// The New piece window's photo (a PNG) for the Photo style.
     new_photo_path: String,
-    /// The New bar's photo laid out in depth planes (`ll_io::depth`).
+    /// The New piece window's photo laid out in depth planes (`ll_io::depth`).
     new_photo_depth: bool,
-    /// "From an SVG…" is chosen in the New bar.
+    /// "From an SVG…" is chosen in the New piece window.
     new_shape_svg: bool,
     /// The offcuts offered to the export in flight.
     export_offcuts: Vec<ll_model::offcut::Offcut>,
@@ -475,6 +624,19 @@ pub(crate) struct App {
     /// The command palette (Ctrl K) and its filter text.
     palette_open: bool,
     palette: String,
+    /// What the open piece was made from, if from the New piece window.
+    made: Option<Made>,
+    /// Each piece made from a recipe (the same `Arc` the document holds)
+    /// and its recipe, so undo and redo bring the recipe back with it.
+    made_log: Vec<(Arc<ll_model::project::Piece>, Made)>,
+    /// The New piece window is open.
+    new_open: bool,
+    /// Layers hidden in the views (not in the files).
+    hidden: std::collections::BTreeSet<LayerId>,
+    /// The one layer shown alone, if any.
+    solo: Option<LayerId>,
+    /// The layer whose row the mouse is over (tinted in the Stack view).
+    hover_layer: Option<usize>,
 }
 
 /// Preferences window state.
@@ -683,6 +845,12 @@ impl App {
             first_run_thickness: String::new(),
             palette_open: false,
             palette: String::new(),
+            made: None,
+            made_log: Vec::new(),
+            new_open: false,
+            hidden: std::collections::BTreeSet::new(),
+            solo: None,
+            hover_layer: None,
         };
         let now = io::now_ms();
         let me = io::pid();
@@ -736,6 +904,10 @@ impl App {
         self.rev = self.engine.first_rev;
         self.saved_rev = None;
         self.eval = None;
+        self.made = None;
+        self.made_log.clear();
+        self.hidden.clear();
+        self.solo = None;
         self.send_profiles();
     }
 
@@ -977,7 +1149,7 @@ impl App {
         }
     }
 
-    /// An .svg dropped on the window becomes the New bar's shape.
+    /// An .svg dropped on the window becomes the New piece window's shape.
     fn take_dropped_svg(&mut self, ctx: &egui::Context) {
         // The inlay window takes a dropped SVG as its motif.
         if self.inlay.open {
@@ -1030,9 +1202,9 @@ impl App {
         if let Some(p) = photo {
             self.new_photo_path = p.display().to_string();
             self.new_style = Style::Photo;
-            self.screen = Screen::Editor;
+            self.new_open = true;
             self.message = format!(
-                "Photo {}: choose the size and layers in the New bar, then Create.",
+                "Photo {}: choose the size and layers, then Create.",
                 self.new_photo_path
             );
             return;
@@ -1047,15 +1219,15 @@ impl App {
         if let Some(p) = dropped {
             self.new_svg_path = p.display().to_string();
             self.new_shape_svg = true;
-            self.screen = Screen::Editor;
+            self.new_open = true;
             self.message = format!(
-                "Shape from {}: choose the style and size in the New bar, then Create.",
+                "Shape from {}: choose the style and size, then Create.",
                 self.new_svg_path
             );
         }
     }
 
-    /// Reads the New bar's SVG when "From an SVG…" is chosen (at the
+    /// Reads the New piece window's SVG when "From an SVG…" is chosen (at the
     /// current size); false, with a message, if it can't be used.
     fn load_new_svg(&mut self) -> bool {
         if !self.new_shape_svg {
@@ -1109,22 +1281,7 @@ impl App {
         if self.new_style == Style::Landscape && self.finish.is_none() {
             self.finish = Some("ombre");
         }
-        let mut doc = new_document_shaped(
-            self.new_layers,
-            self.new_diameter,
-            self.new_style,
-            self.new_glued,
-            self.wood(),
-            self.new_rect,
-            self.new_svg.as_ref().map(|(_, i, _)| i),
-        );
-        if let Some((_, _, regions)) = &self.new_svg
-            && let Outline::Silhouette { regions: r, .. } =
-                &mut Arc::make_mut(&mut Arc::make_mut(&mut doc.project).piece).outline
-        {
-            *r = Arc::new(regions.clone());
-        }
-        if self.new_style == Style::Photo {
+        let photo = if self.new_style == Style::Photo {
             let path = self.new_photo_path.trim().to_owned();
             let photo = io::read_bytes(&path)
                 .and_then(|b| ll_io::photo::brightness(&b).map_err(|e| format!("{path}: {e}")))
@@ -1145,19 +1302,7 @@ impl App {
                 photo
             };
             match photo {
-                Ok(h) => {
-                    let project = Arc::make_mut(&mut doc.project);
-                    let piece = Arc::make_mut(&mut project.piece);
-                    let assembly = piece.assembly;
-                    *piece = ll_gen::recipe::photo_piece(
-                        self.new_layers,
-                        self.new_diameter * 1_000,
-                        2 * THICKNESS,
-                        self.wood(),
-                        &h,
-                    );
-                    piece.assembly = assembly;
-                }
+                Ok(h) => Some(Arc::new(h)),
                 Err(e) => {
                     self.message = if path.is_empty() {
                         "Type or drop the path of a .png or .jpg photo first.".to_owned()
@@ -1167,44 +1312,37 @@ impl App {
                     return;
                 }
             }
-        }
-        if let Some(kind) = self
-            .new_texture
-            .filter(|_| self.new_style != Style::Ornament)
-        {
-            let project = Arc::make_mut(&mut doc.project);
-            let piece = Arc::make_mut(&mut project.piece);
-            *piece = ll_gen::recipe::with_texture(piece.clone(), kind, ll_gen::texture::Tone::Sun);
-        }
-        if self.new_style != Style::Ornament && (self.new_backlit || self.new_dots) {
-            let project = Arc::make_mut(&mut doc.project);
-            let piece = Arc::make_mut(&mut project.piece);
-            if self.new_backlit {
-                ll_gen::recipe::backlit(piece);
-            }
-            if self.new_dots {
-                ll_gen::recipe::with_through_dots(piece);
-            }
-        }
-        let fills: Vec<(String, String, usize)> = self
-            .region_fills
-            .iter()
-            .filter(|(_, f, _)| !f.is_empty())
-            .cloned()
-            .collect();
-        if !fills.is_empty() && self.new_svg.is_some() {
-            let piece = Arc::make_mut(&mut Arc::make_mut(&mut doc.project).piece);
-            let n = piece.layers.len();
-            let fills: Vec<(String, String, usize)> = fills
-                .into_iter()
-                .map(|(r, f, k)| (r, f, k.clamp(1, n) - 1))
-                .collect();
-            ll_gen::recipe::with_regions(piece, &fills);
-        }
-        let front = usize::try_from(self.new_layers)
-            .unwrap_or(1)
-            .saturating_sub(1);
+        } else {
+            None
+        };
+        let made = Made {
+            style: self.new_style,
+            layers: self.new_layers,
+            diameter: self.new_diameter,
+            glued: self.new_glued,
+            rect: self.new_rect,
+            backlit: self.new_backlit,
+            dots: self.new_dots,
+            texture: self.new_texture,
+            silhouette: self
+                .new_svg
+                .as_ref()
+                .map(|(_, i, r)| (i.clone(), r.clone(), self.new_diameter)),
+            fills: self
+                .region_fills
+                .iter()
+                .filter(|(_, f, _)| !f.is_empty())
+                .cloned()
+                .collect(),
+            photo,
+        };
+        let piece = build_piece(&made, self.wood());
+        let front = piece.layers.len().saturating_sub(1);
+        let doc = document_of(piece, made.style.untitled());
         self.open_document(doc, ctx, front);
+        self.made_log
+            .push((Arc::clone(&self.doc.project.piece), made.clone()));
+        self.made = Some(made);
     }
 
     /// Makes `doc` the piece being edited, layer `selected` selected.
@@ -1218,6 +1356,10 @@ impl App {
         self.saved_rev = None;
         self.eval = None;
         self.selected = selected;
+        self.made = None;
+        self.made_log.clear();
+        self.hidden.clear();
+        self.solo = None;
         self.send_profiles();
     }
 
@@ -1227,6 +1369,15 @@ impl App {
                 Update::Committed { rev, document } => {
                     self.rev = rev;
                     self.doc = document;
+                    // Undo and redo bring back a piece made from another
+                    // recipe: the Piece section follows it.
+                    if let Some((_, m)) = self
+                        .made_log
+                        .iter()
+                        .find(|(p, _)| Arc::ptr_eq(p, &self.doc.project.piece))
+                    {
+                        self.made = Some(m.clone());
+                    }
                 }
                 Update::Evaluated {
                     rev,
@@ -1995,152 +2146,40 @@ impl App {
             {
                 self.engine.send(Msg::Redo);
             }
+            if ui
+                .button("Shuffle")
+                .on_hover_text("New seeds for every unlocked layer's pattern: same settings, a different draw (lock a layer in Layers to keep it)")
+                .clicked()
+            {
+                self.seq += 1;
+                self.engine.send(Msg::Edit {
+                    seq: self.seq,
+                    edit: Edit::Shuffle {
+                        salt: io::now_ms(),
+                    },
+                    gesture: None,
+                });
+            }
             ui.separator();
-            ui.label("New:");
-            let style = ui.label("style").id;
-            egui::ComboBox::from_id_salt("style")
-                .selected_text(self.new_style.word())
-                .show_ui(ui, |ui| {
-                    for st in [
-                        Style::Lace,
-                        Style::Rosette,
-                        Style::Islamic,
-                        Style::Voronoi,
-                        Style::Sunflower,
-                        Style::Guilloche,
-                        Style::Apollonian,
-                        Style::Doyle,
-                        Style::Bokeh,
-                        Style::Kumiko,
-                        Style::Moire,
-                        Style::Fractal,
-                        Style::Julia,
-                        Style::Chladni,
-                        Style::Ripple,
-                        Style::Shape,
-                        Style::Folk,
-                        Style::Landscape,
-                        Style::Maze,
-                        Style::Quasicrystal,
-                        Style::Reaction,
-                        Style::Lsystem,
-                        Style::Knot,
-                        Style::Tracery,
-                        Style::Deco,
-                        Style::Hyperbolic,
-                        Style::Growth,
-                        Style::Isohedral,
-                        Style::RegionFill,
-                        Style::Kolam,
-                        Style::Topo,
-                        Style::Photo,
-                        Style::OpArt,
-                        Style::Vortex,
-                        Style::Aligned,
-                        Style::Ornament,
-                    ] {
-                        ui.selectable_value(&mut self.new_style, st, st.word());
-                    }
-                })
-                .response
-                .labelled_by(style);
-            if self.new_style != Style::Ornament {
-                ui.checkbox(&mut self.new_backlit, "Backlit").on_hover_text(
-                    "No back layer: a diffuser stands behind the piece and light comes through. The Stack view glows where light passes straight through every layer",
-                );
-                ui.checkbox(&mut self.new_dots, "Dots").on_hover_text(
-                    "A ring of small holes through every layer's rim, lined up, clear of the spacers, pins, number and hang hole: backlit, a halo of light dots",
-                );
-                let tex = ui.label("texture").id;
-                egui::ComboBox::from_id_salt("texture")
-                    .selected_text(self.new_texture.map_or("none", ll_gen::texture::Kind::name))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.new_texture, None, "none");
-                        for k in ll_gen::texture::Kind::ALL {
-                            ui.selectable_value(&mut self.new_texture, Some(k), k.name());
-                        }
-                    })
-                    .response
-                    .labelled_by(tex)
-                    .on_hover_text("Engrave the back layer where the layers in front let it show: stipple (dots), halftone (a dot grid sized by tone) or hatch (lines along a flow), dark at the centre. The cut file gets a filled engrave layer: run it before the cuts");
-            }
-            let asm = ui.label("assembly").id;
-            egui::ComboBox::from_id_salt("assembly")
-                .selected_text(if self.new_glued { "Glued" } else { "Spaced" })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.new_glued, false, "Spaced");
-                    ui.selectable_value(&mut self.new_glued, true, "Glued");
-                })
-                .response
-                .on_hover_text(
-                    "Spaced: layers on spacer stacks. Glued: flat, with pins and glue zones.",
-                )
-                .labelled_by(asm);
-            let shape = ui.label("shape").id;
-            let mut from_svg = self.new_shape_svg;
-            egui::ComboBox::from_id_salt("shape")
-                .selected_text(if from_svg {
-                    "From an SVG…"
-                } else if self.new_rect {
-                    "Rectangle 3:4"
-                } else {
-                    "Round"
-                })
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(!from_svg && !self.new_rect, "Round").clicked() {
-                        (from_svg, self.new_rect) = (false, false);
-                    }
-                    if ui.selectable_label(!from_svg && self.new_rect, "Rectangle 3:4").clicked() {
-                        (from_svg, self.new_rect) = (false, true);
-                    }
-                    if ui.selectable_label(from_svg, "From an SVG…").clicked() {
-                        from_svg = true;
-                    }
-                })
-                .response
-                .on_hover_text(
-                    "Rectangle: the size is its height (3:4, portrait); the pattern sits in its inscribed circle. From an SVG: the largest closed shape in the file, its longer side the size; the pattern is clipped to it inside a solid frame. You can drop an .svg file on the window.",
-                )
-                .labelled_by(shape);
-            self.new_shape_svg = from_svg;
-            if from_svg {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.new_svg_path)
-                        .hint_text("path to an .svg")
-                        .desired_width(180.0),
-                );
-            }
-            if self.new_style == Style::Photo {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.new_photo_path)
-                        .hint_text("path to a .png or .jpg photo")
-                        .desired_width(180.0),
-                )
-                .on_hover_text("A photo's light and shade cut in layers: bright parts at the front, shadows deep. Strong, simple lighting cuts best; crop so the subject fills the circle. You can drop a .png or .jpg on the window");
-                ui.checkbox(&mut self.new_photo_depth, "Depth planes")
-                    .on_hover_text("Lay the photo out by how near things are instead: the nearest share of the picture on the front layer, each layer behind it the next share back, light and shade breaking each plane's edge. LL Studio estimates the depth on this computer (Depth Anything V2 Small, which comes with the install) when you press Create; it takes a few seconds");
-            }
-            // Ornaments are small; layered pieces 120–290 mm.
-            let range = if self.new_style == Style::Ornament {
-                50..=150
-            } else {
-                120..=290
-            };
-            self.new_diameter = self.new_diameter.clamp(*range.start(), *range.end());
-            if self.new_style != Style::Ornament {
-                ui.add(
-                    egui::DragValue::new(&mut self.new_layers)
-                        .range(2..=9)
-                        .suffix(" layers"),
-                );
-            }
-            ui.add(egui::DragValue::new(&mut self.new_diameter).range(range).suffix(" mm"));
-            if ui.button("Create").clicked() {
-                let ctx = ui.ctx().clone();
-                if self.load_new_svg() {
-                    self.restart(&ctx);
+            ui.selectable_value(&mut self.view, View::Stack, "Stack")
+                .on_hover_text("The layers stacked, seen from the front");
+            ui.selectable_value(&mut self.view, View::Exploded, "Exploded")
+                .on_hover_text("Every layer side by side");
+            ui.selectable_value(&mut self.view, View::Render3D, "3D")
+                .on_hover_text("The assembled piece in 3D: drag to turn it, scroll to zoom (D)");
+            ui.selectable_value(&mut self.view, View::Sheets, "Sheets")
+                .on_hover_text("The sheets as they will be cut");
+            ui.selectable_value(&mut self.view, View::CutIt, "Cut it")
+                .on_hover_text("The cutting guide: settings and steps");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button("New piece…")
+                    .on_hover_text(format!("Start another piece ({})", palette::NEW_KEYS))
+                    .clicked()
+                {
+                    self.new_open = true;
                 }
-            }
+            });
         });
         // Keyboard shortcuts.
         let (undo, redo) = ui.input(|i| {
@@ -2160,7 +2199,23 @@ impl App {
     }
 
     fn design_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Design");
+        egui::CollapsingHeader::new(egui::RichText::new("Piece").heading())
+            .id_salt("piece_section")
+            .default_open(true)
+            .show(ui, |ui| self.piece_section(ui));
+        egui::CollapsingHeader::new(egui::RichText::new("Wood").heading())
+            .id_salt("wood_section")
+            .default_open(true)
+            .show(ui, |ui| self.wood_section(ui));
+        egui::CollapsingHeader::new(egui::RichText::new("Make").heading())
+            .id_salt("make_section")
+            .default_open(true)
+            .show(ui, |ui| self.make_section(ui));
+    }
+
+    /// The wood (and a front in another wood), its calibration, and the
+    /// test-cut results form.
+    fn wood_section(&mut self, ui: &mut egui::Ui) {
         let material_label = ui.label("Material").id;
         let ids: Vec<(String, String)> = self
             .profiles
@@ -2260,57 +2315,6 @@ impl App {
         {
             self.results = Some(crate::results_form::ResultsForm::new(io::today()));
         }
-        self.make_section(ui);
-        self.regions_section(ui);
-        ui.separator();
-        let layers = self.doc.project.piece.layers.clone();
-        let n = layers.len();
-        let Some(layer) = layers.get(self.selected) else {
-            return;
-        };
-        ui.strong(format!(
-            "Layer {} of {n} · {}",
-            self.selected + 1,
-            role_word(layer.role)
-        ));
-        for band in &layer.bands {
-            ui.label(format!("Pattern: {}", band.family));
-            egui::Grid::new(("params", band.id.get()))
-                .num_columns(2)
-                .show(ui, |ui| {
-                    // A Truchet band's choices show even when not yet set.
-                    let mut rows: Vec<(ParamKey, ParamValue)> = band
-                        .params
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect();
-                    if band.family == "truchet" {
-                        for (k, d) in [("fill", "all"), ("bridges", "grid")] {
-                            let key = ParamKey(k.to_owned());
-                            if !band.params.contains_key(&key) {
-                                rows.push((key, ParamValue::Text(d.to_owned())));
-                            }
-                        }
-                    }
-                    for (key, value) in &rows {
-                        let label = ui.label(key.0.replace('_', " ")).id;
-                        if let Some(v) = self.param_widget(ui, &band.family, key, value, label) {
-                            self.seq += 1;
-                            self.engine.send(Msg::Edit {
-                                seq: self.seq,
-                                edit: Edit::SetParam {
-                                    layer: layer.id,
-                                    band: band.id,
-                                    key: key.clone(),
-                                    value: v,
-                                },
-                                gesture: self.gesture,
-                            });
-                        }
-                        ui.end_row();
-                    }
-                });
-        }
     }
 
     /// When the material asks for thicker walls than the piece has (solid
@@ -2402,83 +2406,8 @@ impl App {
         }
     }
 
-    /// A silhouette's tagged regions (PLAN §8): each its own pattern on its
-    /// own layer, a window in front and the base pattern behind. Applying
-    /// makes the piece again from the New bar.
-    fn regions_section(&mut self, ui: &mut egui::Ui) {
-        let Some((_, _, regions)) = &self.new_svg else {
-            return;
-        };
-        let mut names: Vec<String> = regions.iter().map(|(n, _)| n.clone()).collect();
-        names.dedup();
-        if names.is_empty() || self.new_style == Style::Ornament {
-            return;
-        }
-        ui.separator();
-        ui.strong("Regions").on_hover_text(
-            "Shapes in the SVG with an id: each can have its own pattern on one layer (a window on the layers in front, the base pattern behind). Later regions win where they overlap",
-        );
-        let n = usize::try_from(self.new_layers).unwrap_or(5);
-        for name in &names {
-            let at = self.region_fills.iter().position(|(r, _, _)| r == name);
-            let (mut fam, mut layer) = at.map_or((String::new(), n), |k| {
-                (self.region_fills[k].1.clone(), self.region_fills[k].2)
-            });
-            ui.horizontal(|ui| {
-                ui.label(name);
-                egui::ComboBox::from_id_salt(("region", name.as_str()))
-                    .selected_text(if fam.is_empty() { "none" } else { fam.as_str() })
-                    .show_ui(ui, |ui| {
-                        for f in [
-                            "",
-                            "lace",
-                            "web",
-                            "rosette",
-                            "islamic",
-                            "voronoi",
-                            "sunflower",
-                            "apollonian",
-                            "doyle",
-                            "dotfield",
-                            "kumiko",
-                            "truchet",
-                            "penrose",
-                            "flow",
-                            "solid",
-                        ] {
-                            ui.selectable_value(
-                                &mut fam,
-                                f.to_owned(),
-                                if f.is_empty() { "none" } else { f },
-                            );
-                        }
-                    });
-                ui.add(
-                    egui::DragValue::new(&mut layer)
-                        .range(1..=n)
-                        .prefix("layer "),
-                );
-            });
-            match at {
-                Some(k) => self.region_fills[k] = (name.clone(), fam, layer),
-                None if !fam.is_empty() => self.region_fills.push((name.clone(), fam, layer)),
-                None => {}
-            }
-        }
-        if ui
-            .button("Apply (makes the piece again)")
-            .on_hover_text("Makes a new piece from the New bar with these regions")
-            .clicked()
-        {
-            let ctx = ui.ctx().clone();
-            self.restart(&ctx);
-        }
-    }
-
     /// Make options (UI_DESIGN §4.5): what gets added for building the piece.
     fn make_section(&mut self, ui: &mut egui::Ui) {
-        ui.separator();
-        ui.strong("Make");
         let piece = &self.doc.project.piece;
         let glued = piece.assembly == ll_model::project::Assembly::Glued;
         let mut m = piece.make.clone();
@@ -3183,43 +3112,6 @@ impl App {
         resp_value
     }
 
-    fn layers_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Layers");
-        let layers = self.doc.project.piece.layers.clone();
-        let n = layers.len();
-        for (i, layer) in layers.iter().enumerate().rev() {
-            let (mut errs, mut notes) = (0, 0);
-            if let Some((_, _, e)) = &self.eval {
-                for issue in e.issues.iter().filter(|x| x.index == i) {
-                    match issue.finding.code.severity() {
-                        Severity::Hard => errs += 1,
-                        Severity::Advisory => notes += 1,
-                        Severity::Info => {}
-                    }
-                }
-            }
-            let mut text = format!("{} {}", i + 1, role_word(layer.role));
-            if errs > 0 {
-                text.push_str(&format!("  errors {errs}"));
-            }
-            if notes > 0 {
-                text.push_str(&format!("  notes {notes}"));
-            }
-            if ui.selectable_label(self.selected == i, text).clicked() {
-                self.selected = i;
-            }
-        }
-        ui.separator();
-        let how = match self.doc.project.piece.assembly {
-            ll_model::project::Assembly::Glued => "glued".to_owned(),
-            ll_model::project::Assembly::Spaced { gap } => {
-                format!("spaced {} mm", ll_export::svg::write::mm(gap.get()))
-            }
-        };
-        ui.label(format!("{n} layers, {how}"));
-        self.issues_panel(ui);
-    }
-
     /// Errors and notes in plain words, worst first. Clicking one selects its
     /// layer; a note is accepted ("cut as is") with its checkbox, which the
     /// export needs for every note (an undoable edit, saved with the project).
@@ -3393,14 +3285,6 @@ impl App {
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.view, View::Stack, "Stack");
-            ui.selectable_value(&mut self.view, View::Exploded, "Exploded");
-            ui.selectable_value(&mut self.view, View::Sheets, "Sheets");
-            ui.selectable_value(&mut self.view, View::CutIt, "Cut it");
-            ui.selectable_value(&mut self.view, View::Render3D, "3D")
-                .on_hover_text("The assembled piece in 3D: drag to turn it, scroll to zoom (D)");
-        });
         // D: into 3D and back to the 2D view it came from (not while typing).
         let d = ui.input(|i| i.key_pressed(egui::Key::D) && i.modifiers.is_none());
         if d && !ui.ctx().egui_wants_keyboard_input() {
@@ -3459,6 +3343,13 @@ impl App {
         let cell = Vec2::new(rect.width() / cols as f32, rect.height() / rows as f32);
         let (ow, oh) = self.doc.project.piece.outline.size();
         let scale = (cell.x / ow as f32).min((cell.y - 18.0) / oh as f32) * 0.9;
+        let ids: Vec<LayerId> = self.doc.project.piece.layers.iter().map(|l| l.id).collect();
+        let resp = ui.allocate_rect(rect, egui::Sense::click());
+        let click = resp
+            .clicked()
+            .then(|| resp.interact_pointer_pos())
+            .flatten();
+        let mut pick = None;
         for (i, layer) in e.layers.iter().enumerate() {
             let (c, r) = (i % cols, i / cols);
             let centre = rect.min
@@ -3466,14 +3357,33 @@ impl App {
                     cell.x * (c as f32 + 0.5),
                     cell.y * r as f32 + (cell.y - 18.0) / 2.0,
                 );
-            if let Some(m) = &layer.mesh {
+            let area = egui::Rect::from_min_size(
+                rect.min + Vec2::new(cell.x * c as f32, cell.y * r as f32),
+                cell,
+            );
+            if click.is_some_and(|p| area.contains(p)) {
+                pick = Some(i);
+            }
+            if i == self.selected {
+                painter.rect_stroke(
+                    area.shrink(3.0),
+                    6.0,
+                    Stroke::new(2.0, SELECTED),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let shown = ids.get(i).is_none_or(|id| self.layer_shown(*id));
+            if let Some(m) = &layer.mesh
+                && shown
+            {
                 let color = SHADES[(i * (SHADES.len() - 1)) / (n - 1).max(1)];
                 Self::paint_layer(&painter, m.mesh(), centre, scale, color);
             }
             let label = format!(
-                "{} {}",
+                "{} {}{}",
                 i + 1,
-                role_word(self.doc.project.piece.layers[i].role)
+                place_word(i, n),
+                if shown { "" } else { " (hidden)" }
             );
             let at = Pos2::new(centre.x, rect.min.y + cell.y * (r as f32 + 1.0) - 10.0);
             painter.text(
@@ -3483,6 +3393,9 @@ impl App {
                 egui::FontId::proportional(14.0),
                 Color32::DARK_GRAY,
             );
+        }
+        if let Some(i) = pick {
+            self.selected = i;
         }
     }
 
@@ -3820,12 +3733,20 @@ impl App {
         let scale = rect.size().min_elem() * 0.9 / d;
         let centre = rect.center();
         let n = e.layers.len();
+        let ids: Vec<LayerId> = self.doc.project.piece.layers.iter().map(|l| l.id).collect();
         for (i, layer) in e.layers.iter().enumerate() {
             let Some(m) = &layer.mesh else { continue };
+            if ids.get(i).is_some_and(|id| !self.layer_shown(*id)) {
+                continue;
+            }
             let mesh = m.mesh();
             // Deeper layers sit slightly down-right, like a stack seen at an angle.
             let off = Vec2::splat((n - 1 - i) as f32 * 2.0);
-            let color = SHADES[(i * (SHADES.len() - 1)) / (n - 1).max(1)];
+            let mut color = SHADES[(i * (SHADES.len() - 1)) / (n - 1).max(1)];
+            // The layer under the mouse in Layers, tinted to find it.
+            if self.hover_layer == Some(i) && n > 1 {
+                color = color.lerp_to_gamma(SELECTED, 0.55);
+            }
             let em = egui::Mesh {
                 vertices: mesh
                     .vertices
@@ -3874,6 +3795,7 @@ impl eframe::App for App {
         self.map_window(&ctx);
         self.first_run_window(&ctx);
         self.palette_window(&ctx);
+        self.new_piece_window(&ctx);
         self.poll();
         self.take_dropped_svg(&ctx);
         if self.screen == Screen::Home {
@@ -3891,7 +3813,11 @@ impl eframe::App for App {
             });
         egui::Panel::right("layers")
             .default_size(300.0)
-            .show(ui, |ui| self.layers_panel(ui));
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("layers_scroll")
+                    .show(ui, |ui| self.layers_panel(ui));
+            });
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
     }
 
@@ -4275,41 +4201,80 @@ mod tests {
         ] {
             let _found = h.get_by_label(name);
         }
-        h.get_by_label("New piece").click();
+        h.get_by_label("New piece…").click();
+        h.run_steps(4);
+        let _ = h.get_by_label("Rose window");
+        h.get_by_label("Create").click();
         h.run_steps(2);
-        for _ in 0..3_000 {
-            h.step();
-            if h.query_by_label("Checked").is_some() {
-                break;
+        let checked = |h: &mut Harness<'_, App>| {
+            for _ in 0..3_000 {
+                h.step();
+                if h.query_by_label("Checked").is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(h.query_by_label("Checked").is_some(), "the checks finish");
+            assert!(h.query_by_label("Checked").is_some(), "the checks finish");
+        };
+        checked(&mut h);
         assert!(
             h.query_by_label("Errors 0 · Notes 0 · Info 0").is_some(),
             "a clean mandala"
         );
+        assert!(h.query_by_label("Create").is_none(), "the window closed");
         for name in [
             "5 Front",
             "4 Middle",
             "1 Back",
             "Export sheets",
             "Save project",
-            "Create",
+            "New piece…",
+            "Shuffle",
+            "Duplicate",
         ] {
-            let _found = h.get_by_label(name);
+            let _found = h.get_by_label_contains(name);
         }
-        let _ = h.get_by_label_contains("Undo");
+        let _ = h.get_by_label("Undo");
         assert!(
-            h.query_by_label_contains("Layer 5 of 5").is_some(),
+            h.query_by_label_contains("Layer 5 · Front").is_some(),
             "the front starts selected"
         );
-        h.get_by_label("1 Back").click();
+        h.get_by_label_contains("1 Back").click();
         h.run_steps(3);
-        assert!(h.query_by_label_contains("Layer 1 of 5").is_some());
+        assert!(h.query_by_label_contains("Layer 1 · Back").is_some());
         assert!(
-            h.query_by_label("Pattern: flower").is_some(),
+            h.query_by_label("flower").is_some(),
             "the back is a Flower of Life"
+        );
+        // A copy of the back goes in just in front of it; Delete takes it out.
+        h.get_by_label("Duplicate").click();
+        h.run_steps(3);
+        checked(&mut h);
+        assert!(h.query_by_label_contains("6 Front").is_some(), "six layers");
+        assert!(h.query_by_label_contains("Layer 2 · Middle").is_some());
+        h.get_by_label("Delete").click();
+        h.run_steps(3);
+        checked(&mut h);
+        assert!(h.query_by_label_contains("5 Front").is_some(), "five again");
+        // The Piece section makes it again live at another layer count.
+        {
+            let app = h.state_mut();
+            let mut m = app.made.clone().expect("made from its recipe");
+            m.layers = 7;
+            app.rebuild(m);
+        }
+        h.run_steps(3);
+        checked(&mut h);
+        assert!(
+            h.query_by_label_contains("7 Front").is_some(),
+            "seven layers"
+        );
+        h.get_by_label("Undo").click();
+        h.run_steps(3);
+        checked(&mut h);
+        assert!(
+            h.query_by_label_contains("5 Front").is_some(),
+            "one undo step"
         );
         // D: into the 3D view (its toolbar) and back to the 2D one.
         h.key_press(egui::Key::D);

@@ -26,7 +26,9 @@ pub enum Edit {
         /// New value.
         value: ParamValue,
     },
-    /// Change a band's pattern family.
+    /// Change a band's pattern family. Its settings start again from the
+    /// new family's defaults, except the rim (the solid edge every family
+    /// keeps), so no setting of the old family is read by the new one.
     SetFamily {
         /// Layer.
         layer: LayerId,
@@ -68,6 +70,12 @@ pub enum Edit {
         /// Layer.
         layer: LayerId,
     },
+    /// Insert a copy of a layer just in front of it (fresh ids, the same
+    /// bands, settings and seeds; UI: Duplicate).
+    DuplicateLayer {
+        /// Layer.
+        layer: LayerId,
+    },
     /// Move a layer to `index`.
     MoveLayer {
         /// Layer.
@@ -77,6 +85,9 @@ pub enum Edit {
     },
     /// Assembly.
     SetAssembly(Assembly),
+    /// Replace the whole piece (the app's live Piece section rebuilds it
+    /// from its recipe at a new size or layer count): one undo step.
+    SetPiece(Arc<Piece>),
     /// Outline.
     SetOutline(Outline),
     /// Make options.
@@ -185,7 +196,12 @@ pub fn apply(p: &Arc<Project>, edit: &Edit) -> Result<Applied, EditError> {
             layer,
             band,
             family,
-        } => with_band(p, *layer, *band, |b| b.family.clone_from(family))?,
+        } => with_band(p, *layer, *band, |b| {
+            if b.family != *family {
+                b.family.clone_from(family);
+                b.params.retain(|k, _| k.0 == "rim");
+            }
+        })?,
         Edit::RerollBand { layer, band, seed } => with_band(p, *layer, *band, |b| b.seed = *seed)?,
         Edit::Shuffle { salt } => {
             let targets: Vec<(ElementPath, LayerId, BandId)> = band_paths(&p.piece)
@@ -243,6 +259,28 @@ pub fn apply(p: &Arc<Project>, edit: &Edit) -> Result<Applied, EditError> {
             }
             next
         }
+        Edit::DuplicateLayer { layer } => with_piece(p, |piece| {
+            let i = layer_index(piece, *layer)?;
+            let mut copy = (*piece.layers[i]).clone();
+            copy.id = LayerId::new(piece.next_id);
+            piece.next_id += 1;
+            copy.bands = copy
+                .bands
+                .iter()
+                .map(|b| {
+                    let mut b = (**b).clone();
+                    b.id = BandId::new(piece.next_id);
+                    piece.next_id += 1;
+                    Arc::new(b)
+                })
+                .collect();
+            piece.layers.insert(i + 1, Arc::new(copy));
+            Ok(())
+        })?,
+        Edit::SetPiece(next) => Project {
+            piece: Arc::clone(next),
+            ..(**p).clone()
+        },
         Edit::MoveLayer { layer, index } => with_piece(p, |piece| {
             let i = layer_index(piece, *layer)?;
             if *index >= piece.layers.len() {
@@ -452,6 +490,70 @@ pub(crate) mod tests {
         ));
         assert_eq!(s.piece.layers.len(), 3);
         assert_eq!(s.piece.next_id, 101, "ids are never reused");
+    }
+
+    #[test]
+    fn a_duplicate_sits_in_front_with_fresh_ids_and_the_same_pattern() {
+        let p = sample();
+        let q = changed(apply(
+            &p,
+            &Edit::DuplicateLayer {
+                layer: LayerId::new(1),
+            },
+        ));
+        assert_eq!(q.piece.layers.len(), 4);
+        let (orig, copy) = (&q.piece.layers[1], &q.piece.layers[2]);
+        assert_eq!(copy.id, LayerId::new(100));
+        assert_eq!(copy.bands[0].id, BandId::new(101));
+        assert_eq!(q.piece.next_id, 102);
+        assert_eq!(copy.bands[0].params, orig.bands[0].params);
+        assert_eq!(copy.bands[0].seed, orig.bands[0].seed);
+        assert_eq!(
+            q.piece.layers[3].id,
+            LayerId::new(2),
+            "the front stays in front"
+        );
+    }
+
+    #[test]
+    fn set_piece_replaces_the_piece_and_keeps_the_setup() {
+        let p = sample();
+        let mut piece = (*p.piece).clone();
+        piece.layers.truncate(2);
+        let q = changed(apply(&p, &Edit::SetPiece(Arc::new(piece))));
+        assert_eq!(q.piece.layers.len(), 2);
+        assert!(Arc::ptr_eq(&p.setup, &q.setup));
+        let same = Edit::SetPiece(Arc::clone(&p.piece));
+        assert_eq!(apply(&p, &same).unwrap(), Applied::NoOp);
+    }
+
+    #[test]
+    fn a_new_family_starts_from_its_defaults_but_keeps_the_rim() {
+        let p = sample();
+        let mut piece = (*p.piece).clone();
+        let mut l = (*piece.layers[1]).clone();
+        let mut b = (*l.bands[0]).clone();
+        b.params.insert(
+            ParamKey("rim".into()),
+            ParamValue::Len(Um::new_checked(12_000).unwrap()),
+        );
+        l.bands[0] = Arc::new(b);
+        piece.layers[1] = Arc::new(l);
+        let p = changed(apply(&p, &Edit::SetPiece(Arc::new(piece))));
+        let q = changed(apply(
+            &p,
+            &Edit::SetFamily {
+                layer: LayerId::new(1),
+                band: BandId::new(11),
+                family: "voronoi".into(),
+            },
+        ));
+        let b = &q.piece.layers[1].bands[0];
+        assert_eq!(b.family, "voronoi");
+        assert_eq!(
+            b.params.keys().map(|k| k.0.as_str()).collect::<Vec<_>>(),
+            ["rim"]
+        );
     }
 
     #[test]

@@ -86,13 +86,11 @@ impl App {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui
-                .button("New piece")
-                .on_hover_text("A new piece from the New bar's style, layers and size")
+                .button("New piece…")
+                .on_hover_text("Choose a style, shape, size and layers")
                 .clicked()
             {
-                self.restart(&ctx);
-                self.claim_new(io::now_ms());
-                self.screen = Screen::Editor;
+                self.new_open = true;
             }
             if ui
                 .button("Name sign…")

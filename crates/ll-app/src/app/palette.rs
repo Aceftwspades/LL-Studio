@@ -40,8 +40,15 @@ pub(crate) const REDO_KEYS: &str = if cfg!(target_os = "macos") {
     "Ctrl Y"
 };
 
+/// New piece's keys.
+pub(crate) const NEW_KEYS: &str = if cfg!(target_os = "macos") {
+    "Cmd N"
+} else {
+    "Ctrl N"
+};
+
 const COMMANDS: [(Cmd, &str, &str); 14] = [
-    (Cmd::NewPiece, "New piece", "from the New bar's choices"),
+    (Cmd::NewPiece, "New piece…", NEW_KEYS),
     (Cmd::Home, "Home", "close this piece"),
     (Cmd::Undo, "Undo", UNDO_KEYS),
     (Cmd::Redo, "Redo", REDO_KEYS),
@@ -92,14 +99,10 @@ impl App {
         find(&self.palette)
     }
 
-    fn run(&mut self, ctx: &egui::Context, c: Cmd) {
+    fn run(&mut self, _ctx: &egui::Context, c: Cmd) {
         match c {
             Cmd::Home => self.screen = Screen::Home,
-            Cmd::NewPiece => {
-                self.restart(ctx);
-                self.claim_new(io::now_ms());
-                self.screen = Screen::Editor;
-            }
+            Cmd::NewPiece => self.new_open = true,
             Cmd::Undo => self.engine.send(Msg::Undo),
             Cmd::Redo => self.engine.send(Msg::Redo),
             Cmd::Export => {

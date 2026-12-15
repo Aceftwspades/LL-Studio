@@ -98,15 +98,34 @@ pub const FAMILIES: [&str; 41] = [
     "dots",
 ];
 
-struct Params<'a>(&'a BTreeMap<ParamKey, ParamValue>);
+/// A band's settings as a family reads them; with a recorder, every
+/// setting read and the value it had (its default where unset), for
+/// [`settings`].
+struct Params<'a>(
+    &'a BTreeMap<ParamKey, ParamValue>,
+    Option<&'a core::cell::RefCell<Vec<(ParamKey, ParamValue)>>>,
+);
 
 impl Params<'_> {
+    fn note(&self, key: &str, v: ParamValue) {
+        if let Some(seen) = self.1 {
+            let k = ParamKey(key.to_owned());
+            let mut seen = seen.borrow_mut();
+            if !seen.iter().any(|(s, _)| *s == k) {
+                seen.push((k, v));
+            }
+        }
+    }
+
     fn len(&self, key: &str, default: i32, range: (i32, i32)) -> Result<i32, FamilyError> {
         let v = match self.0.get(&ParamKey(key.to_owned())) {
             None => default,
             Some(ParamValue::Len(v)) => v.get(),
             Some(_) => return Err(bad(key, "needs a length")),
         };
+        if let Ok(u) = ll_model::units::Um::new_checked(i64::from(v)) {
+            self.note(key, ParamValue::Len(u));
+        }
         if (range.0..=range.1).contains(&v) {
             Ok(v)
         } else {
@@ -124,7 +143,10 @@ impl Params<'_> {
 
     fn motif(&self, key: &str, default: Motif) -> Result<Motif, FamilyError> {
         match self.0.get(&ParamKey(key.to_owned())) {
-            None => Ok(default),
+            None => {
+                self.note(key, ParamValue::Text(default.name().to_owned()));
+                Ok(default)
+            }
             Some(ParamValue::Text(t)) => Motif::ALL
                 .into_iter()
                 .find(|m| m.name() == t)
@@ -139,6 +161,7 @@ impl Params<'_> {
             Some(ParamValue::Int(v)) => *v,
             Some(_) => return Err(bad(key, "needs a whole number")),
         };
+        self.note(key, ParamValue::Int(v));
         if (range.0..=range.1).contains(&v) {
             i32::try_from(v).map_err(|_| bad(key, "out of range"))
         } else {
@@ -152,6 +175,7 @@ impl Params<'_> {
             Some(ParamValue::Int(v)) => *v,
             Some(_) => return Err(bad(key, "needs a whole number")),
         };
+        self.note(key, ParamValue::Int(v));
         u32::try_from(v)
             .ok()
             .filter(|n| (range.0..=range.1).contains(n))
@@ -236,12 +260,44 @@ fn contours(c: Vec<Contour>) -> BandHoles {
     }
 }
 
+/// The settings `band`'s family reads in `outline`, each with the value it
+/// uses (its default where the band doesn't set it), in the order read:
+/// what an editor offers for that family. Draws the band once to find
+/// them (a family reads some settings only where it needs them).
+pub fn settings(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Vec<(ParamKey, ParamValue)> {
+    let seen = core::cell::RefCell::new(Vec::new());
+    let _drawn = holes_read(band, outline, ctx, Some(&seen));
+    let mut seen = seen.into_inner();
+    // The named choices read straight from the band (no default to record).
+    for key in [
+        "fill", "bridges", "pattern", "kind", "form", "c", "folk", "shape", "tiling", "motifs",
+        "preset", "group",
+    ] {
+        let k = ParamKey(key.to_owned());
+        if let Some(v) = band.params.get(&k)
+            && !seen.iter().any(|(s, _)| *s == k)
+        {
+            seen.push((k, v.clone()));
+        }
+    }
+    seen
+}
+
 /// The holes `band` cuts into `outline` (centred on (0, 0)).
 pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles, FamilyError> {
+    holes_read(band, outline, ctx, None)
+}
+
+fn holes_read(
+    band: &Band,
+    outline: &Outline,
+    ctx: &Ctx<'_>,
+    seen: Option<&core::cell::RefCell<Vec<(ParamKey, ParamValue)>>>,
+) -> Result<BandHoles, FamilyError> {
     // Families draw in the outline's pattern circle (a rounded rectangle's
     // inscribed circle; its corners stay solid frame).
     let d = outline.pattern_diameter();
-    let p = Params(&band.params);
+    let p = Params(&band.params, seen);
     let any = (0, d);
     match band.family.as_str() {
         "lace" => {
@@ -1676,6 +1732,36 @@ mod tests {
         cover: None,
         grain: crate::family::Grain::PLY,
     };
+
+    #[test]
+    fn settings_lists_what_a_family_reads_with_its_defaults() {
+        let set = |b: &Band| {
+            settings(b, &circle(260), &CTX)
+                .into_iter()
+                .map(|(k, v)| (k.0, v))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let web = set(&band("web", &[("spokes", ParamValue::Int(24))]));
+        for k in ["rim", "hub", "rings", "spokes", "twist", "wall", "corner"] {
+            assert!(web.contains_key(k), "web reads {k}: {web:?}");
+        }
+        assert_eq!(web["spokes"], ParamValue::Int(24), "a value set is kept");
+        let base = WebSpec::ornament_70();
+        assert_eq!(
+            web["rings"],
+            ParamValue::Int(i64::from(base.rings)),
+            "an unset one at its default"
+        );
+        // Settings the band sets but the family never reads aren't offered.
+        let lace = set(&band("lace", &[("spokes", ParamValue::Int(24))]));
+        assert!(lace.contains_key("petals") && !lace.contains_key("spokes"));
+        // A named choice read straight from the band is offered too.
+        let k = set(&band(
+            "kumiko",
+            &[("pattern", ParamValue::Text("asanoha".into()))],
+        ));
+        assert!(k.contains_key("pattern"));
+    }
 
     #[test]
     fn a_shapes_bars_hide_behind_the_wood_in_front() {
