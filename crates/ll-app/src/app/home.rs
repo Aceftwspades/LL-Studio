@@ -213,10 +213,10 @@ impl App {
             cols[0].strong("YOUR PROJECTS");
             let found = io::list_projects(&self.export_dir, 8);
             if found.is_empty() {
-                cols[0].label(format!(
-                    "None in {} yet: start from a sample.",
-                    self.export_dir
-                ));
+                cols[0].label("None yet: start from a sample.");
+                cols[0]
+                    .add(egui::Label::new(egui::RichText::new(&self.export_dir).weak()).truncate())
+                    .on_hover_text(&self.export_dir);
             }
             for f in found {
                 let clicked = cols[0]
@@ -284,7 +284,10 @@ impl App {
             ));
             cols[1].label(material);
             cols[1].label("Sheets: 12 × 12 in");
-            cols[1].label(format!("Files go to {}", self.export_dir));
+            cols[1].label("Files go to:");
+            cols[1]
+                .add(egui::Label::new(egui::RichText::new(&self.export_dir).weak()).truncate())
+                .on_hover_text(&self.export_dir);
             if cols[1]
                 .horizontal(|ui| ui.button("Preferences").clicked())
                 .inner

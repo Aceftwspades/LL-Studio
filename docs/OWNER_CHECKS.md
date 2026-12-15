@@ -154,11 +154,13 @@ says why it matters and what to report. Remove an item once it's answered.
     being told where, how long Create or the run took, and whether the
     front layer holds the nearest things and the far ones fall back
     layer by layer. Compare it with the same photo without depth planes.
-26. **The reworked editor (M11 A and B).** On the Mac build, start a piece
+26. **The reworked editor (M11).** On the Mac build, start a piece
     from Home's New piece…, then in the editor: drag Size and Layers
     under Piece and switch Style, Backlit and Back texture, and say
     whether the piece follows as you drag and how long each change takes
     to settle at "Checked"; press Undo once after a drag and check it goes
     back in one step. In Layers, try the eye, S and lock, Duplicate,
     Delete, Forward and Back, and pick another Pattern for a layer in the
-    inspector. Say what is still confusing, repeated or missing.
+    inspector. Go through Design, Make and Export in the top bar, zoom
+    and pan the Stack and Sheets views, and export once from Export. Say
+    what is still confusing, repeated or missing.

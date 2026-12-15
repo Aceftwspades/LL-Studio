@@ -78,6 +78,17 @@ enum View {
     Render3D,
 }
 
+/// The editor's workspaces (UI_DESIGN §3.1): what the left panel shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Workspace {
+    /// The piece, its wood.
+    Design,
+    /// What's added to build it: frame, holding, lights, printed parts.
+    Make,
+    /// The files: where, which, and the export itself.
+    Export,
+}
+
 /// Which screen the window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Screen {
@@ -494,6 +505,78 @@ fn build_piece(m: &Made, wood: ll_gen::recipe::Wood) -> ll_model::project::Piece
     piece
 }
 
+/// The Make options' rules, applied whichever of Make's sections are open
+/// (a closed section's controls don't run): options that need another
+/// one, the printer, a spaced or glued stack, or room, are cleared without it.
+fn normalise_make(
+    m: &mut ll_model::project::MakeOptions,
+    piece: &ll_model::project::Piece,
+    thickness: i32,
+    printer: bool,
+) {
+    let glued = piece.assembly == ll_model::project::Assembly::Glued;
+    let stacked = piece.layers.len() > 1;
+    if !stacked {
+        return;
+    }
+    if !(printer && !m.backlit) {
+        m.printed_frame = false;
+    }
+    if m.frame {
+        m.printed_frame = false;
+    }
+    if !m.printed_frame {
+        m.frame_wall_um = None;
+        m.frame_chamfer_um = None;
+        m.front_wash = None;
+        m.front_ring = None;
+        m.back_wash = None;
+    }
+    if m.front_ring.is_some() {
+        m.front_wash = None;
+    } else {
+        m.ring_standoff_um = None;
+    }
+    if !(m.frame || m.printed_frame) {
+        m.frame_back = false;
+    }
+    let deep = ll_engine::frame_print::frame_depth(piece, thickness)
+        >= ll_print::frame::INSERT_MIN_DEPTH
+        && ll_engine::export::back_fits(piece, STOCK);
+    if m.printed_frame && !deep {
+        m.frame_back = false;
+    }
+    if !(m.frame_back && printer) {
+        m.printed_keyhole = false;
+    }
+    if glued || !printer || m.frame {
+        m.combs = false;
+    }
+    if !m.combs {
+        m.comb_ribs = false;
+    }
+    if !(m.backlit && printer) {
+        m.printed_diffuser = false;
+    }
+    if !m.backlit {
+        m.backlight_strip = None;
+    }
+    if m.backlight_strip.is_none() {
+        m.backlight_distance_um = None;
+        m.baffles = false;
+    }
+    if !(glued && m.fence && printer) {
+        m.printed_jig = false;
+    }
+    if !(m.printed_frame && !m.led_rings.is_empty()) {
+        m.ring_grooves = false;
+    }
+    if !(printer && ll_engine::relief::fits(piece)) {
+        m.printed_layers.clear();
+        m.relief = false;
+    }
+}
+
 /// A layer's name by its place in the stack (0 = back).
 fn place_word(i: usize, n: usize) -> &'static str {
     if n == 1 || i + 1 == n {
@@ -637,6 +720,13 @@ pub(crate) struct App {
     solo: Option<LayerId>,
     /// The layer whose row the mouse is over (tinted in the Stack view).
     hover_layer: Option<usize>,
+    /// The left panel's workspace.
+    workspace: Workspace,
+    /// Scroll the Checks list into view on the next frame.
+    checks_focus: bool,
+    /// The 2D views' zoom (1 = fit) and pan, px.
+    zoom: f32,
+    pan: Vec2,
 }
 
 /// Preferences window state.
@@ -851,6 +941,10 @@ impl App {
             hidden: std::collections::BTreeSet::new(),
             solo: None,
             hover_layer: None,
+            workspace: Workspace::Design,
+            checks_focus: false,
+            zoom: 1.0,
+            pan: Vec2::ZERO,
         };
         let now = io::now_ms();
         let me = io::pid();
@@ -2132,6 +2226,32 @@ impl App {
                 if dirty { " (unsaved)" } else { "" }
             ));
             ui.separator();
+            let was = self.workspace;
+            for (w, name, hover) in [
+                (Workspace::Design, "Design", "The piece and its wood"),
+                (Workspace::Make, "Make", "What's added to build it: frame, holding, lights, printed parts, finish"),
+                (Workspace::Export, "Export", "The files for the laser and the printer"),
+            ] {
+                ui.selectable_value(&mut self.workspace, w, egui::RichText::new(name).strong())
+                    .on_hover_text(hover);
+            }
+            if self.workspace != was {
+                // Export shows the sheets; back from it, the stack.
+                match self.workspace {
+                    Workspace::Export => {
+                        if !matches!(self.view, View::Sheets | View::CutIt) {
+                            self.view = View::Sheets;
+                        }
+                    }
+                    _ if was == Workspace::Export => {
+                        if matches!(self.view, View::Sheets | View::CutIt) {
+                            self.view = View::Stack;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            ui.separator();
             if ui
                 .button("Undo")
                 .on_hover_text(format!("Undo ({})", palette::UNDO_KEYS))
@@ -2199,6 +2319,18 @@ impl App {
     }
 
     fn design_panel(&mut self, ui: &mut egui::Ui) {
+        match self.workspace {
+            Workspace::Design => {}
+            Workspace::Make => {
+                ui.heading("Make");
+                self.make_section(ui);
+                return;
+            }
+            Workspace::Export => {
+                self.export_section(ui);
+                return;
+            }
+        }
         egui::CollapsingHeader::new(egui::RichText::new("Piece").heading())
             .id_salt("piece_section")
             .default_open(true)
@@ -2207,10 +2339,6 @@ impl App {
             .id_salt("wood_section")
             .default_open(true)
             .show(ui, |ui| self.wood_section(ui));
-        egui::CollapsingHeader::new(egui::RichText::new("Make").heading())
-            .id_salt("make_section")
-            .default_open(true)
-            .show(ui, |ui| self.make_section(ui));
     }
 
     /// The wood (and a front in another wood), its calibration, and the
@@ -2414,462 +2542,456 @@ impl App {
         let stacked = piece.layers.len() > 1;
         // No printer: the printed parts aren't offered.
         let printer = self.shell.printer.as_deref() != Some("none");
+        let mut new_gaps: Option<Vec<i32>> = None;
         if stacked {
-            ui.checkbox(&mut m.labels, "Layer numbers")
-                .on_hover_text("Scored at the bottom of each rim, except the front (1 = back)");
-            ui.checkbox(&mut m.tabs, "Micro-tabs")
-                .on_hover_text("Each layer behind the front stays in its sheet by 4 small uncut tabs until you cut it free");
-            ui.checkbox(&mut m.frame, "Stacked-ring frame")
-                .on_hover_text("A frame that stays on the piece: an 8 mm ring cut around every layer, plain rings to the stack's depth and a front lip, glued in a stack. Needs room for the ring on the sheet");
-            if printer && !m.backlit {
-                let was = m.printed_frame;
-                ui.checkbox(&mut m.printed_frame, "Printed frame")
-                    .on_hover_text("The frame printed (lip and walls) instead of cut as rings: in one piece up to 229 mm (frame.3mf), and for bigger round or rectangular pieces in pieces joined by half-laps and filament pins, packed onto as few plates as they fit. With edge combs, the combs stand in notches in its walls and the lip holds the front layer, so nothing needs glue");
-                if m.printed_frame && !was {
-                    m.frame = false;
-                } else if m.frame {
+            egui::CollapsingHeader::new("Marks and tabs")
+                .default_open(true)
+                .show(ui, |ui| {
+                ui.checkbox(&mut m.labels, "Layer numbers")
+                    .on_hover_text("Scored at the bottom of each rim, except the front (1 = back)");
+                ui.checkbox(&mut m.tabs, "Micro-tabs")
+                    .on_hover_text("Each layer behind the front stays in its sheet by 4 small uncut tabs until you cut it free");
+                });
+        }
+        if stacked {
+            egui::CollapsingHeader::new("Frame and hanging")
+                .default_open(true)
+                .show(ui, |ui| {
+                ui.checkbox(&mut m.frame, "Stacked-ring frame")
+                    .on_hover_text("A frame that stays on the piece: an 8 mm ring cut around every layer, plain rings to the stack's depth and a front lip, glued in a stack. Needs room for the ring on the sheet");
+                if printer && !m.backlit {
+                    let was = m.printed_frame;
+                    ui.checkbox(&mut m.printed_frame, "Printed frame")
+                        .on_hover_text("The frame printed (lip and walls) instead of cut as rings: in one piece up to 229 mm (frame.3mf), and for bigger round or rectangular pieces in pieces joined by half-laps and filament pins, packed onto as few plates as they fit. With edge combs, the combs stand in notches in its walls and the lip holds the front layer, so nothing needs glue");
+                    if m.printed_frame && !was {
+                        m.frame = false;
+                    } else if m.frame {
+                        m.printed_frame = false;
+                    }
+                } else {
                     m.printed_frame = false;
                 }
-            } else {
-                m.printed_frame = false;
-            }
-            if m.printed_frame {
-                let mut wall = f64::from(ll_engine::frame_print::wall(piece)) / 1_000.0;
-                ui.horizontal(|ui| {
-                    let l = ui.label("Frame wall").id;
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut wall)
-                                .speed(0.5)
-                                .range(6.0..=20.0)
-                                .suffix(" mm"),
-                        )
-                        .labelled_by(l)
-                        .on_hover_text("The printed frame's wall thickness (8 mm unless you change it): thicker is stiffer and wider round the piece")
-                        .changed()
-                    {
-                        #[expect(clippy::cast_possible_truncation, reason = "6–20 mm")]
-                        let um = (wall * 1_000.0).round() as i32;
-                        m.frame_wall_um = (um != ll_print::frame::WALL).then_some(um);
-                    }
-                });
-                let mut on = m.frame_chamfer_um.is_some();
-                let mut c = f64::from(m.frame_chamfer_um.unwrap_or(1_000)) / 1_000.0;
-                ui.horizontal(|ui| {
-                    let mut changed = ui
-                        .checkbox(&mut on, "Chamfered front edge")
-                        .on_hover_text("Bevels the frame's front outer edge at 45°: it prints face down without supports, and stops the first layer's squash showing")
-                        .changed();
-                    if on {
-                        changed |= ui
+                if m.printed_frame {
+                    let mut wall = f64::from(ll_engine::frame_print::wall(piece)) / 1_000.0;
+                    ui.horizontal(|ui| {
+                        let l = ui.label("Frame wall").id;
+                        if ui
                             .add(
-                                egui::DragValue::new(&mut c)
-                                    .speed(0.1)
-                                    .range(0.4..=3.0)
+                                egui::DragValue::new(&mut wall)
+                                    .speed(0.5)
+                                    .range(6.0..=20.0)
                                     .suffix(" mm"),
                             )
-                            .on_hover_text("How far the bevel goes in, and up, from the edge")
-                            .changed();
-                    }
-                    if changed {
-                        #[expect(clippy::cast_possible_truncation, reason = "0.4–3 mm")]
-                        let um = (c * 1_000.0).round() as i32;
-                        m.frame_chamfer_um = on.then_some(um);
-                    }
-                });
-            } else {
-                m.frame_wall_um = None;
-                m.frame_chamfer_um = None;
-            }
-            if m.frame || m.printed_frame {
-                let deep = ll_engine::frame_print::frame_depth(piece, self.thickness())
-                    >= ll_print::frame::INSERT_MIN_DEPTH
-                    && ll_engine::export::back_fits(piece, STOCK);
-                ui.add_enabled(m.frame || deep, egui::Checkbox::new(&mut m.frame_back, "Back panel and hanger"))
-                    .on_hover_text(if m.frame {
-                        "A back panel glued to the frame's back ring, with a doubled keyhole hanger plate on it to hang the piece by".to_owned()
-                    } else {
-                        format!("A laser back panel screwed to the printed frame's back edge with M3 screws into heat-set inserts (pockets in the walls), holding the stack in without glue, with a doubled keyhole hanger plate on it to hang the piece by. Needs a stack at least {} mm deep, and the panel (the frame's outer edge) must fit the sheet", ll_export::svg::write::mm(ll_print::frame::INSERT_MIN_DEPTH))
+                            .labelled_by(l)
+                            .on_hover_text("The printed frame's wall thickness (8 mm unless you change it): thicker is stiffer and wider round the piece")
+                            .changed()
+                        {
+                            #[expect(clippy::cast_possible_truncation, reason = "6–20 mm")]
+                            let um = (wall * 1_000.0).round() as i32;
+                            m.frame_wall_um = (um != ll_print::frame::WALL).then_some(um);
+                        }
                     });
-                if m.printed_frame && !deep {
-                    m.frame_back = false;
-                }
-                if m.frame_back && printer {
-                    ui.checkbox(&mut m.printed_keyhole, "Printed keyhole insert")
-                        .on_hover_text("One printed PETG keyhole insert instead of the two laser hanger plates. Export writes keyhole.3mf; glue it on with epoxy or CA");
+                    let mut on = m.frame_chamfer_um.is_some();
+                    let mut c = f64::from(m.frame_chamfer_um.unwrap_or(1_000)) / 1_000.0;
+                    ui.horizontal(|ui| {
+                        let mut changed = ui
+                            .checkbox(&mut on, "Chamfered front edge")
+                            .on_hover_text("Bevels the frame's front outer edge at 45°: it prints face down without supports, and stops the first layer's squash showing")
+                            .changed();
+                        if on {
+                            changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut c)
+                                        .speed(0.1)
+                                        .range(0.4..=3.0)
+                                        .suffix(" mm"),
+                                )
+                                .on_hover_text("How far the bevel goes in, and up, from the edge")
+                                .changed();
+                        }
+                        if changed {
+                            #[expect(clippy::cast_possible_truncation, reason = "0.4–3 mm")]
+                            let um = (c * 1_000.0).round() as i32;
+                            m.frame_chamfer_um = on.then_some(um);
+                        }
+                    });
                 } else {
+                    m.frame_wall_um = None;
+                    m.frame_chamfer_um = None;
+                }
+                if m.frame || m.printed_frame {
+                    let deep = ll_engine::frame_print::frame_depth(piece, self.thickness())
+                        >= ll_print::frame::INSERT_MIN_DEPTH
+                        && ll_engine::export::back_fits(piece, STOCK);
+                    ui.add_enabled(m.frame || deep, egui::Checkbox::new(&mut m.frame_back, "Back panel and hanger"))
+                        .on_hover_text(if m.frame {
+                            "A back panel glued to the frame's back ring, with a doubled keyhole hanger plate on it to hang the piece by".to_owned()
+                        } else {
+                            format!("A laser back panel screwed to the printed frame's back edge with M3 screws into heat-set inserts (pockets in the walls), holding the stack in without glue, with a doubled keyhole hanger plate on it to hang the piece by. Needs a stack at least {} mm deep, and the panel (the frame's outer edge) must fit the sheet", ll_export::svg::write::mm(ll_print::frame::INSERT_MIN_DEPTH))
+                        });
+                    if m.printed_frame && !deep {
+                        m.frame_back = false;
+                    }
+                    if m.frame_back && printer {
+                        ui.checkbox(&mut m.printed_keyhole, "Printed keyhole insert")
+                            .on_hover_text("One printed PETG keyhole insert instead of the two laser hanger plates. Export writes keyhole.3mf; glue it on with epoxy or CA");
+                    } else {
+                        m.printed_keyhole = false;
+                    }
+                } else {
+                    m.frame_back = false;
                     m.printed_keyhole = false;
                 }
-            } else {
-                m.frame_back = false;
-                m.printed_keyhole = false;
-            }
+                        });
         }
-        if !glued && stacked && printer {
-            let was = m.combs;
-            ui.checkbox(&mut m.combs, "Edge combs (3D printed)")
-                .on_hover_text("Four printed combs hold the layers by their rims instead of spacer discs, each slot fitted to its layer. Export writes combs.3mf for Bambu Studio. Not with the stacked-ring frame, which goes where the combs stand; with the printed frame they lock into notches in its walls");
-            if m.combs && !was {
-                m.frame = false;
-                if !m.printed_frame {
-                    m.frame_back = false;
+        if stacked {
+            egui::CollapsingHeader::new("Holding the layers")
+                .default_open(true)
+                .show(ui, |ui| {
+                if !glued && stacked && printer {
+                    let was = m.combs;
+                    ui.checkbox(&mut m.combs, "Edge combs (3D printed)")
+                        .on_hover_text("Four printed combs hold the layers by their rims instead of spacer discs, each slot fitted to its layer. Export writes combs.3mf for Bambu Studio. Not with the stacked-ring frame, which goes where the combs stand; with the printed frame they lock into notches in its walls");
+                    if m.combs && !was {
+                        m.frame = false;
+                        if !m.printed_frame {
+                            m.frame_back = false;
+                        }
+                    } else if m.frame {
+                        m.combs = false;
+                    }
+                    if m.combs {
+                        ui.checkbox(&mut m.comb_ribs, "Crush ribs in the comb slots")
+                            .on_hover_text("Each slot 0.3 mm wider with a 0.3 mm rib on each wall that crushes as the layer goes in, so a sheet up to 0.3 mm thinner or thicker than its slot still holds. For ply that varies, or when you haven't measured each sheet");
+                    } else {
+                        m.comb_ribs = false;
+                    }
+                } else {
+                    m.combs = false;
                 }
-            } else if m.frame {
-                m.combs = false;
-            }
-            if m.combs {
-                ui.checkbox(&mut m.comb_ribs, "Crush ribs in the comb slots")
-                    .on_hover_text("Each slot 0.3 mm wider with a 0.3 mm rib on each wall that crushes as the layer goes in, so a sheet up to 0.3 mm thinner or thicker than its slot still holds. For ply that varies, or when you haven't measured each sheet");
-            } else {
-                m.comb_ribs = false;
-            }
-        } else {
-            m.combs = false;
-        }
-        if m.backlit && printer {
-            let t = ll_export::svg::write::mm(
-                self.shell
-                    .diffuser_um
-                    .unwrap_or(ll_print::diffuser::THICKNESS),
-            );
-            ui.checkbox(&mut m.printed_diffuser, "Printed diffuser")
-                .on_hover_text(format!("Print the diffuser in white PLA ({t} mm, solid; set in Preferences from the thickness coupon) instead of buying opal acrylic, where it fits the printer's bed. Export writes diffuser.3mf"));
-        }
-        if m.backlit {
-            let l = ui.label("Light board").id;
-            egui::ComboBox::from_id_salt("backlight")
-                .selected_text(m.backlight_strip.as_deref().unwrap_or("none"))
-                .show_ui(ui, |ui| {
-                    if ui.selectable_label(m.backlight_strip.is_none(), "none").clicked() {
-                        m.backlight_strip = None;
-                    }
-                    let mut last = "";
-                    for st in ll_model::led::STRIPS.iter().filter(|s| s.per_metre > 0) {
-                        let (line, rest) = st.name.split_once(", ").unwrap_or((st.name, ""));
-                        if line != last {
-                            ui.separator();
-                            ui.strong(line);
-                            last = line;
-                        }
-                        if ui
-                            .selectable_label(m.backlight_strip.as_deref() == Some(st.id), rest)
-                            .on_hover_text(st.id)
-                            .clicked()
-                        {
-                            m.backlight_strip = Some(st.id.to_owned());
-                        }
-                    }
-                })
-                .response
-                .labelled_by(l)
-                .on_hover_text("A laser-cut light board behind the diffuser, with runs of this strip clipped to the piece's shape and scored on it, one LED pitch apart, 1.5× that behind the diffuser. Export writes light_board.svg");
-            if m.backlight_strip.is_some() {
-                ui.checkbox(&mut m.baffles, "Pixel baffles")
-                    .on_hover_text("An egg-crate of slats between the light board's LEDs, up to the diffuser, so each LED lights its own square: a crisp pixel look instead of an even glow. Export writes baffles_1.svg…; paint them black");
-                mm_setting(
-                    ui,
-                    "Board distance",
-                    &mut m.backlight_distance_um,
-                    (
-                        ll_model::project::BACKLIGHT_DISTANCE_RANGE,
-                        ll_engine::backlight::of(piece).map_or(25_000, |b| b.distance),
-                    ),
-                    "The light board's distance behind the diffuser: 1.5 × the LED pitch unless you set it; print-coupon --diffuser-distance shows which looks even with your strip",
-                );
-            } else {
-                m.backlight_distance_um = None;
-                m.baffles = false;
-            }
-        } else {
-            m.backlight_strip = None;
-            m.backlight_distance_um = None;
-            m.baffles = false;
-        }
-        let lit = !m.led_rings.is_empty()
-            || m.front_wash.is_some()
-            || m.front_ring.is_some()
-            || m.back_wash.is_some()
-            || m.backlight_strip.is_some();
-        if lit {
-            let l = ui.label("WLED board").id;
-            let now = m.led_controller();
-            egui::ComboBox::from_id_salt("wled_board")
-                .selected_text(now.name)
-                .show_ui(ui, |ui| {
-                    for c in ll_model::led::CONTROLLERS {
-                        if ui
-                            .selectable_label(now.id == c.id, c.name)
-                            .on_hover_text(format!(
-                                "WLED 0.15: {} LED outputs, {} segments",
-                                c.outputs, c.segments
-                            ))
-                            .clicked()
-                        {
-                            m.led_controller = (c.id != ll_model::led::CONTROLLERS[0].id)
-                                .then(|| c.id.to_owned());
-                        }
-                    }
-                })
-                .response
-                .labelled_by(l)
-                .on_hover_text("The ESP board WLED runs on: Export writes wled/ with its settings, presets, depth map and a wled-effects-studio project, checked against this board's outputs and segments");
-        }
-        if !(m.backlit && printer) {
-            m.printed_diffuser = false;
-        }
-        if glued && stacked {
-            ui.checkbox(&mut m.pins, "Registration pins")
-                .on_hover_text("2 holes for 3 mm dowel in every layer behind the front; they only fit one way round");
-            ui.checkbox(&mut m.glue_map, "Glue zones and map")
-                .on_hover_text(
-                    "Engraves where the glue goes and prints a glue map on the assembly sheet",
-                );
-            ui.checkbox(&mut m.fence, "Outline fence")
-                .on_hover_text("An 8 mm ring cut around each layer behind the front: stack the rings on a board to hold the outline while gluing. A round piece too big for a whole ring on the sheet gets it in arcs, glued in courses like brickwork");
-            if m.fence && printer {
-                ui.checkbox(&mut m.printed_jig, "Printed jig corners")
-                    .on_hover_text("Where the piece is too big for a whole fence ring and isn't round, print 2 corners as tall as the courses instead of cutting a pair of corner locators per layer. Export writes jig.3mf");
-            } else {
-                m.printed_jig = false;
-            }
-        }
-        if printer && (m.combs || m.printed_frame || m.printed_jig) {
-            let now = ll_engine::filament::structural(piece).name.to_string();
-            let text = self.print_filament.get_or_insert_with(|| now.clone());
-            let l = ui.label("Printed parts filament").id;
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(text)
-                        .desired_width(200.0)
-                        .hint_text("PLA Basic Jade White"),
-                )
-                .labelled_by(l)
-                .on_hover_text("The filament and colour the combs, printed frame and jig corners print in: Bambu PLA Basic Black, Bambu PLA Basic Jade White or Bambu PETG HF Black, or any colour in your Bambu Studio's catalogue by its name (PLA Matte Ash Gray). The BOM, estimates, steps and 3MF follow it");
-                if ui.button("Use").clicked() {
-                    match io::pick_filament(text) {
-                        Ok(f) => {
-                            self.print_filament_result = format!("Printing in {}.", f.name);
-                            *text = f.name.to_string();
-                            m.print_filament = (f != ll_print::printer::PLA_BASIC_BLACK)
-                                .then(|| ll_engine::filament::record(&f));
-                        }
-                        Err(e) => self.print_filament_result = format!("{e}."),
+                if glued && stacked {
+                    ui.checkbox(&mut m.pins, "Registration pins")
+                        .on_hover_text("2 holes for 3 mm dowel in every layer behind the front; they only fit one way round");
+                    ui.checkbox(&mut m.glue_map, "Glue zones and map")
+                        .on_hover_text(
+                            "Engraves where the glue goes and prints a glue map on the assembly sheet",
+                        );
+                    ui.checkbox(&mut m.fence, "Outline fence")
+                        .on_hover_text("An 8 mm ring cut around each layer behind the front: stack the rings on a board to hold the outline while gluing. A round piece too big for a whole ring on the sheet gets it in arcs, glued in courses like brickwork");
+                    if m.fence && printer {
+                        ui.checkbox(&mut m.printed_jig, "Printed jig corners")
+                            .on_hover_text("Where the piece is too big for a whole fence ring and isn't round, print 2 corners as tall as the courses instead of cutting a pair of corner locators per layer. Export writes jig.3mf");
+                    } else {
+                        m.printed_jig = false;
                     }
                 }
-            });
-            if !self.print_filament_result.is_empty() {
-                ui.label(&self.print_filament_result);
-            }
+                });
         }
-        // The washes: a strip under the printed frame's lip, and one in a
-        // bay behind the back layer.
-        if m.printed_frame {
-            strip_picker(
-                ui,
-                "Front wash",
-                &mut m.front_wash,
-                "A ring of LED strip in a bay in front of the front layer, under the printed frame's lip, facing in, so its light washes across the front face. The bay is the strip's width and the LED clearance either side; the lip widens to hide a tall strip; the front layer stands off the lip on 6 pads, or on the combs' long front fingers",
-            );
-            let had_ring = m.front_ring.is_some();
-            strip_picker(
-                ui,
-                "Forward ring",
-                &mut m.front_ring,
-                "A ring of LED strip lying flat in a channel in the printed frame's walls round the front layer, its LEDs facing forward through a printed white band (ring_band.3mf) set flush in the frame's face: a glowing border round the piece. The walls widen for the channel (16 mm for a 10 mm strip, more with combs) and the frame deepens to at least the channel's floor. A frame printed in one piece only; it takes the front wash's place",
-            );
-            // Both light the front: the one just picked wins.
-            if m.front_ring.is_some() && !had_ring {
-                m.front_wash = None;
-            } else if m.front_wash.is_some() {
-                m.front_ring = None;
-            }
-            if m.front_ring.is_some() {
-                mm_setting(
-                    ui,
-                    "Ring standoff",
-                    &mut m.ring_standoff_um,
-                    (
-                        ll_model::project::RING_STANDOFF_RANGE,
-                        ll_engine::front_ring::standoff(piece),
-                    ),
-                    "How far the forward ring's LEDs sit behind its band: 10 mm unless you set it; print-coupon --diffuser-distance shows which looks even with your strip. The frame deepens with it",
-                );
-            } else {
-                m.ring_standoff_um = None;
-            }
-            strip_picker(
-                ui,
-                "Edge-lit back",
-                &mut m.back_wash,
-                "A ring of LED strip in a bay behind the back layer, on the printed frame's walls, facing in, lighting the back panel's whitened face so the glow comes back through the lace. The frame gets deeper by the bay; the combs' back fingers reach across it to the panel",
-            );
-        } else {
-            m.front_wash = None;
-            m.front_ring = None;
-            m.back_wash = None;
-        }
-        // Each gap's depth and its LED ring, if any.
-        let mut new_gaps: Option<Vec<i32>> = None;
-        if let ll_model::project::Assembly::Spaced { gap } = piece.assembly
-            && piece.layers.len() > 1
-        {
-            ui.label("Gaps and LED rings").on_hover_text("Each gap between two layers, back to front, at its own depth, and a ring of LEDs in it if you like: a strip stuck on its edge round the inside of the frame wall or the comb spines, facing in. Picking a strip makes its gap deep enough for it (its width and 1 mm each side). Widths are nominal: measure yours");
-            if m.printed_frame && !m.led_rings.is_empty() {
-                ui.checkbox(&mut m.ring_grooves, "Ring grooves")
-                    .on_hover_text("A groove round the printed frame's wall at each ring, as deep as the strip is tall and 0.3 mm wider: the strip presses in, flush with the wall, and stays put without tape. With a back panel the wall thickens so the insert pockets keep clear of the grooves");
-            } else {
-                m.ring_grooves = false;
-            }
-            let mut clear = f64::from(m.led_clearance()) / 1_000.0;
-            ui.horizontal(|ui| {
-                let l = ui.label("LED clearance").id;
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut clear)
-                            .speed(0.1)
-                            .range(0.0..=10.0)
-                            .suffix(" mm"),
-                    )
-                    .labelled_by(l)
-                    .on_hover_text(
-                        "Room left either side of a strip in its gap (1 mm unless you change it)",
-                    )
-                    .changed()
-                {
-                    #[expect(clippy::cast_possible_truncation, reason = "0–10 mm")]
-                    let um = (clear * 1_000.0).round() as i32;
-                    m.led_clearance_um = Some(um);
+        if stacked || m.backlit {
+            egui::CollapsingHeader::new("Lights")
+                .default_open(m.backlit || !m.led_rings.is_empty())
+                .show(ui, |ui| {
+                if m.backlit && printer {
+                    let t = ll_export::svg::write::mm(
+                        self.shell
+                            .diffuser_um
+                            .unwrap_or(ll_print::diffuser::THICKNESS),
+                    );
+                    ui.checkbox(&mut m.printed_diffuser, "Printed diffuser")
+                        .on_hover_text(format!("Print the diffuser in white PLA ({t} mm, solid; set in Preferences from the thickness coupon) instead of buying opal acrylic, where it fits the printer's bed. Export writes diffuser.3mf"));
                 }
-            });
-            let clearance = m.led_clearance();
-            let mut gaps = piece.gap_list();
-            let mut changed = false;
-            for (k, depth) in gaps.iter_mut().enumerate() {
-                let k32 = u32::try_from(k).unwrap_or(0);
-                ui.horizontal(|ui| {
-                    let row = ui.label(format!("{}–{}", k + 1, k + 2)).id;
-                    let mut mm = f64::from(*depth) / 1_000.0;
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut mm)
-                                .speed(0.5)
-                                .range(1.0..=100.0)
-                                .suffix(" mm"),
-                        )
-                        .labelled_by(row)
-                        .changed()
-                    {
-                        #[expect(clippy::cast_possible_truncation, reason = "1–100 mm")]
-                        let um = (mm * 1_000.0).round() as i32;
-                        *depth = um;
-                        changed = true;
-                    }
-                    let ring = m.led_rings.iter().find(|r| r.gap == k32).cloned();
-                    let now = ring.as_ref().map(|r| match r.width_um {
-                        Some(w) => format!("{} mm strip", ll_export::svg::write::mm(w)),
-                        None => r.strip.clone(),
-                    });
-                    egui::ComboBox::from_id_salt(("led_ring", k))
-                        .selected_text(now.as_deref().unwrap_or("no LEDs"))
+                if m.backlit {
+                    let l = ui.label("Light board").id;
+                    egui::ComboBox::from_id_salt("backlight")
+                        .selected_text(m.backlight_strip.as_deref().unwrap_or("none"))
                         .show_ui(ui, |ui| {
-                            if ui.selectable_label(now.is_none(), "no LEDs").clicked() {
-                                m.led_rings.retain(|r| r.gap != k32);
+                            if ui.selectable_label(m.backlight_strip.is_none(), "none").clicked() {
+                                m.backlight_strip = None;
                             }
-                            // Grouped by line: the name up to its first comma.
                             let mut last = "";
-                            for st in ll_model::led::STRIPS {
-                                let (line, rest) =
-                                    st.name.split_once(", ").unwrap_or((st.name, ""));
+                            for st in ll_model::led::STRIPS.iter().filter(|s| s.per_metre > 0) {
+                                let (line, rest) = st.name.split_once(", ").unwrap_or((st.name, ""));
                                 if line != last {
                                     ui.separator();
                                     ui.strong(line);
                                     last = line;
                                 }
                                 if ui
-                                    .selectable_label(now.as_deref() == Some(st.id), rest)
-                                    .on_hover_text(format!("{} ({}); {}", st.name, st.id, st.note))
+                                    .selectable_label(m.backlight_strip.as_deref() == Some(st.id), rest)
+                                    .on_hover_text(st.id)
                                     .clicked()
                                 {
-                                    m.led_rings.retain(|r| r.gap != k32);
-                                    m.led_rings.push(ll_model::led::Ring {
-                                        gap: k32,
-                                        strip: st.id.to_owned(),
-                                        width_um: None,
-                                    });
-                                    m.led_rings.sort_by_key(|r| r.gap);
-                                    if *depth < st.gap_with(clearance) {
-                                        *depth = st.gap_with(clearance);
-                                        changed = true;
-                                    }
-                                }
-                            }
-                            ui.separator();
-                            let custom = ring.as_ref().is_some_and(|r| r.width_um.is_some());
-                            if ui
-                                .selectable_label(custom, "Another strip, by its width")
-                                .clicked()
-                                && !custom
-                            {
-                                m.led_rings.retain(|r| r.gap != k32);
-                                m.led_rings.push(ll_model::led::Ring {
-                                    gap: k32,
-                                    strip: "custom".to_owned(),
-                                    width_um: Some(10_000),
-                                });
-                                m.led_rings.sort_by_key(|r| r.gap);
-                                if *depth < 10_000 + 2 * clearance {
-                                    *depth = 10_000 + 2 * clearance;
-                                    changed = true;
+                                    m.backlight_strip = Some(st.id.to_owned());
                                 }
                             }
                         })
                         .response
-                        .labelled_by(row)
-                        .on_hover_text(format!("LED ring in gap {}", k + 1));
-                    // A strip given by its width: the width, 2–40 mm.
-                    if let Some(r) = m
-                        .led_rings
-                        .iter_mut()
-                        .find(|r| r.gap == k32 && r.width_um.is_some())
-                    {
-                        let mut w = f64::from(r.width_um.unwrap_or(10_000)) / 1_000.0;
+                        .labelled_by(l)
+                        .on_hover_text("A laser-cut light board behind the diffuser, with runs of this strip clipped to the piece's shape and scored on it, one LED pitch apart, 1.5× that behind the diffuser. Export writes light_board.svg");
+                    if m.backlight_strip.is_some() {
+                        ui.checkbox(&mut m.baffles, "Pixel baffles")
+                            .on_hover_text("An egg-crate of slats between the light board's LEDs, up to the diffuser, so each LED lights its own square: a crisp pixel look instead of an even glow. Export writes baffles_1.svg…; paint them black");
+                        mm_setting(
+                            ui,
+                            "Board distance",
+                            &mut m.backlight_distance_um,
+                            (
+                                ll_model::project::BACKLIGHT_DISTANCE_RANGE,
+                                ll_engine::backlight::of(piece).map_or(25_000, |b| b.distance),
+                            ),
+                            "The light board's distance behind the diffuser: 1.5 × the LED pitch unless you set it; print-coupon --diffuser-distance shows which looks even with your strip",
+                        );
+                    } else {
+                        m.backlight_distance_um = None;
+                        m.baffles = false;
+                    }
+                } else {
+                    m.backlight_strip = None;
+                    m.backlight_distance_um = None;
+                    m.baffles = false;
+                }
+                // The washes: a strip under the printed frame's lip, and one in a
+                // bay behind the back layer.
+                if m.printed_frame {
+                    strip_picker(
+                        ui,
+                        "Front wash",
+                        &mut m.front_wash,
+                        "A ring of LED strip in a bay in front of the front layer, under the printed frame's lip, facing in, so its light washes across the front face. The bay is the strip's width and the LED clearance either side; the lip widens to hide a tall strip; the front layer stands off the lip on 6 pads, or on the combs' long front fingers",
+                    );
+                    let had_ring = m.front_ring.is_some();
+                    strip_picker(
+                        ui,
+                        "Forward ring",
+                        &mut m.front_ring,
+                        "A ring of LED strip lying flat in a channel in the printed frame's walls round the front layer, its LEDs facing forward through a printed white band (ring_band.3mf) set flush in the frame's face: a glowing border round the piece. The walls widen for the channel (16 mm for a 10 mm strip, more with combs) and the frame deepens to at least the channel's floor. A frame printed in one piece only; it takes the front wash's place",
+                    );
+                    // Both light the front: the one just picked wins.
+                    if m.front_ring.is_some() && !had_ring {
+                        m.front_wash = None;
+                    } else if m.front_wash.is_some() {
+                        m.front_ring = None;
+                    }
+                    if m.front_ring.is_some() {
+                        mm_setting(
+                            ui,
+                            "Ring standoff",
+                            &mut m.ring_standoff_um,
+                            (
+                                ll_model::project::RING_STANDOFF_RANGE,
+                                ll_engine::front_ring::standoff(piece),
+                            ),
+                            "How far the forward ring's LEDs sit behind its band: 10 mm unless you set it; print-coupon --diffuser-distance shows which looks even with your strip. The frame deepens with it",
+                        );
+                    } else {
+                        m.ring_standoff_um = None;
+                    }
+                    strip_picker(
+                        ui,
+                        "Edge-lit back",
+                        &mut m.back_wash,
+                        "A ring of LED strip in a bay behind the back layer, on the printed frame's walls, facing in, lighting the back panel's whitened face so the glow comes back through the lace. The frame gets deeper by the bay; the combs' back fingers reach across it to the panel",
+                    );
+                } else {
+                    m.front_wash = None;
+                    m.front_ring = None;
+                    m.back_wash = None;
+                }
+                // Each gap's depth and its LED ring, if any.
+                if let ll_model::project::Assembly::Spaced { gap } = piece.assembly
+                    && piece.layers.len() > 1
+                {
+                    ui.label("Gaps and LED rings").on_hover_text("Each gap between two layers, back to front, at its own depth, and a ring of LEDs in it if you like: a strip stuck on its edge round the inside of the frame wall or the comb spines, facing in. Picking a strip makes its gap deep enough for it (its width and 1 mm each side). Widths are nominal: measure yours");
+                    if m.printed_frame && !m.led_rings.is_empty() {
+                        ui.checkbox(&mut m.ring_grooves, "Ring grooves")
+                            .on_hover_text("A groove round the printed frame's wall at each ring, as deep as the strip is tall and 0.3 mm wider: the strip presses in, flush with the wall, and stays put without tape. With a back panel the wall thickens so the insert pockets keep clear of the grooves");
+                    } else {
+                        m.ring_grooves = false;
+                    }
+                    let mut clear = f64::from(m.led_clearance()) / 1_000.0;
+                    ui.horizontal(|ui| {
+                        let l = ui.label("LED clearance").id;
                         if ui
                             .add(
-                                egui::DragValue::new(&mut w)
+                                egui::DragValue::new(&mut clear)
                                     .speed(0.1)
-                                    .range(2.0..=40.0)
-                                    .suffix(" mm wide"),
+                                    .range(0.0..=10.0)
+                                    .suffix(" mm"),
                             )
-                            .labelled_by(row)
+                            .labelled_by(l)
+                            .on_hover_text(
+                                "Room left either side of a strip in its gap (1 mm unless you change it)",
+                            )
                             .changed()
                         {
-                            #[expect(clippy::cast_possible_truncation, reason = "2–40 mm")]
-                            let um = (w * 1_000.0).round() as i32;
-                            r.width_um = Some(um);
-                            let need = um + 2 * clearance;
-                            if *depth < need {
-                                *depth = need;
+                            #[expect(clippy::cast_possible_truncation, reason = "0–10 mm")]
+                            let um = (clear * 1_000.0).round() as i32;
+                            m.led_clearance_um = Some(um);
+                        }
+                    });
+                    let clearance = m.led_clearance();
+                    let mut gaps = piece.gap_list();
+                    let mut changed = false;
+                    for (k, depth) in gaps.iter_mut().enumerate() {
+                        let k32 = u32::try_from(k).unwrap_or(0);
+                        ui.horizontal(|ui| {
+                            let row = ui.label(format!("{}–{}", k + 1, k + 2)).id;
+                            let mut mm = f64::from(*depth) / 1_000.0;
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut mm)
+                                        .speed(0.5)
+                                        .range(1.0..=100.0)
+                                        .suffix(" mm"),
+                                )
+                                .labelled_by(row)
+                                .changed()
+                            {
+                                #[expect(clippy::cast_possible_truncation, reason = "1–100 mm")]
+                                let um = (mm * 1_000.0).round() as i32;
+                                *depth = um;
                                 changed = true;
                             }
-                        }
+                            let ring = m.led_rings.iter().find(|r| r.gap == k32).cloned();
+                            let now = ring.as_ref().map(|r| match r.width_um {
+                                Some(w) => format!("{} mm strip", ll_export::svg::write::mm(w)),
+                                None => r.strip.clone(),
+                            });
+                            egui::ComboBox::from_id_salt(("led_ring", k))
+                                .selected_text(now.as_deref().unwrap_or("no LEDs"))
+                                .show_ui(ui, |ui| {
+                                    if ui.selectable_label(now.is_none(), "no LEDs").clicked() {
+                                        m.led_rings.retain(|r| r.gap != k32);
+                                    }
+                                    // Grouped by line: the name up to its first comma.
+                                    let mut last = "";
+                                    for st in ll_model::led::STRIPS {
+                                        let (line, rest) =
+                                            st.name.split_once(", ").unwrap_or((st.name, ""));
+                                        if line != last {
+                                            ui.separator();
+                                            ui.strong(line);
+                                            last = line;
+                                        }
+                                        if ui
+                                            .selectable_label(now.as_deref() == Some(st.id), rest)
+                                            .on_hover_text(format!("{} ({}); {}", st.name, st.id, st.note))
+                                            .clicked()
+                                        {
+                                            m.led_rings.retain(|r| r.gap != k32);
+                                            m.led_rings.push(ll_model::led::Ring {
+                                                gap: k32,
+                                                strip: st.id.to_owned(),
+                                                width_um: None,
+                                            });
+                                            m.led_rings.sort_by_key(|r| r.gap);
+                                            if *depth < st.gap_with(clearance) {
+                                                *depth = st.gap_with(clearance);
+                                                changed = true;
+                                            }
+                                        }
+                                    }
+                                    ui.separator();
+                                    let custom = ring.as_ref().is_some_and(|r| r.width_um.is_some());
+                                    if ui
+                                        .selectable_label(custom, "Another strip, by its width")
+                                        .clicked()
+                                        && !custom
+                                    {
+                                        m.led_rings.retain(|r| r.gap != k32);
+                                        m.led_rings.push(ll_model::led::Ring {
+                                            gap: k32,
+                                            strip: "custom".to_owned(),
+                                            width_um: Some(10_000),
+                                        });
+                                        m.led_rings.sort_by_key(|r| r.gap);
+                                        if *depth < 10_000 + 2 * clearance {
+                                            *depth = 10_000 + 2 * clearance;
+                                            changed = true;
+                                        }
+                                    }
+                                })
+                                .response
+                                .labelled_by(row)
+                                .on_hover_text(format!("LED ring in gap {}", k + 1));
+                            // A strip given by its width: the width, 2–40 mm.
+                            if let Some(r) = m
+                                .led_rings
+                                .iter_mut()
+                                .find(|r| r.gap == k32 && r.width_um.is_some())
+                            {
+                                let mut w = f64::from(r.width_um.unwrap_or(10_000)) / 1_000.0;
+                                if ui
+                                    .add(
+                                        egui::DragValue::new(&mut w)
+                                            .speed(0.1)
+                                            .range(2.0..=40.0)
+                                            .suffix(" mm wide"),
+                                    )
+                                    .labelled_by(row)
+                                    .changed()
+                                {
+                                    #[expect(clippy::cast_possible_truncation, reason = "2–40 mm")]
+                                    let um = (w * 1_000.0).round() as i32;
+                                    r.width_um = Some(um);
+                                    let need = um + 2 * clearance;
+                                    if *depth < need {
+                                        *depth = need;
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            if let Some(st) = ring.as_ref().and_then(ll_model::led::Ring::strip)
+                                && *depth < st.gap_with(clearance)
+                            {
+                                ui.label(format!(
+                                    "too shallow: needs {} mm",
+                                    ll_export::svg::write::mm(st.gap_with(clearance))
+                                ));
+                            }
+                        });
                     }
-                    if let Some(st) = ring.as_ref().and_then(ll_model::led::Ring::strip)
-                        && *depth < st.gap_with(clearance)
-                    {
-                        ui.label(format!(
-                            "too shallow: needs {} mm",
-                            ll_export::svg::write::mm(st.gap_with(clearance))
-                        ));
+                    if changed {
+                        new_gaps = Some(
+                            gaps.iter()
+                                .map(|&g| if g == gap.get() { 0 } else { g })
+                                .collect(),
+                        );
                     }
+                }
+                let lit = !m.led_rings.is_empty()
+                    || m.front_wash.is_some()
+                    || m.front_ring.is_some()
+                    || m.back_wash.is_some()
+                    || m.backlight_strip.is_some();
+                if lit {
+                    let l = ui.label("WLED board").id;
+                    let now = m.led_controller();
+                    egui::ComboBox::from_id_salt("wled_board")
+                        .selected_text(now.name)
+                        .show_ui(ui, |ui| {
+                            for c in ll_model::led::CONTROLLERS {
+                                if ui
+                                    .selectable_label(now.id == c.id, c.name)
+                                    .on_hover_text(format!(
+                                        "WLED 0.15: {} LED outputs, {} segments",
+                                        c.outputs, c.segments
+                                    ))
+                                    .clicked()
+                                {
+                                    m.led_controller = (c.id != ll_model::led::CONTROLLERS[0].id)
+                                        .then(|| c.id.to_owned());
+                                }
+                            }
+                        })
+                        .response
+                        .labelled_by(l)
+                        .on_hover_text("The ESP board WLED runs on: Export writes wled/ with its settings, presets, depth map and a wled-effects-studio project, checked against this board's outputs and segments");
+                }
+                if !(m.backlit && printer) {
+                    m.printed_diffuser = false;
+                }
                 });
-            }
-            if changed {
-                new_gaps = Some(
-                    gaps.iter()
-                        .map(|&g| if g == gap.get() { 0 } else { g })
-                        .collect(),
-                );
-            }
         }
         if let Some(g) = new_gaps {
             let mut list: Vec<Um> = g
@@ -2886,46 +3008,86 @@ impl App {
                 gesture: None,
             });
         }
-        let stain = ui.label("Stain plan").id;
-        egui::ComboBox::from_id_salt("finish")
-            .selected_text(self.finish.unwrap_or("none"))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.finish, None, "none");
-                for f in ["tunnel", "ombre", "alternate"] {
-                    ui.selectable_value(&mut self.finish, Some(f), f);
-                }
-            })
-            .response
-            .on_hover_text("Printed on the assembly sheet: tunnel = dark back to light front, ombre = the reverse, alternate = dark and light by turns")
-            .labelled_by(stain);
-        // A mixed stack: layers printed instead of cut, and the colour
-        // relief (both need the printer).
-        if printer && stacked && ll_engine::relief::fits(piece) {
-            ui.horizontal(|ui| {
-                ui.label("Print layers").on_hover_text("Layers printed as plates as thick as the wood, instead of cut (1 = back): they drop out of the cut files and Export writes LN_plate.3mf for each, in the structural filament (Preferences) or Jade White");
-                for i in 0..piece.layers.len() {
-                    let mut on = m.printed(i).is_some();
-                    if ui.toggle_value(&mut on, (i + 1).to_string()).changed() {
-                        m.printed_layers
-                            .retain(|l| usize::try_from(l.layer).is_ok_and(|k| k != i));
-                        if on {
-                            let f = m.print_filament.clone().unwrap_or_else(|| {
-                                ll_engine::filament::record(
-                                    &ll_print::printer::PLA_BASIC_JADE_WHITE,
-                                )
-                            });
-                            m.printed_layers.push(ll_model::project::PrintedLayer {
-                                layer: u32::try_from(i).unwrap_or(0),
-                                filament: f,
-                            });
+        if printer {
+            egui::CollapsingHeader::new("Printed parts")
+                .default_open(false)
+                .show(ui, |ui| {
+                if printer && (m.combs || m.printed_frame || m.printed_jig) {
+                    let now = ll_engine::filament::structural(piece).name.to_string();
+                    let text = self.print_filament.get_or_insert_with(|| now.clone());
+                    let l = ui.label("Printed parts filament").id;
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(text)
+                                .desired_width(200.0)
+                                .hint_text("PLA Basic Jade White"),
+                        )
+                        .labelled_by(l)
+                        .on_hover_text("The filament and colour the combs, printed frame and jig corners print in: Bambu PLA Basic Black, Bambu PLA Basic Jade White or Bambu PETG HF Black, or any colour in your Bambu Studio's catalogue by its name (PLA Matte Ash Gray). The BOM, estimates, steps and 3MF follow it");
+                        if ui.button("Use").clicked() {
+                            match io::pick_filament(text) {
+                                Ok(f) => {
+                                    self.print_filament_result = format!("Printing in {}.", f.name);
+                                    *text = f.name.to_string();
+                                    m.print_filament = (f != ll_print::printer::PLA_BASIC_BLACK)
+                                        .then(|| ll_engine::filament::record(&f));
+                                }
+                                Err(e) => self.print_filament_result = format!("{e}."),
+                            }
                         }
+                    });
+                    if !self.print_filament_result.is_empty() {
+                        ui.label(&self.print_filament_result);
                     }
                 }
-            });
-            ui.checkbox(&mut m.relief, "Colour relief").on_hover_text("Export also writes relief.3mf: the whole piece as one print, face up, a band of colour per layer (each filled in under the layers in front, so nothing overhangs; one filament change per layer). Give each band its filament in the slicer");
-        } else {
-            m.printed_layers.clear();
-            m.relief = false;
+                // A mixed stack: layers printed instead of cut, and the colour
+                // relief (both need the printer).
+                if printer && stacked && ll_engine::relief::fits(piece) {
+                    ui.horizontal(|ui| {
+                        ui.label("Print layers").on_hover_text("Layers printed as plates as thick as the wood, instead of cut (1 = back): they drop out of the cut files and Export writes LN_plate.3mf for each, in the structural filament (Preferences) or Jade White");
+                        for i in 0..piece.layers.len() {
+                            let mut on = m.printed(i).is_some();
+                            if ui.toggle_value(&mut on, (i + 1).to_string()).changed() {
+                                m.printed_layers
+                                    .retain(|l| usize::try_from(l.layer).is_ok_and(|k| k != i));
+                                if on {
+                                    let f = m.print_filament.clone().unwrap_or_else(|| {
+                                        ll_engine::filament::record(
+                                            &ll_print::printer::PLA_BASIC_JADE_WHITE,
+                                        )
+                                    });
+                                    m.printed_layers.push(ll_model::project::PrintedLayer {
+                                        layer: u32::try_from(i).unwrap_or(0),
+                                        filament: f,
+                                    });
+                                }
+                            }
+                        }
+                    });
+                    ui.checkbox(&mut m.relief, "Colour relief").on_hover_text("Export also writes relief.3mf: the whole piece as one print, face up, a band of colour per layer (each filled in under the layers in front, so nothing overhangs; one filament change per layer). Give each band its filament in the slicer");
+                } else {
+                    m.printed_layers.clear();
+                    m.relief = false;
+                }
+                });
+        }
+        {
+            egui::CollapsingHeader::new("Finish")
+                .default_open(true)
+                .show(ui, |ui| {
+                let stain = ui.label("Stain plan").id;
+                egui::ComboBox::from_id_salt("finish")
+                    .selected_text(self.finish.unwrap_or("none"))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.finish, None, "none");
+                        for f in ["tunnel", "ombre", "alternate"] {
+                            ui.selectable_value(&mut self.finish, Some(f), f);
+                        }
+                    })
+                    .response
+                    .on_hover_text("Printed on the assembly sheet: tunnel = dark back to light front, ombre = the reverse, alternate = dark and light by turns")
+                    .labelled_by(stain);
+                });
         }
         // The printer's measured fit and diffuser thickness (Preferences)
         // are recorded in the piece, so its exports and 3D view use them.
@@ -2941,6 +3103,7 @@ impl App {
         if m.printed_frame && m.frame_back && self.shell.insert_hole_um.is_some() {
             m.insert_hole_um = self.shell.insert_hole_um;
         }
+        normalise_make(&mut m, piece, self.thickness(), printer);
         if m != piece.make {
             self.seq += 1;
             self.engine.send(Msg::Edit {
@@ -3126,11 +3289,16 @@ impl App {
             .cloned()
             .collect();
         if list.is_empty() {
+            self.checks_focus = false;
             return;
         }
         list.sort_by_key(|i| (i.finding.code.severity() != Severity::Hard, i.index));
         ui.separator();
-        ui.heading("Checks");
+        let heading = ui.heading("Checks");
+        if self.checks_focus {
+            heading.scroll_to_me(Some(egui::Align::TOP));
+            self.checks_focus = false;
+        }
         let notes: Vec<_> = list
             .iter()
             .filter(|i| i.finding.code.severity() == Severity::Advisory)
@@ -3222,7 +3390,13 @@ impl App {
                 }
                 None => "Checking…",
             };
-            ui.label(format!("Errors {errs} · Notes {notes} · Info {infos}"));
+            if ui
+                .link(format!("Errors {errs} · Notes {notes} · Info {infos}"))
+                .on_hover_text("Show the checks (right, under the layers)")
+                .clicked()
+            {
+                self.checks_focus = true;
+            }
             ui.separator();
             ui.label(state);
             if let Some(share) = self.through_share() {
@@ -3237,51 +3411,122 @@ impl App {
                     );
                 }
             }
-            ui.separator();
-            let folder = ui.label("Folder").id;
-            let edit = ui
-                .add(egui::TextEdit::singleline(&mut self.export_dir).desired_width(260.0))
-                .labelled_by(folder);
-            if edit.lost_focus() {
-                self.shell.export_dir = Some(self.export_dir.clone());
-                io::save_shell(&self.shell);
+            if !self.message.is_empty() {
+                ui.separator();
+                ui.add(egui::Label::new(&self.message).truncate())
+                    .on_hover_text(&self.message);
             }
-            if self.doc.project.piece.layers.len() == 1 {
-                let l = ui.label("copies").id;
-                ui.add_enabled(
-                    self.names_path.trim().is_empty(),
-                    egui::DragValue::new(&mut self.copies).range(1..=200),
-                )
-                .on_hover_text("How many to nest on the sheets (an ornament set)")
-                .labelled_by(l);
-                let n = ui.label("names").id;
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.names_path)
-                        .hint_text("order CSV (optional)")
-                        .desired_width(150.0),
-                )
-                .on_hover_text("A CSV with a name per row (the first column, or the one headed `name`): one copy each, its name engraved along the bottom of its rim")
-                .labelled_by(n);
+        });
+    }
+
+    /// The Export workspace (UI_DESIGN §4.6): the laser software, where the
+    /// files go, what's written, and the one Export button.
+    fn export_section(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Export");
+        if let Some((_, _, e)) = &self.eval {
+            let errs = e
+                .issues
+                .iter()
+                .filter(|i| i.finding.code.severity() == Severity::Hard)
+                .count();
+            let open = e
+                .issues
+                .iter()
+                .filter(|i| {
+                    i.finding.code.severity() == Severity::Advisory
+                        && !self.doc.acks.contains_key(&i.id)
+                })
+                .count();
+            if errs > 0 {
+                ui.colored_label(
+                    Color32::from_rgb(0xd0, 0x30, 0x30),
+                    format!("{errs} error(s) to fix first: see Checks (right)."),
+                );
+            } else if open > 0 {
+                ui.colored_label(
+                    Color32::from_rgb(0xc0, 0x80, 0x10),
+                    format!(
+                        "{open} note(s) to check: accept them under Checks (right) to cut as is."
+                    ),
+                );
             }
+        }
+        egui::Grid::new("export_grid")
+            .num_columns(2)
+            .spacing([10.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Laser software");
+                egui::ComboBox::from_id_salt("software")
+                    .selected_text(ll_export::adapter::name(self.software))
+                    .show_ui(ui, |ui| {
+                        for (s, n) in ll_export::adapter::ALL {
+                            ui.selectable_value(&mut self.software, s, n);
+                        }
+                    });
+                ui.end_row();
+                ui.label("Folder");
+                let edit = ui.add(egui::TextEdit::singleline(&mut self.export_dir).desired_width(200.0));
+                if edit.lost_focus() {
+                    self.shell.export_dir = Some(self.export_dir.clone());
+                    io::save_shell(&self.shell);
+                }
+                ui.end_row();
+                if self.doc.project.piece.layers.len() == 1 {
+                    ui.label("Copies");
+                    ui.add_enabled(
+                        self.names_path.trim().is_empty(),
+                        egui::DragValue::new(&mut self.copies).range(1..=200),
+                    )
+                    .on_hover_text("How many to nest on the sheets (an ornament set)");
+                    ui.end_row();
+                    ui.label("Names");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.names_path)
+                            .hint_text("order CSV (optional)")
+                            .desired_width(200.0),
+                    )
+                    .on_hover_text("A CSV with a name per row (the first column, or the one headed `name`): one copy each, its name engraved along the bottom of its rim");
+                    ui.end_row();
+                }
+            });
+        ui.add_space(4.0);
+        ui.label("Also write:");
+        ui.checkbox(&mut self.export_lbrn2, "LightBurn projects (.lbrn2)")
+            .on_hover_text("Each sheet as a LightBurn project: layers 00–03 with the material's speed and passes and seed powers (100 % cut, 15 % score, 20 % engrave) to check in LightBurn");
+        ui.checkbox(&mut self.export_gcode, "G-code (.gcode)")
+            .on_hover_text("Each sheet as GRBL G-code: laser off on every travel, dynamic power, seed settings. Run it once at power 0 (a dry run) before cutting");
+        ui.checkbox(&mut self.mockup_on_export, "Mock-up picture")
+            .on_hover_text("A 2400 × 1800 PNG of the 3D view with the sheets");
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
             if ui
-                .button("Export sheets")
-                .on_hover_text("LightBurn SVGs, one per 12 in sheet, front layer first (a set: the copies nested)")
+                .add(egui::Button::new(egui::RichText::new("Export sheets").strong()))
+                .on_hover_text("The cut files, one per 12 in sheet, front layer first, the assembly sheet and the printed parts")
                 .clicked()
             {
                 self.export_sheets();
             }
-            ui.checkbox(&mut self.export_lbrn2, "+ LightBurn")
-                .on_hover_text("Also write each sheet as a LightBurn project (.lbrn2): layers 00–03 with the material's speed and passes and seed powers (100 % cut, 15 % score, 20 % engrave) to check in LightBurn");
-            ui.checkbox(&mut self.export_gcode, "+ G-code")
-                .on_hover_text("Also write each sheet as GRBL G-code (.gcode): laser off on every travel, dynamic power, seed settings. Run it once at power 0 (a dry run) before cutting");
-            ui.checkbox(&mut self.mockup_on_export, "Mock-up")
-                .on_hover_text("Save a mock-up picture (a 2400 × 1800 PNG of the 3D view) with the sheets");
             if ui.button("Save project").clicked() {
                 self.engine.send(Msg::Save);
             }
-            ui.separator();
-            ui.label(&self.message);
         });
+        if !self.last_total.is_empty() {
+            ui.label(format!(
+                "Cutting time in all: {} (an estimate until a sheet is timed).",
+                self.last_total
+            ));
+        }
+        if !self.message.is_empty() {
+            ui.label(&self.message);
+        }
+        ui.add_space(6.0);
+        if ui
+            .link("The steps at the laser: Cut it")
+            .on_hover_text("The cutting guide: the settings for each layer and the sheets in order")
+            .clicked()
+        {
+            self.view = View::CutIt;
+        }
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
@@ -3295,15 +3540,62 @@ impl App {
                 self.view = View::Render3D;
             }
         }
+        // The 2D views zoom and pan together: scroll or pinch to zoom at the
+        // mouse, drag to move, double-click (or Ctrl 0) to fit.
+        if matches!(self.view, View::Stack | View::Exploded | View::Sheets) {
+            let rect = ui.available_rect_before_wrap();
+            let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+            self.zoom_pan(ui, &resp);
+            match self.view {
+                View::Stack => self.canvas_stack(ui, &resp),
+                View::Exploded => self.canvas_exploded(ui, &resp),
+                _ => self.canvas_sheets(ui, &resp),
+            }
+            ui.painter_at(rect).text(
+                rect.left_bottom() + Vec2::new(8.0, -8.0),
+                egui::Align2::LEFT_BOTTOM,
+                "Scroll to zoom · drag to move · double-click to fit",
+                egui::FontId::proportional(11.0),
+                Color32::from_gray(0x80),
+            );
+            return;
+        }
         match self.view {
-            View::Stack => self.canvas_stack(ui),
-            View::Exploded => self.canvas_exploded(ui),
-            View::Sheets => self.canvas_sheets(ui),
+            View::Stack | View::Exploded | View::Sheets => {}
             View::CutIt => {
                 egui::ScrollArea::vertical().show(ui, |ui| self.cut_it(ui));
             }
             View::Render3D => self.canvas_3d(ui),
         }
+    }
+
+    /// Zoom (about the mouse) and pan from `resp`'s input.
+    fn zoom_pan(&mut self, ui: &egui::Ui, resp: &egui::Response) {
+        let fit = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Num0));
+        if resp.double_clicked() || fit {
+            self.zoom = 1.0;
+            self.pan = Vec2::ZERO;
+            return;
+        }
+        if resp.dragged() {
+            self.pan += resp.drag_delta();
+        }
+        if let Some(p) = resp.hover_pos() {
+            let (dy, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let factor = pinch * libm::expf(dy * 0.0015);
+            if (factor - 1.0).abs() > 1e-4 {
+                let z = (self.zoom * factor).clamp(0.5, 40.0);
+                let c = resp.rect.center();
+                // The point under the mouse stays put.
+                self.pan = (p - c) - (p - c - self.pan) * (z / self.zoom);
+                self.zoom = z;
+            }
+        }
+    }
+
+    /// A point laid out for the canvas `rect` at zoom 1, zoomed and panned.
+    fn view_pos(&self, rect: egui::Rect, p: Pos2) -> Pos2 {
+        rect.center() + (p - rect.center()) * self.zoom + self.pan
     }
 
     /// One layer's mesh into `painter`, centred at `centre`, `scale` px/µm.
@@ -3330,8 +3622,8 @@ impl App {
         painter.add(egui::Shape::mesh(em));
     }
 
-    fn canvas_exploded(&mut self, ui: &mut egui::Ui) {
-        let rect = ui.available_rect_before_wrap();
+    fn canvas_exploded(&mut self, ui: &mut egui::Ui, resp: &egui::Response) {
+        let rect = resp.rect;
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::from_rgb(0xf4, 0xef, 0xe6));
         let Some((_, _, e)) = &self.eval else {
@@ -3342,9 +3634,8 @@ impl App {
         let rows = n.div_ceil(cols);
         let cell = Vec2::new(rect.width() / cols as f32, rect.height() / rows as f32);
         let (ow, oh) = self.doc.project.piece.outline.size();
-        let scale = (cell.x / ow as f32).min((cell.y - 18.0) / oh as f32) * 0.9;
+        let scale = (cell.x / ow as f32).min((cell.y - 18.0) / oh as f32) * 0.9 * self.zoom;
         let ids: Vec<LayerId> = self.doc.project.piece.layers.iter().map(|l| l.id).collect();
-        let resp = ui.allocate_rect(rect, egui::Sense::click());
         let click = resp
             .clicked()
             .then(|| resp.interact_pointer_pos())
@@ -3352,15 +3643,17 @@ impl App {
         let mut pick = None;
         for (i, layer) in e.layers.iter().enumerate() {
             let (c, r) = (i % cols, i / cols);
-            let centre = rect.min
-                + Vec2::new(
-                    cell.x * (c as f32 + 0.5),
-                    cell.y * r as f32 + (cell.y - 18.0) / 2.0,
-                );
-            let area = egui::Rect::from_min_size(
-                rect.min + Vec2::new(cell.x * c as f32, cell.y * r as f32),
-                cell,
+            let centre = self.view_pos(
+                rect,
+                rect.min
+                    + Vec2::new(
+                        cell.x * (c as f32 + 0.5),
+                        cell.y * r as f32 + (cell.y - 18.0) / 2.0,
+                    ),
             );
+            let min = rect.min + Vec2::new(cell.x * c as f32, cell.y * r as f32);
+            let area =
+                egui::Rect::from_min_max(self.view_pos(rect, min), self.view_pos(rect, min + cell));
             if click.is_some_and(|p| area.contains(p)) {
                 pick = Some(i);
             }
@@ -3385,7 +3678,7 @@ impl App {
                 place_word(i, n),
                 if shown { "" } else { " (hidden)" }
             );
-            let at = Pos2::new(centre.x, rect.min.y + cell.y * (r as f32 + 1.0) - 10.0);
+            let at = Pos2::new(centre.x, area.max.y - 10.0 * self.zoom.min(1.0));
             painter.text(
                 at,
                 egui::Align2::CENTER_CENTER,
@@ -3399,8 +3692,8 @@ impl App {
         }
     }
 
-    fn canvas_sheets(&mut self, ui: &mut egui::Ui) {
-        let rect = ui.available_rect_before_wrap();
+    fn canvas_sheets(&mut self, ui: &mut egui::Ui, resp: &egui::Response) {
+        let rect = resp.rect;
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::from_rgb(0xe8, 0xe4, 0xdc));
         let Some((_, _, e)) = &self.eval else {
@@ -3440,15 +3733,19 @@ impl App {
         let cols = (1..=sheets).find(|c| c * c >= sheets).unwrap_or(sheets);
         let rows = sheets.div_ceil(cols);
         let cell = Vec2::new(rect.width() / cols as f32, rect.height() / rows as f32);
-        let scale = (cell.x / STOCK.0 as f32).min((cell.y - 18.0) / STOCK.1 as f32) * 0.92;
+        let base = (cell.x / STOCK.0 as f32).min((cell.y - 18.0) / STOCK.1 as f32) * 0.92;
+        let scale = base * self.zoom;
         let n = e.layers.len();
         for k in 0..sheets {
             let (c, r) = (k % cols, k / cols);
-            let origin = rect.min
-                + Vec2::new(
-                    cell.x * c as f32 + (cell.x - STOCK.0 as f32 * scale) / 2.0,
-                    cell.y * r as f32 + 4.0,
-                );
+            let origin = self.view_pos(
+                rect,
+                rect.min
+                    + Vec2::new(
+                        cell.x * c as f32 + (cell.x - STOCK.0 as f32 * base) / 2.0,
+                        cell.y * r as f32 + 4.0,
+                    ),
+            );
             let sheet = egui::Rect::from_min_size(
                 origin,
                 Vec2::new(STOCK.0 as f32, STOCK.1 as f32) * scale,
@@ -3529,44 +3826,10 @@ impl App {
     /// settings from the material (the SVG carries no speeds).
     fn cut_it(&mut self, ui: &mut egui::Ui) {
         ui.heading("Cut it");
-        if let Some((_, _, e)) = &self.eval {
-            let errs = e
-                .issues
-                .iter()
-                .filter(|i| i.finding.code.severity() == Severity::Hard)
-                .count();
-            let open = e
-                .issues
-                .iter()
-                .filter(|i| {
-                    i.finding.code.severity() == Severity::Advisory
-                        && !self.doc.acks.contains_key(&i.id)
-                })
-                .count();
-            if errs > 0 {
-                ui.colored_label(
-                    Color32::from_rgb(0xd0, 0x30, 0x30),
-                    format!("{errs} error(s) to fix first: see Checks (right)."),
-                );
-            } else if open > 0 {
-                ui.colored_label(
-                    Color32::from_rgb(0xc0, 0x80, 0x10),
-                    format!(
-                        "{open} note(s) to check: accept them under Checks (right) to cut as is."
-                    ),
-                );
-            }
-        }
-        let sw = ui.label("Laser software").id;
-        egui::ComboBox::from_id_salt("software")
-            .selected_text(ll_export::adapter::name(self.software))
-            .show_ui(ui, |ui| {
-                for (s, n) in ll_export::adapter::ALL {
-                    ui.selectable_value(&mut self.software, s, n);
-                }
-            })
-            .response
-            .labelled_by(sw);
+        ui.label(format!(
+            "For {} (change it under Export).",
+            ll_export::adapter::name(self.software)
+        ));
         for n in ll_export::adapter::notes(self.software) {
             ui.label(n);
         }
@@ -3680,13 +3943,10 @@ impl App {
                 self.last_total
             ));
         }
-        ui.horizontal(|ui| {
-            if ui.button("Export sheets").clicked() {
-                self.export_sheets();
-            }
-            ui.label(format!("to {}", self.export_dir));
-        });
-        ui.label(&self.message);
+        ui.label(format!(
+            "Export writes these files to {} (Export, left).",
+            self.export_dir
+        ));
     }
 
     /// The through-light share of a backlit piece (worked out once per full
@@ -3707,8 +3967,8 @@ impl App {
         self.through.map(|(_, s)| s)
     }
 
-    fn canvas_stack(&mut self, ui: &mut egui::Ui) {
-        let rect = ui.available_rect_before_wrap();
+    fn canvas_stack(&mut self, ui: &mut egui::Ui, resp: &egui::Response) {
+        let rect = resp.rect;
         let painter = ui.painter_at(rect);
         // Backlit: a warm glow behind the stack, so every gap that goes
         // straight through all the layers lights up (the through-light set).
@@ -3730,8 +3990,8 @@ impl App {
         };
         let (ow, oh) = self.doc.project.piece.outline.size();
         let d = ow.max(oh) as f32;
-        let scale = rect.size().min_elem() * 0.9 / d;
-        let centre = rect.center();
+        let scale = rect.size().min_elem() * 0.9 / d * self.zoom;
+        let centre = self.view_pos(rect, rect.center());
         let n = e.layers.len();
         let ids: Vec<LayerId> = self.doc.project.piece.layers.iter().map(|l| l.id).collect();
         for (i, layer) in e.layers.iter().enumerate() {
@@ -3762,17 +4022,35 @@ impl App {
             };
             painter.add(egui::Shape::mesh(em));
         }
-        // Issue markers on top.
+        // Issue markers on top; clicking one selects its layer and shows
+        // the checks.
+        let click = resp
+            .clicked()
+            .then(|| resp.interact_pointer_pos())
+            .flatten();
+        let mut pick = None;
         for issue in &e.issues {
             let at = Pos2::new(
                 centre.x + issue.finding.at.x as f32 * scale,
                 centre.y + issue.finding.at.y as f32 * scale,
             );
+            // Info (a cell left solid): a small grey dot.
+            if issue.finding.code.severity() == Severity::Info {
+                painter.circle_filled(at, 3.0, Color32::from_gray(0x90));
+                continue;
+            }
             let color = match issue.finding.code.severity() {
                 Severity::Hard => Color32::from_rgb(0xd0, 0x30, 0x30),
                 _ => Color32::from_rgb(0xe0, 0xa0, 0x20),
             };
             painter.circle_stroke(at, 8.0, Stroke::new(2.5, color));
+            if click.is_some_and(|p| p.distance(at) <= 10.0) {
+                pick = Some(issue.index);
+            }
+        }
+        if let Some(i) = pick {
+            self.selected = i;
+            self.checks_focus = true;
         }
     }
 }
@@ -3807,12 +4085,14 @@ impl eframe::App for App {
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::Panel::left("design")
-            .default_size(280.0)
+            .default_size(300.0)
+            .min_size(280.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.design_panel(ui));
             });
         egui::Panel::right("layers")
             .default_size(300.0)
+            .min_size(280.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("layers_scroll")
@@ -4226,8 +4506,6 @@ mod tests {
             "5 Front",
             "4 Middle",
             "1 Back",
-            "Export sheets",
-            "Save project",
             "New piece…",
             "Shuffle",
             "Duplicate",
@@ -4286,7 +4564,31 @@ mod tests {
         h.key_press(egui::Key::D);
         h.run_steps(2);
         assert!(h.query_by_label("Smoke stain").is_none(), "D goes back");
-        let _ = h.get_by_label("Mock-up");
+        // Export: the files' settings and the one Export button, the
+        // canvas on the sheets.
+        h.get_by_label("Export").click();
+        h.run_steps(3);
+        for name in [
+            "Export sheets",
+            "Save project",
+            "Mock-up picture",
+            "Laser software",
+        ] {
+            let _found = h.get_by_label(name);
+        }
+        assert!(h.query_by_label_contains("Errors 0").is_some());
+        h.get_by_label("Make").click();
+        h.run_steps(3);
+        for name in [
+            "Marks and tabs",
+            "Frame and hanging",
+            "Holding the layers",
+            "Finish",
+        ] {
+            let _found = h.get_by_label(name);
+        }
+        h.get_by_label("Export").click();
+        h.run_steps(3);
         // Unsaved: Home asks first; Cancel stays.
         assert!(h.query_by_label_contains("(unsaved)").is_some());
         h.get_by_label("Home").click();
