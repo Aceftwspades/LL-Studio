@@ -869,6 +869,7 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 [Unreleased]: https://github.com/aceftwspades/LL-Studio/commits/main
 
 ### Fixed
+- **Browser downloads follow the current design.** Changing style, wood, size or layer count clears the previous preview and files. Press Make to regenerate. A failed build also clears previous files.
 - **`ll-cli mockup` with `--layer-gap` or `--led-ring` drew the piece without them:** every gap at the default depth and no LED rings in the 3D picture or GLB. It now builds the piece exactly as `ll-cli mandala` does.
 - **Slab mesher random test: volume bound (test only; no output changes).** The random test found two triangles in one slab crossing at a shallow angle, whose meshed volume was 0.34% over the true union's, against a 0.2% bound. The mesh was watertight. Snapping the crossing to the 10 µm grid moved it 5 µm across an 8 mm edge, which is within the mesher's stated accuracy, but large for a 5 mm² shape. The bound is now what the snap allows: each cross-section's perimeter × 7.1 µm (half the grid diagonal) × its height. That is still about 0.2% for the test's larger shapes. The failing case is saved in the regressions file.
 - CI's `cargo deny` failed on RUSTSEC-2026-0192 (`ttf-parser` unmaintained). It's ignored with a reason in `deny.toml`: eframe pulls it in through winit, and `ll-gen` only reads its bundled font with it.
