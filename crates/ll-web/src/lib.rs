@@ -272,7 +272,19 @@ fn rings_in(shapes: &[Shape], rect: eframe::egui::Rect, size: f32) -> Vec<Vec<ef
 }
 
 impl WebApp {
+    fn inputs(&self) -> (usize, u32, i32, String) {
+        (self.style, self.layers, self.diameter_mm, self.wood.clone())
+    }
+
+    fn invalidate_if_edited(&mut self, before: &(usize, u32, i32, String)) {
+        if self.made.is_some() && &self.inputs() != before {
+            self.made = None;
+            self.message = "Settings changed. Press Make to refresh files.".to_owned();
+        }
+    }
+
     fn make_now(&mut self) {
+        self.made = None;
         match make(self.style, self.layers, self.diameter_mm, &self.wood) {
             Ok(m) => {
                 let sheets = match m.sheets.len() {
@@ -304,6 +316,7 @@ impl eframe::App for WebApp {
         use eframe::egui;
         egui::Panel::top("controls").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
+                let before = self.inputs();
                 ui.strong("LL Studio");
                 egui::ComboBox::from_id_salt("style")
                     .selected_text(STYLES[self.style.min(STYLES.len() - 1)].0)
@@ -334,6 +347,7 @@ impl eframe::App for WebApp {
                         .range(120..=290)
                         .suffix(" mm"),
                 );
+                self.invalidate_if_edited(&before);
                 if ui.button("Make").clicked() {
                     self.make_now();
                 }
@@ -464,6 +478,35 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_any_input_or_failing_a_rebuild_removes_old_files() {
+        let mut app = WebApp::default();
+        let edits: [fn(&mut WebApp); 4] = [
+            |a| a.diameter_mm = 250,
+            |a| a.layers = 3,
+            |a| a.style = 1,
+            |a| a.wood = "walnut-3mm-20w".to_owned(),
+        ];
+        for edit in edits {
+            app.make_now();
+            let before = app.inputs();
+            app.invalidate_if_edited(&before);
+            assert!(app.made.is_some());
+            edit(&mut app);
+            app.invalidate_if_edited(&before);
+            assert!(app.made.is_none());
+        }
+        app.make_now();
+        assert!(app.made.is_some());
+        app.wood = "missing".to_owned();
+        app.make_now();
+        assert!(app.made.is_none());
+        assert!(app.message.contains("missing"));
+        app.wood = MATERIAL.to_owned();
+        app.make_now();
+        assert!(app.made.is_some());
+    }
 
     #[test]
     fn every_style_makes_a_piece_ready_to_cut() {
