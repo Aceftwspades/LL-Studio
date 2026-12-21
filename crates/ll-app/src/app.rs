@@ -4552,6 +4552,20 @@ mod tests {
             h.query_by_label("Errors 0 · Notes 0 · Info 0").is_some(),
             "a clean mandala"
         );
+        // An edit goes to the engine and comes back a few frames later (on
+        // a slow machine, many): wait for what it shows, then for the
+        // checks.
+        let shows = |h: &mut Harness<'_, App>, label: &str, what: &str| {
+            for _ in 0..3_000 {
+                h.step();
+                if h.query_by_label_contains(label).is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(h.query_by_label_contains(label).is_some(), "{what}");
+            checked(h);
+        };
         assert!(h.query_by_label("Create").is_none(), "the window closed");
         for name in [
             "5 Front",
@@ -4577,14 +4591,10 @@ mod tests {
         );
         // A copy of the back goes in just in front of it; Delete takes it out.
         h.get_by_label("Duplicate").click();
-        h.run_steps(3);
-        checked(&mut h);
-        assert!(h.query_by_label_contains("6 Front").is_some(), "six layers");
+        shows(&mut h, "6 Front", "six layers");
         assert!(h.query_by_label_contains("Layer 2 · Middle").is_some());
         h.get_by_label("Delete").click();
-        h.run_steps(3);
-        checked(&mut h);
-        assert!(h.query_by_label_contains("5 Front").is_some(), "five again");
+        shows(&mut h, "5 Front", "five again");
         // The Piece section makes it again live at another layer count.
         {
             let app = h.state_mut();
@@ -4592,19 +4602,9 @@ mod tests {
             m.layers = 7;
             app.rebuild(m);
         }
-        h.run_steps(3);
-        checked(&mut h);
-        assert!(
-            h.query_by_label_contains("7 Front").is_some(),
-            "seven layers"
-        );
+        shows(&mut h, "7 Front", "seven layers");
         h.get_by_label("Undo").click();
-        h.run_steps(3);
-        checked(&mut h);
-        assert!(
-            h.query_by_label_contains("5 Front").is_some(),
-            "one undo step"
-        );
+        shows(&mut h, "5 Front", "one undo step");
         // D: into the 3D view (its toolbar) and back to the 2D one.
         h.key_press(egui::Key::D);
         h.run_steps(2);
