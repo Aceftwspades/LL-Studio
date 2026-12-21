@@ -41,7 +41,7 @@
 use crate::field::{Grid, region};
 use crate::lace::{circle, round};
 use crate::web::HOLE_MIN;
-use ll_core::bridge::{bridge_holes, cut_back_thin, round_points};
+use ll_core::bridge::{bridge_and_round, cut_back_thin};
 use ll_core::flatten::flatten;
 use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
 
@@ -604,7 +604,9 @@ pub fn windows(
         .collect();
     let sheet: Vec<Shape> = vec![vec![flatten(&circle(0, 0, diameter, false), tol)]];
     let w = cut_back_thin(&sheet, &w, wall, rg, HOLE_MIN, tol)?;
-    let bridged = bridge_holes(
+    // Bridged, cut back round the bars and, where two grown parts overlap
+    // and the wood between them comes to a point, rounded.
+    bridge_and_round(
         &sheet,
         &w,
         wall,
@@ -613,15 +615,7 @@ pub fn windows(
         f64::from(diameter),
         cover.map(|c| (c, gap)),
         tol,
-    )?;
-    let w = if bridged.bars.is_empty() {
-        bridged.holes
-    } else {
-        cut_back_thin(&sheet, &bridged.holes, wall, rg, HOLE_MIN, tol)?
-    };
-    // Where two grown parts overlap, the wood between them comes to a
-    // point: rounded.
-    round_points(&w, wall, HOLE_MIN, tol)
+    )
 }
 
 #[cfg(test)]

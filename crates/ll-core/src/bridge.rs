@@ -608,6 +608,51 @@ pub fn round_points(
     Ok(out)
 }
 
+/// `holes` in `sheet` tied into one piece and finished, as the field
+/// styles cut them: bridged ([`bridge_holes`]), wood left thinner than a
+/// wall round the bars cut back ([`cut_back_thin`]), and the points where
+/// holes meet rounded ([`round_points`]). Rounding can part the sheet
+/// where wood hangs on by a pinch at such a point (two holes all but
+/// touching, a pinch too small for [`cut_back_thin`] to take): the
+/// island it leaves is bridged in turn and the whole rounded again, up
+/// to [`ROUNDS`] times, since the bars are a wall wide and rounding
+/// never cuts one.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the bridger's rules, each a length"
+)]
+pub fn bridge_and_round(
+    sheet: &[Shape],
+    holes: &[Shape],
+    wall: i32,
+    rc: i32,
+    hole_min: i64,
+    reach: f64,
+    cover: Option<(&[Shape], i32)>,
+    tol: i32,
+) -> Result<Vec<Shape>, OpError> {
+    let mut holes = holes.to_vec();
+    for round in 0..ROUNDS {
+        let bridged = bridge_holes(sheet, &holes, wall, rc, hole_min, reach, cover, tol)?;
+        // Re-opened round the bars, a hole can split at a neck and leave a
+        // plug thinner than a wall: cut back once more (it never cuts the
+        // sheet apart).
+        let cut = if bridged.bars.is_empty() {
+            bridged.holes
+        } else {
+            cut_back_thin(sheet, &bridged.holes, wall, rc, hole_min, tol)?
+        };
+        holes = round_points(&cut, wall, hole_min, tol)?;
+        if round + 1 == ROUNDS || boolean(sheet, &holes, Bool::Difference)?.len() <= 1 {
+            break;
+        }
+    }
+    Ok(holes)
+}
+
+/// How many times [`bridge_and_round`] bridges what rounding parts.
+pub const ROUNDS: usize = 3;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,6 +754,53 @@ mod tests {
         );
         // Barely any hole lost.
         assert!(total_area2(&round) * 100 > total_area2(&holes) * 99);
+    }
+
+    #[test]
+    fn an_island_held_by_pinches_is_bridged_when_rounding_parts_it() {
+        // Two holes, each a bar with a spike reaching across at top and
+        // bottom: the wood between the bars is held only where the
+        // spikes' blunt ends (half a millimetre) nearly meet, 1 mm apart. Too small a pinch for
+        // the thin-wood pass, so the sheet looks whole, but rounding the
+        // points closes it.
+        let sheet = vec![square(-50_000, -50_000, 100_000)];
+        let side = |s: i32| -> Shape {
+            let p = |x: i32, y: i32| Point::new(s * x, y);
+            let mut ring = vec![
+                p(-30_000, -30_000),
+                p(-20_000, -30_000),
+                p(-20_000, -26_000),
+                p(-500, -25_250),
+                p(-500, -24_750),
+                p(-20_000, -24_000),
+                p(-20_000, 24_000),
+                p(-500, 24_750),
+                p(-500, 25_250),
+                p(-20_000, 26_000),
+                p(-20_000, 30_000),
+                p(-30_000, 30_000),
+            ];
+            if area2(&ring) < 0 {
+                ring.reverse();
+            }
+            vec![ring]
+        };
+        let holes = vec![side(1), side(-1)];
+        let (wall, rc, min, tol) = (2_500, 1_300, 6_000_000, 10);
+        let holes = cut_back_thin(&sheet, &holes, wall, rc, min, tol).unwrap();
+        assert_eq!(boolean(&sheet, &holes, Bool::Difference).unwrap().len(), 1);
+        // Bridged then rounded once, as before: the island falls out.
+        let once = bridge_holes(&sheet, &holes, wall, rc, min, 1e9, None, tol).unwrap();
+        assert!(once.bars.is_empty());
+        let once = round_points(&once.holes, wall, min, tol).unwrap();
+        assert_eq!(boolean(&sheet, &once, Bool::Difference).unwrap().len(), 2);
+        // Bridged again after rounding: one sheet, no thin wood, no narrow
+        // gap.
+        let done = bridge_and_round(&sheet, &holes, wall, rc, min, 1e9, None, tol).unwrap();
+        let m = boolean(&sheet, &done, Bool::Difference).unwrap();
+        assert!(connectivity(&m).is_empty(), "{} pieces", m.len());
+        assert!(min_width(&m, wall - 100, tol).unwrap().is_empty());
+        assert!(min_gap(&m, 2_400, tol).unwrap().is_empty());
     }
 
     #[test]

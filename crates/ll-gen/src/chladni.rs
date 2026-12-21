@@ -31,7 +31,7 @@ use crate::lace::{circle, round};
 use crate::web::HOLE_MIN;
 use ll_core::arrange::faces::Face;
 use ll_core::arrange::{Opened, open_faces};
-use ll_core::bridge::{bridge_holes, cut_back_thin, round_points};
+use ll_core::bridge::{bridge_and_round, cut_back_thin};
 use ll_core::flatten::flatten;
 use ll_core::geom::Contour;
 use ll_core::ops::{Bool, OpError, Shape, boolean};
@@ -211,7 +211,9 @@ pub(crate) fn open_and_bridge(
     // open, joined the long way round, leaves a plug in it) is widened, then
     // the loose rings are tied back.
     let holes = cut_back_thin(&sheet, &opened.holes, wall, rc, HOLE_MIN, tol)?;
-    let bridged = bridge_holes(
+    // Bridged, cut back round the bars and, where two crests merge and
+    // the wood between them comes to a point, rounded.
+    opened.holes = bridge_and_round(
         &sheet,
         &holes,
         wall,
@@ -221,17 +223,6 @@ pub(crate) fn open_and_bridge(
         cover.map(|c| (c, gap)),
         tol,
     )?;
-    // Re-opened round the bars, a hole can split at a neck and leave a plug
-    // thinner than a wall: cut back once more (it never cuts the sheet
-    // apart).
-    let holes = if bridged.bars.is_empty() {
-        bridged.holes
-    } else {
-        cut_back_thin(&sheet, &bridged.holes, wall, rc, HOLE_MIN, tol)?
-    };
-    // Where two crests merge, the wood between them comes to a point:
-    // rounded.
-    opened.holes = round_points(&holes, wall, HOLE_MIN, tol)?;
     Ok(opened)
 }
 
