@@ -262,6 +262,22 @@ impl Heights {
         inside.get(k).copied().unwrap_or(0.5)
     }
 
+    /// The grid stretched to `n` × `n` samples (rows top first), each read
+    /// at its cell's middle: a depth map to look at whatever the photo's
+    /// shape.
+    #[must_use]
+    pub fn square_samples(&self, n: usize) -> Vec<f64> {
+        let mut out = Vec::with_capacity(n * n);
+        for j in 0..n {
+            for i in 0..n {
+                #[expect(clippy::cast_precision_loss, reason = "a small grid")]
+                let (fx, fy) = ((i as f64 + 0.5) / n as f64, (j as f64 + 0.5) / n as f64);
+                out.push(self.rel(fx, fy));
+            }
+        }
+        out
+    }
+
     /// The value at (`fx`, `fy`), each 0–1 across the grid (bilinear).
     fn rel(&self, fx: f64, fy: f64) -> f64 {
         #[expect(clippy::cast_precision_loss, reason = "a grid's sides")]

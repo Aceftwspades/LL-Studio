@@ -59,6 +59,7 @@ mod prefs;
 mod sign;
 mod soundwave;
 mod starmap;
+mod subject;
 mod tiles;
 mod view3d;
 
@@ -645,6 +646,11 @@ pub(crate) struct App {
     new_photo_path: String,
     /// The New piece window's photo laid out in depth planes (`ll_io::depth`).
     new_photo_depth: bool,
+    /// The New piece window's photo's subject, picked in the Subject
+    /// window: the photo's path and the mask (1 the subject).
+    new_subject: Option<(String, Arc<ll_gen::topo::Heights>)>,
+    /// The Subject window, while it's open.
+    picker: Option<subject::Picker>,
     /// "From an SVG…" is chosen in the New piece window.
     new_shape_svg: bool,
     /// The offcuts offered to the export in flight.
@@ -892,6 +898,8 @@ impl App {
             new_svg_path: String::new(),
             new_photo_path: String::new(),
             new_photo_depth: false,
+            new_subject: None,
+            picker: None,
             new_shape_svg: false,
             export_offcuts: Vec::new(),
             new_diameter: 260,
@@ -1394,6 +1402,13 @@ impl App {
                 })
             } else {
                 photo
+            };
+            // The subject picked in the Subject window, for this photo.
+            let photo = match &self.new_subject {
+                Some((p, mask)) if *p == path => {
+                    photo.map(|h| ll_gen::photo::with_subject(&h, mask))
+                }
+                _ => photo,
             };
             match photo {
                 Ok(h) => Some(Arc::new(h)),
@@ -3211,7 +3226,13 @@ impl App {
                     (_, "fill") => &["petals", "all"],
                     _ => &[],
                 };
-                if options.is_empty() {
+                if let Some((w, h)) = grid_size(t) {
+                    // A picture or a heightmap kept in the piece (a
+                    // photo's brightness, real ground): not for typing.
+                    let r = ui.weak(format!("picture data, {w} × {h} samples"));
+                    resp_value = None;
+                    r
+                } else if options.is_empty() {
                     // Free text (a shape's expression): a draft while you
                     // type, applied on Enter or on leaving the field.
                     let id = ui.make_persistent_id(("text-edit", family, key.0.clone()));
@@ -4074,6 +4095,7 @@ impl eframe::App for App {
         self.first_run_window(&ctx);
         self.palette_window(&ctx);
         self.new_piece_window(&ctx);
+        self.subject_window(&ctx);
         self.poll();
         self.take_dropped_svg(&ctx);
         if self.screen == Screen::Home {
@@ -4121,6 +4143,18 @@ impl App {
     }
 }
 
+/// The sides of a grid of samples kept as a band's text (a photo, a
+/// heightmap: `w h` then the samples), or `None` for ordinary text.
+fn grid_size(t: &str) -> Option<(usize, usize)> {
+    if t.len() < 64 {
+        return None;
+    }
+    let mut it = t.split_ascii_whitespace();
+    let w: usize = it.next()?.parse().ok()?;
+    let h: usize = it.next()?.parse().ok()?;
+    (it.take(w * h + 1).count() == w * h).then_some((w, h))
+}
+
 /// The depth of the photo at `path` (near 1), estimated by the model that
 /// comes with the install (`ll_io::depth`).
 fn photo_depth(path: &str) -> Result<ll_gen::topo::Heights, String> {
@@ -4149,6 +4183,23 @@ mod tests {
     use super::*;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
+
+    #[test]
+    fn picture_data_is_told_from_ordinary_text() {
+        let mut grid = "3 2".to_owned();
+        for k in 0..6 {
+            grid.push_str(&format!(" {}", 1000 + k));
+        }
+        grid.push_str(&" ".repeat(40));
+        assert_eq!(grid_size(&grid), Some((3, 2)));
+        assert_eq!(grid_size("3 2 1 2 3"), None);
+        assert_eq!(
+            grid_size(&format!("sin(x) * cos(y) {}", "+ 0".repeat(30))),
+            None
+        );
+        // Too few samples for its sides: text, not a grid.
+        assert_eq!(grid_size(&format!("9 9 {}", "1 ".repeat(40))), None);
+    }
 
     /// UI_DESIGN §10: open the screen, find every main control by name,
     /// and drive it. The engine runs for real (threads, stage jobs).

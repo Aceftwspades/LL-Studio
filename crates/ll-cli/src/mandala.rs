@@ -106,6 +106,13 @@ pub(crate) struct Options {
     /// `--subject FILE`: the photo's subject (a mask: white the subject),
     /// brought forward.
     pub(crate) subject: Option<String>,
+    /// `--subject-at U,V` and `--subject-not U,V`: clicks on the photo
+    /// (in ten-thousandths across and down) picking its subject with the
+    /// segmentation model, `true` for the subject.
+    pub(crate) subject_clicks: Vec<(u16, u16, bool)>,
+    /// `--subject-auto`: the segmentation model's first guess at the
+    /// subject, from what's nearest.
+    pub(crate) subject_auto: bool,
     /// `--photo FILE`: a photo stack (the photo's brightness; PNG or JPEG).
     pub(crate) photo: Option<String>,
     /// The `--photo` file's path (for `--depth-planes`, which reads its colours).
@@ -304,6 +311,8 @@ impl Default for Options {
             depth: None,
             depth_map: None,
             subject: None,
+            subject_clicks: Vec::new(),
+            subject_auto: false,
             texture: None,
             relief: false,
             lbrn2: None,
@@ -1712,6 +1721,32 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                         .encode(),
                 );
             }
+            "--subject-at" | "--subject-not" => {
+                let at = val
+                    .and_then(|v| {
+                        let (a, b) = v.split_once(',')?;
+                        Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?))
+                    })
+                    .filter(|(u, v)| (0.0..=1.0).contains(u) && (0.0..=1.0).contains(v))
+                    .ok_or_else(|| {
+                        format!(
+                            "{name} needs U,V: where on the photo, 0–1 across and down (0.5,0.4)"
+                        )
+                    })?;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "0–1 in ten-thousandths"
+                )]
+                let tt = |x: f64| libm::round(x * 10_000.0) as u16;
+                o.subject_clicks
+                    .push((tt(at.0), tt(at.1), name == "--subject-at"));
+            }
+            "--subject-auto" => {
+                o.subject_auto = true;
+                i += 1;
+                continue;
+            }
             "--dem" => {
                 let f = val.ok_or("--dem needs an elevation grid (.asc, ESRI ASCII)")?;
                 let text =
@@ -2511,6 +2546,21 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             );
         };
         o.depth_map = Some(crate::out::depth_map(photo, model.as_deref())?);
+    }
+    if !o.subject_clicks.is_empty() || o.subject_auto {
+        let Some(photo) = o.photo_path.as_deref() else {
+            return Err(
+                "--subject-at, --subject-not and --subject-auto pick a --photo's subject: they go with --photo".to_owned(),
+            );
+        };
+        if o.subject.is_some() {
+            return Err("--subject gives the subject as a mask: not with --subject-at, --subject-not or --subject-auto".to_owned());
+        }
+        o.subject = Some(crate::out::subject_map(
+            photo,
+            &o.subject_clicks,
+            o.depth_map.as_deref(),
+        )?);
     }
     if o.slice.is_some() && !o.bambu_project {
         return Err("--slice slices the Bambu projects: it goes with --bambu-project".to_owned());

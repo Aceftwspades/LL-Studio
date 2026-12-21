@@ -125,6 +125,30 @@ impl App {
                     ui.checkbox(&mut self.new_photo_depth, "Depth planes")
                         .on_hover_text("Lay the photo out by how near things are instead: the nearest share of the picture on the front layer, each layer behind it the next share back, light and shade breaking each plane's edge. LL Studio estimates the depth on this computer (Depth Anything V2 Small, which comes with the install) when you press Create; it takes a few seconds");
                     ui.end_row();
+                    ui.label("Subject");
+                    ui.horizontal(|ui| {
+                        let path = self.new_photo_path.trim();
+                        let picked = self
+                            .new_subject
+                            .as_ref()
+                            .is_some_and(|(p, _)| p == path);
+                        if ui
+                            .button(if picked { "Change the subject…" } else { "Pick the subject…" })
+                            .on_hover_text("Click on what the photo is of, and it comes forward onto the front layers while the rest is set back. LL Studio picks it out on this computer (MobileSAM, which comes with the install)")
+                            .clicked()
+                        {
+                            self.pick_subject(ui.ctx());
+                        }
+                        if picked {
+                            ui.label("picked");
+                            if ui.small_button("Clear").clicked() {
+                                self.new_subject = None;
+                            }
+                        } else {
+                            ui.weak("none: the whole photo by its light and shade");
+                        }
+                    });
+                    ui.end_row();
                 }
                 // Ornaments are small; layered pieces 120–290 mm.
                 let range = if self.new_style == Style::Ornament {

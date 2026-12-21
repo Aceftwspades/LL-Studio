@@ -97,6 +97,72 @@ pub(crate) fn depth_map(photo: &str, model: Option<&str>) -> Result<String, Stri
         .ok_or_else(|| "--depth-planes: the depth came back empty".to_owned())
 }
 
+/// The subject of the photo at `photo` (encoded heights, 1 the subject),
+/// picked by the segmentation model that comes with the install
+/// (`ll_io::segment`) from `clicks` (ten-thousandths across and down, `true` the
+/// subject), or with none, its first guess: the middle of what's nearest,
+/// from `depth` (encoded, near 1) or the depth model if it's there, or
+/// the picture's centre.
+///
+/// # Errors
+/// If a model or the photo can't be read, or the model fails.
+pub(crate) fn subject_map(
+    photo: &str,
+    clicks: &[(u16, u16, bool)],
+    depth: Option<&str>,
+) -> Result<String, String> {
+    use ll_io::segment;
+    let places = segment::default_locations();
+    let path = ll_io::depth::find(&places).ok_or_else(|| {
+        format!(
+            "picking the subject needs the segmentation model ({}), which comes with the install, and it wasn't found ({})",
+            segment::MODEL_FILE,
+            places
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })?;
+    let net = segment::Model::load(&path).map_err(|e| format!("--subject-at: {e}"))?;
+    let bytes = std::fs::read(photo).map_err(|e| format!("--photo {photo}: {e}"))?;
+    let (w, h, px) = ll_io::photo::rgb(&bytes).map_err(|e| format!("--photo {photo}: {e}"))?;
+    let mut clicks: Vec<segment::Click> = clicks
+        .iter()
+        .map(|&(u, v, subject)| segment::Click {
+            u: f64::from(u) / 10_000.0,
+            v: f64::from(v) / 10_000.0,
+            subject,
+        })
+        .collect();
+    if clicks.is_empty() {
+        let depth = match depth {
+            Some(d) => Some(d.to_owned()),
+            None => ll_io::depth::find(&ll_io::depth::default_locations())
+                .and_then(|m| depth_map(photo, Some(&m.display().to_string())).ok()),
+        };
+        let grid = depth
+            .as_deref()
+            .and_then(ll_gen::topo::Heights::decode)
+            .map(|d| d.square_samples(DEPTH_GUESS));
+        clicks.push(segment::first_guess(
+            grid.as_ref().map(|v| (DEPTH_GUESS, v.as_slice())),
+        ));
+    }
+    let picture = net
+        .embed(w, h, &px)
+        .map_err(|e| format!("--subject-at: {e}"))?;
+    let (cw, ch, m) = net
+        .mask(&picture, &clicks)
+        .map_err(|e| format!("--subject-at: {e}"))?;
+    ll_gen::topo::Heights::from_levels(cw, ch, m, ll_gen::photo::PHOTO_MAX)
+        .map(|h| h.encode())
+        .ok_or_else(|| "--subject-at: the subject came back empty".to_owned())
+}
+
+/// The side of the depth grid the first guess looks at.
+const DEPTH_GUESS: usize = 64;
+
 /// A photo's brightness, PNG or JPEG ([`ll_io::photo::brightness`]).
 ///
 /// # Errors

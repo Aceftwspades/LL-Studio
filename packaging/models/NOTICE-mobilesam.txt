@@ -1,0 +1,15 @@
+mobile_sam.pt
+
+LL Studio's click-to-select subject (photo stacks) uses MobileSAM, by
+Chaoning Zhang, Dongshen Han, Yu Qiao, Jung Uk Kim, Sung-Ho Bae, Seungkyu
+Lee and Choong Seon Hong ("Faster Segment Anything: Towards Lightweight
+SAM for Mobile Applications", 2023), built on Segment Anything by Meta AI
+and TinyViT by Microsoft.
+
+The model file is distributed unmodified, as published at
+https://github.com/ChaoningZhang/MobileSAM (weights/mobile_sam.pt,
+commit f706ad9c4eb7f219c00d9050e46328518ffb65d2), under the Apache
+License, Version 2.0: see LICENSE-APACHE beside LL Studio, or
+https://www.apache.org/licenses/LICENSE-2.0.
+
+LL Studio runs it on your computer only; nothing is uploaded.

@@ -15,6 +15,8 @@ pub mod osm;
 pub mod photo;
 pub mod project_file;
 pub mod recovery;
+#[cfg(feature = "depth")]
+pub mod segment;
 pub mod slicer;
 pub mod svg_import;
 pub mod svg_layers;

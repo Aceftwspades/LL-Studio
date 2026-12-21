@@ -164,3 +164,12 @@ says why it matters and what to report. Remove an item once it's answered.
     inspector. Go through Design, Make and Export in the top bar, zoom
     and pan the Stack and Sheets views, and export once from Export. Say
     what is still confusing, repeated or missing.
+27. **Picking a photo's subject.** On the next Mac build, start a Photo
+    piece from New piece…, give it a photo of a person, a pet or an
+    object against a background, and press Pick the subject…. Say how
+    long the Subject window took to show its first guess, whether the
+    guess was the whole subject, and how many clicks (and right-clicks)
+    it took to get it right. Create it and say whether the subject
+    stands on the front layers with the background set back, and
+    whether any edge looks blocky (the mask is a quarter of the model's
+    1024-pixel input; say if that shows at your size).
