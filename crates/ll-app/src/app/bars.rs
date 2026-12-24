@@ -73,8 +73,7 @@ impl App {
         // In a space of its own, so the buttons after it never move.
         let (state, more) = match self.work.restored {
             Some(at) => {
-                let min = io::now_ms().saturating_sub(at) / 60_000;
-                let when = document::age(min);
+                let when = document::ago(at);
                 (
                     "restored",
                     format!("Autosaved {when}, and brought back. It isn't saved yet"),

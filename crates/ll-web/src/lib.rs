@@ -38,7 +38,7 @@ pub const STYLES: [(&str, Recipe); 13] = [
     ("Art deco sunburst", ll_gen::recipe::deco_piece),
     ("Hyperbolic tiling", ll_gen::recipe::hyperbolic_piece),
     ("Leaf veins", ll_gen::recipe::growth_piece),
-    ("Isohedral tessellation", ll_gen::recipe::isohedral_piece),
+    ("Isohedral tiling", ll_gen::recipe::isohedral_piece),
     ("Region fills", ll_gen::recipe::regionfill_piece),
 ];
 

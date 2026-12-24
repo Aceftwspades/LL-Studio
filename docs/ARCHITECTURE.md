@@ -164,7 +164,7 @@ Layer index grows toward the **front**; `i+1` is in front of `i`.
 | S12 | Nest | stack | all S7, stock (with grain axis), S1 | sheets (rotation 0/180° only on grain-directional stock, so grain angles are known before nesting) + fit issues | background | ✓ | per iteration |
 | S13 | Export | stack | S12, S7, **the complete Full-LOD issue set** (below), acks, adapter | file bytes (via `ll-export`) + **writer/linter issues on the final bytes** | background | ✗ | per file |
 | S14 | Mesh2D | layer | S7 | triangulated canvas mesh (`Arc`) | interactive | **pin** | per layer |
-| S15 | Thumbs | item | per kind: layer → S14; sheet → S7 + S12; history entry → its piece's S14 at coarse LOD | small RGBA | background | ✓ | per item |
+| S15 | Thumbs | item | per kind: layer → S14; sheet → S7 + S12; history entry → its piece's S14 at coarse LOD (small pictures of whole pieces are the app's: §10) | small RGBA | background | ✓ | per item |
 
 - **Stage inputs and keys come from one struct:**
   - Each stage function takes a single `&Inputs` struct implementing `Canon`.
@@ -222,8 +222,11 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
   - **Level of detail** (`Lod::{Coarse, Full}`):
     - LOD is an input to every stage key from S2 on.
     - While dragging, the coordinator schedules Coarse (Finalize pass-through, no S10/S10b); on gesture end, Full.
+    - **A look that's begun during a drag is finished and shown** before the next one starts, on the newest rev by then. Starting again at every change would show nothing until the mouse stood still. Work the newer rev doesn't need is cancelled as soon as the look is out.
+    - **With more than one layer to make, a Coarse look comes before the Full one** outside a drag too: it takes about a quarter to a half of the time. The UI never lets it replace a Full result of the same rev.
     - S10, S10b, S12 and S13 accept only Full.
     - Coarse entries are never pinned.
+- **Another document in the same engine** (`Msg::Open { document, rev, gesture }`): the New piece window looks at one piece after another this way, sharing the cache; Create hands its engine to the editor with the piece, so nothing is worked out twice. The document starts without undo, at a rev above any used so far.
 - **The coordinator owns the cache; workers never touch it.**
   - The coordinator schedules a stage only when all inputs are present (topological order), passes the inputs as `Arc`s, and inserts the outputs.
   - The cache has no locks, so it can't be poisoned [✓ the round-15 deadlock is designed out].
@@ -317,10 +320,14 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
 | `project.ron` | the project model: human-diffable, migrated |
 | `history.ron` | starred history entries + acks (migrated with the same `Piece` migrations) |
 | `sources/` | imported SVG, audio, CSV, verbatim |
-| `thumbs/` | history and recent-file thumbnails (derived, small) |
+| `thumbs/` | history thumbnails (derived, small; not written yet) |
 | `exports.ron` | per exported file: hash of the SVG bytes, app version, project format, engine fingerprint, date |
 
 - **No geometry inside the zip.** Derived geometry goes to the **per-user cache directory** (`<cache dir>/<project id>/<build id>/geometry.postcard`). It is written on explicit save, capped (Preference "disk geometry cache", default 512 MB, LRU across projects), discarded on a build mismatch and never migrated.
+- **Small pictures** of projects, samples and styles aren't in the zip either (`ll_io::shelf`, `ll-app/src/app/pictures.rs`):
+  - They're PNGs in the user's cache folder: `~/Library/Caches/LL Studio/pictures` on a Mac, `%LOCALAPPDATA%\LL Studio\pictures` on Windows, `~/.cache/ll-studio/pictures` elsewhere. Anybody may clear it; they're made again.
+  - A picture's name is a digest of the project file's bytes, the engine's fingerprint (every stage version) and a number for how pictures are drawn. So a stale one can't be shown, and a project sent by somebody else gets a picture too.
+  - The folder is kept under 64 MB, about 250 pictures; those looked at longest ago go first.
 - After an engine change, a reopened project whose regenerated SVG bytes differ from `exports.ron` shows: "Geometry changed since your last export (engine updated). Review before cutting."
 - **Compatibility promise** (project files **and** user profile files):
   - **Before 1.0:** an app opens every format ≥ `MIN_READABLE_FORMAT`, which each MINOR release sets to the first format of the previous minor, and migrates it. Older files get a message naming the release that can open them.
@@ -385,8 +392,8 @@ pub struct ViewModel {
 ```rust
 pub struct ShellState {
     pub screen: Screen,                                   // Home | FirstRun(step) | Project(ProjectId) | Calibration | Preferences
-    pub recents: Vec<RecentEntry>,                        // name, path, thumb, last opened
-    pub first_cut: FirstCutProgress,                      // ① test cut done (calibration has Tested ✓ for the first-run wood), ② first ornament export done, ③ opened; dismissed
+    pub recent: Vec<String>,                              // paths opened or saved, newest first; names, dates and pictures come from the files
+    pub first_cut_dismissed: bool,                        // the rest is read off: ① the wood in use is Tested, ② and ③ their pieces' export folders exist
     pub pending_tests: Vec<PendingTestCut>,               // started (file saved) without results
     pub prefs: Preferences, pub profiles: ProfileIndex,
     pub recovery: Vec<RecoveryCandidate>,                 // stale-lock sidecars only (§10)

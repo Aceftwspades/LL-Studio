@@ -41,6 +41,9 @@ impl App {
             return;
         }
         self.notices.changed();
+        if std::mem::take(&mut self.work.export_waits) {
+            self.tell("Not exported: the piece changed first.");
+        }
         self.seq += 1;
         self.engine.send(Msg::Edit {
             seq: self.seq,
@@ -80,9 +83,11 @@ impl App {
         };
         self.hidden.clear();
         self.solo = None;
+        let name = self.name_after(&recipe);
         self.send_edit(Edit::Remake {
             piece: Arc::new(piece),
             recipe: Arc::new(recipe),
+            name,
         });
     }
 

@@ -169,11 +169,11 @@ impl App {
         }
         let size = ("Size", "The piece's diameter");
         // The New piece window's size, which can be an ornament's.
-        let mut mm = f64::from(self.new_diameter.clamp(120, 290));
+        let mut mm = f64::from(self.new.mm.clamp(120, 290));
         if amount(ui, size, &mut mm, 120.0..=290.0, (0, " mm")) {
             #[expect(clippy::cast_possible_truncation, reason = "120 to 290")]
             let mm = mm.round() as i32;
-            self.new_diameter = mm;
+            self.new.mm = mm;
         }
         tally(ui, ("Layers", ""), &mut m.layers, 2..=4);
         ui.row("Title", |ui, id| {
@@ -183,7 +183,7 @@ impl App {
                 .on_hover_text("The place's name, scored along the bottom of the frame");
         });
         ui.add_space(4.0);
-        let diameter = self.new_diameter.clamp(120, 290) * 1_000;
+        let diameter = self.new.mm.clamp(120, 290) * 1_000;
         let m = &self.map;
         let key = format!(
             "{}|{:?}|{}|{}|{}|{}",

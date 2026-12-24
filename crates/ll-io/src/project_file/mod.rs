@@ -5,7 +5,7 @@
 //! | `project.ron` | the project model (migrated) |
 //! | `history.ron` | acknowledgements + starred history (migrated with the model) |
 //! | `sources/…` | imported files, verbatim |
-//! | `thumbs/…` | small derived thumbnails |
+//! | `thumbs/…` | small derived thumbnails of the history (not written yet) |
 //! | `exports.ron` | hashes of exported files (from S13) |
 //!
 //! No geometry is stored in the file. Writing is deterministic: fixed entry

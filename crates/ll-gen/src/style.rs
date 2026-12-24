@@ -192,7 +192,7 @@ impl Style {
         match self {
             Style::Lace => "Lace mandala",
             Style::Vortex => "Vortex",
-            Style::Aligned => "Aligned (for gluing)",
+            Style::Aligned => "Aligned spokes",
             Style::Rosette => "Rosette",
             Style::Ornament => "Ornament",
             Style::Islamic => "Islamic stars",
@@ -209,7 +209,7 @@ impl Style {
             Style::Julia => "Julia tunnel",
             Style::Chladni => "Chladni figures",
             Style::Ripple => "Ripples",
-            Style::Shape => "Shape (SDF)",
+            Style::Shape => "Shape contours",
             Style::Folk => "Folk paper-cut",
             Style::Landscape => "Landscape",
             Style::Maze => "Maze",
@@ -221,11 +221,92 @@ impl Style {
             Style::Deco => "Art deco sunburst",
             Style::Hyperbolic => "Hyperbolic tiling",
             Style::Growth => "Leaf veins",
-            Style::Isohedral => "Isohedral tessellation",
+            Style::Isohedral => "Isohedral tiling",
             Style::RegionFill => "Region fills",
             Style::Kolam => "Kolam",
             Style::Topo => "Topographic relief",
             Style::Photo => "Photo",
+        }
+    }
+
+    /// What it looks like, in a line.
+    #[must_use]
+    pub const fn about(self) -> &'static str {
+        match self {
+            Style::Lace => {
+                "Rings of fine twisted webbing, deeper toward the middle, with a Flower of Life at the back."
+            }
+            Style::Rosette => {
+                "Bands of petals, stars and arches, with another motif on every layer."
+            }
+            Style::Islamic => "Interlaced star patterns, as on tiled walls and carved screens.",
+            Style::Voronoi => {
+                "An organic net, like cells under a microscope or a dragonfly's wing."
+            }
+            Style::Sunflower => "A net laid out along the spirals of a sunflower's head.",
+            Style::Guilloche => {
+                "Crossing waves and spirals, as engraved on banknotes and watch dials."
+            }
+            Style::Apollonian => "Circles packed between circles, smaller and smaller.",
+            Style::Doyle => {
+                "Spirals of round holes growing outwards, each a stepped bowl you look down into."
+            }
+            Style::Bokeh => {
+                "Dots, fine at the back and large at the front, that glow when it's lit from behind."
+            }
+            Style::Kumiko => "The hemp-leaf lattice of Japanese screens, on its frame.",
+            Style::Moire => "Fine gratings one behind another: the bands move as you walk past.",
+            Style::Fractal => {
+                "Squares within squares: the smallest are shallow, the largest go deepest."
+            }
+            Style::OpArt => {
+                "A checkerboard that seems to bulge, on two layers that fill each other's gaps."
+            }
+            Style::Julia => "Smooth windows, one inside another, down onto a Julia set.",
+            Style::Chladni => {
+                "The lines that sand gathers in on a ringing plate, a higher note on every layer."
+            }
+            Style::Ripple => {
+                "Rings from drops in still water, each layer cut at another height of the waves."
+            }
+            Style::Shape => "One shape's outline, growing step by step toward the front.",
+            Style::Folk => "Petals and dots, as in Polish paper-cuts, opening toward the front.",
+            Style::Landscape => {
+                "A sun and birds over mountains and hills, stained darker toward the front."
+            }
+            Style::Maze => "Round mazes one behind another, the coarse one in front.",
+            Style::Quasicrystal => "Star patterns that never quite repeat, finer toward the back.",
+            Style::Reaction => {
+                "Winding shapes like brain coral, grown in a simulated chemical reaction."
+            }
+            Style::Lsystem => "A ring of little trees, grown branch by branch from a rule.",
+            Style::Knot => "Celtic ribbons woven over and under each other, ring inside ring.",
+            Style::Tracery => {
+                "The stone tracery of a gothic rose window. Lit from behind, it glows like one."
+            }
+            Style::Deco => "Fans and chevrons from the 1920s, spread like a sunburst.",
+            Style::Hyperbolic => {
+                "A tiling whose pieces shrink toward the edge, endlessly many in one circle."
+            }
+            Style::Growth => "Veins branching out to the edge, as in a leaf held up to the light.",
+            Style::Isohedral => "One curved tile that fits copies of itself without a gap.",
+            Style::RegionFill => "The piece split into parts, each with a pattern of its own.",
+            Style::Kolam => {
+                "Looping lines round a grid of dots, as drawn on South Indian doorsteps."
+            }
+            Style::Topo => "Land cut along its contour lines, higher toward the front.",
+            Style::Photo => {
+                "Your own photo in layers: its light parts come forward, its shadows lie deep."
+            }
+            Style::Vortex => {
+                "Polygon windows, each turned a little from the last: a twisting shaft to the back."
+            }
+            Style::Aligned => {
+                "Straight spokes that line up through every layer, made for gluing flat."
+            }
+            Style::Ornament => {
+                "One lacy layer, small: for a tree, a window or a gift. Cut a whole set from one sheet."
+            }
         }
     }
 
@@ -252,18 +333,6 @@ impl Style {
             (least..=most - 1, 1)
         } else {
             (least..=most, 0)
-        }
-    }
-
-    /// A new piece's name until it's given one.
-    #[must_use]
-    pub const fn untitled(self) -> &'static str {
-        match self {
-            Style::Ornament => "Untitled ornament",
-            Style::Landscape => "Untitled landscape",
-            Style::Topo => "Untitled relief",
-            Style::Photo => "Untitled photo",
-            _ => "Untitled mandala",
         }
     }
 }
@@ -443,6 +512,15 @@ mod tests {
             assert_eq!(Style::from_id(s.id()), Some(s));
         }
         assert_eq!(Style::from_id("hologram"), None);
+    }
+
+    #[test]
+    fn every_style_is_told_in_a_line() {
+        let all: BTreeSet<&str> = Style::ALL.iter().map(|s| s.about()).collect();
+        assert_eq!(all.len(), Style::ALL.len());
+        for a in all {
+            assert!((40..=100).contains(&a.len()) && a.ends_with('.'), "{a}");
+        }
     }
 
     /// The ids are in saved projects: a changed one would leave those

@@ -142,6 +142,98 @@ pub fn sample_portrait() -> Heights {
     Heights::from_samples(n, n, v, PHOTO_MAX).unwrap_or_else(|| unreachable!("a 96 × 96 grid"))
 }
 
+/// A made-up picture that shows what the style does: a cat sitting in
+/// front of the moon, 200 × 200. It reaches the bottom edge, so its layers
+/// hold on to the rim there and need no bars.
+#[must_use]
+pub fn sample_cat() -> Heights {
+    let n = 200_usize;
+    #[expect(clippy::cast_precision_loss, reason = "a small grid")]
+    let at = |k: usize| (k as f64 - 99.5) / 100.0;
+    let v = (0..n * n).map(|k| cat(at(k % n), at(k / n))).collect();
+    Heights::from_samples(n, n, v, PHOTO_MAX).unwrap_or_else(|| unreachable!("a 200 × 200 grid"))
+}
+
+/// How bright [`sample_cat`] is at `x`, `y` (−1 to 1, y down).
+fn cat(x: f64, y: f64) -> f64 {
+    use libm::hypot;
+    let sq = |a: f64| a * a;
+    let mix = |a: f64, b: f64, t: f64| a + (b - a) * t;
+    // 0 up to `a`, 1 from `b`, smooth between.
+    let step = |a: f64, b: f64, x: f64| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    // 1 where `d` is less than `edge`, 0 where it's more.
+    let under = |edge: f64, soft: f64, d: f64| 1.0 - step(edge - soft, edge + soft, d);
+    // How far `p` is from the line from `a` to `b`, and how far along it.
+    let line = |p: (f64, f64), a: (f64, f64), b: (f64, f64)| {
+        let d = (b.0 - a.0, b.1 - a.1);
+        let along = (p.0 - a.0) * d.0 + (p.1 - a.1) * d.1;
+        let t = (along / (sq(d.0) + sq(d.1))).clamp(0.0, 1.0);
+        (hypot(p.0 - a.0 - t * d.0, p.1 - a.1 - t * d.1), t)
+    };
+    // The night, lighter round the moon behind the right ear.
+    let moon = hypot(x - 0.36, y + 0.46);
+    let mut l = 0.03 + 0.20 * libm::exp(-(moon - 0.30).max(0.0) / 0.42);
+    l = mix(l, 0.43 - moon / 3.0, under(0.30, 0.02, moon));
+    // The cat is the same on both sides of its middle.
+    let y = y + 0.02;
+    let p = ((x + 0.03).abs(), y);
+    // Neck and shoulders, wider toward the bottom, with a white bib.
+    let half = 0.30 + 0.42 * step(0.22, 0.95, y);
+    let coat = 0.42 + 0.10 * step(0.0, 0.3, half - p.0);
+    let bib = p.0 - 0.13 - 0.16 * step(0.30, 0.90, y);
+    let body = mix(coat, 0.92, under(0.0, 0.03, bib));
+    l = mix(l, body, under(0.0, 0.02, (p.0 - half).max(0.18 - y)));
+    // The head, with ears that end in a point.
+    let (d, t) = line(p, (0.25, -0.14), (0.385, -0.50));
+    let ear = d - mix(0.20, 0.03, t);
+    let head = (hypot(p.0 / 0.47, y / 0.38) - 1.0) * 0.42;
+    if y > 0.0 {
+        // Its shadow on the coat.
+        l = mix(l, 0.30, under(0.03, 0.02, head) * step(0.10, 0.16, p.0));
+    }
+    let edge = ear.min(head);
+    let mut fur = 0.47 + 0.16 * (-edge / 0.30).clamp(0.0, 1.0);
+    let (d, t) = line(p, (0.285, -0.20), (0.375, -0.42));
+    fur = mix(fur, 0.10, under(mix(0.085, 0.012, t), 0.015, d));
+    // Stripes on the forehead and the cheeks.
+    for (a, b, wide) in [
+        ((0.0, -0.31), (0.0, -0.11), 0.026),
+        ((0.105, -0.29), (0.085, -0.13), 0.022),
+        ((0.46, 0.05), (0.30, 0.09), 0.020),
+        ((0.43, 0.17), (0.29, 0.17), 0.018),
+    ] {
+        let (d, t) = line(p, a, b);
+        fur = mix(fur, 0.12, under(wide * (1.0 - 0.5 * t), 0.012, d));
+    }
+    // White from the bridge of the nose to the chin.
+    let bridge = line(p, (0.0, -0.02), (0.0, 0.14)).0;
+    fur = mix(fur, 0.86, under(0.045, 0.02, bridge));
+    let cheek = hypot((p.0 - 0.085) / 0.135, (y - 0.215) / 0.105);
+    fur = mix(fur, 0.93, under(1.0, 0.12, cheek));
+    let chin = hypot(p.0 / 0.13, (y - 0.33) / 0.09);
+    fur = mix(fur, 0.93, under(1.0, 0.12, chin));
+    // Eyes: almonds that lean outward, with a slit.
+    let e = (p.0 - 0.20, y);
+    let (cos, sin) = (libm::cos(0.28), libm::sin(0.28));
+    let (u, v) = (e.0 * cos - e.1 * sin, e.0 * sin + e.1 * cos);
+    if u.abs() < 0.16 {
+        let eye = v.abs() - 0.095 * (1.0 - sq(u / 0.145)).max(0.0);
+        fur = mix(fur, 0.33, under(0.0, 0.012, eye));
+    }
+    let slit = hypot(e.0 / 0.034, e.1 / 0.080);
+    fur = mix(fur, 0.02, under(1.0, 0.15, slit));
+    // The nose, and the line down from it.
+    let nose = p.0 - 0.066 * (1.0 - (y - 0.110) / 0.085);
+    let nose = nose.max(0.110 - y).max(y - 0.195);
+    fur = mix(fur, 0.04, under(0.004, 0.008, nose));
+    let mouth = line(p, (0.0, 0.17), (0.0, 0.25)).0;
+    fur = mix(fur, 0.06, under(0.024, 0.006, mouth));
+    mix(l, fur, under(0.0, 0.02, edge))
+}
+
 /// The levels (‰) for a stack of `layers` cut from `photo`: layer i (1 the
 /// first in front of the backer) opens the darkest i/(n) of the picture
 /// inside the window, as a brightness quantile.
@@ -173,6 +265,29 @@ mod tests {
             })
             .collect();
         Heights::from_samples(64, 64, v, PHOTO_MAX).unwrap_or_else(|| unreachable!())
+    }
+
+    #[test]
+    fn the_sample_is_a_cat_that_reaches_the_bottom_edge() {
+        let c = sample_cat();
+        let lv = levels(&c, 5);
+        assert!(lv.is_sorted_by(|a, b| a < b), "{lv:?}");
+        let front = f64::from(lv[3]) / 1_000.0;
+        let (pupil, iris, nose, cheek) = (
+            c.at(0.17, -0.02),
+            c.at(0.25, -0.03),
+            c.at(-0.03, 0.11),
+            c.at(0.06, 0.20),
+        );
+        assert!(pupil < iris && iris < front, "{pupil} {iris} {front}");
+        assert!(nose < iris && cheek > front, "{nose} {cheek}");
+        // The front layer's wood goes from the face down to the rim.
+        for k in 0..20 {
+            let y = 0.32 + f64::from(k) * 0.034;
+            assert!(c.at(-0.03, y) > front, "a gap at {y}");
+        }
+        // The same on both sides of its middle, but for the night.
+        assert!((c.at(-0.23, 0.0) - c.at(0.17, 0.0)).abs() < 0.03);
     }
 
     #[test]

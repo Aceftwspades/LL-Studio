@@ -170,6 +170,15 @@ impl App {
     /// (the front one in its own wood, if set), and the stain plan's
     /// strengths.
     pub(super) fn look(&self, n: usize) -> (String, Vec<String>, Vec<f32>) {
+        self.look_with(n, self.finish)
+    }
+
+    /// [`Self::look`], stained as `finish` has it.
+    pub(super) fn look_with(
+        &self,
+        n: usize,
+        finish: Option<&str>,
+    ) -> (String, Vec<String>, Vec<f32>) {
         let own = self
             .profiles
             .as_ref()
@@ -179,8 +188,7 @@ impl App {
         if let (Some(f), Some(last)) = (self.front_material(), woods.last_mut()) {
             *last = format!("{} {}", f.id, f.name);
         }
-        let stain = self
-            .finish
+        let stain = finish
             .and_then(|f| ll_export::assembly::stain_strengths(f, n))
             .unwrap_or_else(|| vec![0.0; n]);
         (own, woods, stain)

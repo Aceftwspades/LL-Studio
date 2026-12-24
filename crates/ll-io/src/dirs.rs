@@ -5,6 +5,11 @@
 //! |---|---|---|---|
 //! | profiles | `%APPDATA%\LL Studio\profiles` | `~/Library/Application Support/LL Studio/profiles` | `$XDG_CONFIG_HOME/ll-studio/profiles` (`~/.config/…`) |
 //! | recovery | `%APPDATA%\LL Studio\recovery` | `~/Library/Application Support/LL Studio/recovery` | `$XDG_DATA_HOME/ll-studio/recovery` (`~/.local/share/…`) |
+//! | pictures | `%LOCALAPPDATA%\LL Studio\pictures` | `~/Library/Caches/LL Studio/pictures` | `$XDG_CACHE_HOME/ll-studio/pictures` (`~/.cache/…`) |
+//!
+//! The pictures ([`crate::shelf`]) can be thrown away at any time: they're
+//! made again. They're where each system expects such files, so backups
+//! leave them out.
 //!
 //! `LL_STUDIO_PROFILES` overrides the profile folder anywhere.
 
@@ -35,8 +40,8 @@ impl System {
     }
 }
 
-/// The user's folder for `kind` (`profiles` or `recovery`) on `sys`, from
-/// the environment `env` gives.
+/// The user's folder for `kind` (`profiles`, `recovery`, `pictures`, …) on
+/// `sys`, from the environment `env` gives.
 #[must_use]
 pub fn user_dir(kind: &str, sys: System, env: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     if kind == "profiles"
@@ -44,19 +49,25 @@ pub fn user_dir(kind: &str, sys: System, env: &dyn Fn(&str) -> Option<PathBuf>) 
     {
         return Some(d);
     }
+    let spare = kind == "pictures";
     match sys {
-        System::Windows => env("APPDATA").map(|a| a.join("LL Studio").join(kind)),
-        System::Mac => env("HOME").map(|h| {
-            h.join("Library")
-                .join("Application Support")
-                .join("LL Studio")
-                .join(kind)
-        }),
-        System::Other => {
-            let (var, rel) = if kind == "profiles" {
-                ("XDG_CONFIG_HOME", ".config")
+        System::Windows => {
+            let base = if spare { "LOCALAPPDATA" } else { "APPDATA" };
+            env(base).map(|a| a.join("LL Studio").join(kind))
+        }
+        System::Mac => {
+            let place = if spare {
+                "Caches"
             } else {
-                ("XDG_DATA_HOME", ".local/share")
+                "Application Support"
+            };
+            env("HOME").map(|h| h.join("Library").join(place).join("LL Studio").join(kind))
+        }
+        System::Other => {
+            let (var, rel) = match kind {
+                "profiles" => ("XDG_CONFIG_HOME", ".config"),
+                "pictures" => ("XDG_CACHE_HOME", ".cache"),
+                _ => ("XDG_DATA_HOME", ".local/share"),
             };
             let base = env(var).or_else(|| env("HOME").map(|h| h.join(rel)))?;
             Some(base.join("ll-studio").join(kind))
@@ -85,6 +96,7 @@ mod tests {
         let env = |k: &str| match k {
             "HOME" => Some(PathBuf::from("/Users/maker")),
             "APPDATA" => Some(PathBuf::from("C:/Users/maker/AppData/Roaming")),
+            "LOCALAPPDATA" => Some(PathBuf::from("C:/Users/maker/AppData/Local")),
             _ => None,
         };
         assert_eq!(
@@ -105,6 +117,20 @@ mod tests {
                 "/Users/maker/.local/share/ll-studio/recovery"
             ))
         );
+        // What can be made again is kept where backups don't look.
+        for (sys, dir) in [
+            (
+                System::Mac,
+                "/Users/maker/Library/Caches/LL Studio/pictures",
+            ),
+            (
+                System::Windows,
+                "C:/Users/maker/AppData/Local/LL Studio/pictures",
+            ),
+            (System::Other, "/Users/maker/.cache/ll-studio/pictures"),
+        ] {
+            assert_eq!(user_dir("pictures", sys, &env), Some(PathBuf::from(dir)));
+        }
         let over = |k: &str| (k == "LL_STUDIO_PROFILES").then(|| PathBuf::from("/tmp/p"));
         assert_eq!(
             user_dir("profiles", System::Mac, &over),

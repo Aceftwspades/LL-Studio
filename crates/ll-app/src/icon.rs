@@ -26,35 +26,45 @@ impl Icon {
     pub(crate) const CORNERS_OUT: Self = Self('\u{e1d0}');
     pub(crate) const CUBE: Self = Self('\u{e1da}');
     pub(crate) const DICE_FIVE: Self = Self('\u{e1ee}');
+    pub(crate) const DOTS_THREE: Self = Self('\u{e1fe}');
     pub(crate) const DOWNLOAD_SIMPLE: Self = Self('\u{e20c}');
     pub(crate) const EXPORT: Self = Self('\u{eaf0}');
     pub(crate) const EYE: Self = Self('\u{e220}');
     pub(crate) const EYE_SLASH: Self = Self('\u{e224}');
     pub(crate) const FILES: Self = Self('\u{e710}');
+    pub(crate) const FILE_SVG: Self = Self('\u{ed08}');
     pub(crate) const FOLDER_OPEN: Self = Self('\u{e256}');
     pub(crate) const GEAR_SIX: Self = Self('\u{e272}');
     pub(crate) const HAMMER: Self = Self('\u{e80e}');
+    pub(crate) const HEXAGON: Self = Self('\u{e2ae}');
     pub(crate) const HOUSE: Self = Self('\u{e2c2}');
     pub(crate) const INFO: Self = Self('\u{e2ce}');
+    pub(crate) const INTERSECT: Self = Self('\u{e2d2}');
+    pub(crate) const LAMP: Self = Self('\u{e638}');
     pub(crate) const LIST_CHECKS: Self = Self('\u{eadc}');
     pub(crate) const LOCK_SIMPLE: Self = Self('\u{e308}');
     pub(crate) const LOCK_SIMPLE_OPEN: Self = Self('\u{e30a}');
     pub(crate) const MAGNIFYING_GLASS: Self = Self('\u{e30c}');
+    pub(crate) const MAP_TRIFOLD: Self = Self('\u{e31a}');
     pub(crate) const MINUS: Self = Self('\u{e32a}');
+    pub(crate) const MOON_STARS: Self = Self('\u{e58e}');
     pub(crate) const PENCIL_SIMPLE: Self = Self('\u{e3b4}');
     pub(crate) const PLUS: Self = Self('\u{e3d4}');
+    pub(crate) const RULER: Self = Self('\u{e6b8}');
     pub(crate) const SHUFFLE: Self = Self('\u{e422}');
     pub(crate) const SQUARES_FOUR: Self = Self('\u{e464}');
     pub(crate) const STACK: Self = Self('\u{e466}');
     pub(crate) const TARGET: Self = Self('\u{e47c}');
+    pub(crate) const TEXT_AA: Self = Self('\u{e6ee}');
     pub(crate) const TRASH: Self = Self('\u{e4a6}');
     pub(crate) const WARNING: Self = Self('\u{e4e0}');
+    pub(crate) const WAVEFORM: Self = Self('\u{e802}');
     pub(crate) const X: Self = Self('\u{e4f6}');
     pub(crate) const X_CIRCLE: Self = Self('\u{e4f8}');
 
     /// Every icon the app uses.
     #[cfg(test)]
-    const ALL: [Self; 39] = [
+    const ALL: [Self; 50] = [
         Self::ARROW_COUNTER_CLOCKWISE,
         Self::ARROW_DOWN,
         Self::ARROW_LEFT,
@@ -70,28 +80,39 @@ impl Icon {
         Self::CORNERS_OUT,
         Self::CUBE,
         Self::DICE_FIVE,
+        Self::DOTS_THREE,
+        Self::DOWNLOAD_SIMPLE,
         Self::EXPORT,
         Self::EYE,
         Self::EYE_SLASH,
         Self::FILES,
+        Self::FILE_SVG,
         Self::FOLDER_OPEN,
         Self::GEAR_SIX,
         Self::HAMMER,
+        Self::HEXAGON,
         Self::HOUSE,
         Self::INFO,
+        Self::INTERSECT,
+        Self::LAMP,
         Self::LIST_CHECKS,
         Self::LOCK_SIMPLE,
         Self::LOCK_SIMPLE_OPEN,
         Self::MAGNIFYING_GLASS,
+        Self::MAP_TRIFOLD,
         Self::MINUS,
+        Self::MOON_STARS,
         Self::PENCIL_SIMPLE,
         Self::PLUS,
+        Self::RULER,
         Self::SHUFFLE,
         Self::SQUARES_FOUR,
         Self::STACK,
         Self::TARGET,
+        Self::TEXT_AA,
         Self::TRASH,
         Self::WARNING,
+        Self::WAVEFORM,
         Self::X,
         Self::X_CIRCLE,
     ];

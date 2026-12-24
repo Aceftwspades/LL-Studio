@@ -24,6 +24,21 @@ fn profile_dir() -> Option<PathBuf> {
     ll_io::dirs::this_user_dir("profiles")
 }
 
+/// The computer's cores, for how much to do at once.
+pub(crate) fn cores() -> usize {
+    std::thread::available_parallelism().map_or(2, std::num::NonZeroUsize::get)
+}
+
+/// The small pictures' folder: about 250 of them (never in tests).
+pub(crate) fn picture_shelf() -> Option<ll_io::shelf::Shelf> {
+    const CAP: u64 = 64 << 20;
+    if cfg!(test) {
+        return None;
+    }
+    let dir = ll_io::dirs::this_user_dir("pictures")?;
+    Some(ll_io::shelf::Shelf::new(dir, CAP))
+}
+
 /// Built-in profiles with the user's on top.
 pub(crate) fn profiles() -> Result<Builtins, String> {
     let mut b = builtins().map_err(|e| e.to_string())?;
@@ -329,6 +344,12 @@ pub(crate) fn free_title(dir: &str, name: &str) -> String {
     })
 }
 
+/// Whether a piece called `name` has been exported to the LL Studio folder
+/// `dir`: each has a folder of its own there.
+pub(crate) fn exported(dir: &str, name: &str) -> bool {
+    exists(&Path::new(dir).join(safe_name(name)))
+}
+
 /// Saves a project to `path`, under the file's own name; returns what was
 /// written. With `last` (what the file held when this window last read or
 /// wrote it), a file changed since then isn't replaced.
@@ -552,14 +573,12 @@ pub(crate) struct Found {
     pub(crate) name: String,
     /// Full path.
     pub(crate) path: PathBuf,
-    /// Minutes since it was last saved.
-    pub(crate) age_min: u64,
+    /// When it was last saved, Unix ms.
+    pub(crate) at: u64,
 }
 
-/// Project files in `dir` and the `recent` ones elsewhere, newest first (at
-/// most `max`).
-pub(crate) fn list_projects(dir: &str, recent: &[String], max: usize) -> Vec<Found> {
-    let now = std::time::SystemTime::now();
+/// Project files in `dir` and the `recent` ones elsewhere, newest first.
+pub(crate) fn list_projects(dir: &str, recent: &[String]) -> Vec<Found> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -576,23 +595,27 @@ pub(crate) fn list_projects(dir: &str, recent: &[String], max: usize) -> Vec<Fou
             paths.push(r);
         }
     }
-    let mut found: Vec<(std::time::SystemTime, Found)> = paths
+    let mut found: Vec<Found> = paths
         .into_iter()
-        .filter_map(|path| {
-            let modified = path.metadata().ok()?.modified().ok()?;
-            let age_min = now.duration_since(modified).map_or(0, |d| d.as_secs() / 60);
-            Some((
-                modified,
-                Found {
-                    name: stem(&path),
-                    path,
-                    age_min,
-                },
-            ))
+        .filter(|path| path.is_file())
+        .map(|path| Found {
+            name: stem(&path),
+            at: modified_ms(&path),
+            path,
         })
         .collect();
-    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.path.cmp(&b.1.path)));
-    found.into_iter().take(max).map(|(_, f)| f).collect()
+    found.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.path.cmp(&b.path)));
+    found
+}
+
+/// Copies a project under the next free name beside it; returns where.
+pub(crate) fn duplicate_project(path: &Path) -> Result<PathBuf, String> {
+    let failed = |e: &dyn std::fmt::Display| format!("Couldn't copy {}: {e}", stem(path));
+    let bytes = std::fs::read(path).map_err(|e| failed(&e))?;
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let to = project_path(dir, &free_title(&dir.to_string_lossy(), &stem(path)));
+    write_atomic(&to, &bytes).map_err(|e| failed(&e))?;
+    Ok(to)
 }
 
 /// Opens a project file: the project, and the file as it was read.
@@ -642,6 +665,16 @@ impl ShellState {
         self.recent.retain(|r| *r != path);
         self.recent.insert(0, path);
         self.recent.truncate(12);
+    }
+
+    /// The project at `from` is at `to` now.
+    pub(crate) fn renamed(&mut self, from: &Path, to: &Path) {
+        let (from, to) = (from.display().to_string(), to.display().to_string());
+        for r in &mut self.recent {
+            if *r == from {
+                r.clone_from(&to);
+            }
+        }
     }
 
     /// Takes `path` out of the recent projects.
@@ -752,13 +785,28 @@ mod tests {
         shell.remember(&there);
         shell.remember(&there);
         assert_eq!(shell.recent.len(), 3);
-        let mut names: Vec<String> = list_projects(&dir, &shell.recent, 9)
+        let mut names: Vec<String> = list_projects(&dir, &shell.recent)
             .into_iter()
             .map(|f| f.name)
             .collect();
         names.sort();
         assert_eq!(names, ["Here", "There"], "each once, and none that's gone");
-        assert_eq!(list_projects(&dir, &shell.recent, 1).len(), 1);
+        // A folder that's called like a project isn't one.
+        make_folder(&project_path(Path::new(&dir), "Folder"));
+        assert_eq!(list_projects(&dir, &shell.recent).len(), 2);
+    }
+
+    #[test]
+    fn a_copy_takes_the_next_free_name_and_leaves_the_rest_alone() {
+        let dir = default_export_dir();
+        let at = |n: &str| project_path(Path::new(&dir), n);
+        let saved = save_project(&at("Lotus"), None, &doc("A"), &Sources::new()).unwrap();
+        assert_eq!(duplicate_project(&at("Lotus")).unwrap(), at("Lotus 2"));
+        assert_eq!(duplicate_project(&at("Lotus")).unwrap(), at("Lotus 3"));
+        for name in ["Lotus", "Lotus 2", "Lotus 3"] {
+            assert_eq!(std::fs::read(at(name)).unwrap(), saved, "{name}");
+        }
+        assert!(duplicate_project(&at("Gone")).is_err());
     }
 
     #[test]

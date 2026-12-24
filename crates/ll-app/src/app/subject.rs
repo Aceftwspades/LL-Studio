@@ -8,6 +8,7 @@
 //! there too, or the picture's centre.
 
 use super::App;
+use super::new_piece::Mask;
 use super::window::Window;
 use crate::controls::{Controls, Primary, Tone};
 use crate::icon::Icon;
@@ -190,12 +191,7 @@ fn overlay((w, h, m): &(usize, usize, Vec<f64>)) -> egui::ColorImage {
 impl App {
     /// Opens the Subject window for the New piece window's photo.
     pub(super) fn pick_subject(&mut self) {
-        let path = self.new_photo_path.trim().to_owned();
-        if path.is_empty() {
-            self.new_problem = "Choose a photo first, or drop one on the window.".to_owned();
-            return;
-        }
-        self.new_problem.clear();
+        let path = self.new.photo.trim().to_owned();
         self.picker = Some(Picker::open(&self.ctx, &path));
         self.open_window(Window::Subject);
     }
@@ -281,7 +277,7 @@ impl App {
             let m = p.mask.take().and_then(|(w, h, v)| {
                 ll_gen::topo::Heights::from_levels(w, h, v, ll_gen::photo::PHOTO_MAX)
             });
-            done = Some(m.map(|m| (p.path.clone(), Arc::new(m))));
+            done = Some(m.map(|m| (p.path.clone(), Mask(Arc::new(m)))));
         }
         if ui
             .button("No subject")
@@ -310,7 +306,7 @@ impl App {
             }
         });
         if let Some(subject) = done {
-            self.new_subject = subject;
+            self.new.subject = subject;
             self.close_window();
         }
     }

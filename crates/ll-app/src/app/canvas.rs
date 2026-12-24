@@ -7,6 +7,7 @@
 //! Without wgpu (the OpenGL build, the tests) egui draws the same items,
 //! flat.
 
+use super::front::{self, Front};
 use super::tools::Thing;
 use super::{App, View, place_word};
 use crate::controls::{IconButton, Tone, floating};
@@ -21,7 +22,6 @@ use ll_engine::pipeline::Evaluation;
 use ll_mesh::Mesh2D;
 use ll_model::ids::{LayerId, ModelRev};
 use ll_model::issue::{IssueId, Severity};
-use ll_model::project::Assembly;
 use ll_render::flat::{Flat, Item, Look, Skin};
 
 /// The closest and the furthest the 2D views zoom (1: the piece fits).
@@ -34,9 +34,6 @@ const NAME: f32 = 22.0;
 const CROWD: usize = 40;
 /// Left for the toolbar under the piece.
 pub(super) const TOOLBAR: f32 = 56.0;
-/// The light behind a backlit piece, linear.
-const LAMP: [f32; 3] = [1.0, 0.78, 0.44];
-
 /// What the canvas keeps between frames.
 #[derive(Default)]
 pub(super) struct Canvas {
@@ -47,7 +44,7 @@ pub(super) struct Canvas {
 
 /// The pictures and what they're drawn from.
 #[derive(Default)]
-struct Gpu {
+pub(super) struct Gpu {
     flat: Option<Flat>,
     /// Whose meshes are on it.
     uploaded: Option<Whose>,
@@ -58,11 +55,11 @@ struct Gpu {
 
 /// What the meshes on the GPU are of.
 #[derive(Clone, Debug, PartialEq)]
-enum Whose {
+pub(super) enum Whose {
     /// The open piece's evaluation and parts.
     Piece((ModelRev, Lod), PartsKey),
-    /// What a tool made, the how-manieth.
-    Tool(u64),
+    /// What a tool made, or the New piece window's piece: the how-manieth.
+    Made(u64),
 }
 
 /// A picture on the GPU, and what it shows.
@@ -126,8 +123,8 @@ impl Gpu {
         shown.texture
     }
 
-    /// Paints `p` on the canvas.
-    fn show(
+    /// Paints `p`.
+    pub(super) fn show(
         &mut self,
         ui: &egui::Ui,
         rs: Option<&eframe::egui_wgpu::RenderState>,
@@ -135,12 +132,11 @@ impl Gpu {
         mut p: Picture,
         grain_along_x: bool,
     ) {
-        let c = colors(ui);
         let painter = ui.painter_at(p.rect);
         let ppp = ui.ctx().pixels_per_point();
         let rect = p.rect.round_to_pixels(ppp);
         let Some(rs) = rs else {
-            painter.rect_filled(rect, 0.0, c.canvas);
+            painter.rect_filled(rect, 0.0, p.ground);
             p.items.sort_by_key(|i| i.level);
             for i in &p.items {
                 let at = rect.min + vec2(i.at[0], i.at[1]);
@@ -156,7 +152,7 @@ impl Gpu {
         let look = Look {
             scale: p.scale * ppp,
             pitch: p.pitch * ppp,
-            ground: linear(c.canvas),
+            ground: linear(p.ground),
             shade: 0.62,
             grain_along_x,
         };
@@ -182,18 +178,6 @@ struct Parts {
 
 const OUTLINE: usize = 0;
 const SHEET: usize = 1;
-
-/// How bright layer `i` of `n` is drawn: the front in full light and those
-/// behind it dimmer step by step, so they read apart.
-#[expect(clippy::cast_precision_loss, reason = "at most 12 layers")]
-fn depth(i: usize, n: usize) -> f32 {
-    if n < 2 {
-        return 1.0;
-    }
-    let steps = (n - 1) as f32;
-    let back = (1.0 - 0.17 * steps).max(0.32);
-    back + (1.0 - back) * i as f32 / steps
-}
 
 /// Every mesh there is to draw: the outline, a sheet and the parts that
 /// aren't layers, then the layers.
@@ -257,13 +241,15 @@ fn on(shapes: &[ll_core::ops::Shape], (x, y): (f64, f64)) -> bool {
 
 /// Where a view's picture is on the screen and what it's made of, in
 /// points.
-struct Picture {
-    rect: Rect,
-    items: Vec<Item>,
+pub(super) struct Picture {
+    pub(super) rect: Rect,
+    /// Behind it all.
+    pub(super) ground: Color32,
+    pub(super) items: Vec<Item>,
     /// Points per µm.
-    scale: f32,
+    pub(super) scale: f32,
     /// Between levels, points.
-    pitch: f32,
+    pub(super) pitch: f32,
 }
 
 /// Words in the middle of an empty canvas: a heading, and a line about it.
@@ -292,9 +278,10 @@ pub(super) fn nothing_yet(ui: &egui::Ui, rect: Rect, name: &str, about: &str) {
 
 impl App {
     pub(super) fn canvas(&mut self, ui: &mut egui::Ui) {
-        // D: into 3D and back to the 2D view it came from (not while typing).
+        // D: into 3D and back to the 2D view it came from (not while typing,
+        // or with a window over the piece).
         let d = ui.input(|i| i.key_pressed(egui::Key::D) && i.modifiers.is_none());
-        if d && !ui.ctx().text_edit_focused() {
+        if d && !ui.ctx().text_edit_focused() && self.windows.top().is_none() {
             if self.view == View::Render3D {
                 self.view = self.view_2d;
             } else {
@@ -529,7 +516,12 @@ impl App {
 
     /// Each layer's own colour (its wood, stained by the plan), linear.
     fn tones(&self, n: usize) -> Vec<[f32; 3]> {
-        let (_, woods, stain) = self.look(n);
+        self.tones_with(n, self.finish)
+    }
+
+    /// [`Self::tones`], stained as `finish` has it.
+    pub(super) fn tones_with(&self, n: usize, finish: Option<&str>) -> Vec<[f32; 3]> {
+        let (_, woods, stain) = self.look_with(n, finish);
         woods
             .iter()
             .zip(stain)
@@ -544,9 +536,7 @@ impl App {
             .parts
             .as_ref()
             .and_then(|p| p.plan.as_ref().ok());
-        let mut out: Vec<[f32; 2]> = (0..n)
-            .map(|i| [i as f32 * 397.0, i as f32 * 211.0])
-            .collect();
+        let mut out = front::any_grain(n);
         for p in plan.into_iter().flatten() {
             if let PartKind::Layer(i) = p.kind
                 && let Some(g) = out.get_mut(i)
@@ -604,13 +594,14 @@ impl App {
         }
         let p = Picture {
             rect,
+            ground: colors(ui).canvas,
             items,
             scale,
             pitch: (self.thickness() as f32 * scale * 0.8).clamp(1.5, 24.0),
         };
         let (rs, along) = (self.render_state.as_ref(), !self.shell.grain_y);
         let gpu = &mut self.canvas.gpu;
-        gpu.show(ui, rs, (Whose::Tool(number), &all), p, along);
+        gpu.show(ui, rs, (Whose::Made(number), &all), p, along);
         let painter = ui.painter_at(rect);
         for (t, there, origin) in places {
             let wood = t.parts.first().map_or([0.5; 3], |p| p.1);
@@ -740,57 +731,35 @@ impl App {
         let centre = self.view_pos(rect, free.center());
         let n = e.layers.len();
         let (tones, grains) = (self.tones(n), self.grains(n));
+        let front = Front {
+            outline: OUTLINE,
+            back: self.layer_mesh(0),
+            tones: &tones,
+            grains: &grains,
+        };
         let at = (centre - rect.min).into();
-        let mut items = Vec::with_capacity(n + 1);
-        let mut level = 1;
-        if piece.make.backlit {
-            items.push(Item {
-                mesh: OUTLINE,
-                at,
-                level,
-                color: LAMP,
-                skin: Skin::Light,
-                grain: [0.0; 2],
-            });
-            level += 1;
-        }
-        let accent = linear(colors(ui).accent[0]);
-        for i in 0..n {
+        let mut items = front.items(piece.make.backlit, at, |i| {
             let id = piece.layers.get(i).map(|l| l.id);
-            if e.layers[i].mesh.is_none() || id.is_some_and(|id| !self.layer_shown(id)) {
-                continue;
-            }
-            let mut color = tones[i].map(|v| v * depth(i, n));
-            // The layer under the mouse in Layers, tinted to find it.
-            if self.hover_layer == Some(i) && n > 1 {
-                for (v, a) in color.iter_mut().zip(accent) {
+            e.layers[i].mesh.is_some() && id.is_none_or(|id| self.layer_shown(id))
+        });
+        // The layer under the mouse in Layers, tinted to find it.
+        if let Some(i) = self.hover_layer.filter(|_| n > 1) {
+            let mesh = self.layer_mesh(i);
+            let accent = linear(colors(ui).accent[0]);
+            for item in items.iter_mut().filter(|item| item.mesh == mesh) {
+                for (v, a) in item.color.iter_mut().zip(accent) {
                     *v += (a - *v) * 0.55;
                 }
             }
-            items.push(Item {
-                mesh: self.layer_mesh(i),
-                at,
-                level,
-                color,
-                skin: Skin::Wood,
-                grain: grains[i],
-            });
-            level += 1;
         }
-        // Between layers: the thickness and the gap, seen with the light
-        // rather high.
-        let gap = match piece.assembly {
-            Assembly::Spaced { gap } => gap.get(),
-            Assembly::Glued => 0,
-        };
-        let pitch = (self.thickness() + gap) as f32 * scale * 0.42;
         self.show(
             ui,
             Picture {
                 rect,
+                ground: colors(ui).canvas,
                 items,
                 scale,
-                pitch: pitch.clamp(1.0, 28.0),
+                pitch: front::pitch(&piece, self.thickness(), scale),
             },
         );
         self.pins(ui, resp, &e, centre, scale);
@@ -939,6 +908,7 @@ impl App {
             ui,
             Picture {
                 rect,
+                ground: colors(ui).canvas,
                 items,
                 scale,
                 pitch: (self.thickness() as f32 * scale * 0.8).clamp(1.5, 24.0),
@@ -1045,6 +1015,7 @@ impl App {
             ui,
             Picture {
                 rect,
+                ground: c.canvas,
                 items,
                 scale,
                 // A kerf wide: they're still in the sheet.
@@ -1171,16 +1142,6 @@ mod tests {
             let used = all.iter().fold(all[0], |u, r| u.union(*r));
             let (l, r) = (used.left() - area.left(), area.right() - used.right());
             assert!((l - r).abs() < 0.5, "{l} left, {r} right");
-        }
-    }
-
-    #[test]
-    fn the_front_is_brightest_and_every_layer_apart() {
-        for n in 1..=12 {
-            let d: Vec<f32> = (0..n).map(|i| depth(i, n)).collect();
-            assert!((d[n - 1] - 1.0).abs() < 1e-6, "{d:?}");
-            assert!(d.windows(2).all(|w| w[1] > w[0] + 0.05), "{d:?}");
-            assert!(d[0] >= 0.3, "{d:?}");
         }
     }
 

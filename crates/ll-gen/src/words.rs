@@ -61,7 +61,7 @@ pub const GROUPS: [(&str, &[(&str, &str)]); 5] = [
             ("kumiko", "Kumiko"),
             ("penrose", "Penrose tiles"),
             ("truchet", "Truchet arcs"),
-            ("isohedral", "Isohedral tessellation"),
+            ("isohedral", "Isohedral tiling"),
             ("multigrid", "Quasicrystal"),
             ("hyperbolic", "Hyperbolic tiling"),
             ("checker", "Op art squares"),

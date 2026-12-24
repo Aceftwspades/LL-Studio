@@ -39,10 +39,13 @@ const THICKNESS: i32 = 3_000;
 mod bars;
 mod canvas;
 mod checks;
+mod cost;
 mod cut_it;
 mod document;
 mod export;
 mod first_run;
+mod front;
+mod gallery;
 mod home;
 mod import;
 mod inlay;
@@ -53,13 +56,17 @@ mod map;
 mod new_piece;
 mod notices;
 mod palette;
+mod pictures;
 mod piece;
 mod prefs;
+mod preview;
 mod rail;
 mod sign;
 mod soundwave;
 mod starmap;
 mod subject;
+#[cfg(test)]
+mod testing;
 mod tiles;
 mod tools;
 mod view3d;
@@ -104,6 +111,15 @@ enum Screen {
     Tool(tools::Tool),
 }
 
+/// The wood new pieces are for until another's chosen.
+const DEFAULT_MATERIAL: &str = "ply-3mm-20w";
+
+/// The stain plan a style is made for, unless there's one already: a
+/// landscape's sky is light and it darkens toward the front.
+fn stain_for(style: Style) -> Option<&'static str> {
+    (style == Style::Landscape).then_some("ombre")
+}
+
 /// `layers` layers of `style`, `mm` across, spaced or glued.
 fn new_document(layers: u32, mm: i32, style: Style, glued: bool, wood: Wood) -> Document {
     let recipe = Recipe::new(style.id(), layers, um(mm * 1_000));
@@ -111,18 +127,18 @@ fn new_document(layers: u32, mm: i32, style: Style, glued: bool, wood: Wood) -> 
         // Only a photo's style has nothing to make without its picture.
         let gap = ll_gen::style::GAP;
         let piece = ll_gen::recipe::mandala_piece(layers, mm * 1_000, gap, wood);
-        document_of(piece, style.untitled())
+        document_of(piece, style.name())
     })
 }
 
-/// The document `recipe` makes in `wood`, spaced or glued; `None` when the
-/// recipe can't be made (a photo without its picture).
+/// The document `recipe` makes in `wood`, spaced or glued, named after its
+/// style; `None` when the recipe can't be made (a photo without its picture).
 fn made_document(recipe: Recipe, glued: bool, wood: Wood) -> Option<Document> {
     let mut piece = ll_gen::style::make(&recipe, wood)?;
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
     }
-    let name = Style::from_id(&recipe.style).map_or("Untitled", Style::untitled);
+    let name = Style::from_id(&recipe.style).map_or("Untitled", Style::name);
     let mut doc = document_of(piece, name);
     Arc::make_mut(&mut doc.project).recipe = Some(Arc::new(recipe));
     Some(doc)
@@ -202,12 +218,6 @@ pub(crate) struct App {
     /// The through-light share of the last full evaluation (backlit
     /// pieces), with the rev it was worked out for.
     through: Option<(ModelRev, f64)>,
-    /// New pieces are backlit (no back layer, a diffuser behind).
-    new_backlit: bool,
-    /// New pieces get the through-dots ring.
-    new_dots: bool,
-    /// An engrave texture on new pieces' back layer.
-    new_texture: Option<ll_gen::texture::Kind>,
     /// The wgpu device and renderer (None with the OpenGL renderer).
     render_state: Option<eframe::egui_wgpu::RenderState>,
     /// The 3D view.
@@ -220,42 +230,23 @@ pub(crate) struct App {
     seq: u64,
     gesture: Option<GestureId>,
     next_gesture: u64,
-    /// The layers of wood and the size in mm picked for new pieces
-    /// ([`App::new_measures`]: what the style makes of them).
-    new_layers: u32,
-    new_diameter: i32,
-    new_style: Style,
-    new_glued: bool,
-    new_rect: bool,
-    /// The SVG shape for new pieces (its path, imported at the size it was
-    /// read at); `None`: round or rectangle.
-    new_svg: Option<(
-        String,
-        ll_io::svg_import::Imported,
-        Vec<ll_model::project::Region>,
-    )>,
-    /// Region fills for new silhouette pieces ("" family = none).
-    region_fills: Vec<ll_model::recipe::Fill>,
-    /// The SVG path typed in the New piece window.
-    new_svg_path: String,
-    /// The New piece window's photo (a PNG) for the Photo style.
-    new_photo_path: String,
-    /// The New piece window's photo laid out in depth planes (`ll_io::depth`).
-    new_photo_depth: bool,
-    /// The New piece window's photo's subject, picked in the Subject
-    /// window: the photo's path and the mask (1 the subject).
-    new_subject: Option<(String, Arc<ll_gen::topo::Heights>)>,
+    /// What a new piece starts from, the styles to choose from, and, while
+    /// its window is open, the piece itself (new_piece.rs).
+    new: new_piece::New,
+    gallery: gallery::Gallery,
+    preview: Option<preview::Preview>,
+    preview_gpu: canvas::Gpu,
+    /// Small pictures of styles, samples and projects.
+    pictures: pictures::Pictures,
+    /// Home's projects.
+    projects: home::Projects,
     /// The Subject window, while it's open.
     picker: Option<subject::Picker>,
-    /// "From an SVG…" is chosen in the New piece window.
-    new_shape_svg: bool,
     /// The offcuts offered to the export in flight.
     export_offcuts: Vec<ll_model::offcut::Offcut>,
     export_dir: String,
     /// What's being said (notices.rs).
     notices: notices::Notices,
-    /// Why the New piece window couldn't make its piece.
-    new_problem: String,
     /// What the last export wrote and what to do with it, a line for each
     /// thing (Export).
     exported: Vec<String>,
@@ -378,11 +369,8 @@ impl App {
     /// A new window with a 5-layer, 260 mm mandala.
     pub(crate) fn new(ctx: &egui::Context) -> Self {
         let doc = new_document(5, 260, Style::Lace, false, Wood::PLY);
-        let workers = std::thread::available_parallelism()
-            .map_or(2, std::num::NonZeroUsize::get)
-            .saturating_sub(2);
-        let engine = Engine::start(doc.clone(), ctx, workers);
-        let engine_rev = engine.first_rev;
+        let engine = Engine::start(doc.clone(), ctx);
+        let engine_rev = engine.rev();
         let mut notices = notices::Notices::default();
         let profiles = io::profiles()
             .map_err(|e| {
@@ -402,7 +390,7 @@ impl App {
             material: shell
                 .material
                 .clone()
-                .unwrap_or_else(|| "ply-3mm-20w".to_owned()),
+                .unwrap_or_else(|| DEFAULT_MATERIAL.to_owned()),
             doc: Arc::new(doc),
             rev: engine_rev,
             steps: (0, 0),
@@ -414,9 +402,6 @@ impl App {
             window_title: String::new(),
             eval: None,
             through: None,
-            new_backlit: false,
-            new_dots: false,
-            new_texture: None,
             render_state: None,
             view3d: view3d::View3D::default(),
             canvas: canvas::Canvas::default(),
@@ -425,26 +410,19 @@ impl App {
             seq: 0,
             gesture: None,
             next_gesture: 1,
-            new_layers: 5,
-            new_style: Style::Lace,
-            new_glued: false,
-            new_rect: false,
-            new_svg: None,
-            region_fills: Vec::new(),
-            new_svg_path: String::new(),
-            new_photo_path: String::new(),
-            new_photo_depth: false,
-            new_subject: None,
+            new: new_piece::New::default(),
+            gallery: gallery::Gallery::default(),
+            preview: None,
+            preview_gpu: canvas::Gpu::default(),
+            pictures: pictures::Pictures::none(),
+            projects: home::Projects::default(),
             picker: None,
-            new_shape_svg: false,
             export_offcuts: Vec::new(),
-            new_diameter: 260,
             export_dir: shell
                 .export_dir
                 .clone()
                 .unwrap_or_else(io::default_export_dir),
             notices,
-            new_problem: String::new(),
             exported: Vec::new(),
             recovery: io::recovery_root().map(Recovery::new),
             held: None,
@@ -516,6 +494,9 @@ impl App {
 
     /// The wgpu device for the 3D view (from eframe's creation context).
     pub(crate) fn with_render_state(mut self, rs: Option<eframe::egui_wgpu::RenderState>) -> Self {
+        if let Some(rs) = &rs {
+            self.pictures = pictures::Pictures::new(rs, &self.ctx, home::samples());
+        }
         self.render_state = rs;
         self
     }
@@ -659,7 +640,8 @@ impl App {
     /// of two woods'.
     fn limits(&self) -> Option<ProfilesIn> {
         let m = self.profiles.as_ref()?.material(&self.material)?;
-        let own = ProfilesIn::new(m, self.thickness());
+        let mut own = ProfilesIn::new(m, self.thickness());
+        own.grain_along_x = !self.shell.grain_y;
         Some(match self.front_material() {
             Some(f) => own.strictest(&ProfilesIn::new(&f, self.thickness())),
             None => own,
@@ -674,10 +656,14 @@ impl App {
 
     /// The woods for export: the front layer in its own wood, if set.
     fn woods(&self) -> ll_engine::export::Woods {
+        self.woods_for(self.doc.project.piece.layers.len())
+    }
+
+    /// [`Self::woods`] for a piece of `n` layers.
+    fn woods_for(&self, n: usize) -> ll_engine::export::Woods {
         let Some(f) = self.front_material() else {
             return ll_engine::export::Woods::default();
         };
-        let n = self.doc.project.piece.layers.len();
         let mut of_layer = vec![0; n];
         if let Some(last) = of_layer.last_mut() {
             *last = 1;
@@ -719,21 +705,15 @@ impl App {
     }
 
     fn send_profiles(&mut self) {
-        let m = self
-            .profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material))
-            .cloned();
-        match m {
-            Some(m) => self.engine.send(Msg::SetProfiles({
-                let mut p = ProfilesIn::new(&m, self.thickness());
-                p.grain_along_x = !self.shell.grain_y;
-                // A front in another wood: checked with the stricter rules.
-                if let Some(f) = self.front_material() {
-                    p = p.strictest(&ProfilesIn::new(&f, self.thickness()));
+        match self.limits() {
+            Some(p) => {
+                self.engine.send(Msg::SetProfiles(p));
+                // What was found for the last wood is to be found again.
+                if let Some((_, lod, _)) = &mut self.eval {
+                    *lod = Lod::Coarse;
                 }
-                p
-            })),
+                self.through = None;
+            }
             None => self.fail(format!("There's no wood called {}.", self.material)),
         }
     }
@@ -781,11 +761,12 @@ impl App {
             return;
         }
         if let Some(p) = find(&["png", "jpg", "jpeg"]) {
-            self.new_photo_path = p.display().to_string();
-            self.new_style = Style::Photo;
+            self.new.photo = p.display().to_string();
+            self.new.style = Style::Photo;
+            self.gallery.reveal();
         } else if let Some(p) = find(&["svg"]) {
-            self.new_svg_path = p.display().to_string();
-            self.new_shape_svg = true;
+            self.new.drawing = p.display().to_string();
+            self.new.shape = new_piece::Shape::Drawing;
         } else {
             self.fail(
                 "LL Studio opens projects (.llproj), photos (.png or .jpg) and drawings (.svg).",
@@ -795,103 +776,8 @@ impl App {
         self.open_window(window::Window::NewPiece);
     }
 
-    /// Reads the New piece window's SVG when "From an SVG" is chosen (at the
-    /// current size); or says why it can't be used.
-    fn load_new_svg(&mut self) -> Result<(), String> {
-        if !self.new_shape_svg {
-            self.new_svg = None;
-            return Ok(());
-        }
-        let path = self.new_svg_path.trim().to_owned();
-        if path.is_empty() {
-            return Err("Choose an .svg file first, or drop one on the window.".to_owned());
-        }
-        let text = io::read_text(&path)?;
-        let (shape, regions) =
-            ll_io::svg_import::silhouette_regions(&text, self.new_measures().0 * 1_000)
-                .map_err(|e| format!("{path}: {e}"))?;
-        // Keep the fills of regions the new file still has.
-        self.region_fills
-            .retain(|f| regions.iter().any(|(name, _)| *name == f.region));
-        self.new_svg = Some((path, shape, regions));
-        Ok(())
-    }
-
-    /// The piece the New piece window describes; or why its photo can't be
-    /// used.
-    fn new_piece(&mut self) -> Result<document::Opening, String> {
-        // A landscape is stained atmospherically (light sky, darker toward
-        // the front) unless a plan is already chosen.
-        if self.new_style == Style::Landscape && self.finish.is_none() {
-            self.finish = Some("ombre");
-        }
-        let photo = if self.new_style == Style::Photo {
-            let path = self.new_photo_path.trim().to_owned();
-            if path.is_empty() {
-                return Err("Choose a photo first, or drop one on the window.".to_owned());
-            }
-            let photo = io::read_bytes(&path)
-                .and_then(|b| ll_io::photo::brightness(&b).map_err(|e| format!("{path}: {e}")))
-                .and_then(|(w, h, v)| {
-                    ll_gen::topo::Heights::from_samples(w, h, v, ll_gen::photo::PHOTO_MAX)
-                        .ok_or_else(|| format!("{path}: the picture is too small"))
-                });
-            let photo = if self.new_photo_depth {
-                photo.and_then(|h| {
-                    let depth = photo_depth(&path)?;
-                    Ok(ll_gen::photo::with_depth(
-                        &h,
-                        &depth,
-                        ll_gen::photo::DEPTH_DETAIL,
-                    ))
-                })
-            } else {
-                photo
-            };
-            // The subject picked in the Subject window, for this photo.
-            let photo = match &self.new_subject {
-                Some((p, mask)) if *p == path => {
-                    photo.map(|h| ll_gen::photo::with_subject(&h, mask))
-                }
-                _ => photo,
-            };
-            Some(Arc::from(photo?.encode()))
-        } else {
-            None
-        };
-        let (mm, layers) = self.new_measures();
-        let mm = mm * 1_000;
-        // A diffuser takes a layer's place.
-        let (_, more) = self.new_style.wooden_layers(self.new_backlit);
-        let recipe = Recipe {
-            rect: self.new_rect,
-            backlit: self.new_backlit,
-            dots: self.new_dots,
-            texture: self.new_texture.map(|t| t.name().to_owned()),
-            shape: self.new_svg.as_ref().map(|(_, (points, w, h), regions)| {
-                Arc::new(ll_model::recipe::Shape {
-                    points: points.clone(),
-                    w: um(*w),
-                    h: um(*h),
-                    regions: regions.clone(),
-                    at: um(mm),
-                })
-            }),
-            fills: self
-                .region_fills
-                .iter()
-                .filter(|f| !f.family.is_empty())
-                .cloned()
-                .collect(),
-            photo,
-            ..Recipe::new(self.new_style.id(), layers + more, um(mm))
-        };
-        made_document(recipe, self.new_glued, self.wood())
-            .map(document::Opening::made)
-            .ok_or_else(|| "That picture couldn't be read.".to_owned())
-    }
-
     fn poll(&mut self) {
+        let mut checked = false;
         for u in self.engine.poll() {
             match u {
                 Update::Committed {
@@ -916,6 +802,7 @@ impl App {
                     if newer {
                         self.eval = Some((rev, lod, evaluation));
                     }
+                    checked = (rev, lod) == (self.rev, Lod::Full);
                 }
                 Update::ExportedSheets {
                     sheets,
@@ -923,6 +810,14 @@ impl App {
                     steps,
                     ..
                 } => self.write_sheets(&sheets, glue_maps, steps),
+                Update::ExportBlocked(why)
+                    if why.contains(&ll_engine::export::Blocked::NotFull) =>
+                {
+                    // Whatever was finished before this is out of date.
+                    checked = false;
+                    self.work.export_waits = true;
+                    self.tell("Exporting as soon as the checks are done.");
+                }
                 Update::ExportBlocked(why) => {
                     use ll_engine::export::Blocked;
                     let words = why
@@ -949,6 +844,9 @@ impl App {
                 Update::Autosave { document, .. } => self.autosave(&document),
                 Update::EditAck(_) | Update::Exported { .. } => {}
             }
+        }
+        if checked && std::mem::take(&mut self.work.export_waits) {
+            self.export_sheets();
         }
         // Only now: another piece brings another engine, and none of these
         // updates are about it.
@@ -1713,8 +1611,12 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.pictures.poll();
         self.shortcuts();
         self.show_window();
+        if !self.windows.holds(window::Window::NewPiece) {
+            self.preview = None;
+        }
         if !self.recovery_dialog() {
             self.first_run();
         }
@@ -1723,8 +1625,11 @@ impl eframe::App for App {
         self.take_dropped();
         match self.screen {
             Screen::Home => {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| self.home(ui));
+                let page = ground(theme::colors(ui).panel, 0, 0);
+                egui::CentralPanel::no_frame().frame(page).show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| self.home(ui));
                 });
             }
             Screen::Editor => self.editor(ui),
@@ -1817,29 +1722,6 @@ impl App {
     }
 }
 
-/// The depth of the photo at `path` (near 1), estimated by the model that
-/// comes with the install (`ll_io::depth`).
-fn photo_depth(path: &str) -> Result<ll_gen::topo::Heights, String> {
-    use ll_io::depth;
-    let places = depth::default_locations();
-    let model = depth::find(&places).ok_or_else(|| {
-        format!(
-            "Depth planes need the depth model ({}), which comes with the install, and it wasn't found beside LL Studio. Reinstall, or put the file in {}.",
-            depth::MODEL_FILE,
-            places
-                .last()
-                .and_then(|p| p.parent())
-                .map_or_else(|| "the models folder".to_owned(), |p| p.display().to_string())
-        )
-    })?;
-    let net = depth::Model::load(&model)?;
-    let bytes = io::read_bytes(path)?;
-    let (w, h, px) = ll_io::photo::rgb(&bytes).map_err(|e| format!("{path}: {e}"))?;
-    let (n, d) = net.depth(w, h, &px)?;
-    ll_gen::topo::Heights::from_levels(n, n, d, ll_gen::photo::PHOTO_MAX)
-        .ok_or_else(|| "the depth came back empty".to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1906,7 +1788,7 @@ mod tests {
             };
             let d = made_document(recipe, false, Wood::PLY).unwrap();
             let p = &d.project.piece;
-            assert_eq!(d.project.name, "Untitled landscape");
+            assert_eq!(d.project.name, "Landscape");
             assert_eq!(p.layers.len(), 5);
             assert!(p.layers.iter().all(|l| l.bands[0].family == "landscape"));
             let b = ll_export::builtins::builtins().unwrap();
@@ -2141,7 +2023,7 @@ mod tests {
             .with_size(Vec2::new(1440.0, 900.0))
             .build_eframe(|cc| App::new(&cc.egui_ctx));
         h.run_steps(2);
-        h.get_by_label("Street map…").click();
+        h.get_by_label("Street map").click_accesskit();
         h.run_steps(2);
         h.state_mut().map.path = path;
         h.state_mut().map_radius_for_test(500.0);
@@ -2170,7 +2052,7 @@ mod tests {
             .with_size(Vec2::new(1440.0, 900.0))
             .build_eframe(|cc| App::new(&cc.egui_ctx));
         h.run_steps(2);
-        h.get_by_label("Import layers…").click();
+        h.get_by_label("Import layers").click_accesskit();
         h.run_steps(2);
         h.state_mut().import.add(&path);
         h.run_steps(3);
@@ -2199,10 +2081,11 @@ mod tests {
         // It opens on Home.
         h.run_steps(2);
         for name in [
-            "YOUR FIRST CUT",
-            "SAMPLES",
-            "YOUR SETUP",
-            "7-layer spaced mandala",
+            "Your first cut",
+            "Your projects",
+            "Samples",
+            "Spaced mandala",
+            "Preferences",
         ] {
             let _found = h.get_by_label(name);
         }
@@ -2319,10 +2202,11 @@ mod tests {
         h.run_steps(5);
         h.get_by_label("Don't save").click();
         h.run_steps(2);
-        assert!(h.query_by_label("SAMPLES").is_some(), "back on Home");
+        assert!(h.query_by_label("Samples").is_some(), "back on Home");
         // A sample opens as its own piece.
-        h.get_by_label("5-layer vortex").click();
+        h.get_by_label("Vortex").click();
         h.run_steps(3);
-        assert!(h.query_by_label_contains("5-layer vortex").is_some());
+        assert_eq!(h.state().screen, Screen::Editor);
+        assert_eq!(h.state().title(), "Vortex");
     }
 }

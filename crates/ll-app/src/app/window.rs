@@ -40,9 +40,16 @@ impl Window {
         match self {
             Self::Preferences => 500.0,
             Self::Results => 560.0,
-            Self::NewPiece | Self::StreetMap => 600.0,
+            Self::StreetMap => 600.0,
             Self::Import | Self::Subject => 660.0,
+            Self::NewPiece => 1_080.0,
         }
+    }
+
+    /// How tall its body is, for one that lays it out and scrolls it
+    /// itself; the others are as tall as what's in them.
+    fn height(self) -> Option<f32> {
+        (self == Self::NewPiece).then_some(700.0)
     }
 
     /// Whether it has a row of buttons.
@@ -68,6 +75,11 @@ impl Windows {
     /// The one that shows.
     pub(super) fn top(&self) -> Option<Window> {
         self.open.last().copied()
+    }
+
+    /// Whether `w` is open, if only behind another.
+    pub(super) fn holds(&self, w: Window) -> bool {
+        self.open.contains(&w)
     }
 
     /// Puts them all away.
@@ -122,12 +134,26 @@ impl App {
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
     }
 
+    /// Nothing over the windows has the keyboard: no question, list or the
+    /// commands.
+    pub(super) fn keys_free(&self) -> bool {
+        let ctx = &self.ctx;
+        self.work.asking.is_none()
+            && !self.palette_open
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+    }
+
     pub(super) fn show_window(&mut self) {
         let Some(w) = self.windows.top() else {
             return;
         };
         let ctx = self.ctx.clone();
         let mut close = self.esc();
+        if close && w == Window::NewPiece {
+            // The styles that a search hid come back first.
+            close = !self.gallery.show_all();
+        }
         let mut drag = Vec2::ZERO;
         let name = self.window_name(w);
         let screen = ctx.content_rect().shrink(EDGE);
@@ -153,18 +179,26 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let head = header(ui, &name);
                     (drag, close) = (head.0, close || head.1);
-                    ScrollArea::vertical()
-                        .id_salt("body")
-                        .max_height(tall)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            Frame::new()
-                                .inner_margin(Margin::symmetric(16, 12))
-                                .show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 6.0;
-                                    self.window_body(w, ui);
-                                });
-                        });
+                    if let Some(h) = w.height() {
+                        let size = vec2(wide, h.min(tall));
+                        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                        let all = egui::UiBuilder::new().max_rect(rect);
+                        ui.scope_builder(all, |ui| self.window_body(w, ui));
+                    } else {
+                        ScrollArea::vertical()
+                            .id_salt("body")
+                            .max_height(tall)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                Frame::new().inner_margin(Margin::symmetric(16, 12)).show(
+                                    ui,
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.y = 6.0;
+                                        self.window_body(w, ui);
+                                    },
+                                );
+                            });
+                    }
                     if w.has_foot() {
                         line(ui);
                         Frame::new()
@@ -345,7 +379,7 @@ mod tests {
         match w {
             Window::Results => app.enter_results(),
             Window::Subject => {
-                app.new_photo_path = "/nowhere/photo.png".to_owned();
+                app.new.photo = "/nowhere/photo.png".to_owned();
                 app.pick_subject();
             }
             w => app.open_window(w),

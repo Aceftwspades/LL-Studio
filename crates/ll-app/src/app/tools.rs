@@ -61,6 +61,17 @@ impl Tool {
         }
     }
 
+    pub(super) fn icon(self) -> Icon {
+        match self {
+            Self::Sign => Icon::TEXT_AA,
+            Self::StarMap => Icon::MOON_STARS,
+            Self::SoundWave => Icon::WAVEFORM,
+            Self::Inlay => Icon::INTERSECT,
+            Self::Lamp => Icon::LAMP,
+            Self::Tiles => Icon::HEXAGON,
+        }
+    }
+
     /// Whether its parts are laid out on sheets; else it's one part.
     fn nests(self) -> bool {
         !matches!(self, Self::StarMap | Self::SoundWave)
@@ -567,7 +578,8 @@ mod tests {
             app
         });
         h.run_steps(2);
-        h.get_by_label(tool.name()).click();
+        // It's further down the page than a small window shows.
+        h.get_by_label(tool.name()).click_accesskit();
         h.run_steps(3);
         assert_eq!(h.state().screen, Screen::Tool(tool));
         h

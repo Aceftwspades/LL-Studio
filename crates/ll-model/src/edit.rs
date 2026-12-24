@@ -99,6 +99,8 @@ pub enum Edit {
         piece: Arc<Piece>,
         /// The recipe that made it.
         recipe: Arc<crate::recipe::Recipe>,
+        /// Its name, when that goes with it (a piece named after its style).
+        name: Option<String>,
     },
     /// Outline.
     SetOutline(Outline),
@@ -289,9 +291,14 @@ pub fn apply(p: &Arc<Project>, edit: &Edit) -> Result<Applied, EditError> {
             piece.layers.insert(i + 1, Arc::new(copy));
             Ok(())
         })?,
-        Edit::Remake { piece, recipe } => Project {
+        Edit::Remake {
+            piece,
+            recipe,
+            name,
+        } => Project {
             piece: Arc::clone(piece),
             recipe: Some(Arc::clone(recipe)),
+            name: name.as_ref().unwrap_or(&p.name).clone(),
             ..(**p).clone()
         },
         Edit::MoveLayer { layer, index } => with_piece(p, |piece| {
@@ -550,6 +557,7 @@ pub(crate) mod tests {
         Edit::Remake {
             piece,
             recipe: Arc::new(crate::recipe::Recipe::new("lace", layers, size)),
+            name: None,
         }
     }
 

@@ -21,7 +21,7 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 
 ## 2. Principles
 1. **Canvas first**, with docked single-column panels and **Focus mode (F)**.
-2. **Never a blank canvas**: samples on Home; New piece starts from templates.
+2. **Never a blank canvas**: samples on Home; New piece shows the real piece from the first moment.
 3. **Progressive disclosure**: 3–6 key controls per section, "More", Advanced.
 4. **Explore safely**: undo everything; Shuffle and Variations never lose work; locks.
 5. **Always-live preview**: background checking; no blocking modals.
@@ -37,7 +37,7 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 ### 3.1 Screens and naming
 | Screen | Contents |
 |---|---|
-| **Home** (§3.5) | New piece · Open… · **Recent** · **Samples** (by `since`) · **Your first cut** card until done · **Pending test cuts** ("Fit ladder cut? [Enter results]") · **Your setup** · Calibration status · Help · Preferences |
+| **Home** (§3.5) | New piece · Open… · your setup in a line, with Preferences · **Your first cut** card until done · test cuts waiting for their results · **Your projects** · **Samples** · **More to make** |
 | **Project window** | workspaces **Design · Make · Export** (top-bar tabs) |
 | **Calibration hub** (§3.6) | test cuts per (laser, wood) with status and the values each set |
 | **Preferences** · **Help** · **Profiles** | (§9) |
@@ -93,7 +93,7 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
   - Close project Ctrl W (returns to Home)
 - **Title and closing:**
   - The window title is "● Lotus Mandala — LL Studio"; ● means unsaved (`rev ≠ saved_rev`).
-  - Ctrl S on an Untitled project opens Save as… with "Lotus Mandala.llproj" in the project folder.
+  - Ctrl S on a piece without a file opens Save as… with "Lotus Mandala.llproj" in the project folder.
   - Closing the window with unsaved work is intercepted (`viewport().close_requested()` + `ViewportCommand::CancelClose`) and shows the §3.9 prompt.
 - **Top-bar icons, each with a tooltip:**
   - ⌂: Home, on every page
@@ -156,27 +156,36 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 
 ### 3.5 Home
 ```
-┌ LL Studio ───────────────────────────────────────────────────────────── ?  ⚙ ┐
-│  [+ New piece  Ctrl N]   [Open…  Ctrl O]                                       │
-│                                                                               │
-│  YOUR FIRST CUT                                    (hidden once done or dismissed) │
-│  ① Test cut ~8 min ✓   ② Ornament, 1 sheet ~12 min ▸   ③ 7-layer mandala      │
-│                                                                               │
-│  RECENT                               SAMPLES                                  │
-│  [thumb] Lotus Mandala · 2 h ago      [thumb] 7-layer spaced mandala           │
-│  [thumb] Snowflake ornament · Mon     [thumb] Ornament set (16 on one sheet)   │
-│                                                                               │
-│  PENDING TEST CUTS                    YOUR SETUP                               │
-│  Walnut 3.1 mm test cut saved 3 Nov   A20 Pro 20 W · LightBurn · Ply 3 mm 12″  │
-│  [Enter results]                      + 4 hardwood boards · [Edit]             │
-└───────────────────────────────────────────────────────────────────────────────┘
+┌ LL Studio ────────────────────────────────────────────────────────────────────┐
+│ LL Studio                                                                      │
+│ [+ New piece…]  [Open…]     A20 Pro · LightBurn · Ply 3 mm (estimated) · 12 × 12 in sheets  ⚙ │
+│                                                                                │
+│ ┌ Your first cut ──────────────────────────────────────────────────────── × ┐ │
+│ │ ✓ 1. Test cut            2. A small piece        3. The real thing        │ │
+│ │ Done 3 Nov: files are…   3 layers, 130 mm, fr…   7 layers, 260 mm, fro…   │ │
+│ │                          [Open]                  [Open]                   │ │
+│ └────────────────────────────────────────────────────────────────────────────┘ │
+│ Your projects                                              Show all 23 · folder │
+│ [picture] [picture] [picture] [picture] [picture] [picture] [picture] [picture] │
+│ Lotus ⋯   Snow ⋯                                                                │
+│ 7 layers…  1 layer…                                                             │
+│ just now   Mon 4 Nov                                                            │
+│ Samples                                     Pieces to open, change and cut      │
+│ [picture] [picture] …                                                           │
+│ More to make                                                                    │
+│ [icon Name sign  A line on it] [icon Star map  …] [icon Street map  …] …        │
+└────────────────────────────────────────────────────────────────────────────────┘
 ```
-- **Your first cut** (state in `ShellState.first_cut`, ARCHITECTURE §12.1):
-  - ① is done when `calibration` holds Tested ✓ for the first-run wood.
-  - ② opens the "Ornament set" sample as an Untitled copy and is done on its first successful export.
-  - ③ opens the 7-layer sample as Untitled.
-  - [×] dismisses the card; it can be brought back from Help.
-- **Empty states:** no recents → "Start from a sample"; no profiles → first run.
+- **One column, no panels** (`app/home.rs`): sections in the order they're wanted, each a grid of cards that uses the width there is (eight across in a wide window, four at 800 × 500).
+- **Pictures** (`app/pictures.rs`): each card shows the piece itself, worked out and drawn as the Stack view draws it, its shadow soft on the page. They're made on threads of their own and kept in the user's cache folder (ARCHITECTURE §10), so a project's picture is made once and again only when the project changes. Until there is one, the card has a quiet stand-in; a file that can't be read says so where its line would be.
+- **A project card** has its name, what it is ("7 layers, 260 mm, backlit") and when it was saved. A click opens it; **⋯** or a right-click has Open, Duplicate, Rename…, Show in folder and, for one that lives outside the LL Studio folder, Take off this list (the file stays). Two rows are shown, newest first, and "Show all N" the rest.
+- **Your first cut** (`ShellState.first_cut_dismissed`, ARCHITECTURE §12.1), as one card of three steps:
+  - ① saves the test file, then asks for its results; it's ticked once the wood is tested.
+  - ② opens a small rose window of 3 layers that fits one 12 × 12 in sheet with its spacers, ③ the 7-layer sample; each is ticked once its piece has been exported (its export folder is there).
+  - It goes when all three are done, or with ×; "Your first cut" in Find a command brings it back either way.
+- **A test cut waiting for its results** is said once: in ① for the wood in use while the card shows, else in a notice of its own with [Enter results] and a cross to forget it.
+- **Empty states:** no projects → "What you save shows up here. Start with a new piece, or a sample." No profiles → first run.
+- **More to make:** the makers that aren't layered patterns (name sign, star map, sound wave, inlay, lamp shade, tile panel, street map, import), each with an icon and a line on what it makes.
 - **Dropping a file on Home** opens New piece with the matching source pre-selected, per its drop route (§4.10).
 ### 3.6 Calibration hub, test cut, results form
 - **Hub:** one row per (laser, wood): status ("Tested ✓ 3 Nov" / "Estimated ~"), the values it set (kerf per cut type and axis, passes × speed, minimum bridge along/across the grain), and [Start test cut] / [Enter results].
@@ -264,12 +273,16 @@ One question per screen, each with a **"Why we ask"** line, every step skippable
 
 A three-sheet, two-hour job is never the first thing an uncalibrated user cuts.
 ### 4.2 New piece
-One dialog with a breadcrumb: *1 Piece type › 2 Assembly › 3 Start from*.
-- Only shipped forms are shown.
-- **The Assembly step is skipped for forms without one** (Ornament, Inlay, Lamp shade, Tile set).
-- Assembly options each have a thumbnail and a trade-off ("Spaced: depth & shadows · needs spacers, cut for you").
-- **Template cards** show name · ~time · sheets · "fits 12″ ✓".
-- [Blank recipe] / [Use ▸].
+One window (`app/new_piece.rs`), two halves: the styles as pictures on the left, the piece itself on the right, with what to choose about it below.
+- **No steps, no breadcrumb.** An earlier plan had piece type › assembly › template. All 36 styles make a layered piece from the same few settings, so one look at the whole does.
+- **The gallery** (`app/gallery.rs`): five groups by what a style is like (Mandalas · Weaves and tilings · Nature · Depth and illusion · Scenes and pictures), each card a picture of that style made by the real recipe (§3.5, *Pictures*).
+  - **Find a style** looks through names, descriptions and other words for them ("church" finds the rose window, "leaf" leaf veins first and kumiko's hemp leaf after). Typing goes to the box without a click; the arrows go from picture to picture; Esc brings all the styles back before it closes the window.
+- **The live piece** (`app/preview.rs`): made from the settings as they change and drawn as the Stack view draws it. A coarse look follows a drag; ¼ s after the last change the whole is worked out.
+  - Under it: the style in a sentence, "5 layers, 260 mm · 5 sheets, about 1 h 10 min to cut" (the files an export would write, nested and timed), and a notice when it doesn't fit your sheets.
+  - **What's missing is asked for in the picture's place** ("Choose a photo first, or drop one on the window." with its button), and what can't be made says why there.
+- **Settings:** Photo's own rows, Shape (Round · Rectangle · Drawing), Size, Layers, Assembly (Spaced · Glued), Light, Back texture. Only what the style has a use for; size and layers are kept from style to style within what each can have.
+- **Create** (Enter) opens the piece that's shown: the engine goes with it, so nothing is worked out twice and the editor has it at once.
+- **Its name** is its style's ("Celtic knot", "Celtic knot 2"), never "Untitled". It follows the style while that is changed under Design, until the piece has a file or a name somebody typed.
 
 ### 4.3 Explore
 - **Bands live in the Inspector:** selecting a layer lists its bands, e.g. "Band 3 · Petals ◂▸ · [⟳ Re-roll band] · 🔒". Each parameter row also has a 🔒, shown on hover or focus and always visible when locked.
@@ -373,11 +386,10 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   - **units rule:** nominal sizes appear as labels ("12″ plywood"); measured values in the preference unit ("298.5 mm")
 - **Changed-from-default dot**: right-click → Reset, or Ctrl+click.
 - **Locks**: shown on hover **or focus**, always visible when locked.
-- **Thumbnails:**
-  - built-in templates are pre-rendered PNGs
-  - user and history thumbnails render on workers
-  - grids use **`ScrollArea::show_rows`** with a constant row height and a column count computed from available width [✓]
-  - `TextureHandle` cache by key, **re-rendered when `pixels_per_point` changes** (moving between monitors)
+- **Small pictures** (`app/pictures.rs`):
+  - all of them, the styles' too, are made from the pieces themselves on worker threads and kept in the user's cache folder; none ship with the app
+  - made at 800 px, averaged down to 400 and again to the pixels a card has: the graphics card alone would leave fine lace jagged (there are no mipmaps), so a card is **drawn from a new texture when its size or `pixels_per_point` changes**
+  - only cards in view ask for one, and what came into view last is made first
 - **Notices** (`app/notices.rs`; this document's older "toasts"):
   - our own, on an `egui::Area` at the bottom of the canvas, over the toolbar
   - each: icon + a sentence + an optional button (**Undo**, **Show**) + a cross
@@ -532,12 +544,12 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   - animations use `request_repaint_after`
   - `repaint_causes` in debug builds [S][✓]
 - **Canvas:** an off-screen picture drawn by `ll_render::flat` from persistent buffers, and drawn again only when something in it changed: a pan, a zoom, a layer, the size (ADR-0002). Marks, highlights and names are egui shapes over it.
-- **Caching:** thumbnails as cached textures; static galleys; shadow copies cached.
+- **Caching:** small pictures as cached textures, a few new ones a frame; static galleys.
 - Budgets and profiling: ENGINEERING §7.
 
 ## 9. Help, preferences, states
 - **Learning:**
-  - Home samples and the **Your first cut** card
+  - Home's samples and its **Your first cut** card
   - dismissible first-run **coach marks** (Shuffle, notes chip, Export)
   - **Help menu (?)**: Docs, Glossary, "Your first cut" guide, Keyboard shortcuts (F1), Report a problem (`--diag` bundle), About (versions, engine fingerprint, licences)
 - **Preferences** (a window; every change is kept as it's made):
@@ -569,7 +581,7 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
 
 ## 10. Implementation notes (egui 0.37)
 - **Structure (as built):**
-  - `ll-app/src/app.rs`: the app's state and its frame; `app/`: a file per part of the screen: `home`, `first_run`, `new_piece`, `bars` (top and status bar), `piece`, `wood`, `make`, `export`, `layers` (list and inspector), `checks`, `canvas`, `view3d`, `cut_it`, `rail` (narrow windows), `window`, `notices`, `palette`, `prefs`, `tools` with a file per tool, `import`, `map`, `subject`, `document` (files, prompts, shortcuts)
+  - `ll-app/src/app.rs`: the app's state and its frame; `app/`: a file per part of the screen: `home`, `first_run`, `new_piece` with `gallery`, `preview` and `cost`, `pictures` (the small ones), `bars` (top and status bar), `piece`, `wood`, `make`, `export`, `layers` (list and inspector), `checks`, `canvas` and `front` (a piece from the front, for it, New piece and the small pictures), `view3d`, `cut_it`, `rail` (narrow windows), `window`, `notices`, `palette`, `prefs`, `tools` with a file per tool, `import`, `map`, `subject`, `document` (files, prompts, shortcuts)
   - plus `theme.rs`, `icon.rs`, `controls.rs`; the words for every pattern's settings are in `ll_gen::words`, beside the patterns
 - **Pattern:**
   - panels read the immutable **ViewModel** (ARCHITECTURE §12) and return **`Vec<Edit>` / `Vec<Intent>`**
@@ -595,9 +607,13 @@ Every interactive control reads a ViewModel or ShellState field and emits an Edi
 
 | Screen | Control | Reads | Emits |
 |---|---|---|---|
-| Home | New piece / Open / recent row / sample | `ShellState.recents`, samples | shell `NewPiece`, `Intent::Open(path)`, shell `OpenSample` (Untitled copy) |
-| Home | Your first cut ①②③, × | `ShellState.first_cut` | shell `StartTestCut`, `OpenSample`, `DismissFirstCut` |
-| Home | pending test cut [Enter results] | `ShellState.pending_tests` | opens §3.6 results |
+| Home | New piece / Open / project card / sample | the LL Studio folder, `ShellState.recent`, samples | shell `NewPiece`, `Intent::Open(path)`, shell `OpenSample` (a piece without a file) |
+| Home | a project's ⋯: Open, Duplicate, Rename…, Show in folder, Take off this list | the file | the file itself; `ShellState.recent` |
+| Home | Your first cut ①②③, × | `calibration`, `ShellState.pending_tests`, export folders | shell `StartTestCut`, `OpenSample`; `ShellState.first_cut_dismissed` |
+| Home | a test cut waiting: Enter results, × | `ShellState.pending_tests` | opens §3.6 results; forgets it |
+| New piece | style card, Find a style | `Style::ALL` | shell state `New.style` |
+| New piece | shape, size, layers, assembly, light, texture, photo rows | `New`, what the style can have | shell state `New` |
+| New piece | Create | `New` | shell `Opening` with the engine that worked it out (`Msg::Open`) |
 | First run | each step | `ShellState.profiles` | shell `SaveProfile` (machine, stock with grain, air-assist control) |
 | Test cut | wood ▾, [Save test file], [I've cut it] | `calibration` | `Intent::StartTestCut` (writes the file via IO) |
 | Results form | all rows, [Save to …] | `calibration` | `Intent::SaveTestResults` |

@@ -7,11 +7,14 @@ use crate::icon::Icon;
 use crate::theme::{self, Colors, colors};
 use eframe::egui;
 use egui::collapsing_header::CollapsingState;
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    Align, Align2, Button, Color32, ComboBox, CornerRadius, DragValue, Frame, Id, InnerResponse,
-    Label, Layout, Margin, Rect, Response, RichText, Role, Sense, Stroke, StrokeKind, TextEdit,
-    TextStyle, TextWrapMode, Ui, UiBuilder, Vec2, Widget, WidgetInfo, WidgetText, vec2,
+    Align, Align2, Button, Color32, ComboBox, CornerRadius, DragValue, Frame, Galley, Id,
+    InnerResponse, Label, Layout, Margin, Rect, Response, RichText, Role, Sense, Stroke,
+    StrokeKind, TextEdit, TextStyle, TextWrapMode, Ui, UiBuilder, Vec2, Widget, WidgetInfo,
+    WidgetText, vec2,
 };
+use std::sync::Arc;
 
 /// The width of a row's label.
 pub(crate) const LABEL: f32 = 112.0;
@@ -250,7 +253,21 @@ pub(crate) struct Primary<'a>(pub(crate) &'a str);
 
 impl Widget for Primary<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
+        PrimaryWith(None, self.0).ui(ui)
+    }
+}
+
+/// [`Primary`] with an icon before its words.
+pub(crate) struct PrimaryWith<'a>(pub(crate) Option<Icon>, pub(crate) &'a str);
+
+impl Widget for PrimaryWith<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
         let c = colors(ui);
+        let words = theme::strong(self.1);
+        let button = match self.0 {
+            Some(i) => Button::new((i.atom(BESIDE), words)),
+            None => Button::new(words),
+        };
         let resp = ui
             .scope(|ui| {
                 let w = &mut ui.visuals_mut().widgets;
@@ -264,7 +281,7 @@ impl Widget for Primary<'_> {
                     x.bg_stroke = Stroke::NONE;
                 }
                 ui.spacing_mut().button_padding = vec2(14.0, 5.0);
-                ui.add(Button::new(theme::strong(self.0)).min_size(vec2(72.0, 30.0)))
+                ui.add(button.min_size(vec2(72.0, 30.0)))
             })
             .inner;
         if resp.has_focus() {
@@ -320,6 +337,62 @@ pub(crate) fn floating<R>(
         ui.ctx().request_discard("a floating bar changed size");
     }
     r.inner.inner
+}
+
+/// How many cards go side by side in `wide`, each at least `least` wide and
+/// `gap` from the next.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a few cards to a row"
+)]
+pub(crate) fn across(wide: f32, (least, gap): (f32, f32)) -> usize {
+    ((wide + gap) / (least + gap)).floor().max(1.0) as usize
+}
+
+/// Room for `n` cards in rows as wide as there's room ([`across`]), as tall
+/// as `tall` says once it's told how wide they are.
+#[expect(clippy::cast_precision_loss, reason = "a few rows of a few cards")]
+pub(crate) fn grid(
+    ui: &mut Ui,
+    n: usize,
+    (least, gap): (f32, f32),
+    tall: impl FnOnce(&Ui, f32) -> f32,
+) -> Vec<Rect> {
+    let wide = ui.available_width();
+    let across = across(wide, (least, gap));
+    let each = (wide + gap) / across as f32 - gap;
+    let size = vec2(each, tall(ui, each));
+    let rows = n.div_ceil(across) as f32;
+    let all = vec2(wide, (rows * (size.y + gap) - gap).max(0.0));
+    let (all, _) = ui.allocate_exact_size(all, Sense::hover());
+    let step = size + Vec2::splat(gap);
+    (0..n)
+        .map(|k| {
+            let at = vec2((k % across) as f32, (k / across) as f32) * step;
+            Rect::from_min_size(all.min + at, size)
+        })
+        .collect()
+}
+
+/// `words` on one line, their end left off where they'd be wider than
+/// `wide`.
+pub(crate) fn elided(
+    ui: &Ui,
+    words: &str,
+    style: &TextStyle,
+    ink: Color32,
+    wide: f32,
+) -> Arc<Galley> {
+    let format = TextFormat::simple(style.resolve(ui.style()), ink);
+    let mut job = LayoutJob::single_section(words.to_owned(), format);
+    job.wrap = TextWrapping {
+        max_width: wide,
+        max_rows: 1,
+        break_anywhere: true,
+        ..TextWrapping::default()
+    };
+    ui.fonts_mut(|f| f.layout_job(job))
 }
 
 /// A number without the noughts it doesn't need, to `decimals` places.

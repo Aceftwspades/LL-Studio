@@ -8,7 +8,6 @@ use super::window::Window;
 use super::{App, Screen, View, Workspace};
 use crate::controls::Controls;
 use crate::controls::keys_of;
-use crate::io;
 use crate::theme::{self, colors};
 use eframe::egui;
 use egui::{
@@ -44,6 +43,7 @@ enum Cmd {
     Results,
     Preferences,
     SaveTestFile,
+    FirstCut,
     Setup,
     StreetMap,
     Import,
@@ -87,6 +87,7 @@ impl Cmd {
             | Cmd::Results
             | Cmd::Preferences
             | Cmd::SaveTestFile
+            | Cmd::FirstCut
             | Cmd::Setup
             | Cmd::StreetMap
             | Cmd::Import
@@ -100,7 +101,7 @@ impl Cmd {
 }
 
 /// The commands: what they do, their names and a word more.
-const COMMANDS: [(Cmd, &str, &str); 40] = [
+const COMMANDS: [(Cmd, &str, &str); 41] = [
     (Cmd::NewPiece, "New piece…", ""),
     (Cmd::Open, "Open…", "a project"),
     (Cmd::Save, "Save", "the project"),
@@ -164,6 +165,11 @@ const COMMANDS: [(Cmd, &str, &str); 40] = [
         "for the current wood",
     ),
     (Cmd::SaveTestFile, "Save test file", "the mini test cut"),
+    (
+        Cmd::FirstCut,
+        "Your first cut",
+        "test cut, a small piece, the real thing",
+    ),
     (
         Cmd::Discarded,
         "Recover discarded work…",
@@ -236,10 +242,8 @@ impl App {
             Cmd::Tool(t) => self.leave_for(Leave::Tool(t)),
             Cmd::Theme(id) => self.set_theme(id),
             Cmd::Size(step) => self.resize_interface(step),
-            Cmd::SaveTestFile => match io::write_test_cut(&self.export_dir) {
-                Ok(path) => self.offer("Wrote the test cut", super::notices::Do::Show(path.into())),
-                Err(e) => self.fail(e),
-            },
+            Cmd::SaveTestFile => self.save_test_file(),
+            Cmd::FirstCut => self.show_first_cut(),
             Cmd::Setup => self.first_run_step = 1,
         }
     }

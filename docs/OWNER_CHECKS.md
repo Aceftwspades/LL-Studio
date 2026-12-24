@@ -172,7 +172,7 @@ says why it matters and what to report. Remove an item once it's answered.
     repeated or missing.
 27. **Picking a photo's subject.** On the next Mac build, start a Photo
     piece from New piece…, give it a photo of a person, a pet or an
-    object against a background, and press Pick the subject…. Say how
+    object against a background, and press Pick it… beside Subject. Say how
     long the Subject window took to show its first guess, whether the
     guess was the whole subject, and how many clicks (and right-clicks)
     it took to get it right. Create it and say whether the subject
@@ -197,3 +197,14 @@ says why it matters and what to report. Remove an item once it's answered.
     holes show well at arm's length, whether the smallest holes come out
     clean, and whether the laser runs its curves more smoothly than in
     files from an earlier build (they have far fewer points).
+30. **Home and New piece with pictures (M12 C).** On the next Mac build,
+    open Home and watch the pictures come in: say how long until all of
+    them are there the first time, and the second. Press New piece… and
+    type a word for something you like ("leaf", "star", "church"): say
+    whether what comes up is what you had in mind, and which words found
+    nothing. Go through the styles with the arrow keys, drag Size and
+    Layers, and say whether the piece on the right keeps up, whether its
+    sheets and time look right, and whether Create opens the same piece
+    at once. Make and save two or three pieces, and try the ⋯ on their
+    cards (Duplicate, Rename…, Show in folder). Say which styles' pictures
+    don't make you want to try them: those want another draw.

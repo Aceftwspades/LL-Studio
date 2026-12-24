@@ -71,6 +71,18 @@ impl Timeline {
         }
     }
 
+    /// Starts over with another document, with nothing to undo, at rev `at`
+    /// (or the next one that's free: revs are never reused).
+    pub fn open(&mut self, doc: Document, at: ModelRev) -> ModelRev {
+        let rev = ModelRev(at.0.max(self.next_rev));
+        *self = Self {
+            rev,
+            next_rev: rev.0 + 1,
+            ..Self::new(doc)
+        };
+        rev
+    }
+
     /// The current document.
     pub fn document(&self) -> &Document {
         &self.doc

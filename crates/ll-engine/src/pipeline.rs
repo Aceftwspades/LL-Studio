@@ -1944,6 +1944,7 @@ pub struct Evaluator {
     computed: Vec<StageId>,
     meshes: bool,
     demand: BTreeSet<StageKey>,
+    unmade: usize,
 }
 
 struct Walk<'a> {
@@ -1977,6 +1978,7 @@ impl Evaluator {
             computed: Vec::new(),
             meshes: false,
             demand: BTreeSet::new(),
+            unmade: 0,
         }
     }
 
@@ -1986,6 +1988,12 @@ impl Evaluator {
     /// yet, but nothing behind a pending stage can be in flight either.
     pub fn demand(&self) -> &BTreeSet<StageKey> {
         &self.demand
+    }
+
+    /// How many layers' patterns (S3) the last step found still to make:
+    /// what the evaluation will take, near enough.
+    pub fn unmade(&self) -> usize {
+        self.unmade
     }
 
     /// Also makes S14 canvas meshes for every layer (the app; the CLI doesn't need them).
@@ -2080,11 +2088,12 @@ impl Evaluator {
         lod: Lod,
         w: &mut Walk<'_>,
     ) -> Result<Step, EvalError> {
+        let n = piece.layers.len();
+        self.unmade = n;
         let Some(setup) = self.need(w, Scope::Piece, *profiles, s_profiles)? else {
             return Ok(Step::Pending(std::mem::take(&mut w.jobs)));
         };
         let s = setup.setup();
-        let n = piece.layers.len();
 
         // Front to back too: a layer that bridges loose pieces reads the
         // layer in front's S3, so it waits for it.
@@ -2106,6 +2115,7 @@ impl Evaluator {
             };
             geoms[i] = self.need(w, Scope::Layer(i), input, s_compose)?;
         }
+        self.unmade = geoms.iter().filter(|g| g.is_none()).count();
 
         // Front to back: S5(i) needs S7(j) for every j > i.
         let gap = match piece.assembly {

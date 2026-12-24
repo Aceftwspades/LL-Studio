@@ -12,9 +12,12 @@
 //!   cached stages are served, stages whose inputs are all present go out as
 //!   [`Job`]s for the worker pool, and their results come back as
 //!   [`Msg::Done`]. Workers never touch the cache. While a gesture is active
-//!   it evaluates at Coarse LOD; on gesture end (or any other commit), Full.
-//!   Results for an older rev still land in the cache (content-addressed);
-//!   only the current rev's evaluation is published.
+//!   it evaluates at Coarse LOD, each look to its end before the next one
+//!   starts, so the view keeps up with the mouse as well as it can; on
+//!   gesture end (or any other commit), Full. With more than one layer to
+//!   make, a Coarse look comes first there too. Results for an older rev
+//!   still land in the cache (content-addressed); without a gesture only the
+//!   current rev's evaluation is published.
 //! - **Export** runs on the latest Full evaluation of the current rev, through
 //!   the gate (ARCHITECTURE §4, S13).
 
@@ -26,7 +29,7 @@ use ll_export::svg::write::Document as SvgDocument;
 use ll_model::edit::Edit;
 use ll_model::ids::ModelRev;
 use ll_model::issue::IssueId;
-use ll_model::project::Document;
+use ll_model::project::{Document, Piece};
 use std::collections::VecDeque;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -55,6 +58,17 @@ pub enum Msg {
     },
     /// The gesture ended.
     GestureEnd(GestureId),
+    /// Another document in this one's place, with nothing to undo. What the
+    /// two have in common isn't worked out again: the New piece window looks
+    /// at one piece after another this way, and opens the last.
+    Open {
+        /// The document.
+        document: Box<Document>,
+        /// The rev it gets (a later one if that's taken).
+        rev: ModelRev,
+        /// Only coarse looks at it until this gesture ends.
+        gesture: Option<GestureId>,
+    },
     /// Undo one step.
     Undo,
     /// Redo one step.
@@ -171,6 +185,13 @@ pub trait Notify: Send {
     fn notify(&self);
 }
 
+/// What's being evaluated: a rev's piece, at one LOD.
+struct Doing {
+    rev: ModelRev,
+    lod: Lod,
+    piece: Arc<Piece>,
+}
+
 /// The coordinator's state.
 pub struct Coordinator {
     timeline: Timeline,
@@ -186,8 +207,9 @@ pub struct Coordinator {
     in_flight: BTreeMap<StageKey, Arc<AtomicBool>>,
     jobs: Vec<Job>,
     dragging: Option<GestureId>,
-    /// The (rev, LOD) currently being evaluated.
-    want: Option<(ModelRev, Lod)>,
+    doing: Option<Doing>,
+    /// The rev there's been a coarse look at, or that doesn't need one.
+    looked: Option<ModelRev>,
     /// The newest published evaluation.
     latest: Option<(ModelRev, Arc<Evaluation>)>,
 }
@@ -213,7 +235,8 @@ impl Coordinator {
             in_flight: BTreeMap::new(),
             jobs: Vec::new(),
             dragging: None,
-            want: None,
+            doing: None,
+            looked: None,
             latest: None,
         }
     }
@@ -228,49 +251,85 @@ impl Coordinator {
         self.in_flight.len()
     }
 
-    /// Starts (or continues) evaluating the current rev.
+    /// Starts evaluating the current rev.
     fn schedule(&mut self) -> Vec<Update> {
-        let Some(profiles) = self.profiles else {
+        let rev = self.timeline.rev();
+        let dragging = self.dragging.is_some();
+        // While something's dragged, a look that's begun is finished and
+        // shown before the next one starts. Beginning again at every change,
+        // none would be done until the mouse stood still.
+        let begun = |d: &Doing| d.lod == Lod::Coarse && d.rev != rev;
+        if dragging && self.doing.as_ref().is_some_and(begun) {
+            return Vec::new();
+        }
+        self.doing = Some(Doing {
+            rev,
+            lod: if dragging { Lod::Coarse } else { Lod::Full },
+            piece: Arc::clone(&self.timeline.document().project.piece),
+        });
+        self.advance()
+    }
+
+    /// Takes the evaluation as far as it goes without waiting.
+    fn advance(&mut self) -> Vec<Update> {
+        let (Some(profiles), Some(mut d)) = (self.profiles, self.doing.take()) else {
             return Vec::new();
         };
-        let rev = self.timeline.rev();
-        let lod = if self.dragging.is_some() {
-            Lod::Coarse
-        } else {
-            Lod::Full
-        };
-        self.want = Some((rev, lod));
-        let piece = Arc::clone(&self.timeline.document().project.piece);
         let flying: BTreeSet<StageKey> = self.in_flight.keys().copied().collect();
-        let step = self.evaluator.step(&piece, &profiles, lod, &flying);
-        // Cancel in-flight work the current rev no longer needs.
-        let demand = self.evaluator.demand();
-        for (key, token) in &self.in_flight {
-            if !demand.contains(key) {
-                token.store(true, Ordering::Relaxed);
+        let mut step = self.evaluator.step(&d.piece, &profiles, d.lod, &flying);
+        if d.lod == Lod::Full && self.looked != Some(d.rev) {
+            self.looked = Some(d.rev);
+            // A coarse look takes about a quarter of the time the whole
+            // does: worth having first when there's more than a layer to make.
+            if self.evaluator.unmade() > 1 {
+                d.lod = Lod::Coarse;
+                step = self.evaluator.step(&d.piece, &profiles, d.lod, &flying);
             }
         }
-        match step {
-            Ok(Step::Ready(e)) => {
-                self.want = None;
-                let evaluation = Arc::new(e);
-                self.latest = Some((rev, Arc::clone(&evaluation)));
-                vec![Update::Evaluated {
-                    rev,
-                    lod,
-                    evaluation,
-                }]
-            }
+        // In-flight work that isn't needed any more is cancelled (and what's
+        // needed again after all isn't).
+        let demand = self.evaluator.demand();
+        for (key, token) in &self.in_flight {
+            token.store(!demand.contains(key), Ordering::Relaxed);
+        }
+        let behind = d.rev != self.timeline.rev();
+        let (mut out, more) = match step {
             Ok(Step::Pending(jobs)) => {
                 self.in_flight
                     .extend(jobs.iter().map(|j| (j.key, Arc::clone(&j.cancel))));
                 self.jobs.extend(jobs);
-                Vec::new()
+                self.doing = Some(d);
+                return Vec::new();
             }
-            Err(e) => {
-                self.want = None;
-                vec![Update::Toast(format!("The checks couldn't run: {e}."))]
+            Ok(Step::Ready(e)) => {
+                let evaluation = Arc::new(e);
+                self.latest = Some((d.rev, Arc::clone(&evaluation)));
+                self.looked = Some(d.rev);
+                let shown = Update::Evaluated {
+                    rev: d.rev,
+                    lod: d.lod,
+                    evaluation,
+                };
+                // It was only a look: now the whole.
+                let look = d.lod == Lod::Coarse && self.dragging.is_none();
+                (vec![shown], behind || look)
             }
+            Err(e) => (vec![Self::couldnt_run(&e)], behind),
+        };
+        if more {
+            out.extend(self.schedule());
+        }
+        out
+    }
+
+    fn couldnt_run(e: &EvalError) -> Update {
+        Update::Toast(format!("The checks couldn't run: {e}."))
+    }
+
+    /// Whatever hasn't been started isn't wanted any more.
+    fn cancel_all(&self) {
+        for token in self.in_flight.values() {
+            token.store(true, Ordering::Relaxed);
         }
     }
 
@@ -322,6 +381,18 @@ impl Coordinator {
                 }
                 Vec::new()
             }
+            Msg::Open {
+                document,
+                rev,
+                gesture,
+            } => {
+                self.timeline.open(*document, rev);
+                self.autosaved_rev = self.timeline.rev();
+                self.safe_mode = false;
+                self.panics.clear();
+                self.dragging = gesture;
+                self.after_commit(Vec::new())
+            }
             Msg::Undo | Msg::Redo if self.safe_mode => Vec::new(),
             Msg::Undo => match self.timeline.undo() {
                 Some(_) => self.after_commit(Vec::new()),
@@ -332,26 +403,29 @@ impl Coordinator {
                 None => Vec::new(),
             },
             Msg::SetProfiles(p) => {
-                self.profiles = Some(p);
+                // What was worked out for the last wood has its limits and
+                // its kerf: nothing to export as this one's.
+                if self.profiles.replace(p) != Some(p) {
+                    self.latest = None;
+                }
+                self.looked = None;
                 self.schedule()
             }
             Msg::Done(done) => {
                 self.in_flight.remove(&done.key);
-                if matches!(done.result, Err(EvalError::Cancelled)) {
-                    // Re-schedule in case the key is demanded again after all.
-                    return match self.want {
-                        Some((rev, _)) if rev == self.timeline.rev() => self.schedule(),
-                        _ => Vec::new(),
-                    };
+                // A cancelled one is only asked for again, if it's wanted
+                // after all.
+                if !matches!(done.result, Err(EvalError::Cancelled))
+                    && let Err(e) = self.evaluator.complete(done)
+                {
+                    let mut out = vec![Self::couldnt_run(&e)];
+                    let was = self.doing.take();
+                    if was.is_some_and(|d| d.rev != self.timeline.rev()) {
+                        out.extend(self.schedule());
+                    }
+                    return out;
                 }
-                if let Err(e) = self.evaluator.complete(done) {
-                    self.want = None;
-                    return vec![Update::Toast(format!("The checks couldn't run: {e}."))];
-                }
-                match self.want {
-                    Some((rev, _)) if rev == self.timeline.rev() => self.schedule(),
-                    _ => Vec::new(),
-                }
+                self.advance()
             }
             Msg::Export => self.export(),
             Msg::Shutdown => Vec::new(),
@@ -478,7 +552,7 @@ impl Coordinator {
                 self.evaluator.clear();
                 self.in_flight.clear();
                 self.jobs.clear();
-                self.want = None;
+                self.doing = None;
                 self.panics.push_back(self.now_ms);
                 while self
                     .panics
@@ -517,9 +591,9 @@ pub fn run(
     notify: &dyn Notify,
     spawn: &dyn Fn(Job),
 ) {
-    while let Ok(msg) = inbox.recv() {
+    'serve: while let Ok(msg) = inbox.recv() {
         if matches!(msg, Msg::Shutdown) {
-            return;
+            break;
         }
         let updates = coord.handle_guarded(msg);
         for job in coord.take_jobs() {
@@ -530,11 +604,14 @@ pub fn run(
         }
         for u in updates {
             if outbox.send(u).is_err() {
-                return; // the UI is gone
+                break 'serve; // the UI is gone
             }
         }
         notify.notify();
     }
+    // What's still waiting for a worker would only be in the way of the next
+    // piece's.
+    coord.cancel_all();
 }
 
 #[cfg(test)]
@@ -775,19 +852,135 @@ mod tests {
         }
     }
 
+    /// The revs and LODs published in `out`.
+    fn shown(out: &[Update]) -> Vec<(u64, Lod)> {
+        evaluations(out).iter().map(|e| (e.0.0, e.1)).collect()
+    }
+
+    /// A coordinator that has shown all of its document.
+    fn settled() -> Coordinator {
+        let mut c = Coordinator::new(stack_doc(6_000));
+        let first = c.handle_guarded(Msg::SetProfiles(profiles()));
+        drain(&mut c, first);
+        c
+    }
+
+    /// The whole stack 1 mm thicker, so every layer is made again.
+    fn both_bands(mm: i32) -> Document {
+        let mut d = stack_doc(6_000);
+        let project = Arc::make_mut(&mut d.project);
+        for layer in &mut Arc::make_mut(&mut project.piece).layers {
+            for b in &mut Arc::make_mut(layer).bands {
+                let width = Um::new_checked(i64::from(mm) * 1_000).unwrap();
+                Arc::make_mut(b)
+                    .params
+                    .insert(ParamKey("band".into()), ParamValue::Len(width));
+            }
+        }
+        d
+    }
+
     #[test]
-    fn profiles_start_evaluation_through_jobs() {
+    fn a_piece_is_looked_at_before_it_is_checked() {
         let mut c = Coordinator::new(stack_doc(6_000));
         let out = c.handle_guarded(Msg::SetProfiles(profiles()));
         assert!(out.is_empty(), "nothing is cached yet: {out:?}");
         assert!(c.in_flight() > 0);
         let out = drain(&mut c, out);
-        let evs = evaluations(&out);
-        assert_eq!(evs.len(), 1);
-        let (rev, lod, e) = &evs[0];
-        assert_eq!((*rev, *lod), (c.rev(), Lod::Full));
+        assert_eq!(shown(&out), [(1, Lod::Coarse), (1, Lod::Full)]);
+        let (_, _, e) = &evaluations(&out)[1];
         assert!(e.issues.is_empty(), "{:?}", e.issues);
         assert_eq!(c.in_flight(), 0);
+        // One layer's change goes straight to the whole of it.
+        let first = c.handle_guarded(band_width(1, 17, None));
+        let out = drain(&mut c, first);
+        assert_eq!(shown(&out), [(2, Lod::Full)]);
+    }
+
+    /// With a change at every step of the mouse, a look that's begun is
+    /// still finished and shown; the next is of the newest change.
+    #[test]
+    fn a_drag_shows_looks_all_the_way() {
+        let mut c = settled();
+        let g = Some(GestureId(7));
+        let (mut seen, mut jobs) = (Vec::new(), Vec::new());
+        for k in 0..60 {
+            let mut out = c.handle_guarded(band_width(1, 12 + (k % 12), g));
+            // Between two changes the workers get one stage done.
+            jobs.extend(c.take_jobs());
+            if !jobs.is_empty() {
+                let job: Job = jobs.remove(0);
+                out.extend(c.handle_guarded(Msg::Done(job.run())));
+                jobs.extend(c.take_jobs());
+            }
+            seen.extend(shown(&out));
+        }
+        assert!(seen.len() >= 4, "{seen:?}");
+        assert!(seen.is_sorted() && seen.iter().all(|s| s.1 == Lod::Coarse));
+        // It ends with the last change, looked at and then whole.
+        let mut out = c.handle_guarded(Msg::GestureEnd(GestureId(7)));
+        for job in jobs {
+            out.extend(c.handle_guarded(Msg::Done(job.run())));
+        }
+        let out = drain(&mut c, out);
+        assert_eq!(shown(&out).last(), Some(&(c.rev().0, Lod::Full)));
+        assert_eq!(c.in_flight(), 0);
+    }
+
+    #[test]
+    fn another_piece_opens_in_place_with_nothing_to_undo() {
+        let mut c = settled();
+        c.handle_guarded(band_width(1, 17, None));
+        let open = |mm, rev, gesture| Msg::Open {
+            document: Box::new(both_bands(mm)),
+            rev: ModelRev(rev),
+            gesture,
+        };
+        // Only looks until the gesture ends.
+        let g = GestureId(3);
+        let first = c.handle_guarded(open(15, 10, Some(g)));
+        assert!(matches!(
+            &first[0],
+            Update::Committed { rev: ModelRev(10), steps: (0, 0), document }
+                if document.project.piece == both_bands(15).project.piece
+        ));
+        let out = drain(&mut c, first);
+        assert_eq!(shown(&out), [(10, Lod::Coarse)]);
+        let first = c.handle_guarded(Msg::GestureEnd(g));
+        let out = drain(&mut c, first);
+        assert_eq!(shown(&out), [(10, Lod::Full)]);
+        // The same piece under another name: nothing is worked out again.
+        let out = c.handle_guarded(open(15, 11, None));
+        assert_eq!(shown(&out), [(11, Lod::Full)]);
+        assert!(c.take_jobs().is_empty());
+        assert!(c.handle_guarded(Msg::Undo).is_empty(), "nothing to undo");
+        // A rev that's been used isn't given out again.
+        c.handle_guarded(band_width(2, 18, None));
+        c.handle_guarded(open(16, 11, None));
+        assert_eq!(c.rev(), ModelRev(13));
+    }
+
+    #[test]
+    fn work_that_hasnt_begun_stops_with_the_engine() {
+        let (tx_in, rx_in) = std::sync::mpsc::channel();
+        let (tx_out, _rx_out) = std::sync::mpsc::channel();
+        let (tx_job, rx_job) = std::sync::mpsc::channel::<Job>();
+        let notifier = Count(Arc::new(AtomicUsize::new(0)));
+        tx_in.send(Msg::SetProfiles(profiles())).unwrap();
+        tx_in.send(Msg::Shutdown).unwrap();
+        let spawn = move |job| tx_job.send(job).unwrap();
+        run(
+            Coordinator::new(stack_doc(6_000)),
+            &rx_in,
+            &tx_out,
+            &notifier,
+            &spawn,
+        );
+        let left: Vec<Job> = rx_job.try_iter().collect();
+        assert!(!left.is_empty());
+        for job in left {
+            assert!(matches!(job.run().result, Err(EvalError::Cancelled)));
+        }
     }
 
     #[test]
@@ -870,6 +1063,36 @@ mod tests {
         assert!(jobs.iter().all(|j| !j.cancel.load(Ordering::Relaxed)));
     }
 
+    /// What was worked out for one wood is never exported as another.
+    #[test]
+    fn an_export_waits_for_the_new_wood() {
+        let mut c = Coordinator::new(stack_doc(6_000));
+        let first = c.handle_guarded(Msg::SetProfiles(profiles()));
+        drain(&mut c, first);
+        let sheets = |c: &mut Coordinator| {
+            let mut out = c.handle_guarded(Msg::ExportSheets {
+                stock: (305_000, 305_000),
+                copies: 1,
+                offcuts: Vec::new(),
+                woods: crate::export::Woods::default(),
+            });
+            match out.pop() {
+                Some(Update::ExportedSheets { sheets, .. }) => Ok(sheets),
+                Some(Update::ExportBlocked(why)) => Err(why),
+                other => panic!("{other:?}"),
+            }
+        };
+        let before = sheets(&mut c).unwrap();
+        let mut wider = profiles();
+        for k in [&mut wider.inner.x, &mut wider.inner.y] {
+            k.bottom = Um::new_checked(i64::from(k.bottom.get()) + 80).unwrap();
+        }
+        let more = c.handle_guarded(Msg::SetProfiles(wider));
+        assert!(matches!(sheets(&mut c), Err(w) if w == [Blocked::NotFull]));
+        drain(&mut c, more);
+        assert!(sheets(&mut c).unwrap() != before);
+    }
+
     #[test]
     fn export_needs_a_full_evaluation_and_acks() {
         let mut c = Coordinator::new(stack_doc(24_000));
@@ -913,7 +1136,7 @@ mod tests {
             let first = c.handle_guarded(band_width(1, 17, None));
             drain(&mut c, first)
         };
-        assert_eq!(evaluations(&out).len(), 1);
+        assert_eq!(shown(&out).last(), Some(&(2, Lod::Full)));
     }
 
     #[test]
@@ -944,12 +1167,13 @@ mod tests {
         let got = loop {
             match rx_out.recv_timeout(deadline).unwrap() {
                 Update::Evaluated {
-                    lod, evaluation, ..
-                } => break (lod, evaluation),
+                    lod: Lod::Full,
+                    evaluation,
+                    ..
+                } => break evaluation,
                 _ => continue,
             }
         };
-        assert_eq!(got.0, Lod::Full);
-        assert_eq!(got.1.layers.len(), 2);
+        assert_eq!(got.layers.len(), 2);
     }
 }
