@@ -1,0 +1,1202 @@
+//! The canvas (UI_DESIGN §3.2, §6): the piece from the front (Stack), its
+//! layers side by side (Exploded) and the sheets as they'll be cut, each
+//! layer in its own wood, with soft shadows between them; and the toolbar
+//! that floats over it: which view, and the zoom.
+//!
+//! `ll_render::flat` draws the picture, only when something in it changed.
+//! Without wgpu (the OpenGL build, the tests) egui draws the same items,
+//! flat.
+
+use super::tools::Thing;
+use super::{App, View, place_word};
+use crate::controls::{IconButton, Tone, floating};
+use crate::icon::Icon;
+use crate::theme::{self, colors};
+use eframe::egui;
+use egui::emath::GuiRounding as _;
+use egui::{Align2, Color32, Pos2, Rect, Rgba, Shape, Stroke, TextStyle, Vec2, pos2, vec2};
+use ll_engine::export::{PartKind, PlannedPart};
+use ll_engine::key::Lod;
+use ll_engine::pipeline::Evaluation;
+use ll_mesh::Mesh2D;
+use ll_model::ids::{LayerId, ModelRev};
+use ll_model::issue::{IssueId, Severity};
+use ll_model::project::Assembly;
+use ll_render::flat::{Flat, Item, Look, Skin};
+
+/// The closest and the furthest the 2D views zoom (1: the piece fits).
+const ZOOM: core::ops::RangeInclusive<f32> = 0.5..=40.0;
+/// How close a finding is shown.
+const LOOK: f32 = 3.5;
+/// Below the picture in Exploded and Sheets: the names.
+const NAME: f32 = 22.0;
+/// More findings in view than this are drawn small.
+const CROWD: usize = 40;
+/// Left for the toolbar under the piece.
+pub(super) const TOOLBAR: f32 = 56.0;
+/// The light behind a backlit piece, linear.
+const LAMP: [f32; 3] = [1.0, 0.78, 0.44];
+
+/// What the canvas keeps between frames.
+#[derive(Default)]
+pub(super) struct Canvas {
+    gpu: Gpu,
+    /// The parts that aren't layers.
+    parts: Option<Parts>,
+}
+
+/// The pictures and what they're drawn from.
+#[derive(Default)]
+struct Gpu {
+    flat: Option<Flat>,
+    /// Whose meshes are on it.
+    uploaded: Option<Whose>,
+    /// The views' picture, and the small ones of each layer in Layers.
+    view: Shown,
+    small: Shown,
+}
+
+/// What the meshes on the GPU are of.
+#[derive(Clone, Debug, PartialEq)]
+enum Whose {
+    /// The open piece's evaluation and parts.
+    Piece((ModelRev, Lod), PartsKey),
+    /// What a tool made, the how-manieth.
+    Tool(u64),
+}
+
+/// A picture on the GPU, and what it shows.
+#[derive(Default)]
+struct Shown {
+    texture: Option<egui::TextureId>,
+    of: Option<(Vec<Item>, Look, [u32; 2])>,
+}
+
+/// Their numbers in [`Flat`].
+const VIEW: u32 = 0;
+const SMALL: u32 = 1;
+
+impl Canvas {
+    /// Forgets the piece it shows: another one is opening.
+    pub(super) fn forget(&mut self) {
+        self.parts = None;
+        self.gpu.uploaded = None;
+        self.gpu.view.of = None;
+        self.gpu.small.of = None;
+    }
+}
+
+impl Gpu {
+    /// Draws `items` of `meshes`, which are `whose`, into picture `number`,
+    /// `size` pixels: its texture, or `None` when there's nothing to draw.
+    /// Only what changed is drawn again.
+    fn draw(
+        &mut self,
+        rs: &eframe::egui_wgpu::RenderState,
+        (whose, meshes): (Whose, &[&Mesh2D]),
+        (number, size): (u32, [u32; 2]),
+        items: Vec<Item>,
+        look: Look,
+    ) -> Option<egui::TextureId> {
+        let flat = self.flat.get_or_insert_with(|| Flat::new(&rs.device));
+        if self.uploaded.as_ref() != Some(&whose) {
+            flat.set_meshes(&rs.device, meshes);
+            self.uploaded = Some(whose);
+            self.view.of = None;
+            self.small.of = None;
+        }
+        let shown = if number == VIEW {
+            &mut self.view
+        } else {
+            &mut self.small
+        };
+        let state = (items, look, size);
+        if shown.of.as_ref() != Some(&state) {
+            let gpu = (&rs.device, &rs.queue);
+            let out = flat.render(gpu, number, size, &state.0, &look)?;
+            let mut egui_r = rs.renderer.write();
+            let filter = eframe::egui_wgpu::wgpu::FilterMode::Nearest;
+            if let Some(id) = shown.texture {
+                egui_r.update_egui_texture_from_wgpu_texture(&rs.device, out, filter, id);
+            } else {
+                shown.texture = Some(egui_r.register_native_texture(&rs.device, out, filter));
+            }
+            shown.of = Some(state);
+        }
+        shown.texture
+    }
+
+    /// Paints `p` on the canvas.
+    fn show(
+        &mut self,
+        ui: &egui::Ui,
+        rs: Option<&eframe::egui_wgpu::RenderState>,
+        (whose, meshes): (Whose, &[&Mesh2D]),
+        mut p: Picture,
+        grain_along_x: bool,
+    ) {
+        let c = colors(ui);
+        let painter = ui.painter_at(p.rect);
+        let ppp = ui.ctx().pixels_per_point();
+        let rect = p.rect.round_to_pixels(ppp);
+        let Some(rs) = rs else {
+            painter.rect_filled(rect, 0.0, c.canvas);
+            p.items.sort_by_key(|i| i.level);
+            for i in &p.items {
+                let at = rect.min + vec2(i.at[0], i.at[1]);
+                if let Some(m) = meshes.get(i.mesh) {
+                    flat_mesh(&painter, m, at, p.scale, paint(i.color));
+                }
+            }
+            return;
+        };
+        for i in &mut p.items {
+            i.at = i.at.map(|v| v * ppp);
+        }
+        let look = Look {
+            scale: p.scale * ppp,
+            pitch: p.pitch * ppp,
+            ground: linear(c.canvas),
+            shade: 0.62,
+            grain_along_x,
+        };
+        let of = (VIEW, pixels(rect.size(), ppp));
+        if let Some(id) = self.draw(rs, (whose, meshes), of, p.items, look) {
+            painter.image(id, rect, WHOLE, Color32::WHITE);
+        }
+    }
+}
+
+/// What the sheet plan is worked out from: the piece, the thickness, the
+/// sheets' size, the copies and the front layer's wood.
+type PartsKey = (ModelRev, i32, (i32, i32), usize, Option<String>);
+
+/// The sheet plan, and the meshes of what's in it but the layers.
+struct Parts {
+    key: PartsKey,
+    plan: Result<Vec<PlannedPart>, String>,
+    /// The piece's outline and a whole sheet, then the plan's parts.
+    meshes: Vec<Mesh2D>,
+    kinds: Vec<(PartKind, usize)>,
+}
+
+const OUTLINE: usize = 0;
+const SHEET: usize = 1;
+
+/// How bright layer `i` of `n` is drawn: the front in full light and those
+/// behind it dimmer step by step, so they read apart.
+#[expect(clippy::cast_precision_loss, reason = "at most 12 layers")]
+fn depth(i: usize, n: usize) -> f32 {
+    if n < 2 {
+        return 1.0;
+    }
+    let steps = (n - 1) as f32;
+    let back = (1.0 - 0.17 * steps).max(0.32);
+    back + (1.0 - back) * i as f32 / steps
+}
+
+/// Every mesh there is to draw: the outline, a sheet and the parts that
+/// aren't layers, then the layers.
+fn meshes<'a>(parts: &'a Parts, e: &'a Evaluation) -> Vec<&'a Mesh2D> {
+    static NONE: Mesh2D = Mesh2D {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    };
+    let layers = e
+        .layers
+        .iter()
+        .map(|l| l.mesh.as_ref().map_or(&NONE, ll_engine::pipeline::Up::mesh));
+    parts.meshes.iter().chain(layers).collect()
+}
+
+/// The whole of a texture.
+const WHOLE: Rect = Rect {
+    min: pos2(0.0, 0.0),
+    max: pos2(1.0, 1.0),
+};
+
+/// `size` points in pixels.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a window's size in pixels"
+)]
+fn pixels(size: Vec2, ppp: f32) -> [u32; 2] {
+    let px = |v: f32| (v * ppp).round().clamp(1.0, 8_192.0) as u32;
+    [px(size.x), px(size.y)]
+}
+
+/// A linear colour as egui paints it.
+fn paint([r, g, b]: [f32; 3]) -> Color32 {
+    Rgba::from_rgb(r, g, b).into()
+}
+
+fn linear(c: Color32) -> [f32; 4] {
+    let c = Rgba::from(c);
+    [c.r(), c.g(), c.b(), c.a()]
+}
+
+/// Whether `p` lies on the material `shapes`.
+fn on(shapes: &[ll_core::ops::Shape], (x, y): (f64, f64)) -> bool {
+    let mut inside = false;
+    for ring in shapes.iter().flatten() {
+        let mut a = ring.last();
+        for b in ring {
+            if let Some(a) = a {
+                let (ax, ay) = (f64::from(a.x), f64::from(a.y));
+                let (bx, by) = (f64::from(b.x), f64::from(b.y));
+                if (ay > y) != (by > y) && x < ax + (bx - ax) * (y - ay) / (by - ay) {
+                    inside = !inside;
+                }
+            }
+            a = Some(b);
+        }
+    }
+    inside
+}
+
+/// Where a view's picture is on the screen and what it's made of, in
+/// points.
+struct Picture {
+    rect: Rect,
+    items: Vec<Item>,
+    /// Points per µm.
+    scale: f32,
+    /// Between levels, points.
+    pitch: f32,
+}
+
+/// Words in the middle of an empty canvas: a heading, and a line about it.
+pub(super) fn nothing_yet(ui: &egui::Ui, rect: Rect, name: &str, about: &str) {
+    let c = colors(ui);
+    let mut job = egui::text::LayoutJob {
+        halign: egui::Align::Center,
+        ..Default::default()
+    };
+    job.wrap.max_width = (rect.width() - 48.0).clamp(80.0, 460.0);
+    for (words, style, ink) in [
+        (name.to_owned(), TextStyle::Heading, c.text),
+        (format!("\n{about}"), TextStyle::Body, c.secondary),
+    ] {
+        if words.len() > 1 {
+            let format = egui::TextFormat::simple(style.resolve(ui.style()), ink);
+            job.append(&words, 0.0, format);
+        }
+    }
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, c.canvas);
+    let words = painter.layout_job(job);
+    let top = rect.center().y - words.size().y / 2.0;
+    painter.galley(pos2(rect.center().x, top), words, c.text);
+}
+
+impl App {
+    pub(super) fn canvas(&mut self, ui: &mut egui::Ui) {
+        // D: into 3D and back to the 2D view it came from (not while typing).
+        let d = ui.input(|i| i.key_pressed(egui::Key::D) && i.modifiers.is_none());
+        if d && !ui.ctx().text_edit_focused() {
+            if self.view == View::Render3D {
+                self.view = self.view_2d;
+            } else {
+                self.view_2d = self.view;
+                self.view = View::Render3D;
+            }
+        }
+        let rect = ui.available_rect_before_wrap();
+        self.notices.lie_over(rect);
+        match self.view {
+            View::Stack | View::Exploded | View::Sheets => {
+                let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+                self.zoom_pan(ui, &resp);
+                match self.view {
+                    View::Stack => self.canvas_stack(ui, &resp),
+                    View::Exploded => self.canvas_exploded(ui, &resp),
+                    _ => self.canvas_sheets(ui, &resp),
+                }
+            }
+            View::CutIt => self.cut_it(ui),
+            View::Render3D => self.canvas_3d(ui, rect),
+        }
+        self.toolbar(ui, rect);
+    }
+
+    /// Which view, and the zoom, over the bottom of the canvas.
+    fn toolbar(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let words = rect.width() > 640.0;
+        floating(ui, "toolbar", rect, Align2::CENTER_BOTTOM, |ui| {
+            let mut to = self.view;
+            for (view, icon, name, about) in [
+                (
+                    View::Stack,
+                    Icon::STACK,
+                    "Stack",
+                    "The layers stacked, seen from the front",
+                ),
+                (
+                    View::Exploded,
+                    Icon::SQUARES_FOUR,
+                    "Exploded",
+                    "Every layer side by side",
+                ),
+                (
+                    View::Render3D,
+                    Icon::CUBE,
+                    "3D",
+                    "The assembled piece in 3D: drag to turn it (D)",
+                ),
+                (
+                    View::Sheets,
+                    Icon::FILES,
+                    "Sheets",
+                    "The sheets as they will be cut",
+                ),
+                (
+                    View::CutIt,
+                    Icon::LIST_CHECKS,
+                    "Cut it",
+                    "The cutting guide: settings and steps",
+                ),
+            ] {
+                let on = to == view;
+                let r = if words {
+                    ui.add(egui::Button::selectable(
+                        on,
+                        (icon.atom(crate::controls::BESIDE), name),
+                    ))
+                } else {
+                    ui.add(IconButton::new(icon, name).on(on))
+                };
+                if r.on_hover_text(about).clicked() {
+                    to = view;
+                }
+            }
+            self.view = to;
+            ui.separator();
+            // Always there, so the views' buttons keep their places.
+            let zooms = to != View::CutIt;
+            ui.add_enabled_ui(zooms, |ui| self.zoom_buttons(ui));
+        });
+    }
+
+    /// How close the view is, and closer, further and fit.
+    pub(super) fn zoom_buttons(&mut self, ui: &mut egui::Ui) {
+        let keys = super::document::zoom_words(ui.ctx());
+        if ui
+            .add(IconButton::new(Icon::MINUS, "Zoom out"))
+            .on_hover_text(keys.1)
+            .clicked()
+        {
+            self.zoom_by(0.8);
+        }
+        let percent = format!("{:.0}%", self.zoom_now() * 100.0);
+        let size = vec2(44.0, ui.spacing().interact_size.y);
+        let r = ui.add_sized(size, egui::Label::new(theme::small(percent, ui)));
+        r.on_hover_text(
+            "100% fits the piece. Scroll or pinch to zoom, drag to move, double-click to fit",
+        );
+        if ui
+            .add(IconButton::new(Icon::PLUS, "Zoom in"))
+            .on_hover_text(keys.0)
+            .clicked()
+        {
+            self.zoom_by(1.25);
+        }
+        if ui
+            .add(IconButton::new(Icon::CORNERS_OUT, "Fit"))
+            .on_hover_text(keys.2)
+            .clicked()
+        {
+            self.zoom_fit();
+        }
+    }
+
+    fn zoom_now(&self) -> f32 {
+        if self.view == View::Render3D {
+            self.view3d.view.zoom
+        } else {
+            self.zoom
+        }
+    }
+
+    /// Zooms the view about its middle.
+    pub(super) fn zoom_by(&mut self, factor: f32) {
+        if self.view == View::Render3D {
+            let z = &mut self.view3d.view.zoom;
+            *z = (*z * factor).clamp(0.5, 8.0);
+        } else {
+            let z = (self.zoom * factor).clamp(*ZOOM.start(), *ZOOM.end());
+            self.pan *= z / self.zoom;
+            self.zoom = z;
+        }
+    }
+
+    /// The whole piece in view again.
+    pub(super) fn zoom_fit(&mut self) {
+        if self.view == View::Render3D {
+            self.view3d.view.zoom = 1.0;
+        } else {
+            self.zoom = 1.0;
+            self.pan = Vec2::ZERO;
+        }
+    }
+
+    /// Zoom (about the mouse) and pan from `resp`'s input.
+    pub(super) fn zoom_pan(&mut self, ui: &egui::Ui, resp: &egui::Response) {
+        if resp.double_clicked() {
+            self.zoom_fit();
+            return;
+        }
+        if resp.dragged() {
+            self.pan += resp.drag_delta();
+        }
+        if let Some(p) = resp.hover_pos() {
+            let (dy, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let factor = pinch * libm::expf(dy * 0.0015);
+            if (factor - 1.0).abs() > 1e-4 {
+                let z = (self.zoom * factor).clamp(*ZOOM.start(), *ZOOM.end());
+                let c = resp.rect.center();
+                // The point under the mouse stays put.
+                self.pan = (p - c) - (p - c - self.pan) * (z / self.zoom);
+                self.zoom = z;
+            }
+        }
+    }
+
+    /// A point laid out for the canvas `rect` at zoom 1, zoomed and panned.
+    fn view_pos(&self, rect: Rect, p: Pos2) -> Pos2 {
+        rect.center() + (p - rect.center()) * self.zoom + self.pan
+    }
+
+    fn view_rect(&self, rect: Rect, r: Rect) -> Rect {
+        Rect::from_min_max(self.view_pos(rect, r.min), self.view_pos(rect, r.max))
+    }
+
+    /// Works the sheet plan and its parts' shapes out again when the piece
+    /// changed.
+    pub(super) fn update_parts(&mut self) {
+        let key = (
+            self.rev,
+            self.thickness(),
+            self.sheet(),
+            self.copies,
+            self.front_material().map(|m| m.id),
+        );
+        if self.canvas.parts.as_ref().is_some_and(|p| p.key == key) {
+            return;
+        }
+        let piece = &self.doc.project.piece;
+        let plan = if piece.layers.len() == 1 {
+            ll_engine::export::plan_copies(piece, self.sheet(), self.copies)
+        } else {
+            ll_engine::export::plan_sheets_woods(
+                piece,
+                self.thickness(),
+                self.sheet(),
+                &[],
+                &self.woods().of_layer,
+            )
+            .map(|p| p.parts)
+        };
+        let outline = ll_engine::scene::outline_shape(piece).unwrap_or_default();
+        let (w, h) = self.sheet();
+        let sheet = Mesh2D {
+            vertices: vec![[0, 0], [w, 0], [w, h], [0, h]],
+            indices: vec![0, 1, 2, 0, 2, 3],
+        };
+        let mut meshes = vec![ll_mesh::triangulate(&outline), sheet];
+        let mut kinds = Vec::new();
+        let kerf = self.eval.as_ref().map_or(150, |e| e.2.setup.kerf_release);
+        for (kind, shape) in
+            ll_engine::export::part_shapes(piece, self.sheet(), self.thickness(), kerf)
+                .unwrap_or_default()
+        {
+            kinds.push((kind, meshes.len()));
+            meshes.push(ll_mesh::triangulate(&shape));
+        }
+        self.canvas.parts = Some(Parts {
+            key,
+            plan,
+            meshes,
+            kinds,
+        });
+    }
+
+    /// Every part and where it's cut; `None` when they don't fit the sheet.
+    pub(super) fn plan(&self) -> Option<Vec<PlannedPart>> {
+        let parts = self.canvas.parts.as_ref()?;
+        parts.plan.as_ref().ok().cloned()
+    }
+
+    /// Each layer's own colour (its wood, stained by the plan), linear.
+    fn tones(&self, n: usize) -> Vec<[f32; 3]> {
+        let (_, woods, stain) = self.look(n);
+        woods
+            .iter()
+            .zip(stain)
+            .map(|(w, s)| ll_render::stained(ll_render::wood_tone(w), s))
+            .collect()
+    }
+
+    /// Where on its sheet each layer is cut, mm: its grain's place.
+    fn grains(&self, n: usize) -> Vec<[f32; 2]> {
+        let plan = self
+            .canvas
+            .parts
+            .as_ref()
+            .and_then(|p| p.plan.as_ref().ok());
+        let mut out: Vec<[f32; 2]> = (0..n)
+            .map(|i| [i as f32 * 397.0, i as f32 * 211.0])
+            .collect();
+        for p in plan.into_iter().flatten() {
+            if let PartKind::Layer(i) = p.kind
+                && let Some(g) = out.get_mut(i)
+            {
+                let (x, y) = (p.x + p.w / 2, p.y + p.h / 2);
+                // The sheets lie side by side, as in the 3D view.
+                *g = [
+                    p.sheet as f32 * 401.8 + x as f32 / 1_000.0,
+                    p.sheet as f32 * 365.8 + y as f32 / 1_000.0,
+                ];
+            }
+        }
+        out
+    }
+
+    /// Paints `p`, of the open piece, over the canvas.
+    fn show(&mut self, ui: &egui::Ui, p: Picture) {
+        let along = !self.shell.grain_y;
+        let (Some((rev, lod, e)), Canvas { gpu, parts }) = (&self.eval, &mut self.canvas) else {
+            return;
+        };
+        let Some(parts) = parts else {
+            return;
+        };
+        let whose = Whose::Piece((*rev, *lod), parts.key.clone());
+        let all = meshes(parts, e);
+        gpu.show(ui, self.render_state.as_ref(), (whose, &all), p, along);
+    }
+
+    /// Shows what a tool made (the `number`th of them) side by side in
+    /// `rect`, with what's burnt into it.
+    pub(super) fn show_things(&mut self, ui: &egui::Ui, rect: Rect, things: &[Thing], number: u64) {
+        let free = Rect::from_min_max(rect.min, rect.max - vec2(0.0, TOOLBAR));
+        let largest = things.iter().fold((1.0_f32, 1.0_f32), |l, t| {
+            (l.0.max(t.size[0]), l.1.max(t.size[1]))
+        });
+        let grid = Cells::new(free, things.len(), largest);
+        let scale = grid.scale * self.zoom;
+        let (mut all, mut items, mut places) = (Vec::new(), Vec::new(), Vec::new());
+        for (k, t) in things.iter().enumerate() {
+            let there = self.view_rect(rect, grid.thing(k));
+            let origin = there.center() - Vec2::from(t.mid) * scale;
+            for (mesh, color) in &t.parts {
+                items.push(Item {
+                    mesh: all.len(),
+                    at: (origin - rect.min).into(),
+                    level: 1,
+                    color: *color,
+                    skin: Skin::Wood,
+                    grain: [all.len() as f32 * 397.0, all.len() as f32 * 211.0],
+                });
+                all.push(mesh);
+            }
+            places.push((t, there, origin));
+        }
+        let p = Picture {
+            rect,
+            items,
+            scale,
+            pitch: (self.thickness() as f32 * scale * 0.8).clamp(1.5, 24.0),
+        };
+        let (rs, along) = (self.render_state.as_ref(), !self.shell.grain_y);
+        let gpu = &mut self.canvas.gpu;
+        gpu.show(ui, rs, (Whose::Tool(number), &all), p, along);
+        let painter = ui.painter_at(rect);
+        for (t, there, origin) in places {
+            let wood = t.parts.first().map_or([0.5; 3], |p| p.1);
+            let burnt = paint(wood.map(|v| v * 0.16));
+            flat_mesh(&painter, &t.dark, origin, scale, burnt);
+            // A laser's line is about 0.2 mm wide.
+            let pen = Stroke::new((200.0 * scale).clamp(0.8, 4.0), burnt);
+            for l in &t.lines {
+                let on = l.iter().map(|p| origin + Vec2::from(*p) * scale);
+                painter.add(egui::Shape::line(on.collect(), pen));
+            }
+            if things.len() > 1 {
+                name_under(&painter, ui, there, &t.name, colors(ui).secondary);
+            }
+        }
+    }
+
+    /// The small pictures of every layer, `side` points square, one under
+    /// another from the back; `None` without wgpu, where
+    /// [`Self::layer_picture`] draws each itself.
+    pub(super) fn layer_pictures(&mut self, ui: &egui::Ui, side: f32) -> Option<egui::TextureId> {
+        self.eval.as_ref()?;
+        self.update_parts();
+        let ppp = ui.ctx().pixels_per_point();
+        let n = self.eval.as_ref().map_or(0, |e| e.2.layers.len());
+        let tones = self.tones(n);
+        let items = (0..n)
+            .map(|i| Item {
+                mesh: self.layer_mesh(i),
+                at: [side / 2.0 * ppp, (i as f32 + 0.5) * side * ppp],
+                level: 1,
+                color: tones[i],
+                skin: Skin::Wood,
+                grain: [0.0; 2],
+            })
+            .collect();
+        let look = Look {
+            scale: self.small_scale(side) * ppp,
+            pitch: 1.5 * ppp,
+            // Clear: the row's own ground shows round it.
+            ground: [0.0; 4],
+            shade: 0.5,
+            grain_along_x: !self.shell.grain_y,
+        };
+        let size = pixels(vec2(side, side * n as f32), ppp);
+        let rs = self.render_state.as_ref()?;
+        let (rev, lod, e) = self.eval.as_ref()?;
+        let Canvas { gpu, parts } = &mut self.canvas;
+        let parts = parts.as_ref()?;
+        let whose = Whose::Piece((*rev, *lod), parts.key.clone());
+        gpu.draw(rs, (whose, &meshes(parts, e)), (SMALL, size), items, look)
+    }
+
+    /// Points per µm that fit the piece in a small picture.
+    fn small_scale(&self, side: f32) -> f32 {
+        let (w, h) = self.doc.project.piece.outline.size();
+        side * 0.94 / (w.max(h).max(1)) as f32
+    }
+
+    /// Paints layer `i`'s small picture at `at`, faint when it's hidden.
+    pub(super) fn layer_picture(
+        &self,
+        ui: &egui::Ui,
+        all: Option<egui::TextureId>,
+        i: usize,
+        at: Rect,
+        shown: bool,
+    ) {
+        let Some((_, _, e)) = &self.eval else {
+            return;
+        };
+        let n = e.layers.len();
+        if i >= n {
+            return;
+        }
+        let painter = ui.painter_at(at);
+        let k = if shown { 1.0 } else { 0.35 };
+        if let Some(id) = all {
+            let ppp = ui.ctx().pixels_per_point();
+            let at = at.round_to_pixels(ppp);
+            let (top, bottom) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+            let uv = Rect::from_min_max(pos2(0.0, top), pos2(1.0, bottom));
+            painter.image(id, at, uv, Color32::WHITE.gamma_multiply(k));
+        } else if let Some(m) = &e.layers[i].mesh {
+            let color = paint(self.tones(n)[i]).gamma_multiply(k);
+            let scale = self.small_scale(at.width());
+            flat_mesh(&painter, m.mesh(), at.center(), scale, color);
+        }
+    }
+
+    /// The mesh of layer `i`, in what [`Self::show`] draws from.
+    fn layer_mesh(&self, i: usize) -> usize {
+        self.canvas.parts.as_ref().map_or(0, |p| p.meshes.len()) + i
+    }
+
+    /// "Generating…" in the middle, before there's anything to show.
+    fn waiting(&self, ui: &egui::Ui, rect: Rect) -> bool {
+        if self.eval.is_some() {
+            return false;
+        }
+        nothing_yet(ui, rect, "Generating…", "");
+        true
+    }
+
+    fn canvas_stack(&mut self, ui: &mut egui::Ui, resp: &egui::Response) {
+        let rect = resp.rect;
+        if self.waiting(ui, rect) {
+            return;
+        }
+        self.update_parts();
+        let Some((_, _, e)) = &self.eval else {
+            return;
+        };
+        let e = std::sync::Arc::clone(e);
+        let piece = std::sync::Arc::clone(&self.doc.project.piece);
+        let (ow, oh) = piece.outline.size();
+        // The piece fits above the toolbar.
+        let free = Rect::from_min_max(rect.min, rect.max - vec2(0.0, TOOLBAR));
+        let fit = (free.width() / ow as f32).min(free.height() / oh as f32) * 0.92;
+        if let Some(p) = self.look_to.take() {
+            // The place goes to the middle, near enough to see.
+            self.zoom = self.zoom.max(LOOK);
+            let p = vec2(p.x as f32, p.y as f32) * fit * self.zoom;
+            self.pan = (free.center() - rect.center()) * (1.0 - self.zoom) - p;
+        }
+        let scale = fit * self.zoom;
+        let centre = self.view_pos(rect, free.center());
+        let n = e.layers.len();
+        let (tones, grains) = (self.tones(n), self.grains(n));
+        let at = (centre - rect.min).into();
+        let mut items = Vec::with_capacity(n + 1);
+        let mut level = 1;
+        if piece.make.backlit {
+            items.push(Item {
+                mesh: OUTLINE,
+                at,
+                level,
+                color: LAMP,
+                skin: Skin::Light,
+                grain: [0.0; 2],
+            });
+            level += 1;
+        }
+        let accent = linear(colors(ui).accent[0]);
+        for i in 0..n {
+            let id = piece.layers.get(i).map(|l| l.id);
+            if e.layers[i].mesh.is_none() || id.is_some_and(|id| !self.layer_shown(id)) {
+                continue;
+            }
+            let mut color = tones[i].map(|v| v * depth(i, n));
+            // The layer under the mouse in Layers, tinted to find it.
+            if self.hover_layer == Some(i) && n > 1 {
+                for (v, a) in color.iter_mut().zip(accent) {
+                    *v += (a - *v) * 0.55;
+                }
+            }
+            items.push(Item {
+                mesh: self.layer_mesh(i),
+                at,
+                level,
+                color,
+                skin: Skin::Wood,
+                grain: grains[i],
+            });
+            level += 1;
+        }
+        // Between layers: the thickness and the gap, seen with the light
+        // rather high.
+        let gap = match piece.assembly {
+            Assembly::Spaced { gap } => gap.get(),
+            Assembly::Glued => 0,
+        };
+        let pitch = (self.thickness() + gap) as f32 * scale * 0.42;
+        self.show(
+            ui,
+            Picture {
+                rect,
+                items,
+                scale,
+                pitch: pitch.clamp(1.0, 28.0),
+            },
+        );
+        self.pins(ui, resp, &e, centre, scale);
+    }
+
+    /// The checks' pins on the Stack, those of the layers that show, and
+    /// what a click on it selects: a pin's layer and its check, or the layer
+    /// you see there. So many that they'd hide the pattern are drawn small,
+    /// an error's a diamond and a note's a dot, until you zoom in.
+    fn pins(
+        &mut self,
+        ui: &egui::Ui,
+        resp: &egui::Response,
+        e: &Evaluation,
+        centre: Pos2,
+        scale: f32,
+    ) {
+        let c = colors(ui);
+        let painter = ui.painter_at(resp.rect);
+        let place = |p: ll_core::geom::Point| centre + vec2(p.x as f32, p.y as f32) * scale;
+        let ids: Vec<LayerId> = self.doc.project.piece.layers.iter().map(|l| l.id).collect();
+        let shown = |i: usize| ids.get(i).is_none_or(|id| self.layer_shown(*id));
+        let mut pins = Vec::new();
+        for issue in e.issues.iter().filter(|i| shown(i.index)) {
+            let at = place(issue.finding.at);
+            if !resp.rect.expand(12.0).contains(at) {
+                continue;
+            }
+            let tone = match issue.finding.code.severity() {
+                // To know (a cell left solid): a small dot.
+                Severity::Info => {
+                    painter.circle(at, 3.0, c.secondary, Stroke::new(1.0, c.raised));
+                    continue;
+                }
+                Severity::Hard => Tone::Error,
+                Severity::Advisory if self.accepted(&issue.id) => Tone::Ok,
+                Severity::Advisory => Tone::Warning,
+            };
+            pins.push((issue, at, tone));
+        }
+        let crowded = pins.len() > CROWD;
+        // The nearest within reach of the mouse.
+        let reach = if crowded { 8.0 } else { 11.0 };
+        let under = resp.hover_pos().and_then(|p| {
+            let near = pins.iter().map(|pin| (pin.0, pin.1.distance(p)));
+            near.filter(|(_, d)| *d <= reach)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(issue, _)| issue)
+        });
+        // The one under the mouse and the one that's looked at go on top.
+        let near = |id: IssueId| under.is_some_and(|u| u.id == id);
+        let picked = |id: IssueId| self.looking == Some(id);
+        pins.sort_by_key(|(issue, ..)| (near(issue.id), picked(issue.id)));
+        for (issue, at, tone) in pins {
+            let (near, picked) = (near(issue.id), picked(issue.id));
+            let color = tone.color(c);
+            if crowded && !near && !picked {
+                let edge = Stroke::new(1.0, c.raised);
+                if tone == Tone::Error {
+                    let corners = [(0.0, -5.5), (5.5, 0.0), (0.0, 5.5), (-5.5, 0.0)];
+                    let corners = corners.map(|(x, y)| at + vec2(x, y));
+                    painter.add(Shape::convex_polygon(corners.to_vec(), color, edge));
+                } else {
+                    painter.circle(at, 3.5, color, edge);
+                }
+                continue;
+            }
+            if picked {
+                painter.circle_stroke(at, 17.0, Stroke::new(2.0, c.accent[0]));
+            }
+            let r = if near { 12.0 } else { 10.0 };
+            painter.circle(at, r, c.raised, Stroke::new(1.5, color));
+            let icon = Rect::from_center_size(at, Vec2::splat(r * 1.5));
+            tone.icon().paint(&painter, icon, color);
+        }
+        if let Some(issue) = under {
+            resp.clone().on_hover_ui_at_pointer(|ui| {
+                let code = issue.finding.code;
+                ui.label(format!("Layer {}: {}", issue.index + 1, code.words()));
+            });
+        }
+        let Some(p) = resp
+            .clicked()
+            .then(|| resp.interact_pointer_pos())
+            .flatten()
+        else {
+            return;
+        };
+        if let Some(issue) = under {
+            self.selected = issue.index;
+            self.looking = Some(issue.id);
+            self.show_checks();
+            return;
+        }
+        let q = (p - centre) / scale;
+        let q = (f64::from(q.x), f64::from(q.y));
+        let seen = (0..e.layers.len())
+            .rev()
+            .find(|&i| shown(i) && on(&e.layers[i].geom.layer().material, q));
+        if let Some(i) = seen {
+            self.selected = i;
+        }
+    }
+
+    fn canvas_exploded(&mut self, ui: &mut egui::Ui, resp: &egui::Response) {
+        let rect = resp.rect;
+        if self.waiting(ui, rect) {
+            return;
+        }
+        self.update_parts();
+        let Some((_, _, e)) = &self.eval else {
+            return;
+        };
+        let e = std::sync::Arc::clone(e);
+        let n = e.layers.len().max(1);
+        let free = Rect::from_min_max(rect.min, rect.max - vec2(0.0, TOOLBAR));
+        let (ow, oh) = self.doc.project.piece.outline.size();
+        let grid = Cells::new(free, n, (ow as f32, oh as f32));
+        let scale = grid.scale * self.zoom;
+        let ids: Vec<LayerId> = self.doc.project.piece.layers.iter().map(|l| l.id).collect();
+        let (tones, grains) = (self.tones(n), self.grains(n));
+        let click = resp
+            .clicked()
+            .then(|| resp.interact_pointer_pos())
+            .flatten();
+        let (mut items, mut names) = (Vec::with_capacity(n), Vec::with_capacity(n));
+        for (i, layer) in e.layers.iter().enumerate() {
+            let there = self.view_rect(rect, grid.thing(i));
+            if click.is_some_and(|p| there.expand(ROUND).contains(p)) {
+                self.selected = i;
+            }
+            let shown = ids.get(i).is_none_or(|id| self.layer_shown(*id));
+            if layer.mesh.is_some() && shown {
+                items.push(Item {
+                    mesh: self.layer_mesh(i),
+                    at: (there.center() - rect.min).into(),
+                    level: 1,
+                    color: tones[i],
+                    skin: Skin::Wood,
+                    grain: grains[i],
+                });
+            }
+            names.push((there, i, shown));
+        }
+        self.show(
+            ui,
+            Picture {
+                rect,
+                items,
+                scale,
+                pitch: (self.thickness() as f32 * scale * 0.8).clamp(1.5, 24.0),
+            },
+        );
+        let c = colors(ui);
+        let painter = ui.painter_at(rect);
+        for (there, i, shown) in names {
+            let chosen = i == self.selected;
+            let hidden = if shown { "" } else { " (hidden)" };
+            let name = format!("{} {}{hidden}", i + 1, place_word(i, n));
+            let ink = if chosen { c.text } else { c.secondary };
+            let all = name_under(&painter, ui, there, &name, ink);
+            if chosen {
+                let ring = Stroke::new(2.0, c.accent[0]);
+                painter.rect_stroke(all, 8.0, ring, egui::StrokeKind::Inside);
+            }
+        }
+    }
+
+    fn canvas_sheets(&mut self, ui: &mut egui::Ui, resp: &egui::Response) {
+        let rect = resp.rect;
+        if self.waiting(ui, rect) {
+            return;
+        }
+        self.update_parts();
+        let c = colors(ui);
+        let (plan, kinds) = match &self.canvas.parts {
+            Some(Parts {
+                plan: Ok(plan),
+                kinds,
+                ..
+            }) => (plan.clone(), kinds.clone()),
+            Some(Parts { plan: Err(why), .. }) => {
+                let mut why = format!("{why}. Its size, and the sheet's, are under Design.");
+                if let Some(first) = why.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                nothing_yet(ui, rect, "It doesn't fit the sheet", &why);
+                return;
+            }
+            None => return,
+        };
+        let sheets = plan.iter().map(|p| p.sheet + 1).max().unwrap_or(1);
+        let free = Rect::from_min_max(rect.min, rect.max - vec2(0.0, TOOLBAR));
+        let grid = Cells::new(free, sheets, (self.sheet().0 as f32, self.sheet().1 as f32));
+        let scale = grid.scale * self.zoom;
+        let n = self.doc.project.piece.layers.len();
+        let w = self.doc.project.piece.outline.size().0;
+        let (tones, grains) = (self.tones(n), self.grains(n));
+        let own = self.tones(n.max(2))[0];
+        let corner = |k: usize| self.view_pos(rect, grid.thing(k).min) - rect.min;
+        let mut items = Vec::with_capacity(plan.len() * 2 + sheets);
+        for k in 0..sheets {
+            // The sheet is of the wood of what's on it, dimmed: what's left
+            // over once the parts are out.
+            let wood = plan
+                .iter()
+                .find_map(|p| match p.kind {
+                    PartKind::Layer(i) if p.sheet == k => tones.get(i).copied(),
+                    _ => None,
+                })
+                .unwrap_or(own);
+            let (sx, sy) = (k as f32 * 401.8, k as f32 * 365.8);
+            items.push(Item {
+                mesh: SHEET,
+                at: corner(k).into(),
+                level: 1,
+                color: wood.map(|v| v * 0.4),
+                skin: Skin::Wood,
+                grain: [sx, sy],
+            });
+            for p in plan.iter().filter(|p| p.sheet == k) {
+                let mid = [p.x + p.w / 2, p.y + p.h / 2].map(|v| v as f32);
+                let at = corner(k) + vec2(mid[0], mid[1]) * scale;
+                let part = |mesh, level, color, grain| Item {
+                    mesh,
+                    at: at.into(),
+                    level,
+                    color,
+                    skin: Skin::Wood,
+                    grain,
+                };
+                let here = [sx + mid[0] / 1_000.0, sy + mid[1] / 1_000.0];
+                let find = |kind| kinds.iter().find(|(k, _)| *k == kind).map(|(_, m)| *m);
+                if let PartKind::Layer(i) = p.kind {
+                    // A box with room round the layer: a ring is cut there.
+                    if p.w > w
+                        && let Some(ring) = find(PartKind::Fence(0))
+                    {
+                        items.push(part(ring, 2, own.map(|v| v * 0.8), here));
+                    }
+                    let grain = if self.copies > 1 { here } else { grains[i] };
+                    items.push(part(self.layer_mesh(i), 3, tones[i], grain));
+                } else if let Some(m) = find(p.kind) {
+                    items.push(part(m, 3, own, here));
+                }
+            }
+        }
+        let marks: Vec<Rect> = (0..sheets)
+            .map(|k| self.view_rect(rect, grid.thing(k)))
+            .collect();
+        self.show(
+            ui,
+            Picture {
+                rect,
+                items,
+                scale,
+                // A kerf wide: they're still in the sheet.
+                pitch: (400.0 * scale).clamp(0.8, 6.0),
+            },
+        );
+        let painter = ui.painter_at(rect);
+        for (k, there) in marks.into_iter().enumerate() {
+            name_under(
+                &painter,
+                ui,
+                there,
+                &format!("Sheet {}", k + 1),
+                c.secondary,
+            );
+        }
+    }
+}
+
+/// `n` things of one size laid out in a grid, as large as `area` holds
+/// them and in its middle, with room for a name under each.
+struct Cells {
+    /// The first one's place, and from one to the next.
+    first: Rect,
+    step: Vec2,
+    cols: usize,
+    /// Points per µm.
+    scale: f32,
+}
+
+/// Round each thing in its cell.
+const ROUND: f32 = 10.0;
+
+#[expect(clippy::cast_precision_loss, reason = "a few dozen cells")]
+impl Cells {
+    fn new(area: Rect, n: usize, (w, h): (f32, f32)) -> Self {
+        let n = n.max(1);
+        let around = vec2(2.0 * ROUND, 2.0 * ROUND + NAME);
+        let fit = |cols: usize| {
+            let rows = n.div_ceil(cols);
+            let room = area.size() / vec2(cols as f32, rows as f32) - around;
+            (room.x / w).min(room.y / h).max(1e-7)
+        };
+        let (mut cols, mut scale) = (1, fit(1));
+        for k in 2..=n {
+            if fit(k) > scale {
+                (cols, scale) = (k, fit(k));
+            }
+        }
+        let size = vec2(w, h) * scale;
+        let step = size + around;
+        let all = step * vec2(cols as f32, n.div_ceil(cols) as f32);
+        let first = area.center() - all / 2.0 + Vec2::splat(ROUND);
+        Self {
+            first: Rect::from_min_size(first, size),
+            step,
+            cols,
+            scale,
+        }
+    }
+
+    /// Where the `i`th thing is.
+    fn thing(&self, i: usize) -> Rect {
+        let (c, r) = (i % self.cols, i / self.cols);
+        self.first.translate(self.step * vec2(c as f32, r as f32))
+    }
+}
+
+/// A name under the thing at `at` on the screen; the box round both.
+fn name_under(painter: &egui::Painter, ui: &egui::Ui, at: Rect, name: &str, ink: Color32) -> Rect {
+    painter.text(
+        pos2(at.center().x, at.bottom() + 5.0),
+        Align2::CENTER_TOP,
+        name,
+        TextStyle::Body.resolve(ui.style()),
+        ink,
+    );
+    let low = at.max + vec2(0.0, NAME);
+    Rect::from_min_max(at.min, low).expand(ROUND * 0.7)
+}
+
+/// One mesh in one colour, with egui's own triangles: `scale` points a µm,
+/// its origin at `at`.
+#[expect(clippy::cast_precision_loss, reason = "sizes on a sheet, in µm")]
+fn flat_mesh(painter: &egui::Painter, m: &Mesh2D, at: Pos2, scale: f32, color: Color32) {
+    let vertices = m
+        .vertices
+        .iter()
+        .map(|v| egui::epaint::Vertex {
+            pos: at + vec2(v[0] as f32, v[1] as f32) * scale,
+            uv: egui::epaint::WHITE_UV,
+            color,
+        })
+        .collect();
+    painter.add(egui::Shape::mesh(egui::Mesh {
+        vertices,
+        indices: m.indices.clone(),
+        ..Default::default()
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ll_core::geom::Point;
+
+    #[test]
+    fn a_grid_uses_the_canvas_it_has() {
+        let wide = Rect::from_min_size(Pos2::ZERO, vec2(1_000.0, 300.0));
+        let tall = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 1_000.0));
+        assert_eq!(Cells::new(wide, 3, (100.0, 100.0)).cols, 3);
+        assert_eq!(Cells::new(tall, 3, (100.0, 100.0)).cols, 1);
+        for (area, n) in [(wide, 5), (tall, 5), (wide, 1), (tall, 12)] {
+            let g = Cells::new(area, n, (100.0, 140.0));
+            let all: Vec<Rect> = (0..n).map(|i| g.thing(i)).collect();
+            for (i, a) in all.iter().enumerate() {
+                assert!((a.width() - 100.0 * g.scale).abs() < 0.01);
+                // Its name fits under it too.
+                let named = Rect::from_min_max(a.min, a.max + vec2(0.0, NAME));
+                assert!(area.contains_rect(named), "{a:?} in {area:?}");
+                assert!(all[..i].iter().all(|b| !b.intersects(named)));
+            }
+            // As much room on the left as on the right.
+            let used = all.iter().fold(all[0], |u, r| u.union(*r));
+            let (l, r) = (used.left() - area.left(), area.right() - used.right());
+            assert!((l - r).abs() < 0.5, "{l} left, {r} right");
+        }
+    }
+
+    #[test]
+    fn the_front_is_brightest_and_every_layer_apart() {
+        for n in 1..=12 {
+            let d: Vec<f32> = (0..n).map(|i| depth(i, n)).collect();
+            assert!((d[n - 1] - 1.0).abs() < 1e-6, "{d:?}");
+            assert!(d.windows(2).all(|w| w[1] > w[0] + 0.05), "{d:?}");
+            assert!(d[0] >= 0.3, "{d:?}");
+        }
+    }
+
+    #[test]
+    fn a_point_in_a_hole_is_not_on_the_layer() {
+        let square = |r: i32| {
+            vec![
+                Point::new(-r, -r),
+                Point::new(r, -r),
+                Point::new(r, r),
+                Point::new(-r, r),
+            ]
+        };
+        let plate = vec![vec![square(100), square(40)]];
+        assert!(on(&plate, (70.0, 5.0)));
+        assert!(!on(&plate, (5.0, 5.0)));
+        assert!(!on(&plate, (170.0, 5.0)));
+    }
+}

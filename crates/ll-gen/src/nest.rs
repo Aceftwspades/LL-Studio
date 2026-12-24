@@ -26,6 +26,7 @@
 use ll_core::flatten::area2;
 use ll_core::geom::Point;
 use ll_core::ops::{Bool, OpError, Shape, boolean, offset};
+use ll_model::words::tenths;
 use std::collections::BTreeMap;
 
 /// Where one part went: sheet index and the box's top-left corner, µm.
@@ -43,7 +44,10 @@ pub struct Placement {
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NestError {
     /// A part is bigger than the usable sheet.
-    #[error("part {index} ({w} × {h} µm) doesn't fit the sheet's usable {sw} × {sh} µm")]
+    #[error(
+        "a {} × {} mm part needs a bigger sheet: this one has room for {} × {} mm",
+        tenths(*w), tenths(*h), tenths(*sw), tenths(*sh)
+    )]
     TooBig {
         /// Part index.
         index: usize,

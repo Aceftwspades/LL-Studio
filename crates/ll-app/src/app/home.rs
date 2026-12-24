@@ -2,7 +2,10 @@
 //! (the ones opened lately and the ones in the LL Studio folder, newest
 //! first), samples, pending test cuts and your setup.
 
-use super::document::{Opening, age};
+use super::document::{Leave, Opening, age};
+use super::tools::Tool;
+use super::window::Window;
+use super::wood::sheet_words;
 use super::{App, Style, new_document};
 use crate::io;
 use eframe::egui;
@@ -52,13 +55,13 @@ impl App {
         ui.add_space(8.0);
         ui.heading("LL Studio");
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .button("New piece…")
                 .on_hover_text("Choose a style, shape, size and layers")
                 .clicked()
             {
-                self.new_open = true;
+                self.open_window(Window::NewPiece);
             }
             if ui
                 .button("Open…")
@@ -68,61 +71,26 @@ impl App {
                 self.open();
             }
             ui.separator();
-            if ui
-                .button("Name sign…")
-                .on_hover_text("Words on a plate, stencil-cut or engraved, with hang holes")
-                .clicked()
-            {
-                self.sign.open = true;
+            for (w, name, about) in [
+                (
+                    Window::StreetMap,
+                    "Street map…",
+                    "A layered map of a place's roads from an OpenStreetMap export (.osm): the main roads at the front, lakes and rivers through the back",
+                ),
+                (
+                    Window::Import,
+                    "Import layers…",
+                    "A layered piece from your own SVG drawing (Inkscape or Illustrator layers, or a file for each layer), cut as drawn",
+                ),
+            ] {
+                if ui.button(name).on_hover_text(about).clicked() {
+                    self.open_window(w);
+                }
             }
-            if ui
-                .button("Street map…")
-                .on_hover_text("A layered map of a place's roads from an OpenStreetMap export (.osm): the main roads at the front, lakes and rivers through the back")
-                .clicked()
-            {
-                self.map.open = true;
-            }
-            if ui
-                .button("Import layers…")
-                .on_hover_text("A layered piece from your own SVG drawing (Inkscape or Illustrator layers, or a file per layer), cut as drawn")
-                .clicked()
-            {
-                self.import.open = true;
-            }
-            if ui
-                .button("Star map…")
-                .on_hover_text("The night sky over a place at a moment, stars as holes")
-                .clicked()
-            {
-                self.stars.open = true;
-            }
-            if ui
-                .button("Sound wave…")
-                .on_hover_text("A voice memo or song as a sound wave, cut in one piece")
-                .clicked()
-            {
-                self.wave.open = true;
-            }
-            if ui
-                .button("Inlay…")
-                .on_hover_text("A motif from an SVG inlaid in a board: pockets in one wood, mirrored inserts from another")
-                .clicked()
-            {
-                self.inlay.open = true;
-            }
-            if ui
-                .button("Lamp shade…")
-                .on_hover_text("A lamp shade from flexure panels: cylinder, tapered or prism, with its rings and the bulb clearance checked")
-                .clicked()
-            {
-                self.lamp.open = true;
-            }
-            if ui
-                .button("Tile panel…")
-                .on_hover_text("A wall-art panel of Penrose tiles, a pattern that never repeats: every edge cut once for the tiles either side, and a back board")
-                .clicked()
-            {
-                self.tiles.open = true;
+            for t in Tool::ALL {
+                if ui.button(t.name()).on_hover_text(t.about()).clicked() {
+                    self.leave_for(Leave::Tool(t));
+                }
             }
         });
         ui.add_space(12.0);
@@ -151,12 +119,15 @@ impl App {
                                     self.shell.pending_tests.push(entry);
                                     io::save_shell(&self.shell);
                                 }
-                                self.message = format!(
-                                    "Wrote {path} and what to measure next to it. Cut it in {}, then Enter results here.",
-                                    ll_export::adapter::name(self.software)
+                                self.offer(
+                                    format!(
+                                        "Wrote the test cut, and what to measure next to it. Cut it in {}, then enter the results here.",
+                                        ll_export::adapter::name(self.software)
+                                    ),
+                                    super::notices::Do::Show(path.into()),
                                 );
                             }
-                            Err(e) => self.message = e,
+                            Err(e) => self.fail(e),
                         }
                     }
                     ui.separator();
@@ -226,12 +197,12 @@ impl App {
             if let Some(id) = enter {
                 self.material = id;
                 self.send_profiles();
-                self.results = Some(crate::results_form::ResultsForm::new(io::today()));
+                self.enter_results();
             }
             cols[1].strong("YOUR SETUP");
             let b = self.profiles.as_ref();
-            let machine = b
-                .and_then(|b| b.machine(ll_export::builtins::DEFAULT_MACHINE))
+            let machine = self
+                .laser()
                 .map_or("no laser profile".to_owned(), |m| m.name.clone());
             let material = b
                 .and_then(|b| b.material(&self.material))
@@ -248,7 +219,7 @@ impl App {
                 ll_export::adapter::name(self.software)
             ));
             cols[1].label(material);
-            cols[1].label("Sheets: 12 × 12 in");
+            cols[1].label(format!("Sheets: {}", sheet_words(self.sheet())));
             cols[1].label("Files go to:");
             cols[1]
                 .add(egui::Label::new(egui::RichText::new(&self.export_dir).weak()).truncate())
@@ -257,10 +228,8 @@ impl App {
                 .horizontal(|ui| ui.button("Preferences").clicked())
                 .inner
             {
-                self.prefs.open = true;
+                self.open_window(Window::Preferences);
             }
         });
-        ui.add_space(8.0);
-        ui.label(&self.message);
     }
 }

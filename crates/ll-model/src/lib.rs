@@ -19,3 +19,4 @@ pub mod project;
 pub mod recipe;
 pub mod rng;
 pub mod units;
+pub mod words;

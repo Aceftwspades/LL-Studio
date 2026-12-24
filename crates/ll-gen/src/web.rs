@@ -5,7 +5,7 @@
 //! exactly `wall` wide.
 
 use crate::lace::{circle, round};
-use ll_core::arrange::faces::faces;
+use ll_core::arrange::faces::{Face, faces};
 use ll_core::arrange::snap::{Path, node};
 use ll_core::arrange::{Opened, open_faces};
 use ll_core::flatten::flatten;
@@ -16,6 +16,24 @@ use ll_core::ops::OpError;
 const EPS_F: i32 = 5;
 /// Smallest hole worth cutting, µm² (PLAN §10: 6 mm² on a diode).
 pub const HOLE_MIN: i64 = 6_000_000;
+
+/// Whether `face` lies between the circles of radius `lo` and `hi` µm: a cell
+/// inside the rim and outside the hub. Every corner is looked at, not their
+/// average (a sliver hugging the rim's circle from outside averages to inside
+/// it).
+///
+/// The margin covers the noding: snapping to the 10 µm grid moves a crossing
+/// up to 7 µm and the rim's flattening another 5, so a cell the rim cuts can
+/// have a corner 12 µm past it; 50 µm is still far thinner than any sliver
+/// that could open.
+pub fn between(face: &Face, lo: i32, hi: i32) -> bool {
+    const MARGIN: i64 = 50;
+    let far = (i64::from(hi) + MARGIN).pow(2);
+    let near = (i64::from(lo) - MARGIN).max(0).pow(2);
+    face.outer
+        .iter()
+        .all(|p| (near..=far).contains(&(i64::from(p.x).pow(2) + i64::from(p.y).pow(2))))
+}
 
 /// Parameters, lengths in µm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +170,34 @@ mod tests {
             boolean(&m, &opened.holes, Bool::Difference).unwrap(),
             opened,
         )
+    }
+
+    #[test]
+    fn cells_the_rim_cuts_are_kept_all_the_way_round() {
+        // Spokes across the hub and the rim, off the axes: whatever way a
+        // crossing rounds, its cell is still inside.
+        for mm in 25..150 {
+            let (hub, rim) = (mm * 600, mm * 1_000);
+            let ring = |source, r| Path {
+                source,
+                points: flatten(&circle(0, 0, 2 * r, true), EPS_F),
+                closed: true,
+            };
+            let mut paths = vec![ring(0, rim), ring(1, hub)];
+            for k in 0..120_u32 {
+                let a = f64::from(k).to_radians() * 3.0 + f64::from(mm);
+                let at = |r: f64| Point::new(round(r * libm::cos(a)), round(r * libm::sin(a)));
+                let (r0, r1) = (f64::from(hub) * 0.9, f64::from(rim) * 1.1);
+                paths.push(Path {
+                    source: 10 + k,
+                    points: vec![at(r0), at(r1)],
+                    closed: false,
+                });
+            }
+            let all = faces(&node(&paths));
+            let kept = all.iter().filter(|f| between(f, hub, rim)).count();
+            assert_eq!(kept, 120, "in a rim of {mm} mm");
+        }
     }
 
     #[test]

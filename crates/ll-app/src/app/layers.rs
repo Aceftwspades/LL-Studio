@@ -1,40 +1,51 @@
-//! The Layers panel (M11, UI_DESIGN §3.2): the stack front to back, each
-//! layer with its pattern, its checks, and an eye (hide it in the views),
-//! solo (show it alone) and lock (Shuffle leaves its pattern alone); add a
-//! copy, delete, and move up or down; and below, the inspector for the
-//! selected layer: its pattern, settings, Re-roll and lock.
+//! The Layers panel (UI_DESIGN §3.2): the stack front to back, each layer
+//! with its picture, its pattern and what the checks found on it; hide it,
+//! show it alone, lock it, or drag it to another place; and below, the
+//! inspector: the selected layer's pattern and every setting it has, in
+//! plain words and within what the pattern can take.
 
+use super::notices::Do;
 use super::{App, place_word};
+use crate::controls::{Controls, IconButton, Tone, hover, number};
+use crate::icon::Icon;
+use crate::theme::{self, colors};
 use eframe::egui;
-use egui::Color32;
+use egui::{
+    Align, Align2, ComboBox, Layout, Rect, Role, Sense, Stroke, StrokeKind, TextEdit, TextStyle,
+    TextWrapMode, Ui, UiBuilder, WidgetInfo, WidgetText, pos2, vec2,
+};
+use ll_engine::coordinator::Msg;
+use ll_engine::document::GestureId;
+use ll_gen::family::Setting;
+use ll_gen::words::{self, Unit, Words};
 use ll_model::edit::Edit;
 use ll_model::ids::{ElementPath, LayerId, PathSeg};
 use ll_model::issue::Severity;
-use ll_model::project::{Layer, LockTarget, ParamKey, ParamValue};
+use ll_model::project::{Band, Layer, LockTarget, ParamKey, ParamValue};
+use ll_model::units::Um;
+use ll_model::words::count;
 use std::sync::Arc;
 
-/// Error red and note amber (the status bar's colours).
-const ERROR: Color32 = Color32::from_rgb(0xd0, 0x30, 0x30);
-const NOTE: Color32 = Color32::from_rgb(0xc0, 0x80, 0x10);
+/// The most layers a piece can have.
+const MOST: usize = 12;
+/// A row in the list, and the picture in it.
+const ROW: f32 = 46.0;
+pub(super) const PICTURE: f32 = 38.0;
 
-/// The families a layer's pattern can switch to in the inspector (the
-/// ones that need nothing from the recipe that made the piece).
-const FAMILIES: [&str; 14] = [
-    "lace",
-    "web",
-    "rosette",
-    "islamic",
-    "voronoi",
-    "sunflower",
-    "apollonian",
-    "doyle",
-    "dotfield",
-    "kumiko",
-    "truchet",
-    "penrose",
-    "flow",
-    "solid",
+/// The settings that belong to the piece more than to its pattern: they
+/// come last.
+const LAST: [&str; 7] = [
+    "turn",
+    "centre_hole",
+    "min_hole",
+    "corner",
+    "wall",
+    "rim",
+    "hang_hole",
 ];
+
+/// The layer being dragged to another place in the list.
+struct Moving(LayerId);
 
 /// A layer's band seed locks.
 fn seed_locks(layer: &Layer) -> Vec<LockTarget> {
@@ -49,6 +60,39 @@ fn seed_locks(layer: &Layer) -> Vec<LockTarget> {
             )
         })
         .collect()
+}
+
+/// What a layer is, in a few words: its patterns' names.
+fn pattern_words(layer: &Layer) -> String {
+    let name = |b: &Arc<Band>| {
+        let f = b.family.as_str();
+        words::family(f).unwrap_or(f).to_owned()
+    };
+    let (extra, own): (Vec<_>, Vec<_>) = layer
+        .bands
+        .iter()
+        .partition(|b| matches!(b.family.as_str(), "dots" | "texture" | "window"));
+    let shown = if own.is_empty() { extra } else { own };
+    if shown.is_empty() {
+        return "Plain (no pattern)".to_owned();
+    }
+    shown.into_iter().map(name).collect::<Vec<_>>().join(" + ")
+}
+
+/// Where a layer dropped at `y` lands: its place in the stack (0: the back)
+/// and the line to show, for the rows `rows` from the front down. `from` is
+/// its place now.
+fn landing(rows: &[Rect], from: usize, y: f32) -> (usize, f32) {
+    let n = rows.len();
+    let above = rows.iter().filter(|r| r.center().y < y).count();
+    let line = match above.checked_sub(1) {
+        Some(k) => rows[k].bottom() + 1.0,
+        None => rows.first().map_or(y, |r| r.top() - 1.0),
+    };
+    // Counted from the top without the one that moves.
+    let row = n - 1 - from.min(n - 1);
+    let to = above - usize::from(row < above);
+    (n - 1 - to.min(n - 1), line)
 }
 
 impl App {
@@ -69,378 +113,802 @@ impl App {
                 .all(|t| self.doc.project.piece.locks.contains(t))
     }
 
-    fn set_locked(&mut self, layer: &Layer, on: bool) {
-        let g = ll_engine::document::GestureId(self.next_gesture);
+    /// Runs `edits` as one undo step.
+    pub(super) fn in_one_step(&mut self, edits: impl IntoIterator<Item = Edit>) {
+        let g = GestureId(self.next_gesture);
         self.next_gesture += 1;
         self.gesture = Some(g);
-        for t in seed_locks(layer) {
-            self.send_edit(Edit::SetLock {
-                target: t,
-                locked: on,
-            });
+        for e in edits {
+            self.send_edit(e);
         }
         self.gesture = None;
-        self.engine.send(ll_engine::coordinator::Msg::GestureEnd(g));
+        self.engine.send(Msg::GestureEnd(g));
     }
 
-    pub(super) fn layers_panel(&mut self, ui: &mut egui::Ui) {
+    /// The Layers panel, and the checks under it.
+    pub(super) fn layers_panel(&mut self, ui: &mut Ui) {
         let layers = self.doc.project.piece.layers.clone();
         let n = layers.len();
         self.selected = self.selected.min(n.saturating_sub(1));
         self.hover_layer = None;
-        ui.horizontal(|ui| {
-            ui.heading("Layers");
-            ui.weak(format!("{n}, front at the top"));
-        });
+        self.layer_tools(ui, &layers);
+        let picture = self.layer_pictures(ui, PICTURE);
+        let mut rows = Vec::with_capacity(n);
+        ui.spacing_mut().item_spacing.y = 2.0;
         for (i, layer) in layers.iter().enumerate().rev() {
-            self.layer_row(ui, i, n, layer);
+            rows.push(self.layer_row(ui, i, n, layer, picture));
         }
-        ui.horizontal(|ui| {
-            let sel = layers.get(self.selected).cloned();
-            if ui
-                .add_enabled(n < 12, egui::Button::new("Duplicate"))
-                .on_hover_text("A copy of the selected layer, just in front of it")
-                .clicked()
-                && let Some(l) = &sel
-            {
-                self.send_edit(Edit::DuplicateLayer { layer: l.id });
-                self.selected += 1;
-            }
-            if ui
-                .add_enabled(n > 1, egui::Button::new("Delete"))
-                .on_hover_text("Remove the selected layer (Undo brings it back)")
-                .clicked()
-                && let Some(l) = &sel
-            {
-                self.send_edit(Edit::RemoveLayer { layer: l.id });
-                self.hidden.remove(&l.id);
-                self.selected = self.selected.saturating_sub(1);
-            }
-            if ui
-                .add_enabled(self.selected + 1 < n, egui::Button::new("Forward"))
-                .on_hover_text("Move the selected layer one place toward the front")
-                .clicked()
-                && let Some(l) = &sel
-            {
-                self.send_edit(Edit::MoveLayer {
-                    layer: l.id,
-                    index: self.selected + 1,
-                });
-                self.selected += 1;
-            }
-            if ui
-                .add_enabled(self.selected > 0, egui::Button::new("Back"))
-                .on_hover_text("Move the selected layer one place toward the back")
-                .clicked()
-                && let Some(l) = &sel
-            {
-                self.send_edit(Edit::MoveLayer {
-                    layer: l.id,
-                    index: self.selected - 1,
-                });
-                self.selected -= 1;
-            }
-        });
+        self.drop_layer(ui, &layers, &rows);
+        ui.spacing_mut().item_spacing.y = 6.0;
         if self.solo.is_some() || !self.hidden.is_empty() {
             ui.horizontal(|ui| {
-                ui.weak("Some layers are hidden in the views (the files have them all).");
-                if ui.small_button("Show all").clicked() {
+                ui.label(theme::small(
+                    "Some layers are hidden here, not in the files.",
+                    ui,
+                ));
+                if ui.link("Show all").clicked() {
                     self.hidden.clear();
                     self.solo = None;
                 }
             });
         }
+        ui.add_space(4.0);
         ui.separator();
         if let Some(layer) = layers.get(self.selected).cloned() {
             self.inspector(ui, self.selected, n, &layer);
         }
-        self.issues_panel(ui);
+        self.checks_panel(ui);
     }
 
-    fn layer_row(&mut self, ui: &mut egui::Ui, i: usize, n: usize, layer: &Arc<Layer>) {
-        let (mut errs, mut notes) = (0, 0);
+    /// The panel's name, and what can be done to the selected layer.
+    fn layer_tools(&mut self, ui: &mut Ui, layers: &[Arc<Layer>]) {
+        let n = layers.len();
+        let i = self.selected;
+        let Some(id) = layers.get(i).map(|l| l.id) else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.heading("Layers");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if ui
+                    .add_enabled(n > 1, IconButton::new(Icon::TRASH, "Delete"))
+                    .on_hover_text("Delete the selected layer (Undo brings it back)")
+                    .on_disabled_hover_text("A piece has at least one layer")
+                    .clicked()
+                {
+                    self.send_edit(Edit::RemoveLayer { layer: id });
+                    self.hidden.remove(&id);
+                    self.solo = self.solo.filter(|s| *s != id);
+                    self.selected = i.saturating_sub(1);
+                    self.offer(format!("Deleted layer {}", i + 1), Do::Undo);
+                }
+                if ui
+                    .add_enabled(n < MOST, IconButton::new(Icon::COPY, "Duplicate"))
+                    .on_hover_text("A copy of the selected layer, just in front of it")
+                    .on_disabled_hover_text(format!("A piece has at most {MOST} layers"))
+                    .clicked()
+                {
+                    self.send_edit(Edit::DuplicateLayer { layer: id });
+                    self.selected += 1;
+                }
+                let move_to = |app: &mut Self, index: usize| {
+                    app.send_edit(Edit::MoveLayer { layer: id, index });
+                    app.selected = index;
+                };
+                if ui
+                    .add_enabled(i > 0, IconButton::new(Icon::ARROW_DOWN, "Move back"))
+                    .on_hover_text("Move it one place back (or drag it in the list)")
+                    .on_disabled_hover_text("It's the back layer")
+                    .clicked()
+                {
+                    move_to(self, i - 1);
+                }
+                if ui
+                    .add_enabled(i + 1 < n, IconButton::new(Icon::ARROW_UP, "Move forward"))
+                    .on_hover_text("Move it one place forward (or drag it in the list)")
+                    .on_disabled_hover_text("It's the front layer")
+                    .clicked()
+                {
+                    move_to(self, i + 1);
+                }
+            });
+        });
+    }
+
+    /// The errors, and the notes nobody has accepted, on layer `i`.
+    pub(super) fn found_on(&self, i: usize) -> (usize, usize) {
+        let (mut errors, mut notes) = (0, 0);
         if let Some((_, _, e)) = &self.eval {
             for issue in e.issues.iter().filter(|x| x.index == i) {
                 match issue.finding.code.severity() {
-                    Severity::Hard => errs += 1,
+                    Severity::Hard => errors += 1,
                     Severity::Advisory if !self.doc.acks.contains_key(&issue.id) => notes += 1,
                     _ => {}
                 }
             }
         }
-        let pattern = layer
-            .bands
-            .iter()
-            .map(|b| b.family.as_str())
-            .filter(|f| !matches!(*f, "dots" | "texture" | "window"))
-            .collect::<Vec<_>>()
-            .join(" + ");
-        ui.horizontal(|ui| {
-            let mut shown = !self.hidden.contains(&layer.id);
-            if icon_toggle(ui, Icon::Eye, &mut shown, "Show")
-                .on_hover_text("Show this layer in the views (the files always have it)")
-                .changed()
-            {
-                if shown {
-                    self.hidden.remove(&layer.id);
-                } else {
-                    self.hidden.insert(layer.id);
-                }
-            }
-            let mut solo = self.solo == Some(layer.id);
-            if icon_toggle(ui, Icon::Solo, &mut solo, "Solo")
-                .on_hover_text("Solo: show only this layer")
-                .changed()
-            {
-                self.solo = solo.then_some(layer.id);
-            }
-            let locked = self.locked(layer);
-            let mut lock = locked;
-            if !layer.bands.is_empty() {
-                icon_toggle(ui, Icon::Lock, &mut lock, "Lock")
-                    .on_hover_text("Lock: Shuffle leaves this layer's pattern as it is");
-            }
-            if lock != locked {
-                self.set_locked(layer, lock);
-            }
-            let text = format!("{} {}  {}", i + 1, place_word(i, n), pattern);
-            let r = ui.selectable_label(self.selected == i, text).on_hover_text(
-                "Select it (its pattern shows below); it lights up in the Stack view",
-            );
-            if r.clicked() {
-                self.selected = i;
-            }
-            if r.hovered() {
-                self.hover_layer = Some(i);
-            }
-            badge(ui, errs, ERROR, "errors to fix before cutting (see Checks)");
-            badge(ui, notes, NOTE, "notes to look at (see Checks)");
-        });
+        (errors, notes)
     }
 
-    /// Switches a band to `family` and writes out the new family's
-    /// settings at their defaults (so the inspector shows them all), as one
-    /// undo step.
-    fn switch_family(&mut self, layer: LayerId, band: &ll_model::project::Band, family: String) {
-        let mut next = band.clone();
-        next.family.clone_from(&family);
-        next.params.retain(|k, _| k.0 == "rim");
-        let ctx = ll_gen::family::Ctx {
-            min_gap: self.wood().min_gap,
-            tol: 50,
-            cover: None,
-            grain: self.grain(),
-        };
-        let found = ll_gen::family::settings(&next, &self.doc.project.piece.outline, &ctx);
-        let g = ll_engine::document::GestureId(self.next_gesture);
-        self.next_gesture += 1;
-        self.gesture = Some(g);
-        self.send_edit(Edit::SetFamily {
-            layer,
-            band: band.id,
-            family,
+    /// One layer in the list; where it is, for dropping another there.
+    fn layer_row(
+        &mut self,
+        ui: &mut Ui,
+        i: usize,
+        n: usize,
+        layer: &Arc<Layer>,
+        picture: Option<egui::TextureId>,
+    ) -> Rect {
+        let c = colors(ui);
+        let size = vec2(ui.available_width(), ROW);
+        let (rect, row) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let name = format!("{} {}", i + 1, place_word(i, n));
+        let pattern = pattern_words(layer);
+        let chosen = self.selected == i;
+        row.widget_info(|| {
+            let words = format!("{name}, {pattern}");
+            WidgetInfo::selected(Role::Button, ui.is_enabled(), chosen, words)
         });
-        for (key, value) in found {
-            if key.0 != "rim" {
+        if row.clicked() || row.drag_started() {
+            self.selected = i;
+        }
+        if n > 1 {
+            row.dnd_set_drag_payload(Moving(layer.id));
+        }
+        let over = ui.rect_contains_pointer(rect);
+        if over {
+            self.hover_layer = Some(i);
+        }
+        let shown = self.layer_shown(layer.id);
+        let p = ui.painter().clone();
+        let ground = match (chosen, over) {
+            (true, _) => c.selection,
+            (false, true) => c.button[0],
+            _ => c.panel,
+        };
+        p.rect_filled(rect, 7.0, ground);
+        if row.has_focus() {
+            let ring = Stroke::new(2.0, c.accent[0]);
+            p.rect_stroke(rect, 7.0, ring, StrokeKind::Inside);
+        }
+        let ink = |k: egui::Color32| {
+            if shown {
+                k
+            } else {
+                theme::over(ground, k, 0.5)
+            }
+        };
+        let text = ink(if chosen { c.on_selection } else { c.text });
+        let faint = ink(if chosen { c.on_selection } else { c.secondary });
+
+        let at = Rect::from_center_size(
+            pos2(rect.left() + 5.0 + PICTURE / 2.0, rect.center().y),
+            vec2(PICTURE, PICTURE),
+        );
+        self.layer_picture(ui, picture, i, at, shown);
+
+        // Right to left: the eye, only this one, the lock.
+        let tools = Rect::from_min_max(
+            pos2(rect.right() - 82.0, rect.top()),
+            pos2(rect.right() - 4.0, rect.bottom()),
+        );
+        let mut right = ui.new_child(
+            UiBuilder::new()
+                .id_salt(("layer", layer.id.get()))
+                .max_rect(tools)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        self.row_tools(&mut right, i, layer, (text, faint));
+
+        // The name and what the checks found on it, then the pattern.
+        let left = at.right() + 9.0;
+        let mut x = left;
+        let y = rect.center().y;
+        let bold = egui::FontId::new(14.0, theme::semibold());
+        let r = p.text(pos2(x, y - 9.0), Align2::LEFT_CENTER, &name, bold, text);
+        x = r.right() + 8.0;
+        let (errors, notes) = self.found_on(i);
+        let mut found = Vec::new();
+        for (many, tone, what) in [
+            (errors, Tone::Error, "error"),
+            (notes, Tone::Warning, "note"),
+        ] {
+            if many == 0 {
+                continue;
+            }
+            let hue = tone.color(c);
+            let mark = Rect::from_center_size(pos2(x + 7.0, y - 9.0), vec2(14.0, 14.0));
+            tone.icon().paint(&p, mark, hue);
+            let small = TextStyle::Small.resolve(ui.style());
+            let at = pos2(mark.right() + 2.0, y - 9.0);
+            let r = p.text(at, Align2::LEFT_CENTER, many.to_string(), small, hue);
+            x = r.right() + 7.0;
+            found.push(count(many, what));
+        }
+        let room = (tools.left() - left - 4.0).max(20.0);
+        let words = WidgetText::from(egui::RichText::new(&pattern).small());
+        let galley = words.into_galley(ui, Some(TextWrapMode::Truncate), room, TextStyle::Small);
+        p.galley(pos2(left, y + 9.0 - galley.size().y / 2.0), galley, faint);
+        // Galleys keep the colour they were laid out in unless it's left to
+        // the painter, as here.
+        let mut about = format!("{name}: {pattern}");
+        if !found.is_empty() {
+            about.push_str(&format!("\n{} (see Checks below)", found.join(", ")));
+        }
+        if n > 1 {
+            about.push_str("\nDrag it to another place in the stack");
+        }
+        row.on_hover_text(about);
+        rect
+    }
+
+    /// The row's own buttons.
+    fn row_tools(
+        &mut self,
+        ui: &mut Ui,
+        i: usize,
+        layer: &Arc<Layer>,
+        (text, faint): (egui::Color32, egui::Color32),
+    ) {
+        ui.spacing_mut().item_spacing.x = 1.0;
+        let k = i + 1;
+        let hidden = self.hidden.contains(&layer.id);
+        let (icon, name, about) = if hidden {
+            (
+                Icon::EYE_SLASH,
+                format!("Show layer {k}"),
+                "Show this layer again",
+            )
+        } else {
+            (
+                Icon::EYE,
+                format!("Hide layer {k}"),
+                "Hide this layer in the views (the files always have it)",
+            )
+        };
+        let b = IconButton::new(icon, &name).small().color(faint);
+        if ui.add(b).on_hover_text(about).clicked() && !self.hidden.remove(&layer.id) {
+            self.hidden.insert(layer.id);
+        }
+        let solo = self.solo == Some(layer.id);
+        let name = format!("Only layer {k}");
+        let b = IconButton::new(Icon::TARGET, &name)
+            .small()
+            .on(solo)
+            .color(if solo { text } else { faint });
+        let about = if solo {
+            "Show the others again"
+        } else {
+            "Show only this layer"
+        };
+        if ui.add(b).on_hover_text(about).clicked() {
+            self.solo = (!solo).then_some(layer.id);
+        }
+        if layer.bands.is_empty() {
+            return;
+        }
+        let locked = self.locked(layer);
+        let (icon, name, about) = if locked {
+            (
+                Icon::LOCK_SIMPLE,
+                format!("Unlock layer {k}"),
+                "Shuffle leaves this layer alone. Click to unlock it",
+            )
+        } else {
+            (
+                Icon::LOCK_SIMPLE_OPEN,
+                format!("Lock layer {k}"),
+                "Lock it: Shuffle leaves this layer's pattern as it is",
+            )
+        };
+        let b = IconButton::new(icon, &name)
+            .small()
+            .color(if locked { text } else { faint });
+        if ui.add(b).on_hover_text(about).clicked() {
+            let locks = seed_locks(layer);
+            self.in_one_step(locks.into_iter().map(|target| Edit::SetLock {
+                target,
+                locked: !locked,
+            }));
+        }
+    }
+
+    /// A layer dragged over the list: where it would go, and on letting go,
+    /// there.
+    fn drop_layer(&mut self, ui: &Ui, layers: &[Arc<Layer>], rows: &[Rect]) {
+        let Some(moving) = egui::DragAndDrop::payload::<Moving>(ui.ctx()) else {
+            return;
+        };
+        let (Some(from), Some(p)) = (
+            layers.iter().position(|l| l.id == moving.0),
+            ui.ctx().pointer_interact_pos(),
+        ) else {
+            return;
+        };
+        let (Some(top), Some(bottom)) = (rows.first(), rows.last()) else {
+            return;
+        };
+        let list = top.union(*bottom).expand(24.0);
+        if !list.contains(p) {
+            return;
+        }
+        let (to, line) = landing(rows, from, p.y);
+        if to != from {
+            let c = colors(ui);
+            let stroke = Stroke::new(3.0, c.accent[0]);
+            ui.painter().hline(top.x_range(), line, stroke);
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        if ui.input(|i| i.pointer.any_released()) {
+            egui::DragAndDrop::clear_payload(ui.ctx());
+            if to != from {
+                self.send_edit(Edit::MoveLayer {
+                    layer: moving.0,
+                    index: to,
+                });
+                self.selected = to;
+            }
+        }
+    }
+
+    /// The selected layer's patterns and their settings.
+    fn inspector(&mut self, ui: &mut Ui, i: usize, n: usize, layer: &Arc<Layer>) {
+        ui.heading(format!("Layer {} · {}", i + 1, place_word(i, n)));
+        if layer.bands.is_empty() {
+            ui.weak("No pattern: the piece's whole shape, uncut.");
+            return;
+        }
+        for why in self.failures(layer) {
+            ui.notice(Tone::Error, why);
+        }
+        for band in &layer.bands {
+            self.band_rows(ui, layer.id, band);
+        }
+    }
+
+    /// What the last evaluation knows of `band`: its settings as its family
+    /// read them. `None` until the family it has now has been drawn.
+    fn settings_read(&self, band: &Band) -> Option<Vec<Setting>> {
+        let (_, _, e) = self.eval.as_ref()?;
+        e.layers
+            .iter()
+            .flat_map(|l| &l.geom.layer().read)
+            .find(|r| r.band == band.id && r.family == band.family)
+            .map(|r| r.settings.clone())
+    }
+
+    /// Why the layer's patterns couldn't be drawn, if they couldn't.
+    pub(super) fn failures(&self, layer: &Layer) -> Vec<String> {
+        let Some((_, _, e)) = &self.eval else {
+            return Vec::new();
+        };
+        let own = |l: &&ll_engine::pipeline::LayerResult| {
+            l.geom
+                .layer()
+                .read
+                .iter()
+                .any(|r| layer.bands.iter().any(|b| b.id == r.band))
+        };
+        e.layers
+            .iter()
+            .find(own)
+            .map(|l| l.geom.layer().failures.clone())
+            .unwrap_or_default()
+    }
+
+    /// A band's pattern, and a row for each of its settings.
+    fn band_rows(&mut self, ui: &mut Ui, layer: LayerId, band: &Arc<Band>) {
+        let offered = words::GROUPS
+            .iter()
+            .any(|(_, list)| list.iter().any(|(f, _)| *f == band.family));
+        let family = band.family.as_str();
+        ui.add_space(2.0);
+        if offered {
+            ui.row("Pattern", |ui, id| {
+                let button = 26.0 + ui.spacing().item_spacing.x;
+                ui.spacing_mut().combo_width -= button;
+                if let Some(to) = pattern_picker(ui, id, band) {
+                    self.send_edit(Edit::SetFamily {
+                        layer,
+                        band: band.id,
+                        family: to.to_owned(),
+                    });
+                }
+                self.reroll(ui, layer, band);
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(theme::strong(words::family(family).unwrap_or(family)));
+                if family != "window" && family != "imported" {
+                    self.reroll(ui, layer, band);
+                }
+            });
+        }
+        for Setting { key, value, range } in self.band_settings(band) {
+            let Some(words) = words::setting(family, &key.0) else {
+                continue;
+            };
+            if let Some(v) = self.setting_row(ui, family, &key, &value, range, &words) {
                 self.send_edit(Edit::SetParam {
                     layer,
                     band: band.id,
                     key,
-                    value,
+                    value: v,
                 });
             }
         }
-        self.gesture = None;
-        self.engine.send(ll_engine::coordinator::Msg::GestureEnd(g));
     }
 
-    /// The selected layer's pattern and its settings.
-    fn inspector(&mut self, ui: &mut egui::Ui, i: usize, n: usize, layer: &Arc<Layer>) {
-        ui.strong(format!("Layer {} · {}", i + 1, place_word(i, n)));
-        if layer.bands.is_empty() {
-            ui.weak("No pattern: an uncut sheet in the piece's outline.");
-            return;
+    /// Each setting of `band` with the value it has now, what's the
+    /// pattern's own first.
+    fn band_settings(&self, band: &Band) -> Vec<Setting> {
+        let read = self.settings_read(band);
+        let mut list: Vec<_> = read
+            .iter()
+            .flatten()
+            .map(|s| Setting {
+                value: band.params.get(&s.key).unwrap_or(&s.value).clone(),
+                ..s.clone()
+            })
+            .collect();
+        // While it hasn't been drawn, or couldn't be, what the project says.
+        let whole = read.is_some() && !self.is_broken(band);
+        for (k, v) in band.params.iter().filter(|_| !whole) {
+            if !list.iter().any(|s| s.key == *k) {
+                list.push(Setting {
+                    key: k.clone(),
+                    value: v.clone(),
+                    range: None,
+                });
+            }
         }
+        list.sort_by_key(|s| {
+            let last = LAST.iter().position(|l| *l == s.key.0);
+            last.map_or(0, |at| at + 1)
+        });
+        list
+    }
+
+    /// Whether `band` was drawn, but not to the end.
+    fn is_broken(&self, band: &Band) -> bool {
+        self.eval.as_ref().is_some_and(|(_, _, e)| {
+            e.layers.iter().any(|l| {
+                let g = l.geom.layer();
+                !g.failures.is_empty() && g.read.iter().any(|r| r.band == band.id)
+            })
+        })
+    }
+
+    /// Another draw of the same pattern.
+    fn reroll(&mut self, ui: &mut Ui, layer: LayerId, band: &Band) {
+        if ui
+            .add(IconButton::new(Icon::DICE_FIVE, "Re-roll"))
+            .on_hover_text(
+                "Re-roll: the same settings, another draw (for a pattern with chance in it)",
+            )
+            .clicked()
         {
+            self.send_edit(Edit::RerollBand {
+                layer,
+                band: band.id,
+                seed: crate::io::now_ms() ^ (u64::from(band.id.get()) << 40),
+            });
+        }
+    }
+
+    /// One setting's row; its new value when it changed.
+    fn setting_row(
+        &mut self,
+        ui: &mut Ui,
+        family: &str,
+        key: &ParamKey,
+        value: &ParamValue,
+        range: Option<(i64, i64)>,
+        words: &Words,
+    ) -> Option<ParamValue> {
+        match value {
+            ParamValue::Int(v) if words.unit == Unit::Switch => {
+                let (off, most) = range.unwrap_or((0, 1));
+                let mut on = *v != off;
+                let r = hover(ui.check(&mut on, words.name), words.about);
+                r.changed()
+                    .then_some(ParamValue::Int(if on { most } else { off }))
+            }
+            ParamValue::Int(v) => {
+                let (per, suffix) = match words.unit {
+                    Unit::Angle => (1_000.0, "°"),
+                    Unit::Percent => (10.0, " %"),
+                    Unit::Decimal => (1_000.0, ""),
+                    _ => (1.0, ""),
+                };
+                let to = self.number(ui, words, (*v, range), per, suffix)?;
+                Some(ParamValue::Int(to))
+            }
+            ParamValue::Len(um) => {
+                let now = i64::from(um.get());
+                let to = self.number(ui, words, (now, range), 1_000.0, " mm")?;
+                Um::new_checked(to).ok().map(ParamValue::Len)
+            }
+            ParamValue::Bool(b) => {
+                let mut on = *b;
+                let r = hover(ui.check(&mut on, words.name), words.about);
+                r.changed().then_some(ParamValue::Bool(on))
+            }
+            ParamValue::Text(t) if key.0 == "motifs" => motif_rows(ui, t).map(ParamValue::Text),
+            ParamValue::Text(t) => {
+                let list = words::choices(family, &key.0);
+                let to = if list.is_empty() {
+                    draft_row(ui, (family, &key.0), t, words)
+                } else {
+                    ui.row(words.name, |ui, id| {
+                        let credit = |o: &str| {
+                            let p = ll_gen::folk::preset(o).filter(|_| key.0 == "folk");
+                            p.map_or("", |p| p.credit)
+                        };
+                        let shown = list
+                            .iter()
+                            .find(|(o, _)| o == t)
+                            .map_or(t.as_str(), |o| o.1);
+                        let mut to = None;
+                        let r = ui.pick(
+                            ComboBox::from_id_salt(("setting", key.0.as_str()))
+                                .selected_text(shown),
+                            |ui| {
+                                for (o, name) in list {
+                                    let r = ui.selectable_label(o == t, *name);
+                                    if hover(r, credit(o)).clicked() {
+                                        to = Some((*o).to_owned());
+                                    }
+                                }
+                            },
+                        );
+                        let about = [words.about, credit(t)].join(" ");
+                        hover(r.response.labelled_by(id), about.trim());
+                        to
+                    })
+                };
+                to.filter(|new| new != t).map(ParamValue::Text)
+            }
+        }
+    }
+
+    /// A number's row, its box filled as far as it is through `range`.
+    fn number(
+        &mut self,
+        ui: &mut Ui,
+        words: &Words,
+        now: (i64, Option<(i64, i64)>),
+        per: f64,
+        suffix: &str,
+    ) -> Option<i64> {
+        ui.row(words.name, |ui, id| {
+            ui.spacing_mut().interact_size.x = ui.available_width();
+            self.number_box(ui, id, words.about, now, (per, suffix))
+        })
+    }
+
+    /// A length's row, in mm: its new value in µm when it changed.
+    pub(super) fn mm_row(
+        &mut self,
+        ui: &mut Ui,
+        (label, about): (&str, &str),
+        now: i32,
+        range: core::ops::RangeInclusive<i32>,
+    ) -> Option<i32> {
+        ui.row(label, |ui, id| {
+            ui.spacing_mut().interact_size.x = ui.available_width();
+            self.mm_box(ui, id, about, now, range)
+        })
+    }
+
+    /// [`Self::number_box`] for a length in mm.
+    pub(super) fn mm_box(
+        &mut self,
+        ui: &mut Ui,
+        label: egui::Id,
+        about: &str,
+        now: i32,
+        range: core::ops::RangeInclusive<i32>,
+    ) -> Option<i32> {
+        let range = Some((i64::from(*range.start()), i64::from(*range.end())));
+        let now = (i64::from(now), range);
+        let to = self.number_box(ui, label, about, now, (1_000.0, " mm"))?;
+        i32::try_from(to).ok()
+    }
+
+    /// A number to drag or type, `per` of its units to one shown; its new
+    /// value when it changed. Dragging it is one undo step.
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "lengths in µm and angles in millidegrees, far below 2⁵²"
+    )]
+    pub(super) fn number_box(
+        &mut self,
+        ui: &mut Ui,
+        label: egui::Id,
+        about: &str,
+        (now, range): (i64, Option<(i64, i64)>),
+        (per, unit): (f64, &str),
+    ) -> Option<i64> {
+        let mut shown = now as f64 / per;
+        let range = range.map(|(lo, hi)| (lo as f64 / per, hi as f64 / per));
+        let decimals = if per > 1.0 { 2 } else { 0 };
+        let r = number(ui, label, about, &mut shown, range, (decimals, unit));
+        self.track_gesture(&r);
+        let to = (shown * per).round() as i64;
+        (r.changed() && to != now).then_some(to)
+    }
+}
+
+/// The patterns a layer can have, by kind; the one that was picked.
+fn pattern_picker(ui: &mut Ui, label: egui::Id, band: &Band) -> Option<&'static str> {
+    let mut to = None;
+    let now = band.family.as_str();
+    let r = ui.pick(
+        ComboBox::from_id_salt(("family", band.id.get()))
+            .selected_text(words::family(now).unwrap_or(now))
+            .height(520.0),
+        |ui| {
+            ui.set_min_width(360.0);
+            ui.columns_const(|[left, right]| {
+                for (k, (group, list)) in words::GROUPS.iter().enumerate() {
+                    let ui = if k < 2 { &mut *left } else { &mut *right };
+                    ui.label(theme::small(*group, ui));
+                    for (f, name) in *list {
+                        if ui.selectable_label(*f == now, *name).clicked() {
+                            to = Some(*f);
+                        }
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+        },
+    );
+    r.response
+        .labelled_by(label)
+        .on_hover_text("Another pattern for this layer: its rim, walls and hang hole stay");
+    to.filter(|f| *f != now)
+}
+
+/// A rosette's rings, each with its motif, from the middle out.
+fn motif_rows(ui: &mut Ui, t: &str) -> Option<String> {
+    const MOST: usize = 6;
+    let all = words::choices("rosette", "motifs");
+    let mut list: Vec<String> = t.split(',').map(str::to_owned).collect();
+    let mut changed = false;
+    let mut out = None;
+    let n = list.len();
+    for (k, m) in list.iter_mut().enumerate() {
+        ui.row(&format!("Ring {}", k + 1), |ui, id| {
+            ui.spacing_mut().combo_width -= 26.0 + ui.spacing().item_spacing.x;
+            let shown = all.iter().find(|(o, _)| o == m).map_or(m.as_str(), |o| o.1);
+            let combo = ComboBox::from_id_salt(("motif", k)).selected_text(shown);
+            let r = ui.pick(combo, |ui| {
+                for (o, name) in all {
+                    if ui.selectable_label(m == o, *name).clicked() && m != o {
+                        (*o).clone_into(m);
+                        changed = true;
+                    }
+                }
+            });
+            r.response
+                .labelled_by(id)
+                .on_hover_text("Its motif. Ring 1 is the innermost");
+            let name = format!("Remove ring {}", k + 1);
+            if ui
+                .add_enabled(n > 1, IconButton::new(Icon::MINUS, &name))
+                .on_hover_text(&name)
+                .clicked()
             {
-                for band in &layer.bands {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let l = ui.label("Pattern").id;
-                        let mut fam = band.family.clone();
-                        let offered = FAMILIES.contains(&fam.as_str());
-                        if offered {
-                            egui::ComboBox::from_id_salt(("family", band.id.get()))
-                                .selected_text(fam.clone())
-                                .show_ui(ui, |ui| {
-                                    for f in FAMILIES {
-                                        ui.selectable_value(&mut fam, f.to_owned(), f);
-                                    }
-                                })
-                                .response
-                                .labelled_by(l)
-                                .on_hover_text(
-                                    "Another pattern for this layer, with its own settings",
-                                );
-                        } else {
-                            ui.label(&fam).labelled_by(l);
-                        }
-                        if fam != band.family {
-                            self.switch_family(layer.id, band, fam);
-                        }
-                        if ui
-                            .button("Re-roll")
-                            .on_hover_text(
-                                "A new seed for this pattern: the same settings, a different draw",
-                            )
-                            .clicked()
-                        {
-                            self.send_edit(Edit::RerollBand {
-                                layer: layer.id,
-                                band: band.id,
-                                seed: crate::io::now_ms() ^ (u64::from(band.id.get()) << 40),
-                            });
-                        }
-                    });
-                    egui::Grid::new(("params", band.id.get()))
-                        .num_columns(2)
-                        .show(ui, |ui| {
-                            // A Truchet band's choices show even when not yet set.
-                            let mut rows: Vec<(ParamKey, ParamValue)> = band
-                                .params
-                                .iter()
-                                .map(|(k, v)| (k.clone(), v.clone()))
-                                .collect();
-                            if band.family == "truchet" {
-                                for (k, d) in [("fill", "all"), ("bridges", "grid")] {
-                                    let key = ParamKey(k.to_owned());
-                                    if !band.params.contains_key(&key) {
-                                        rows.push((key, ParamValue::Text(d.to_owned())));
-                                    }
-                                }
-                            }
-                            for (key, value) in &rows {
-                                let label = ui.label(key.0.replace('_', " ")).id;
-                                if let Some(v) =
-                                    self.param_widget(ui, &band.family, key, value, label)
-                                {
-                                    self.send_edit(Edit::SetParam {
-                                        layer: layer.id,
-                                        band: band.id,
-                                        key: key.clone(),
-                                        value: v,
-                                    });
-                                }
-                                ui.end_row();
-                            }
-                        });
+                out = Some(k);
+            }
+        });
+    }
+    if let Some(k) = out {
+        list.remove(k);
+        changed = true;
+    }
+    if n < MOST {
+        ui.row("", |ui, _| {
+            if ui.button("Add a ring").clicked() {
+                list.push(all[n % all.len()].0.to_owned());
+                changed = true;
+            }
+        });
+    }
+    changed.then(|| list.join(","))
+}
+
+/// Words of your own (a shape's formula): a draft while you type, given
+/// back on Enter or on leaving the box.
+fn draft_row(ui: &mut Ui, id: (&str, &str), t: &str, words: &Words) -> Option<String> {
+    let label = ui.label(words.name).id;
+    let id = ui.make_persistent_id(("draft", id));
+    let mut draft: String = ui
+        .data(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| t.to_owned());
+    let e = TextEdit::singleline(&mut draft)
+        .font(TextStyle::Monospace)
+        .desired_width(f32::INFINITY);
+    let r = hover(ui.field(e).labelled_by(label), words.about);
+    if r.changed() {
+        ui.data_mut(|d| d.insert_temp(id, draft.clone()));
+    }
+    if !r.lost_focus() {
+        return None;
+    }
+    ui.data_mut(|d| d.remove::<String>(id));
+    Some(draft)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A name too long for its column would end in "…".
+    #[test]
+    fn every_settings_name_fits_its_column() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        theme::one_frame(&ctx);
+        let round = ll_model::project::Outline::Circle {
+            diameter: ll_model::units::Um::new_checked(120_000).unwrap(),
+        };
+        let with = ll_gen::family::Ctx {
+            min_gap: 2_500,
+            tol: 50,
+            cover: None,
+            grain: ll_gen::family::Grain::PLY,
+        };
+        let font = TextStyle::Body.resolve(&ctx.global_style());
+        let mut long = std::collections::BTreeSet::new();
+        for family in ll_gen::family::FAMILIES {
+            let band = Band {
+                id: ll_model::ids::BandId::new(1),
+                family: family.to_owned(),
+                params: std::collections::BTreeMap::new(),
+                seed: 7,
+            };
+            for s in ll_gen::family::settings(&band, &round, &with) {
+                let Some(w) = words::setting(family, &s.key.0) else {
+                    continue;
+                };
+                // A tick box has the whole row.
+                if w.unit == Unit::Switch {
+                    continue;
+                }
+                let wide = ctx.fonts_mut(|f| {
+                    f.layout_no_wrap(w.name.to_owned(), font.clone(), egui::Color32::WHITE)
+                        .size()
+                        .x
+                });
+                if wide > crate::controls::LABEL {
+                    long.insert(w.name);
                 }
             }
         }
+        assert!(long.is_empty(), "{long:?}");
     }
-}
 
-/// The layer rows' icons (painted: the bundled font has no emoji).
-#[derive(Clone, Copy)]
-enum Icon {
-    Eye,
-    Solo,
-    Lock,
-}
-
-/// A small toggle drawn as `icon`, named `name` for screen readers.
-fn icon_toggle(ui: &mut egui::Ui, icon: Icon, on: &mut bool, name: &str) -> egui::Response {
-    let size = egui::vec2(20.0, 18.0);
-    let (rect, mut resp) = ui.allocate_exact_size(size, egui::Sense::click());
-    if resp.clicked() {
-        *on = !*on;
-        resp.mark_changed();
-    }
-    let now = *on;
-    resp.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), now, name)
-    });
-    let v = ui.style().interact_selectable(&resp, now);
-    let p = ui.painter();
-    if now || resp.hovered() {
-        p.rect_filled(rect, 3.0, v.weak_bg_fill);
-    }
-    let c = rect.center();
-    let ink = if now {
-        v.fg_stroke.color
-    } else {
-        ui.visuals().weak_text_color()
-    };
-    let st = egui::Stroke::new(1.4, ink);
-    match icon {
-        Icon::Eye => {
-            // An almond with a pupil; struck through when hidden.
-            let pts: Vec<egui::Pos2> = (0..=16)
-                .map(|k| {
-                    let t = k as f32 / 16.0 * std::f32::consts::TAU;
-                    egui::pos2(c.x + 7.0 * libm::cosf(t), c.y + 4.0 * libm::sinf(t))
-                })
-                .collect();
-            p.add(egui::Shape::closed_line(pts, st));
-            p.circle_filled(c, 2.0, ink);
-            if !now {
-                p.line_segment([c + egui::vec2(-7.0, 5.0), c + egui::vec2(7.0, -5.0)], st);
-            }
-        }
-        Icon::Solo => {
-            p.text(
-                c,
-                egui::Align2::CENTER_CENTER,
-                "S",
-                egui::FontId::proportional(12.0),
-                ink,
-            );
-        }
-        Icon::Lock => {
-            // A body and a shackle, open when unlocked.
-            let body =
-                egui::Rect::from_center_size(c + egui::vec2(0.0, 2.5), egui::vec2(10.0, 7.0));
-            p.rect_stroke(body, 1.5, st, egui::StrokeKind::Inside);
-            let lift = if now { 0.0 } else { 2.5 };
-            let top = body.top() - lift;
-            let shackle: Vec<egui::Pos2> = (0..=8)
-                .map(|k| {
-                    let t = std::f32::consts::PI * (1.0 + k as f32 / 8.0);
-                    egui::pos2(c.x + 3.0 * libm::cosf(t), top - 1.0 + 3.5 * libm::sinf(t))
-                })
-                .collect();
-            p.add(egui::Shape::line(shackle, st));
-            p.line_segment(
-                [egui::pos2(c.x - 3.0, top - 1.0), egui::pos2(c.x - 3.0, top)],
-                st,
-            );
-            p.line_segment(
-                [
-                    egui::pos2(c.x + 3.0, top - 1.0),
-                    egui::pos2(c.x + 3.0, body.top()),
-                ],
-                st,
-            );
+    #[test]
+    fn a_dragged_layer_lands_where_the_line_is() {
+        // Four layers: the front, 3, at the top.
+        let rows: Vec<Rect> = [0.0, 50.0, 100.0, 150.0]
+            .into_iter()
+            .map(|y| Rect::from_min_size(pos2(0.0, y), vec2(200.0, 46.0)))
+            .collect();
+        // The front to the very back, past the last row's middle.
+        assert_eq!(landing(&rows, 3, 190.0), (0, 197.0));
+        // The back to the very front.
+        assert_eq!(landing(&rows, 0, 5.0), (3, -1.0));
+        // One place each way.
+        assert_eq!(landing(&rows, 3, 80.0).0, 2);
+        assert_eq!(landing(&rows, 2, 10.0).0, 3);
+        // Let go near where it was: it stays.
+        for (i, y) in [(3, 20.0), (3, 60.0), (2, 60.0), (2, 100.0), (0, 170.0)] {
+            assert_eq!(landing(&rows, i, y).0, i, "layer {i} at {y}");
         }
     }
-    resp
-}
-
-/// A count in a coloured dot (nothing when zero).
-fn badge(ui: &mut egui::Ui, count: usize, color: Color32, what: &str) {
-    if count == 0 {
-        return;
-    }
-    let text = count.to_string();
-    let w = 8.0 + 7.0 * text.len() as f32;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w.max(18.0), 18.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 9.0, color);
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        text,
-        egui::FontId::proportional(12.0),
-        Color32::WHITE,
-    );
-    resp.on_hover_text(format!("{count} {what}"));
 }

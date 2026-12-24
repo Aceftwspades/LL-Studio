@@ -12,6 +12,11 @@ use crate::project::{
 use crate::rng::scope_seed;
 use std::sync::Arc;
 
+/// The settings a band keeps when its family changes: the solid rim, the
+/// walls the wood needs, the hang hole (0 on a rectangle, which has its
+/// own) and the region of a drawn shape that it fills.
+pub const SHARED: [&str; 4] = ["rim", "wall", "hang_hole", "region"];
+
 /// An undoable change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
@@ -27,8 +32,9 @@ pub enum Edit {
         value: ParamValue,
     },
     /// Change a band's pattern family. Its settings start again from the
-    /// new family's defaults, except the rim (the solid edge every family
-    /// keeps), so no setting of the old family is read by the new one.
+    /// new family's defaults, except those that belong to the piece and mean
+    /// the same to every family ([`SHARED`]), so no setting of the old
+    /// family is read by the new one.
     SetFamily {
         /// Layer.
         layer: LayerId,
@@ -205,7 +211,7 @@ pub fn apply(p: &Arc<Project>, edit: &Edit) -> Result<Applied, EditError> {
         } => with_band(p, *layer, *band, |b| {
             if b.family != *family {
                 b.family.clone_from(family);
-                b.params.retain(|k, _| k.0 == "rim");
+                b.params.retain(|k, _| SHARED.contains(&k.0.as_str()));
             }
         })?,
         Edit::RerollBand { layer, band, seed } => with_band(p, *layer, *band, |b| b.seed = *seed)?,
@@ -553,10 +559,14 @@ pub(crate) mod tests {
         let mut piece = (*p.piece).clone();
         let mut l = (*piece.layers[1]).clone();
         let mut b = (*l.bands[0]).clone();
-        b.params.insert(
-            ParamKey("rim".into()),
-            ParamValue::Len(Um::new_checked(12_000).unwrap()),
-        );
+        let len = |um| ParamValue::Len(Um::new_checked(um).unwrap());
+        b.params.extend([
+            (ParamKey("rim".into()), len(12_000)),
+            (ParamKey("wall".into()), len(3_500)),
+            // As on a rectangle, whose own hang hole this would double.
+            (ParamKey("hang_hole".into()), len(0)),
+            (ParamKey("region".into()), ParamValue::Text("eye".into())),
+        ]);
         l.bands[0] = Arc::new(b);
         piece.layers[1] = Arc::new(l);
         let p = changed(apply(&p, &remake(Arc::new(piece))));
@@ -572,7 +582,8 @@ pub(crate) mod tests {
         assert_eq!(b.family, "voronoi");
         assert_eq!(
             b.params.keys().map(|k| k.0.as_str()).collect::<Vec<_>>(),
-            ["rim"]
+            ["hang_hole", "region", "rim", "wall"],
+            "the piece's own settings stay, the pattern's go"
         );
     }
 

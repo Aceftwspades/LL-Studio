@@ -262,8 +262,9 @@ pub fn inlay(spec: &InlaySpec, ground: &ProfilesIn, insert: &ProfilesIn) -> Resu
     let islands = ground_m.len().saturating_sub(1);
     if islands > 0 {
         notes.push(format!(
-            "note: {islands} island(s) of ground (inside a closed letter or shape) come free when the pockets are cut: keep them and glue them back{}",
-            if spec.backer { " on the backer" } else { ", or add a backer (--backer)" }
+            "note: {} of the board (inside a closed letter or shape) to keep when the pockets are cut, and to glue back{}",
+            ll_model::words::count(islands, "loose island"),
+            if spec.backer { " on the backer" } else { ", or add a backer" }
         ));
     }
     // Pockets: −k/2 + c/2; inserts: +k/2 − c/2 (then mirrored).
@@ -357,7 +358,7 @@ pub fn inlay(spec: &InlaySpec, ground: &ProfilesIn, insert: &ProfilesIn) -> Resu
 /// The glue-up and sanding guide (PLAN §5.0).
 pub fn guide(ground: &str, insert: &str, backer: bool) -> Vec<String> {
     let mut g = vec![
-        "1. Cut the ground board (its pockets, then its outline) and the insert sheet(s), with the same passes for pockets and inserts (layer 02): no extra pass on the inserts.".to_owned(),
+        "1. Cut the board (its pockets, then its outline) and the inserts' sheets, with the same passes for pockets and inserts (layer 02): no extra pass on the inserts.".to_owned(),
         "2. The inserts are cut mirrored: flip each one face down before pressing it in, so the tapers of insert and pocket mate.".to_owned(),
         "3. Dry-fit every insert first: it should press in by hand, and a 0.10 mm feeler gauge shouldn't enter the seam more than 1 mm. Too tight: sand the insert's edge lightly. Too loose: re-cut the inserts with a smaller gap.".to_owned(),
     ];
@@ -371,7 +372,7 @@ pub fn guide(ground: &str, insert: &str, backer: bool) -> Vec<String> {
         g.push("4. Glue: a thin film of PVA on the pocket walls, press the insert in flush, wipe off the squeeze-out at once.".to_owned());
     }
     if backer {
-        g.push("5. Glue the backer behind the ground board (and any islands back in place on it); clamp flat with a board and weight.".to_owned());
+        g.push("5. Glue the backer behind the board (and any islands back in place on it); clamp flat with a board and weight.".to_owned());
     } else {
         g.push("5. Clamp flat with a board and weight until dry.".to_owned());
     }
@@ -473,7 +474,7 @@ mod tests {
         let o = spec(vec![square((0, 0), 40_000), square((0, 0), 20_000)]);
         let out = inlay(&o, &p, &p).unwrap();
         assert!(out.errors.is_empty(), "{:?}", out.errors);
-        assert!(out.notes.iter().any(|n| n.contains("1 island")));
+        assert!(out.notes.iter().any(|n| n.contains("1 loose island")));
         // A 1 mm sliver: too thin an insert.
         let thin = spec(vec![square((0, 0), 1_000)]);
         let out = inlay(

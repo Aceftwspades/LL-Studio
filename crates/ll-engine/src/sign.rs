@@ -7,6 +7,7 @@ use ll_core::geom::{Contour, Point};
 use ll_core::ops::{Bool, Shape, boolean};
 use ll_export::svg::Op;
 use ll_export::svg::write::{Document, PathItem, mm};
+use ll_model::words::{count, tenths};
 
 /// Builds a sign: `text` with `cap` µm capitals, cut through as stencils
 /// or engraved, from wood `p`. Returns its document and lines about it.
@@ -55,8 +56,8 @@ pub fn piece(
         let max_cap = (f64::from(cap) * k) as i32 / 1_000 * 1_000;
         format!(
             "warning: {} × {} mm doesn't fit your {} × {} mm sheet: shorten the words or use capitals of {} mm or less",
-            mm(w),
-            mm(h),
+            tenths(w),
+            tenths(h),
             mm(sheet.0),
             mm(sheet.1),
             mm(max_cap)
@@ -65,8 +66,8 @@ pub fn piece(
     let mut lines = vec![format!(
         "“{}”: {} × {} mm, capitals {} mm, {}.",
         text.trim(),
-        mm(w),
-        mm(h),
+        tenths(w),
+        tenths(h),
         mm(cap),
         if cut {
             "letters cut through as stencils (each counter held by a bridge)"
@@ -103,17 +104,23 @@ pub fn piece(
         let loose = ll_core::validate::connectivity(&material);
         if !loose.is_empty() {
             return Err(format!(
-                "{} piece(s) would fall out: make the letters bigger",
-                loose.len()
+                "{} would fall out: make the letters bigger",
+                count(loose.len(), "piece")
             ));
         }
         if !thin.is_empty() || !narrow.is_empty() {
+            let at = |n: usize, what: &str, least: i32| {
+                let spots = count(n, "spot");
+                (n > 0).then(|| format!("{spots} where {what} is under {} mm", mm(least)))
+            };
+            let spots = [
+                at(thin.len(), "the wood", p.min_width),
+                at(narrow.len(), "a cut", p.min_gap),
+            ];
+            let spots: Vec<String> = spots.into_iter().flatten().collect();
             lines.push(format!(
-                "note: {} spot(s) of wood under {} mm and {} cut under {} mm: the letters are too small for this wood; try a larger --height",
-                thin.len(),
-                mm(p.min_width),
-                narrow.len(),
-                mm(p.min_gap)
+                "note: {}: the letters are too small for this wood; make them bigger",
+                spots.join(" and ")
             ));
         }
     }

@@ -40,7 +40,7 @@ pub fn notes(software: LaserSoftware) -> Vec<String> {
         ],
         LaserSoftware::Glowforge => vec![
             "Glowforge: the colours are the steps. Set them in this order: black = engrave, blue = score, red = cut (holes), green = cut (outlines, last), with kerf offset off (LL Studio already allowed for the kerf).".to_owned(),
-            "The Glowforge app orders paths within a step itself, so the heat-spreading hole order is lost; let a dense sheet cool between passes. Its cut area is about 279 × 495 mm (not yet checked on a machine; measure yours): a 12 in sheet fits the tray but not the cut area, so give LL Studio the cut area as the sheet size (`--sheet 279x495`).".to_owned(),
+            "The Glowforge app orders paths within a step itself, so the heat-spreading hole order is lost; let a dense sheet cool between passes. Its cut area is about 279 × 495 mm (not yet checked on a machine; measure yours): a 12 in sheet fits the tray but not the cut area, so give LL Studio the cut area as the sheet size (279 × 495 mm: under Design in the app, `--sheet 279x495` in the command line).".to_owned(),
         ],
         LaserSoftware::LightBurn => Vec::new(),
     }

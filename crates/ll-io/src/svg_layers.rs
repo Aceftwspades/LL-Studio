@@ -29,6 +29,7 @@
 //! stay registered.
 
 use crate::svg_import::{ID, P, Tf, apply, attr, mul, numbers, path_ex, transform};
+use ll_model::words::count;
 use roxmltree::{Document, Node};
 
 /// Open ends this close join, mm (PLAN v2.1 §6.4).
@@ -464,7 +465,8 @@ fn chain(mut open: Vec<Vec<P>>) -> (Vec<Vec<P>>, usize, usize) {
 
 /// What's said about cuts drawn twice.
 fn doubles_note(name: &str, n: usize) -> String {
-    format!("{name}: {n} cut(s) drawn twice, kept once (the laser would cut them twice)")
+    let n = count(n, "cut");
+    format!("{name}: {n} drawn twice, kept once (the laser would cut them twice)")
 }
 
 /// What was said about clips.
@@ -472,14 +474,14 @@ fn clip_notes(name: &str, f: &Found) -> Vec<String> {
     let mut notes = Vec::new();
     if f.clipped > 0 {
         notes.push(format!(
-            "{name}: {} clip path(s) applied: the shapes under them are cut to them",
-            f.clipped
+            "{name}: {} applied: what's under is cut to it",
+            count(f.clipped, "clip path")
         ));
     }
     if f.clips > 0 {
         notes.push(format!(
-            "{name}: {} clip path(s) or mask(s) not applied (masks, and clips that aren't one convex shape): the shapes under them are used whole",
-            f.clips
+            "{name}: {} not applied (a mask, or a clip that isn't one convex shape): what's under is used whole",
+            count(f.clips, "clip path or mask")
         ));
     }
     notes
@@ -747,12 +749,13 @@ pub fn read(text: &str, name: &str, dpi: Dpi) -> Result<Layers, LayersError> {
     let mut notes = Vec::new();
     if found_all.text > 0 {
         notes.push(format!(
-            "{}: {} text element(s) left out: turn text into paths to cut it",
-            name, found_all.text
+            "{name}: {} left out: turn text into paths to cut it",
+            count(found_all.text, "text element")
         ));
     }
     if found_all.images > 0 {
-        notes.push(format!("{}: {} image(s) left out", name, found_all.images));
+        let n = count(found_all.images, "image");
+        notes.push(format!("{name}: {n} left out"));
     }
     notes.extend(clip_notes(name, &found_all));
     for l in &layers {
@@ -761,14 +764,16 @@ pub fn read(text: &str, name: &str, dpi: Dpi) -> Result<Layers, LayersError> {
         }
         if l.closed > 0 {
             notes.push(format!(
-                "{}: {} open line(s) joined into closed cuts (ends within 0.2 mm)",
-                l.name, l.closed
+                "{}: {} joined into closed cuts (ends within 0.2 mm)",
+                l.name,
+                count(l.closed, "open line")
             ));
         }
         if l.open > 0 {
             notes.push(format!(
-                "{}: {} open line(s) left out: their ends don't meet within 0.2 mm, so they don't close a shape",
-                l.name, l.open
+                "{}: {} left out: the ends don't meet within 0.2 mm, so no shape is closed",
+                l.name,
+                count(l.open, "open line")
             ));
         }
     }
@@ -809,13 +814,13 @@ pub fn read_files(files: &[(&str, &str)], dpi: Dpi) -> Result<Layers, LayersErro
         }
         if f.text > 0 {
             out.notes.push(format!(
-                "{name}: {} text element(s) left out: turn text into paths to cut it",
-                f.text
+                "{name}: {} left out: turn text into paths to cut it",
+                count(f.text, "text element")
             ));
         }
         if f.images > 0 {
-            out.notes
-                .push(format!("{name}: {} image(s) left out", f.images));
+            let n = count(f.images, "image");
+            out.notes.push(format!("{name}: {n} left out"));
         }
         out.notes.extend(clip_notes(name, &f));
         let l = layer((*name).to_owned(), f.pieces);
@@ -824,13 +829,13 @@ pub fn read_files(files: &[(&str, &str)], dpi: Dpi) -> Result<Layers, LayersErro
         }
         if l.closed > 0 {
             out.notes.push(format!(
-                "{name}: {} open line(s) joined into closed cuts",
-                l.closed
+                "{name}: {} joined into closed cuts",
+                count(l.closed, "open line")
             ));
         }
         if l.open > 0 {
-            out.notes
-                .push(format!("{name}: {} open line(s) left out", l.open));
+            let n = count(l.open, "open line");
+            out.notes.push(format!("{name}: {n} left out"));
         }
         if l.rings.is_empty() {
             return Err(LayersError::Empty);
@@ -938,7 +943,7 @@ mod tests {
         // area: it stays.
         assert_eq!((x.rings.len(), x.doubles), (3, 2));
         assert!(
-            l.notes.iter().any(|n| n.contains("2 cut(s) drawn twice")),
+            l.notes.iter().any(|n| n.contains("2 cuts drawn twice")),
             "{:?}",
             l.notes
         );
@@ -972,14 +977,14 @@ mod tests {
         // clip's: an open line, left out and reported.
         assert_eq!(x.open, 1);
         assert!(
-            l.notes.iter().any(|n| n.contains("1 clip path(s) applied")),
+            l.notes.iter().any(|n| n.contains("1 clip path applied")),
             "{:?}",
             l.notes
         );
         assert!(
             l.notes
                 .iter()
-                .any(|n| n.contains("2 clip path(s) or mask(s) not applied")),
+                .any(|n| n.contains("2 clip path or masks not applied")),
             "{:?}",
             l.notes
         );
@@ -1020,9 +1025,7 @@ mod tests {
         assert_eq!(x.rings[0].len(), 4);
         assert_eq!((x.closed, x.open), (4, 1));
         assert!(
-            l.notes
-                .iter()
-                .any(|n| n.contains("1 open line(s) left out")),
+            l.notes.iter().any(|n| n.contains("1 open line left out")),
             "{:?}",
             l.notes
         );

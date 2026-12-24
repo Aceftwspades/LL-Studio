@@ -31,6 +31,7 @@
 use crate::byo::DrawnLayer;
 use ll_core::geom::Point;
 use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
+use ll_model::words::count;
 
 /// Water on a map, (lat, lon) degrees.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -385,8 +386,8 @@ pub fn layers(
             .collect();
         if !wet.is_empty() {
             notes.push(format!(
-                "{} stretch(es) of water cut through the back plate",
-                wet.len()
+                "{} of water cut through the back plate",
+                ll_model::words::count(wet.len(), "stretch")
             ));
             plate = boolean(&plate, &wet, Bool::Difference).map_err(geometry)?;
         }
@@ -407,7 +408,8 @@ pub fn layers(
         let joined_ends = snap_ends(&mut lines, &width, f64::from(map.min_gap) + wall);
         if joined_ends > 0 {
             notes.push(format!(
-                "{joined_ends} road end(s) stopping a hair short of another road joined to it"
+                "{} stopping a hair short of another road joined to it",
+                count(joined_ends, "road end")
             ));
         }
         let mut bands = Vec::new();
@@ -500,7 +502,8 @@ pub fn layers(
         }
         if loose > 0 {
             notes.push(format!(
-                "{loose} road piece(s) the crop left loose are left off"
+                "{} left loose by the crop, left off",
+                count(loose, "road piece")
             ));
         }
         if total_area2(&joined) == 0 {

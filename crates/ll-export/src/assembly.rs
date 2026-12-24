@@ -8,6 +8,8 @@
 
 use crate::svg::write::{d_attr, mm};
 use ll_core::geom::Contour;
+use ll_model::profiles::{LaserSoftware, LaserSource};
+use ll_model::words::count;
 use std::fmt::Write as _;
 
 /// One layer's glue-dot map: where glue goes on its top face before the next
@@ -73,8 +75,8 @@ pub struct Sheet {
     pub finish: Vec<String>,
     /// Spaced (seal both faces of each layer) rather than glued.
     pub spaced: bool,
-    /// LightBurn layer settings from the material, one line per layer (the
-    /// SVG carries no speeds: this is how they reach LightBurn).
+    /// Each operation's settings from the material ([`Cutter::settings`];
+    /// the SVG carries no speeds: this is how they reach the program).
     pub settings: Vec<String>,
     /// Materials and parts (empty: not shown).
     pub bom: Vec<crate::bom::Line>,
@@ -82,9 +84,8 @@ pub struct Sheet {
     pub side: Option<Side>,
     /// Cut from solid wood (boards move with the season: acclimate them).
     pub solid_wood: bool,
-    /// The laser program the files are for (its name; "LightBurn" gets the
-    /// LightBurn setup note).
-    pub software: String,
+    /// What cuts them: its light, its program and its air.
+    pub cutter: Cutter,
     /// App version.
     pub app_version: String,
     /// Engine fingerprint (8 hex characters).
@@ -241,25 +242,101 @@ pub fn finish_plan(preset: &str, n: usize) -> Option<Vec<String>> {
     })
 }
 
-/// LightBurn layer settings for a material cutting through at `speed_um_s`
-/// in `passes` (outlines get one more), in words; `tested` says whether the
-/// values come from a test cut.
-pub fn layer_settings(speed_um_s: u32, passes: u8, tested: bool) -> Vec<String> {
-    let v = crate::svg::write::mm(i32::try_from(speed_um_s).unwrap_or(0));
-    let mark = if tested {
-        ""
-    } else {
-        " (estimated: a test cut firms these up)"
-    };
-    vec![
-        format!("02 Holes (red): {v} mm/s × {passes} pass(es), full power, air assist on{mark}."),
-        format!(
-            "03 Outlines (green): {v} mm/s × {} passes: the extra pass frees the part cleanly.",
-            u32::from(passes) + 1
-        ),
-        "01 Score (blue): one fast, low-power pass that only marks the surface (about 4× the cut speed at 20–30% power to start).".to_owned(),
-        "00 Engrave (black, Fill): only on glued pieces' glue zones: low power, just enough to bare the wood through the sealer.".to_owned(),
-    ]
+/// What cuts the sheets, which decides what the steps and the safety lines
+/// say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cutter {
+    /// The laser's light (None: a laser there's no profile for).
+    pub source: Option<LaserSource>,
+    /// The program the files are for.
+    pub software: LaserSoftware,
+    /// Whether it has air assist.
+    pub air: bool,
+}
+
+impl Cutter {
+    /// How to keep your eyes safe from this laser's light.
+    #[must_use]
+    pub fn eyes(&self) -> &'static str {
+        match self.source {
+            Some(LaserSource::BlueDiode) => "Wear laser glasses rated OD5+ for 445–455 nm",
+            Some(LaserSource::Co2Glass | LaserSource::Co2Rf) => {
+                "Keep the lid shut while it runs; with it open, wear laser glasses rated OD5+ for 10,600 nm (glasses for a blue laser don't stop this light)"
+            }
+            Some(LaserSource::FiberGalvo | LaserSource::IrModule) => {
+                "Wear laser glasses rated for 1,064 nm (glasses for a blue laser don't stop this light)"
+            }
+            None => "Wear laser glasses rated for your laser's wavelength",
+        }
+    }
+
+    /// Whether the program has a kerf offset, which must be 0: the files
+    /// already allow for the kerf.
+    #[must_use]
+    pub fn has_kerf_offset(&self) -> bool {
+        !matches!(
+            self.software,
+            LaserSoftware::K40Whisperer | LaserSoftware::LaserGrbl
+        )
+    }
+
+    /// The settings of each operation, in the order they run, for a material
+    /// cut through at `speed_um_s` in `passes` (outlines get one more, to
+    /// come free); `tested` says whether those come from a test cut.
+    #[must_use]
+    pub fn settings(&self, speed_um_s: u32, passes: u8, tested: bool) -> Vec<String> {
+        const ENGRAVE: &str = "glue zones and names, where a piece has them: low power, just enough to bare the wood through the sealer";
+        const SCORE: &str = "one fast, low-power pass that only marks the surface";
+        let v = mm(i32::try_from(speed_um_s).unwrap_or(0));
+        let mark = if tested {
+            ""
+        } else {
+            " (estimated: a test cut firms these up)"
+        };
+        let air = if self.air { ", air assist on" } else { "" };
+        let through = count(passes, "pass");
+        let more = u32::from(passes) + 1;
+        match self.software {
+            // One red cut, and the power is a dial on the machine.
+            LaserSoftware::K40Whisperer => vec![
+                format!("Black, raster engrave: {ENGRAVE}."),
+                format!(
+                    "Blue, vector engrave (score): {SCORE} (about 4× the cut speed, the dial turned down to 20–30% to start)."
+                ),
+                format!(
+                    "Red, vector cut (holes, then outlines): {v} mm/s × {through}, the dial at your cutting power{air}{mark}. If a part doesn't come free, cut it once more."
+                ),
+            ],
+            // Its speeds are a scale of its own.
+            LaserSoftware::Glowforge => vec![
+                format!("Black, engrave: {ENGRAVE}."),
+                format!("Blue, score: {SCORE}."),
+                format!(
+                    "Red, cut (holes): the app's own cut setting for 1/8 in (3 mm) plywood, {through}. Its speeds are a scale of their own, not mm/s."
+                ),
+                format!(
+                    "Green, cut (outlines): the same, {more} passes: the extra pass frees the part cleanly."
+                ),
+            ],
+            LaserSoftware::LightBurn | LaserSoftware::Xcs | LaserSoftware::LaserGrbl => {
+                let power = match self.source {
+                    // Full current wears a tube out.
+                    Some(LaserSource::Co2Glass | LaserSource::Co2Rf) => "your cutting power",
+                    _ => "full power",
+                };
+                vec![
+                    format!("00 Engrave (black, Fill): {ENGRAVE}."),
+                    format!(
+                        "01 Score (blue): {SCORE} (about 4× the cut speed at 20–30% power to start)."
+                    ),
+                    format!("02 Holes (red): {v} mm/s × {through}, {power}{air}{mark}."),
+                    format!(
+                        "03 Outlines (green): {v} mm/s × {more} passes: the extra pass frees the part cleanly."
+                    ),
+                ]
+            }
+        }
+    }
 }
 
 fn esc(s: &str) -> String {
@@ -312,13 +389,14 @@ Vent the laser outdoors or use an enclosure with an exhaust.</div>",
             esc(&s.material)
         );
     }
-    o.push_str(
-        "<div class=\"warn\">Vent smoke outdoors (every wood and ply glue). Wear laser glasses rated \
-OD5+ for 445–455 nm. Keep an extinguisher within reach. Cut on a honeycomb or metal tray, never \
-directly on a table. Never leave the laser running unattended.</div>\n",
+    let _ = writeln!(
+        o,
+        "<div class=\"warn\">Vent smoke outdoors (every wood and ply glue). {}. Keep an \
+extinguisher within reach. Cut on a honeycomb or metal tray, never directly on a table. Never \
+leave the laser running unattended.</div>",
+        s.cutter.eyes()
     );
-    let lightburn = s.software.is_empty() || s.software == "LightBurn";
-    if lightburn {
+    if s.cutter.software == LaserSoftware::LightBurn {
         o.push_str(
             "<div class=\"note\"><strong>LightBurn:</strong> turn <em>Optimize cut path</em> off (the file \
 order is the cut order); set kerf offset <code>0</code> on every layer (kerf is already in the \
@@ -328,10 +406,14 @@ your extra release pass goes on this layer).</div>\n",
     } else {
         let _ = writeln!(
             o,
-            "<div class=\"note\"><strong>{}:</strong> set kerf offset <code>0</code> (kerf is already in \
-the files) and run the operations in this order: score, holes, outlines last. The steps below say \
-how to import the files.</div>",
-            esc(&s.software)
+            "<div class=\"note\"><strong>{}:</strong> {} Run the operations in this order: engrave, \
+score, holes, outlines last. The steps below say how to import the files.</div>",
+            crate::adapter::name(s.cutter.software),
+            if s.cutter.has_kerf_offset() {
+                "set kerf offset <code>0</code> (kerf is already in the files)."
+            } else {
+                "kerf is already in the files."
+            }
         );
     }
 
@@ -353,8 +435,8 @@ how to import the files.</div>",
     if !s.settings.is_empty() {
         let _ = writeln!(
             o,
-            "<h2>{} layer settings</h2>\n<ul>",
-            if lightburn { "LightBurn" } else { "Laser" }
+            "<h2>Settings in {}</h2>\n<ul>",
+            crate::adapter::name(s.cutter.software)
         );
         for l in &s.settings {
             let _ = writeln!(o, "<li>{}</li>", esc(l));
@@ -377,9 +459,13 @@ how to import the files.</div>",
     if !s.total_time.is_empty() {
         let _ = writeln!(
             o,
-            "<p>Cutting time in all: <strong>{}</strong>, plus loading and focusing each sheet. \
-LightBurn's preview gives its own estimate to compare.</p>",
-            esc(&s.total_time)
+            "<p>Cutting time in all: <strong>{}</strong>, plus loading and focusing each sheet.{}</p>",
+            esc(&s.total_time),
+            if s.cutter.software == LaserSoftware::LightBurn {
+                " LightBurn's preview gives its own estimate to compare."
+            } else {
+                ""
+            }
         );
     }
     o.push_str("<p>The front layer comes first: it is the most detailed, so a failed cut wastes only one sheet.</p>\n");
@@ -481,6 +567,12 @@ software made them.</footer>\n</body></html>",
 mod tests {
     use super::*;
 
+    const A20: Cutter = Cutter {
+        source: Some(LaserSource::BlueDiode),
+        software: LaserSoftware::LightBurn,
+        air: true,
+    };
+
     fn sheet() -> Sheet {
         Sheet {
             title: "Mandala <test>".into(),
@@ -503,14 +595,14 @@ mod tests {
             glue_maps: Vec::new(),
             finish: vec!["100%".into()],
             spaced: true,
-            settings: layer_settings(4_000, 2, false),
+            settings: A20.settings(4_000, 2, false),
             bom: vec![crate::bom::Line::new(
                 crate::bom::Fab::Buy,
                 "3 mm dowel",
                 "2 × 17 mm",
                 "pins",
             )],
-            software: "LightBurn".into(),
+            cutter: A20,
             side: Some(Side {
                 layers: 3,
                 thickness: 3_000,
@@ -545,7 +637,7 @@ mod tests {
         );
         assert!(h.contains("engine abcd1234"));
         assert!(h.contains("Seal both faces") && h.contains("<td>100%</td>"));
-        assert!(h.contains("02 Holes (red): 4 mm/s × 2 pass(es)"));
+        assert!(h.contains("02 Holes (red): 4 mm/s × 2 passes"));
         assert!(h.contains("03 Outlines (green): 4 mm/s × 3 passes"));
         assert!(h.contains("<td>about 14 min</td>") && h.contains("<strong>about 1.6 h</strong>"));
     }
@@ -575,13 +667,72 @@ mod tests {
         );
         assert!(h.contains("<strong>LightBurn:</strong>"));
         let x = html(&Sheet {
-            software: "xTool Creative Space".into(),
+            cutter: Cutter {
+                software: LaserSoftware::Xcs,
+                ..A20
+            },
             bom: Vec::new(),
             ..sheet()
         });
         assert!(!x.contains("<strong>LightBurn:</strong>") && !x.contains("Materials and parts"));
         assert!(x.contains("<strong>xTool Creative Space:</strong> set kerf offset"));
-        assert!(x.contains("<h2>Laser layer settings</h2>"));
+        assert!(x.contains("<h2>Settings in xTool Creative Space</h2>"));
+    }
+
+    #[test]
+    fn each_laser_gets_its_own_glasses_and_settings() {
+        // Glasses for the wrong light stop nothing.
+        assert!(A20.eyes().contains("445–455 nm"));
+        let k40 = Cutter {
+            source: Some(LaserSource::Co2Glass),
+            software: LaserSoftware::K40Whisperer,
+            air: false,
+        };
+        assert!(k40.eyes().contains("10,600 nm") && !k40.eyes().contains("445"));
+        let h = html(&Sheet {
+            cutter: k40,
+            settings: k40.settings(10_000, 1, false),
+            ..sheet()
+        });
+        assert!(h.contains("10,600 nm") && !h.contains("445–455"));
+        // It has no kerf offset, no green layer, no air and no software power.
+        assert!(!h.contains("offset") && !h.contains("Green") && !h.contains("green"));
+        assert!(h.contains("10 mm/s × 1 pass, the dial at your cutting power (estimated"));
+        // Glowforge's speeds aren't in mm/s.
+        let g = Cutter {
+            software: LaserSoftware::Glowforge,
+            air: true,
+            ..k40
+        };
+        assert!(
+            g.settings(8_000, 2, true)
+                .iter()
+                .all(|l| !l.contains("8 mm/s"))
+        );
+        // A tube isn't run flat out; a diode is.
+        let ruida = Cutter {
+            software: LaserSoftware::LightBurn,
+            ..g
+        };
+        let holes = |c: Cutter| c.settings(20_000, 1, true)[2].clone();
+        assert_eq!(
+            holes(ruida),
+            "02 Holes (red): 20 mm/s × 1 pass, your cutting power, air assist on."
+        );
+        assert_eq!(
+            holes(A20),
+            "02 Holes (red): 20 mm/s × 1 pass, full power, air assist on."
+        );
+        let every = [
+            LaserSource::BlueDiode,
+            LaserSource::Co2Glass,
+            LaserSource::Co2Rf,
+            LaserSource::FiberGalvo,
+            LaserSource::IrModule,
+        ];
+        for source in every.map(Some).into_iter().chain([None]) {
+            assert!(Cutter { source, ..A20 }.eyes().contains("laser glasses"));
+        }
     }
 
     #[test]

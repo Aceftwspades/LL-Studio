@@ -16,7 +16,7 @@
 //! - Noded and opened like every lace, so every wall is `wall` wide.
 
 use crate::lace::{circle, round};
-use crate::web::HOLE_MIN;
+use crate::web::{HOLE_MIN, between};
 use ll_core::arrange::faces::faces;
 use ll_core::arrange::snap::{Path, node};
 use ll_core::arrange::{Opened, open_faces};
@@ -177,7 +177,6 @@ pub fn truchet(
             }
         }
     }
-    let (lo, hi) = (i64::from(r_in), i64::from(r_out));
     let build = |paths: &[Path]| -> Result<Opened, OpError> {
         let all = faces(&node(paths));
         // A region's colour: the parity of the tile corner it holds (the arc's
@@ -212,12 +211,7 @@ pub fn truchet(
         };
         let cells: Vec<_> = all
             .into_iter()
-            .filter(|f| {
-                f.outer.iter().all(|p| {
-                    let r2 = i64::from(p.x).pow(2) + i64::from(p.y).pow(2);
-                    r2 <= (hi + 10).pow(2) && r2 >= (lo - 10).max(0).pow(2)
-                })
-            })
+            .filter(|f| between(f, r_in, r_out))
             .filter(|f| !spec.two_colour || colour(f))
             .collect();
         open_faces(&cells, spec.wall, spec.corner, min_gap, HOLE_MIN, tol)

@@ -54,7 +54,7 @@ pub enum FamilyError {
 }
 
 /// Family names, for help text and tests.
-pub const FAMILIES: [&str; 41] = [
+pub const FAMILIES: [&str; 42] = [
     "lace",
     "photo",
     "topo",
@@ -96,25 +96,57 @@ pub const FAMILIES: [&str; 41] = [
     "truchet",
     "penrose",
     "dots",
+    "solid",
 ];
 
+/// A setting a family read while it drew a band.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setting {
+    /// Which.
+    pub key: ParamKey,
+    /// The value in use: the band's own, or the family's default.
+    pub value: ParamValue,
+    /// A number's least and most (a length's in µm); `None` for a name.
+    pub range: Option<(i64, i64)>,
+}
+
 /// A band's settings as a family reads them; with a recorder, every
-/// setting read and the value it had (its default where unset), for
-/// [`settings`].
+/// setting read, for [`settings`].
 struct Params<'a>(
     &'a BTreeMap<ParamKey, ParamValue>,
-    Option<&'a core::cell::RefCell<Vec<(ParamKey, ParamValue)>>>,
+    Option<&'a core::cell::RefCell<Vec<Setting>>>,
 );
 
 impl Params<'_> {
-    fn note(&self, key: &str, v: ParamValue) {
+    fn note(&self, key: &str, value: ParamValue, range: Option<(i64, i64)>) {
         if let Some(seen) = self.1 {
-            let k = ParamKey(key.to_owned());
             let mut seen = seen.borrow_mut();
-            if !seen.iter().any(|(s, _)| *s == k) {
-                seen.push((k, v));
+            if !seen.iter().any(|s| s.key.0 == key) {
+                seen.push(Setting {
+                    key: ParamKey(key.to_owned()),
+                    value,
+                    range,
+                });
             }
         }
+    }
+
+    /// A choice by name; `read` finds what the name stands for, and `why`
+    /// is said when there's nothing.
+    fn choice<T>(
+        &self,
+        key: &str,
+        default: &str,
+        why: &str,
+        read: impl Fn(&str) -> Option<T>,
+    ) -> Result<T, FamilyError> {
+        let name = match self.0.get(&ParamKey(key.to_owned())) {
+            None => default,
+            Some(ParamValue::Text(t)) => t.as_str(),
+            Some(_) => return Err(bad(key, why)),
+        };
+        self.note(key, ParamValue::Text(name.to_owned()), None);
+        read(name).ok_or_else(|| bad(key, why))
     }
 
     fn len(&self, key: &str, default: i32, range: (i32, i32)) -> Result<i32, FamilyError> {
@@ -124,7 +156,8 @@ impl Params<'_> {
             Some(_) => return Err(bad(key, "needs a length")),
         };
         if let Ok(u) = ll_model::units::Um::new_checked(i64::from(v)) {
-            self.note(key, ParamValue::Len(u));
+            let range = (i64::from(range.0), i64::from(range.1));
+            self.note(key, ParamValue::Len(u), Some(range));
         }
         if (range.0..=range.1).contains(&v) {
             Ok(v)
@@ -141,27 +174,13 @@ impl Params<'_> {
         }
     }
 
-    fn motif(&self, key: &str, default: Motif) -> Result<Motif, FamilyError> {
-        match self.0.get(&ParamKey(key.to_owned())) {
-            None => {
-                self.note(key, ParamValue::Text(default.name().to_owned()));
-                Ok(default)
-            }
-            Some(ParamValue::Text(t)) => Motif::ALL
-                .into_iter()
-                .find(|m| m.name() == t)
-                .ok_or_else(|| bad(key, &format!("`{t}` isn't one of: lens, drop"))),
-            Some(_) => Err(bad(key, "needs a name: lens or drop")),
-        }
-    }
-
     fn int(&self, key: &str, default: i64, range: (i64, i64)) -> Result<i32, FamilyError> {
         let v = match self.0.get(&ParamKey(key.to_owned())) {
             None => default,
             Some(ParamValue::Int(v)) => *v,
             Some(_) => return Err(bad(key, "needs a whole number")),
         };
-        self.note(key, ParamValue::Int(v));
+        self.note(key, ParamValue::Int(v), Some(range));
         if (range.0..=range.1).contains(&v) {
             i32::try_from(v).map_err(|_| bad(key, "out of range"))
         } else {
@@ -175,7 +194,8 @@ impl Params<'_> {
             Some(ParamValue::Int(v)) => *v,
             Some(_) => return Err(bad(key, "needs a whole number")),
         };
-        self.note(key, ParamValue::Int(v));
+        let limits = (i64::from(range.0), i64::from(range.1));
+        self.note(key, ParamValue::Int(v), Some(limits));
         u32::try_from(v)
             .ok()
             .filter(|n| (range.0..=range.1).contains(n))
@@ -188,6 +208,10 @@ fn bad(key: &str, why: &str) -> FamilyError {
         key: key.to_owned(),
         why: why.to_owned(),
     }
+}
+
+fn one_of(names: &[&str]) -> String {
+    format!("must be one of: {}", names.join(", "))
 }
 
 fn scaled(v: i32, num: i32, den: i32) -> i32 {
@@ -260,27 +284,11 @@ fn contours(c: Vec<Contour>) -> BandHoles {
     }
 }
 
-/// The settings `band`'s family reads in `outline`, each with the value it
-/// uses (its default where the band doesn't set it), in the order read:
-/// what an editor offers for that family. Draws the band once to find
+/// The settings `band`'s family reads in `outline`, in the order it reads
+/// them: what an editor offers for that family. Draws the band once to find
 /// them (a family reads some settings only where it needs them).
-pub fn settings(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Vec<(ParamKey, ParamValue)> {
-    let seen = core::cell::RefCell::new(Vec::new());
-    let _drawn = holes_read(band, outline, ctx, Some(&seen));
-    let mut seen = seen.into_inner();
-    // The named choices read straight from the band (no default to record).
-    for key in [
-        "fill", "bridges", "pattern", "kind", "form", "c", "folk", "shape", "tiling", "motifs",
-        "preset", "group",
-    ] {
-        let k = ParamKey(key.to_owned());
-        if let Some(v) = band.params.get(&k)
-            && !seen.iter().any(|(s, _)| *s == k)
-        {
-            seen.push((k, v.clone()));
-        }
-    }
-    seen
+pub fn settings(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Vec<Setting> {
+    holes_and_settings(band, outline, ctx).1
 }
 
 /// The holes `band` cuts into `outline` (centred on (0, 0)).
@@ -288,11 +296,23 @@ pub fn holes(band: &Band, outline: &Outline, ctx: &Ctx<'_>) -> Result<BandHoles,
     holes_read(band, outline, ctx, None)
 }
 
+/// [`holes`], and the [`settings`] read on the way (when it can't be drawn,
+/// up to the one that's wrong).
+pub fn holes_and_settings(
+    band: &Band,
+    outline: &Outline,
+    ctx: &Ctx<'_>,
+) -> (Result<BandHoles, FamilyError>, Vec<Setting>) {
+    let seen = core::cell::RefCell::new(Vec::new());
+    let drawn = holes_read(band, outline, ctx, Some(&seen));
+    (drawn, seen.into_inner())
+}
+
 fn holes_read(
     band: &Band,
     outline: &Outline,
     ctx: &Ctx<'_>,
-    seen: Option<&core::cell::RefCell<Vec<(ParamKey, ParamValue)>>>,
+    seen: Option<&core::cell::RefCell<Vec<Setting>>>,
 ) -> Result<BandHoles, FamilyError> {
     // Families draw in the outline's pattern circle (a rounded rectangle's
     // inscribed circle; its corners stay solid frame).
@@ -303,7 +323,9 @@ fn holes_read(
         "lace" => {
             let base = LaceSpec::ornament_70();
             let spec = LaceSpec {
-                motif: p.motif("motif", Motif::Lens)?,
+                motif: p.choice("motif", Motif::Lens.name(), "must be lens or drop", |t| {
+                    Motif::ALL.into_iter().find(|m| m.name() == t)
+                })?,
                 diameter: d,
                 petals: p.count("petals", base.petals, (3, 72))?,
                 petal_len: p.len("petal_len", scaled(base.petal_len, d, 70_000), any)?,
@@ -314,6 +336,12 @@ fn holes_read(
                 rim: p.len("rim", base.rim, (1_000, d / 2))?,
             };
             Ok(contours(lace(&spec, 0, 0).1))
+        }
+        // A whole sheet but for its hang hole: a plain back.
+        "solid" => {
+            let rim = p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?;
+            let hang_hole = p.len("hang_hole", 4_000.min(rim - 5_000).max(0), any)?;
+            Ok(contours(crate::julia::hang(d, rim, hang_hole)))
         }
         "frame" => {
             let base = StackSpec::test_120();
@@ -395,18 +423,30 @@ fn holes_read(
                 scaled(base.rim, d, 160_000).max(8_000),
                 (1_000, d / 2),
             )?;
-            let two_colour = match band.params.get(&ParamKey("fill".to_owned())) {
-                None => base.two_colour,
-                Some(ParamValue::Text(t)) if t == "all" => false,
-                Some(ParamValue::Text(t)) if t == "two-colour" => true,
-                Some(_) => return Err(bad("fill", "must be all or two-colour")),
-            };
-            let corner_bridges = match band.params.get(&ParamKey("bridges".to_owned())) {
-                None => base.corner_bridges,
-                Some(ParamValue::Text(t)) if t == "grid" => false,
-                Some(ParamValue::Text(t)) if t == "corners" => true,
-                Some(_) => return Err(bad("bridges", "must be grid or corners")),
-            };
+            let two_colour = p.choice(
+                "fill",
+                if base.two_colour { "two-colour" } else { "all" },
+                "must be all or two-colour",
+                |t| match t {
+                    "all" => Some(false),
+                    "two-colour" => Some(true),
+                    _ => None,
+                },
+            )?;
+            let corner_bridges = p.choice(
+                "bridges",
+                if base.corner_bridges {
+                    "corners"
+                } else {
+                    "grid"
+                },
+                "must be grid or corners",
+                |t| match t {
+                    "grid" => Some(false),
+                    "corners" => Some(true),
+                    _ => None,
+                },
+            )?;
             let spec = crate::truchet::TruchetSpec {
                 diameter: d,
                 rim,
@@ -467,21 +507,12 @@ fn holes_read(
         }
         "kumiko" => {
             let base = crate::kumiko::KumikoSpec::asanoha_200();
-            let pattern = match band.params.get(&ParamKey("pattern".to_owned())) {
-                None => base.pattern,
-                Some(ParamValue::Text(t)) => crate::kumiko::Pattern::parse(t).ok_or_else(|| {
-                    bad(
-                        "pattern",
-                        &format!(
-                            "`{t}` isn't one of: {}",
-                            crate::kumiko::Pattern::ALL
-                                .map(crate::kumiko::Pattern::name)
-                                .join(", ")
-                        ),
-                    )
-                })?,
-                Some(_) => return Err(bad("pattern", "needs a pattern name")),
-            };
+            let pattern = p.choice(
+                "pattern",
+                base.pattern.name(),
+                &one_of(&crate::kumiko::Pattern::NAMES),
+                crate::kumiko::Pattern::parse,
+            )?;
             let rim = p.len(
                 "rim",
                 scaled(base.rim, d, 200_000).max(8_000),
@@ -552,12 +583,12 @@ fn holes_read(
         }
         "curve" => {
             let base = crate::curve::CurveSpec::hilbert_160();
-            let kind = match band.params.get(&ParamKey("kind".to_owned())) {
-                None => base.kind,
-                Some(ParamValue::Text(t)) => crate::curve::Kind::parse(t)
-                    .ok_or_else(|| bad("kind", "must be hilbert or gosper"))?,
-                Some(_) => return Err(bad("kind", "must be hilbert or gosper")),
-            };
+            let kind = p.choice(
+                "kind",
+                base.kind.name(),
+                "must be hilbert or gosper",
+                crate::curve::Kind::parse,
+            )?;
             let rim = p.len(
                 "rim",
                 scaled(base.rim, d, 160_000).max(8_000),
@@ -580,12 +611,12 @@ fn holes_read(
         }
         "fractal" => {
             let base = crate::fractal::FractalSpec::carpet_260();
-            let kind = match band.params.get(&ParamKey("kind".to_owned())) {
-                None => base.kind,
-                Some(ParamValue::Text(t)) => crate::fractal::Kind::parse(t)
-                    .ok_or_else(|| bad("kind", "must be carpet or triangle"))?,
-                Some(_) => return Err(bad("kind", "must be carpet or triangle")),
-            };
+            let kind = p.choice(
+                "kind",
+                base.kind.name(),
+                "must be carpet or triangle",
+                crate::fractal::Kind::parse,
+            )?;
             let rim = p.len(
                 "rim",
                 scaled(base.rim, d, 260_000).max(8_000),
@@ -613,12 +644,12 @@ fn holes_read(
         }
         "moire" => {
             let base = crate::moire::MoireSpec::lines_240();
-            let form = match band.params.get(&ParamKey("form".to_owned())) {
-                None => base.form,
-                Some(ParamValue::Text(t)) => crate::moire::Form::parse(t)
-                    .ok_or_else(|| bad("form", "must be lines, rings, spokes or waves"))?,
-                Some(_) => return Err(bad("form", "must be lines, rings, spokes or waves")),
-            };
+            let form = p.choice(
+                "form",
+                base.form.name(),
+                "must be lines, rings, spokes or waves",
+                crate::moire::Form::parse,
+            )?;
             let rim = p.len(
                 "rim",
                 scaled(base.rim, d, 240_000).max(8_000),
@@ -683,20 +714,12 @@ fn holes_read(
             Ok(contours(crate::dotfield::dotfield(&spec, ctx.min_gap)))
         }
         "julia" => {
-            let c_text = match band.params.get(&ParamKey("c".to_owned())) {
-                None => "rabbit".to_owned(),
-                Some(ParamValue::Text(t)) => t.clone(),
-                Some(_) => return Err(bad("c", "needs a name or x,y")),
-            };
-            let c = crate::julia::parse_c(&c_text).ok_or_else(|| {
-                bad(
-                    "c",
-                    &format!(
-                        "`{c_text}` isn't x,y (each within ±2) nor one of: {}",
-                        crate::julia::PRESETS.map(|p| p.0).join(", ")
-                    ),
-                )
-            })?;
+            let c = p.choice(
+                "c",
+                "rabbit",
+                &format!("{}, or x,y (each within ±2)", one_of(&crate::julia::NAMES)),
+                crate::julia::parse_c,
+            )?;
             if !crate::julia::connected(c) {
                 return Err(bad(
                     "c",
@@ -704,13 +727,9 @@ fn holes_read(
                      windows would fall apart: pick c inside it, or a preset",
                 ));
             }
-            let form = match band.params.get(&ParamKey("form".to_owned())) {
-                None => "web".to_owned(),
-                Some(ParamValue::Text(t)) if ["web", "window", "set"].contains(&t.as_str()) => {
-                    t.clone()
-                }
-                Some(_) => return Err(bad("form", "must be web, window or set")),
-            };
+            let form = p.choice("form", "web", "must be web, window or set", |t| {
+                ["web", "window", "set"].into_iter().find(|f| *f == t)
+            })?;
             let rim = p.len("rim", scaled(12_000, d, 200_000).max(8_000), (1_000, d / 2))?;
             let wall = p.len("wall", 2_500, (500, 20_000))?;
             let corner = p.len("corner", 0, (0, 20_000))?;
@@ -746,7 +765,7 @@ fn holes_read(
                 contours: crate::julia::hang(d, rim, hang_hole),
                 ..BandHoles::default()
             };
-            match form.as_str() {
+            match form {
                 "window" => {
                     let t = if level > 0 {
                         f64::from(level) / 1.0e9
@@ -799,12 +818,15 @@ fn holes_read(
             // The shape it follows: its region of a silhouette, else the
             // silhouette inside its frame, else the pattern circle inside
             // the rim.
-            let ring = |pts: &[(i32, i32)]| -> ll_core::ops::Shape {
-                let mut r: Vec<Point> = pts.iter().map(|&(x, y)| Point::new(x, y)).collect();
+            let ring = |mut r: Vec<Point>| -> ll_core::ops::Shape {
                 if ll_core::flatten::area2(&r) < 0 {
                     r.reverse();
                 }
                 vec![r]
+            };
+            let of = |pts: &[(i32, i32)]| {
+                let r = pts.iter().map(|&(x, y)| Point::new(x, y)).collect();
+                ring(r)
             };
             let geometry = |e: ll_core::ops::OpError| FamilyError::Geometry(e.to_string());
             let shape: Vec<ll_core::ops::Shape> = match outline {
@@ -819,18 +841,18 @@ fn holes_read(
                         _ => None,
                     };
                     match wanted {
-                        Some((_, pts)) => vec![ring(pts)],
-                        None => ll_core::ops::offset(&[ring(points)], -frame.get(), ctx.tol)
+                        Some((_, pts)) => vec![of(pts)],
+                        None => ll_core::ops::offset(&[of(points)], -frame.get(), ctx.tol)
                             .map_err(geometry)?,
                     }
                 }
                 _ => {
                     let rim =
                         p.len("rim", scaled(12_000, d, 200_000).max(8_000), (1_000, d / 2))?;
-                    vec![vec![ll_core::flatten::flatten(
+                    vec![ring(ll_core::flatten::flatten(
                         &crate::lace::circle(0, 0, d - 2 * rim, false),
                         ctx.tol,
-                    )]]
+                    ))]
                 }
             };
             let opened =
@@ -844,33 +866,27 @@ fn holes_read(
         "shape" => {
             // A shape of your own keeps its mm; the default and a folk
             // preset scale with the piece.
-            let folk = match band.params.get(&ParamKey("folk".to_owned())) {
-                None => None,
-                Some(ParamValue::Text(f)) => {
-                    Some(crate::folk::expression(f, d).ok_or_else(|| {
-                        bad(
-                            "folk",
-                            &format!("must be one of: {}", crate::folk::NAMES.join(", ")),
-                        )
-                    })?)
-                }
-                Some(_) => return Err(bad("folk", "needs a preset's name")),
-            };
-            let text = match band.params.get(&ParamKey("shape".to_owned())) {
-                Some(_) if folk.is_some() => {
+            let set = |key: &str| band.params.contains_key(&ParamKey(key.to_owned()));
+            let text = if set("folk") {
+                let folk = p.choice("folk", "", &one_of(&crate::folk::NAMES), |f| {
+                    crate::folk::expression(f, d)
+                })?;
+                if set("shape") {
                     return Err(bad(
                         "folk",
                         "takes the place of a shape: give one or the other",
                     ));
                 }
-                None if folk.is_some() => folk.unwrap_or_default(),
-                None => format!(
+                folk
+            } else {
+                let own = format!(
                     "scale({}, {})",
                     f64::from(d) / 200_000.0,
                     crate::sdf::DEFAULT
-                ),
-                Some(ParamValue::Text(t)) => t.clone(),
-                Some(_) => return Err(bad("shape", "needs an expression, e.g. circle(40)")),
+                );
+                p.choice("shape", &own, "needs an expression, e.g. circle(40)", |t| {
+                    Some(t.to_owned())
+                })?
             };
             let shape = crate::sdf::parse(&text).map_err(|e| bad("shape", &e.0))?;
             let rim = p.len("rim", scaled(12_000, d, 200_000).max(8_000), (1_000, d / 2))?;
@@ -1068,19 +1084,12 @@ fn holes_read(
         }
         "islamic" => {
             let base = crate::islamic::IslamicSpec::star_160();
-            let tiling = match band.params.get(&ParamKey("tiling".to_owned())) {
-                None => base.tiling,
-                Some(ParamValue::Text(t)) => crate::islamic::Tiling::parse(t).ok_or_else(|| {
-                    bad(
-                        "tiling",
-                        &format!(
-                            "must be one of: {}",
-                            crate::islamic::Tiling::NAMES.join(", ")
-                        ),
-                    )
-                })?,
-                Some(_) => return Err(bad("tiling", "needs a tiling name")),
-            };
+            let tiling = p.choice(
+                "tiling",
+                base.tiling.name(),
+                &one_of(&crate::islamic::Tiling::NAMES),
+                crate::islamic::Tiling::parse,
+            )?;
             let rim = p.len(
                 "rim",
                 scaled(base.rim, d, 160_000).max(8_000),
@@ -1119,26 +1128,20 @@ fn holes_read(
         }
         "rosette" => {
             let base = crate::rosette::RosetteSpec::rosette_160();
-            let motifs = match band.params.get(&ParamKey("motifs".to_owned())) {
-                None => base.motifs.clone(),
-                Some(ParamValue::Text(t)) => {
+            let own: Vec<&str> = base.motifs.iter().map(|m| m.name()).collect();
+            let motifs = p.choice(
+                "motifs",
+                &own.join(","),
+                &format!(
+                    "list 1–6 of {}, separated by commas",
+                    crate::rosette::Motif::NAMES.join(", ")
+                ),
+                |t| {
                     let m: Option<Vec<_>> =
                         t.split(',').map(crate::rosette::Motif::parse).collect();
-                    match m {
-                        Some(m) if (1..=6).contains(&m.len()) => m,
-                        _ => {
-                            return Err(bad(
-                                "motifs",
-                                &format!(
-                                    "list 1–6 of {}, separated by commas",
-                                    crate::rosette::Motif::NAMES.join(", ")
-                                ),
-                            ));
-                        }
-                    }
-                }
-                Some(_) => return Err(bad("motifs", "needs a list of motif names")),
-            };
+                    m.filter(|m| (1..=6).contains(&m.len()))
+                },
+            )?;
             // Small rosettes keep an 8 mm rim, and the default hang hole
             // leaves 2.5 mm of wood either side of it.
             let rim = p.len(
@@ -1174,12 +1177,15 @@ fn holes_read(
         }
         "flower" => {
             let base = FlowerSpec::flower_120();
-            let fill = match band.params.get(&ParamKey("fill".to_owned())) {
-                None => base.fill,
-                Some(ParamValue::Text(t)) if t == "petals" => Fill::Petals,
-                Some(ParamValue::Text(t)) if t == "all" => Fill::All,
-                Some(_) => return Err(bad("fill", "must be petals or all")),
+            let own = match base.fill {
+                Fill::Petals => "petals",
+                Fill::All => "all",
             };
+            let fill = p.choice("fill", own, "must be petals or all", |t| match t {
+                "petals" => Some(Fill::Petals),
+                "all" => Some(Fill::All),
+                _ => None,
+            })?;
             let spec = FlowerSpec {
                 fill,
                 diameter: d,
@@ -1258,12 +1264,12 @@ fn holes_read(
             })
         }
         "reaction" => {
-            let preset = match band.params.get(&ParamKey("preset".to_owned())) {
-                None => crate::reaction::Preset::Coral,
-                Some(ParamValue::Text(t)) => crate::reaction::Preset::parse(t)
-                    .ok_or_else(|| bad("preset", "must be coral, spots or labyrinth"))?,
-                Some(_) => return Err(bad("preset", "needs a preset's name")),
-            };
+            let preset = p.choice(
+                "preset",
+                crate::reaction::Preset::Coral.name(),
+                "must be coral, spots or labyrinth",
+                crate::reaction::Preset::parse,
+            )?;
             let spec = crate::reaction::Spec {
                 diameter: d,
                 rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
@@ -1388,21 +1394,18 @@ fn holes_read(
             })
         }
         "texture" => {
-            let named = |key: &str| match band.params.get(&ParamKey(key.to_owned())) {
-                None => Ok(None),
-                Some(ParamValue::Text(t)) => Ok(Some(t.clone())),
-                Some(_) => Err(bad(key, "needs a name")),
-            };
-            let kind = match named("kind")? {
-                None => crate::texture::Kind::Stipple,
-                Some(t) => crate::texture::Kind::parse(&t)
-                    .ok_or_else(|| bad("kind", "must be stipple, halftone or hatch"))?,
-            };
-            let tone = match named("tone")? {
-                None => crate::texture::Tone::Sun,
-                Some(t) => crate::texture::Tone::parse(&t)
-                    .ok_or_else(|| bad("tone", "must be sun, rim, rings or flat"))?,
-            };
+            let kind = p.choice(
+                "kind",
+                crate::texture::Kind::Stipple.name(),
+                "must be stipple, halftone or hatch",
+                crate::texture::Kind::parse,
+            )?;
+            let tone = p.choice(
+                "tone",
+                crate::texture::Tone::Sun.name(),
+                "must be sun, rim, rings or flat",
+                crate::texture::Tone::parse,
+            )?;
             let m = crate::texture::marks(&crate::texture::Spec {
                 radius: d / 2,
                 kind,
@@ -1444,16 +1447,12 @@ fn holes_read(
             if size == 0 {
                 return Ok(BandHoles::default());
             }
-            let kind = match band.params.get(&ParamKey("group".to_owned())) {
-                None => crate::isohedral::Kind::P4,
-                Some(ParamValue::Text(t)) => crate::isohedral::Kind::parse(t).ok_or_else(|| {
-                    bad(
-                        "group",
-                        "must be p1, p2, pg, pgg, cm, p3, p31m, p4, p4g or p6",
-                    )
-                })?,
-                Some(_) => return Err(bad("group", "needs a wallpaper group's name")),
-            };
+            let kind = p.choice(
+                "group",
+                crate::isohedral::Kind::P4.name(),
+                "must be p1, p2, pg, pgg, cm, p3, p31m, p4, p4g or p6",
+                crate::isohedral::Kind::parse,
+            )?;
             let wall = p.len("wall", 2_500, (500, 20_000))?;
             let spec = crate::isohedral::Spec {
                 diameter: d,
@@ -1578,12 +1577,12 @@ fn holes_read(
             if copies == 0 {
                 return Ok(BandHoles::default());
             }
-            let preset = match band.params.get(&ParamKey("preset".to_owned())) {
-                None => crate::lsystem::Preset::Tree,
-                Some(ParamValue::Text(t)) => crate::lsystem::Preset::parse(t)
-                    .ok_or_else(|| bad("preset", "must be tree, fern or bush"))?,
-                Some(_) => return Err(bad("preset", "needs a preset's name")),
-            };
+            let preset = p.choice(
+                "preset",
+                crate::lsystem::Preset::Tree.name(),
+                "must be tree, fern or bush",
+                crate::lsystem::Preset::parse,
+            )?;
             let spec = crate::lsystem::Spec {
                 diameter: d,
                 rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
@@ -1733,12 +1732,29 @@ mod tests {
         grain: crate::family::Grain::PLY,
     };
 
+    /// Once blank on every round piece: the ring it fills ran backwards.
+    #[test]
+    fn scales_fill_a_round_piece() {
+        for d in [70, 120, 260] {
+            let h = holes(&band("flow", &[]), &circle(d), &CTX).unwrap();
+            let cut: i64 = h
+                .shapes
+                .iter()
+                .flatten()
+                .map(|r| ll_core::flatten::area2(r) / 2_000_000)
+                .sum();
+            // About half of the pattern's circle.
+            let r = d / 2 - 12;
+            assert!(cut > r * r, "{d} mm: {cut} mm² cut");
+        }
+    }
+
     #[test]
     fn settings_lists_what_a_family_reads_with_its_defaults() {
         let set = |b: &Band| {
             settings(b, &circle(260), &CTX)
                 .into_iter()
-                .map(|(k, v)| (k.0, v))
+                .map(|s| (s.key.0, s.value))
                 .collect::<BTreeMap<_, _>>()
         };
         let web = set(&band("web", &[("spokes", ParamValue::Int(24))]));

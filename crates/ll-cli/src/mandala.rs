@@ -12,6 +12,7 @@ use ll_gen::recipe::{Wood, mandala_piece};
 use ll_model::issue::{IssueCode, IssueId, Severity};
 use ll_model::profiles::MaterialProfile;
 use ll_model::project::{LayerRole, Piece};
+use ll_model::words::count;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Command options (µm).
@@ -743,8 +744,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         let names: Vec<&str> = layers.iter().map(|(n, _)| n.as_str()).collect();
         let (w, h) = p.outline.size();
         report.push(format!(
-            "info: import: {} layer(s), back to front: {}; {} × {} mm, cut as drawn (nothing bridged or thickened: the checks below say what's thin or loose).",
-            layers.len(),
+            "info: import: {}, back to front: {}; {} × {} mm, cut as drawn (nothing bridged or thickened: the checks below say what's thin or loose).",
+            count(layers.len(), "layer"),
             names.join(", "),
             ll_export::svg::write::mm(w),
             ll_export::svg::write::mm(h)
@@ -782,7 +783,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         let solid = layer.geom.layer().filled.len();
         if solid > 0 {
             report.push(format!(
-                "info: {name}: {solid} cell(s) too small to cut stay solid, e.g. {}",
+                "info: {name}: {} too small to cut, left solid, e.g. {}",
+                count(solid, "cell"),
                 describe_filled(layer.geom.layer().filled[0]).trim_start_matches("info: ")
             ));
         }
@@ -1118,10 +1120,10 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 own.kerf(),
             )?;
             report.push(format!(
-                "info: pixel baffles: {} slats {} mm tall in a grid over the light board's LEDs, on {} sheet(s): baffles_1.svg…; paint them black.",
+                "info: pixel baffles: {} slats {} mm tall in a grid over the light board's LEDs, on {}: baffles_1.svg…; paint them black.",
                 slats.len(),
                 ll_export::svg::write::mm(height),
-                docs.len()
+                count(docs.len(), "sheet")
             ));
             for (k, d) in docs.iter().enumerate() {
                 prints.push((
@@ -1155,8 +1157,8 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                 String::new()
             } else {
                 format!(
-                    "{} ring(s), {pixels} pixels on one data line",
-                    leds.rings.len()
+                    "{}, {pixels} pixels on one data line",
+                    count(leds.rings.len(), "ring")
                 )
             },
             leds.board.as_ref().map_or(String::new(), |b| format!(
@@ -1399,6 +1401,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     } else {
         total_time.push_str(" (an estimate until a sheet is timed: `ll-cli time-calibrate`)");
     }
+    let cutter = o.rules.cutter()?;
     let html = ll_export::assembly::html(&ll_export::assembly::Sheet {
         title: format!(
             "{} {}",
@@ -1497,7 +1500,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         side: ll_engine::export::side(&p, o.thickness),
         solid_wood: material.grain_factor_milli > 1_000
             || others.iter().any(|m| m.grain_factor_milli > 1_000),
-        software: ll_export::adapter::name(o.rules.software).to_owned(),
+        cutter,
         material: if others.is_empty() {
             material.name.clone()
         } else {
@@ -1551,7 +1554,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
             .and_then(|f| ll_export::assembly::finish_plan(f, n))
             .unwrap_or_default(),
         spaced: !o.glued,
-        settings: ll_export::assembly::layer_settings(
+        settings: cutter.settings(
             material.speed_um_s,
             material.passes,
             matches!(
@@ -1646,8 +1649,8 @@ fn street_map(
     let (layers, mut notes) = ll_engine::streetmap::layers(&roads, &water, &map)?;
     if data.broken > 0 {
         notes.push(format!(
-            "{} way(s) left out: the file doesn't have all their points",
-            data.broken
+            "{} left out: the file doesn't have every point",
+            count(data.broken, "way")
         ));
     }
     o.import = Some((layers, Vec::new()));
@@ -3601,7 +3604,7 @@ mod tests {
         assert!(
             out.report
                 .iter()
-                .any(|l| l.starts_with("info: WLED: 1 ring(s), ")),
+                .any(|l| l.starts_with("info: WLED: 1 ring, ")),
             "{:?}",
             out.report
         );
@@ -4447,7 +4450,7 @@ mod tests {
         let out = run(&o).unwrap();
         assert!(
             out.report.iter().any(|l| l
-                .starts_with("info: import: 2 layer(s), back to front: Back, Front; 140 × 140 mm")),
+                .starts_with("info: import: 2 layers, back to front: Back, Front; 140 × 140 mm")),
             "{:?}",
             out.report
         );

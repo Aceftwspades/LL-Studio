@@ -25,11 +25,12 @@ says why it matters and what to report. Remove an item once it's answered.
 
 ## Printer
 
-5. **Print fit coupon** (`ll-cli print-coupon`): print it, find the
-   snuggest slot that takes a ply scrap, and enter it (Preferences → 3D
-   printer → Comb fit, or `--comb-fit`).
-6. **Bond-test coupon** (`ll-cli print-coupon --bond`): print it and pull
-   the pairs apart by hand; say which joins hold.
+5. **The comb-fit test print** (Preferences → 3D printer, the arrow
+   beside Comb fit; or `ll-cli print-coupon`): print it, find the
+   snuggest slot that takes a ply scrap, and enter it there (or give it
+   to `--comb-fit`).
+6. **The bond test print** (`ll-cli print-coupon --bond`): print it and
+   pull the pairs apart by hand; say which joins hold.
 7. **A split part** (M4 acceptance): print and assemble a split frame or
    jig corners and say how the laps and pins fit.
 
@@ -64,8 +65,10 @@ says why it matters and what to report. Remove an item once it's answered.
     presses into its rabbet (0.15 mm clearance each side), whether the
     strip fits the channel lying flat, and whether 10 mm behind the band
     blends the dots enough (or should be deeper or shallower).
-14. **Diffuser distance coupon** (`ll-cli print-coupon --diffuser-distance`):
-    print it, set it over a length of your strip lit warm white, and say
+14. **The distance test print** (Make → Lights, the arrow beside Board
+    distance or Ring standoff; or `ll-cli print-coupon
+    --diffuser-distance`): print it, set it over a length of your strip
+    lit warm white, and say
     the nearest distance (5, 10, 15, 20 or 25 mm) that looks even. That
     becomes `--backlight-distance` for light boards and `--ring-standoff`
     for forward rings (and answers item 13's 10 mm question).
@@ -154,16 +157,19 @@ says why it matters and what to report. Remove an item once it's answered.
     being told where, how long Create or the run took, and whether the
     front layer holds the nearest things and the far ones fall back
     layer by layer. Compare it with the same photo without depth planes.
-26. **The reworked editor (M11).** On the Mac build, start a piece
-    from Home's New piece…, then in the editor: drag Size and Layers
-    under Piece and switch Style, Backlit and Back texture, and say
-    whether the piece follows as you drag and how long each change takes
-    to settle at "Checked"; press Undo once after a drag and check it goes
-    back in one step. In Layers, try the eye, S and lock, Duplicate,
-    Delete, Forward and Back, and pick another Pattern for a layer in the
-    inspector. Go through Design, Make and Export in the top bar, zoom
-    and pan the Stack and Sheets views, and export once from Export. Say
-    what is still confusing, repeated or missing.
+26. **The redrawn app (M12 B).** On the next Mac build, answer the first
+    questions (it asks for your laser now) and start a piece from Home's
+    New piece…. Drag Size and Layers under Piece, type a size and press
+    Enter, switch Style and Backlit, and say whether the piece follows
+    and how long each change takes to settle at "Checked"; one Undo should
+    take back a whole drag. In Layers, drag a row to move a layer, hide
+    one, show only one, delete one and press Undo in the notice, and pick
+    another Pattern for one. Choose walnut and see whether the thicker
+    walls it offers look right. Look at Stack, Exploded, 3D, Sheets and Cut
+    it in the dark and the light theme (Preferences → Look), and open a
+    few of Home's tools. Say whether the wood looks like yours, whether
+    anything is slow or jerky on your Mac, and what is still confusing,
+    repeated or missing.
 27. **Picking a photo's subject.** On the next Mac build, start a Photo
     piece from New piece…, give it a photo of a person, a pet or an
     object against a background, and press Pick the subject…. Say how

@@ -8,8 +8,13 @@
 //! there too, or the picture's centre.
 
 use super::App;
+use super::window::Window;
+use crate::controls::{Controls, Primary, Tone};
+use crate::icon::Icon;
 use crate::io;
+use crate::theme::colors;
 use eframe::egui;
+use egui::{Align, Button, Color32, Layout, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use ll_io::segment::{self, Click};
 use std::sync::{Arc, Mutex};
 
@@ -60,6 +65,29 @@ impl Picker {
             clicks: Vec::new(),
             mask: None,
             error: String::new(),
+        }
+    }
+
+    /// Takes the worker's answer when it comes.
+    fn take_answer(&mut self, ctx: &egui::Context) {
+        if self.ready.is_some() || !self.error.is_empty() {
+            return;
+        }
+        let got = self.worker.lock().ok().and_then(|mut s| s.take());
+        match got {
+            Some(Ok(r)) => {
+                let (w, h, px) = &r.preview;
+                self.photo = Some(ctx.load_texture(
+                    "subject-photo",
+                    egui::ColorImage::new([*w, *h], px.clone()),
+                    egui::TextureOptions::LINEAR,
+                ));
+                self.clicks = vec![r.guess];
+                self.ready = Some(r);
+                self.remask(ctx);
+            }
+            Some(Err(e)) => self.error = e,
+            None => {}
         }
     }
 
@@ -161,145 +189,129 @@ fn overlay((w, h, m): &(usize, usize, Vec<f64>)) -> egui::ColorImage {
 
 impl App {
     /// Opens the Subject window for the New piece window's photo.
-    pub(super) fn pick_subject(&mut self, ctx: &egui::Context) {
+    pub(super) fn pick_subject(&mut self) {
         let path = self.new_photo_path.trim().to_owned();
         if path.is_empty() {
-            self.message = "Type or drop the path of a .png or .jpg photo first.".to_owned();
+            self.new_problem = "Choose a photo first, or drop one on the window.".to_owned();
             return;
         }
-        self.message.clear();
-        self.picker = Some(Picker::open(ctx, &path));
+        self.new_problem.clear();
+        self.picker = Some(Picker::open(&self.ctx, &path));
+        self.open_window(Window::Subject);
     }
 
-    pub(super) fn subject_window(&mut self, ctx: &egui::Context) {
-        let Some(mut p) = self.picker.take() else {
+    pub(super) fn subject_body(&mut self, ui: &mut Ui) {
+        let Some(p) = &mut self.picker else {
             return;
         };
-        // The worker's answer, once.
-        if p.ready.is_none() && p.error.is_empty() {
-            let got = p.worker.lock().ok().and_then(|mut s| s.take());
-            match got {
-                Some(Ok(r)) => {
-                    let (w, h, px) = &r.preview;
-                    p.photo = Some(ctx.load_texture(
-                        "subject-photo",
-                        egui::ColorImage::new([*w, *h], px.clone()),
-                        egui::TextureOptions::LINEAR,
-                    ));
-                    p.clicks = vec![r.guess];
-                    p.ready = Some(r);
-                    p.remask(ctx);
-                }
-                Some(Err(e)) => p.error = e,
-                None => {}
-            }
+        p.take_answer(ui.ctx());
+        ui.label("Click the subject, and again to add more of it. Right-click (or Shift-click) what isn't part of it. The subject comes forward onto the front layers and the rest is set back.");
+        ui.add_space(4.0);
+        if !p.error.is_empty() {
+            ui.notice(Tone::Warning, p.error.as_str());
         }
-        let mut open = true;
-        let mut done: Option<bool> = None;
-        egui::Window::new("Subject")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(560.0)
-            .show(ctx, |ui| {
-                ui.label("Click the subject; click again to add more of it. Right-click (or Shift-click) what isn't part of it. The subject comes forward onto the front layers and the rest is set back.");
-                ui.add_space(4.0);
-                match (&p.photo, &p.ready) {
-                    (Some(tex), Some(r)) => {
-                        let (w, h, _) = &r.preview;
-                        let avail = ui.available_width().clamp(240.0, 720.0);
-                        #[expect(clippy::cast_precision_loss, reason = "a picture's sides")]
-                        let size = egui::vec2(avail, avail * *h as f32 / *w as f32);
-                        let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-                        let painter = ui.painter_at(rect);
-                        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                        painter.image(tex.id(), rect, uv, egui::Color32::WHITE);
-                        if let Some(o) = &p.overlay {
-                            painter.image(o.id(), rect, uv, egui::Color32::WHITE);
-                        }
-                        for c in &p.clicks {
-                            #[expect(clippy::cast_possible_truncation, reason = "screen points")]
-                            let at = rect.min + egui::vec2(c.u as f32 * rect.width(), c.v as f32 * rect.height());
-                            let fill = if c.subject {
-                                egui::Color32::from_rgb(60, 200, 90)
-                            } else {
-                                egui::Color32::from_rgb(220, 70, 60)
-                            };
-                            painter.circle(at, 5.0, fill, egui::Stroke::new(1.5, egui::Color32::WHITE));
-                        }
-                        let shift = ui.input(|i| i.modifiers.shift);
-                        let clicked = if resp.secondary_clicked() {
-                            Some(false)
-                        } else if resp.clicked() {
-                            Some(!shift)
-                        } else {
-                            None
-                        };
-                        if let (Some(subject), Some(pos)) = (clicked, resp.interact_pointer_pos()) {
-                            let u = f64::from((pos.x - rect.min.x) / rect.width());
-                            let v = f64::from((pos.y - rect.min.y) / rect.height());
-                            p.clicks.push(Click {
-                                u: u.clamp(0.0, 1.0),
-                                v: v.clamp(0.0, 1.0),
-                                subject,
-                            });
-                            p.remask(ctx);
-                        }
-                    }
-                    _ if p.error.is_empty() => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Reading the picture… (a few seconds)");
-                        });
-                    }
-                    _ => {}
-                }
-                if !p.error.is_empty() {
-                    ui.colored_label(ui.visuals().warn_fg_color, &p.error);
-                }
-                ui.add_space(4.0);
+        let (Some(photo), Some(r)) = (&p.photo, &p.ready) else {
+            if p.error.is_empty() {
                 ui.horizontal(|ui| {
-                    let ready = p.ready.is_some();
-                    if ui
-                        .add_enabled(ready && !p.clicks.is_empty(), egui::Button::new("Undo click"))
-                        .clicked()
-                    {
-                        p.clicks.pop();
-                        p.remask(ctx);
-                    }
-                    if ui
-                        .add_enabled(ready, egui::Button::new("First guess"))
-                        .on_hover_text("Start again from the model's own guess: the middle of what's nearest")
-                        .clicked()
-                    {
-                        p.clicks = p.ready.as_ref().map(|r| vec![r.guess]).unwrap_or_default();
-                        p.remask(ctx);
-                    }
-                    if ui
-                        .add_enabled(p.mask.is_some(), egui::Button::new("Use this subject"))
-                        .clicked()
-                    {
-                        done = Some(true);
-                    }
-                    if ui
-                        .button("No subject")
-                        .on_hover_text("Cut the photo by its light and shade (or depth) alone")
-                        .clicked()
-                    {
-                        done = Some(false);
-                    }
-                });
-            });
-        match done {
-            Some(true) => {
-                self.new_subject = p.mask.take().and_then(|(w, h, v)| {
-                    ll_gen::topo::Heights::from_levels(w, h, v, ll_gen::photo::PHOTO_MAX)
-                        .map(|m| (p.path.clone(), Arc::new(m)))
+                    ui.spinner();
+                    ui.label("Reading the picture (a few seconds)…");
                 });
             }
-            Some(false) => self.new_subject = None,
-            None if open => self.picker = Some(p),
-            None => {}
+            return;
+        };
+        let (w, h, _) = &r.preview;
+        // The whole picture, however tall it is.
+        #[expect(clippy::cast_precision_loss, reason = "a picture's sides")]
+        let (w, h) = (*w as f32, *h as f32);
+        let most = vec2(
+            ui.available_width(),
+            (ui.ctx().content_rect().height() - 260.0).max(200.0),
+        );
+        let size = vec2(w, h) * (most.x / w).min(most.y / h);
+        let (rect, resp) = ui
+            .vertical_centered(|ui| ui.allocate_exact_size(size, Sense::click()))
+            .inner;
+        let painter = ui.painter_at(rect);
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        for t in [Some(photo), p.overlay.as_ref()].into_iter().flatten() {
+            painter.image(t.id(), rect, whole, Color32::WHITE);
+        }
+        let c = colors(ui);
+        for k in &p.clicks {
+            #[expect(clippy::cast_possible_truncation, reason = "a share of the picture")]
+            let at = rect.min + vec2(k.u as f32, k.v as f32) * rect.size();
+            // A tick on what's in, a cross on what isn't: not told by
+            // their colours alone.
+            let (ink, icon) = if k.subject {
+                (c.ok, Icon::CHECK)
+            } else {
+                (c.error, Icon::X)
+            };
+            painter.circle(at, 9.0, ink, Stroke::new(1.5, Color32::WHITE));
+            let spot = Rect::from_center_size(at, Vec2::splat(12.0));
+            icon.paint(&painter, spot, Color32::WHITE);
+        }
+        let shift = ui.input(|i| i.modifiers.shift);
+        let clicked = if resp.secondary_clicked() {
+            Some(false)
+        } else {
+            resp.clicked().then_some(!shift)
+        };
+        if let (Some(subject), Some(pos)) = (clicked, resp.interact_pointer_pos()) {
+            let at = (pos - rect.min) / rect.size();
+            p.clicks.push(Click {
+                u: f64::from(at.x.clamp(0.0, 1.0)),
+                v: f64::from(at.y.clamp(0.0, 1.0)),
+                subject,
+            });
+            p.remask(ui.ctx());
+        }
+    }
+
+    pub(super) fn subject_foot(&mut self, ui: &mut Ui) {
+        let Some(p) = &mut self.picker else {
+            return;
+        };
+        let ready = p.ready.is_some();
+        let mut done = None;
+        if ui
+            .add_enabled(p.mask.is_some(), Primary("Use this subject"))
+            .clicked()
+        {
+            let m = p.mask.take().and_then(|(w, h, v)| {
+                ll_gen::topo::Heights::from_levels(w, h, v, ll_gen::photo::PHOTO_MAX)
+            });
+            done = Some(m.map(|m| (p.path.clone(), Arc::new(m))));
+        }
+        if ui
+            .button("No subject")
+            .on_hover_text("Cut the photo by its light and shade (or depth) alone")
+            .clicked()
+        {
+            done = Some(None);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add_enabled(ready, Button::new("First guess"))
+                .on_hover_text(
+                    "Start again from the model's own guess: the middle of what's nearest",
+                )
+                .clicked()
+            {
+                p.clicks = p.ready.as_ref().map(|r| vec![r.guess]).unwrap_or_default();
+                p.remask(ui.ctx());
+            }
+            if ui
+                .add_enabled(ready && !p.clicks.is_empty(), Button::new("Undo click"))
+                .clicked()
+            {
+                p.clicks.pop();
+                p.remask(ui.ctx());
+            }
+        });
+        if let Some(subject) = done {
+            self.new_subject = subject;
+            self.close_window();
         }
     }
 }

@@ -8,14 +8,16 @@
 //! changes here, and its layers in the Layers panel.
 
 use super::{App, Style, um};
+use crate::controls::Controls;
 use eframe::egui;
+use egui::{ComboBox, DragValue, Ui};
 use ll_engine::coordinator::Msg;
 use ll_engine::document::GestureId;
 use ll_gen::texture::Kind;
+use ll_gen::words;
 use ll_model::edit::Edit;
 use ll_model::project::Assembly;
 use ll_model::recipe::{Fill, Recipe};
-use ll_model::units::Um;
 use std::sync::Arc;
 
 impl App {
@@ -38,6 +40,7 @@ impl App {
         if self.newer_only("change") {
             return;
         }
+        self.notices.changed();
         self.seq += 1;
         self.engine.send(Msg::Edit {
             seq: self.seq,
@@ -83,7 +86,8 @@ impl App {
         });
     }
 
-    pub(super) fn piece_section(&mut self, ui: &mut egui::Ui) {
+    /// The Piece section: what the whole piece is.
+    pub(super) fn piece_section(&mut self, ui: &mut Ui) {
         // A style this version doesn't know keeps its pattern as it is.
         let old = self
             .doc
@@ -92,215 +96,245 @@ impl App {
             .clone()
             .filter(|r| Style::from_id(&r.style).is_some());
         let mut next = old.as_deref().cloned();
-        egui::Grid::new("piece")
-            .num_columns(2)
-            .spacing([10.0, 6.0])
-            .show(ui, |ui| {
-                if let Some(m) = next.as_mut() {
-                    self.recipe_rows(ui, m);
-                }
-                self.assembly_row(ui);
-            });
+        let mut again = false;
         if let Some(m) = next.as_mut() {
-            self.regions_rows(ui, m);
+            again = self.recipe_rows(ui, m);
+        }
+        self.assembly_rows(ui);
+        if let Some(m) = next.as_mut() {
+            regions_rows(ui, m);
         } else {
-            ui.weak("This piece wasn't made from a style, so its pattern stays as it is. Add, copy, remove and reorder its layers in Layers.");
+            ui.weak("This piece wasn't made from a style, so there's no recipe to change. Its layers and their patterns are on the right.");
         }
         if let Some(m) = next
-            && old.as_deref() != Some(&m)
+            && (again || old.as_deref() != Some(&m))
         {
             self.rebuild(m);
         }
     }
 
-    /// The recipe's rows; changes go into `m`.
-    fn recipe_rows(&mut self, ui: &mut egui::Ui, m: &mut Recipe) {
-        const REBUILD: &str = "Makes the pattern again as you change it (one undo step: your own changes to the layers' patterns are undone with it, and come back with Undo)";
-        let mut style = Style::from_id(&m.style).unwrap_or(Style::Lace);
+    /// The recipe's rows; changes go into `m`. Whether to make the piece
+    /// again even if they change nothing in it.
+    fn recipe_rows(&mut self, ui: &mut Ui, m: &mut Recipe) -> bool {
+        const REBUILD: &str = "Changing it makes the pattern again, as one undo step. Changes of your own to the layers' patterns go with it, and come back with Undo";
+        let style = Style::from_id(&m.style).unwrap_or(Style::Lace);
         let ornament = style == Style::Ornament;
         if !ornament && m.photo.is_none() {
-            ui.label("Style");
-            egui::ComboBox::from_id_salt("piece_style")
-                .selected_text(style.name())
-                .height(480.0)
-                .show_ui(ui, |ui| {
-                    for st in Style::ALL {
-                        if !matches!(st, Style::Ornament | Style::Photo) {
-                            ui.selectable_value(&mut style, st, st.name());
+            ui.row("Style", |ui, id| {
+                let combo = ComboBox::from_id_salt("piece_style")
+                    .selected_text(style.name())
+                    .height(520.0);
+                let mut to = None;
+                let r = ui.pick(combo, |ui| {
+                    ui.set_min_width(340.0);
+                    let all: Vec<Style> = Style::ALL
+                        .into_iter()
+                        .filter(|s| !matches!(s, Style::Ornament | Style::Photo))
+                        .collect();
+                    let (first, second) = all.split_at(all.len().div_ceil(2));
+                    ui.columns_const(|[left, right]| {
+                        for (ui, list) in [(left, first), (right, second)] {
+                            for st in list {
+                                if ui.selectable_label(*st == style, st.name()).clicked() {
+                                    to = Some(*st);
+                                }
+                            }
                         }
-                    }
-                })
-                .response
-                .on_hover_text(REBUILD);
-            ui.end_row();
-            if style.id() != m.style {
-                style.id().clone_into(&mut m.style);
-            }
+                    });
+                });
+                r.response.labelled_by(id).on_hover_text(REBUILD);
+                if let Some(st) = to {
+                    st.id().clone_into(&mut m.style);
+                }
+            });
         }
         if m.shape.is_none() && m.photo.is_none() {
-            ui.label("Shape");
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut m.rect, false, "Round");
-                ui.selectable_value(&mut m.rect, true, "Rectangle 3:4");
-            });
-            ui.end_row();
-        }
-        let range = if ornament { 50..=150 } else { 120..=290 };
-        ui.label("Size");
-        let mut mm = m.size.get() / 1_000;
-        let r = ui
-            .add(egui::DragValue::new(&mut mm).range(range).suffix(" mm"))
-            .on_hover_text(if m.rect {
-                "The height; the width is ¾ of it"
-            } else {
-                "Across the piece"
-            });
-        if mm != m.size.get() / 1_000 {
-            m.size = um(mm * 1_000);
-        }
-        self.track_gesture(&r);
-        ui.end_row();
-        if !ornament {
-            ui.label("Layers");
-            let r = ui
-                .add(egui::DragValue::new(&mut m.layers).range(2..=9))
-                .on_hover_text(REBUILD);
-            self.track_gesture(&r);
-            ui.end_row();
-            ui.label("Light");
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut m.backlit, "Backlit").on_hover_text(
-                    "No back layer: a diffuser stands behind the piece and light comes through. The Stack view glows where light passes straight through every layer",
-                );
-                ui.checkbox(&mut m.dots, "Dots").on_hover_text(
-                    "A ring of small holes through every layer's rim, lined up: backlit, a halo of light dots",
+            ui.row("Shape", |ui, _| {
+                ui.choose(
+                    &mut m.rect,
+                    &[
+                        (false, None, "Round", ""),
+                        (true, None, "Rectangle", "Three wide to four high"),
+                    ],
                 );
             });
-            ui.end_row();
-            ui.label("Back texture");
-            let now = m.texture.as_deref().and_then(Kind::parse);
-            let mut texture = now;
-            egui::ComboBox::from_id_salt("piece_texture")
-                .selected_text(texture.map_or("none", Kind::name))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut texture, None, "none");
-                    for k in Kind::ALL {
-                        ui.selectable_value(&mut texture, Some(k), k.name());
-                    }
-                })
-                .response
-                .on_hover_text("Engrave the back layer where the layers in front let it show: stipple, halftone or hatch. Run the engrave layer before the cuts");
-            if texture != now {
-                m.texture = texture.map(|k| k.name().to_owned());
+        }
+        let range = if ornament { (50, 150) } else { (120, 290) };
+        let about = if m.rect {
+            "The height; the width is ¾ of it"
+        } else {
+            "Across the piece"
+        };
+        let now = i64::from(m.size.get() / 1_000);
+        if let Some(to) = self.count_row(ui, ("Size", about), now, range, " mm") {
+            m.size = um(i32::try_from(to * 1_000).unwrap_or(i32::MAX));
+        }
+        if ornament {
+            return false;
+        }
+        // What it has now, with layers of your own and without the ones you
+        // took out: another number makes the recipe's own again.
+        let (range, more) = style.wooden_layers(m.backlit);
+        let mut again = false;
+        if range.start() < range.end() {
+            let now = i64::try_from(self.doc.project.piece.layers.len()).unwrap_or(0);
+            let range = (i64::from(*range.start()), i64::from(*range.end()));
+            if let Some(to) = self.count_row(ui, ("Layers", REBUILD), now, range, "") {
+                m.layers = u32::try_from(to).map_or(m.layers, |n| n + more);
+                again = true;
             }
-            ui.end_row();
         }
+        ui.row("Light", |ui, _| {
+            ui.check(&mut m.backlit, "Backlit").on_hover_text(
+                "No back layer: a diffuser stands behind the piece and light comes through it. The Stack view glows where it passes straight through every layer",
+            );
+            ui.check(&mut m.dots, "Dots").on_hover_text(
+                "A ring of small holes through every layer's rim, lined up: lit from behind, a halo of dots",
+            );
+        });
+        ui.row("Back texture", |ui, id| {
+            let now = m.texture.as_deref().and_then(Kind::parse);
+            let mut to = now;
+            let combo = ComboBox::from_id_salt("piece_texture").selected_text(texture_name(now));
+            let r = ui.pick(combo, |ui| {
+                ui.selectable_value(&mut to, None, texture_name(None));
+                for k in Kind::ALL {
+                    ui.selectable_value(&mut to, Some(k), texture_name(Some(k)));
+                }
+            });
+            r.response.labelled_by(id).on_hover_text(
+                "Engraves the back layer where the layers in front let it show. Run the engrave layer before the cuts",
+            );
+            if to != now {
+                m.texture = to.map(|k| k.name().to_owned());
+            }
+        });
+        again
+    }
+
+    /// A whole number's row; the number when it changed.
+    fn count_row(
+        &mut self,
+        ui: &mut Ui,
+        (label, about): (&str, &str),
+        now: i64,
+        range: (i64, i64),
+        suffix: &str,
+    ) -> Option<i64> {
+        ui.row(label, |ui, id| {
+            ui.spacing_mut().interact_size.x = ui.available_width();
+            self.number_box(ui, id, about, (now, Some(range)), (1.0, suffix))
+        })
     }
 
     /// Spaced (with its gap) or glued: an edit of its own, no rebuild.
-    fn assembly_row(&mut self, ui: &mut egui::Ui) {
+    fn assembly_rows(&mut self, ui: &mut Ui) {
         if self.doc.project.piece.layers.len() < 2 {
             return;
         }
         let now = self.doc.project.piece.assembly;
-        let mut next = now;
-        ui.label("Assembly");
-        ui.horizontal(|ui| {
-            let spaced = matches!(now, Assembly::Spaced { .. });
-            if ui
-                .selectable_label(spaced, "Spaced")
-                .on_hover_text("Layers on spacer stacks, a gap between each")
-                .clicked()
-                && !spaced
-            {
-                next = Assembly::Spaced {
-                    gap: Um::new_checked(6_000).unwrap_or(Um::ZERO),
-                };
+        let mut spaced = matches!(now, Assembly::Spaced { .. });
+        let changed = ui.row("Assembly", |ui, _| {
+            ui.choose(
+                &mut spaced,
+                &[
+                    (
+                        true,
+                        None,
+                        "Spaced",
+                        "Layers held apart, a gap between each",
+                    ),
+                    (
+                        false,
+                        None,
+                        "Glued",
+                        "Layers face to face, with pins and glue zones",
+                    ),
+                ],
+            )
+        });
+        if changed {
+            self.send_edit(Edit::SetAssembly(if spaced {
+                Assembly::Spaced { gap: um(6_000) }
+            } else {
+                Assembly::Glued
+            }));
+        } else if let Assembly::Spaced { gap } = now {
+            let about = "Between one layer and the next (each gap can have a depth of its own under Make, Lights)";
+            if let Some(to) = self.mm_row(ui, ("Gap", about), gap.get(), 1_000..=40_000) {
+                self.send_edit(Edit::SetAssembly(Assembly::Spaced { gap: um(to) }));
             }
-            if ui
-                .selectable_label(!spaced, "Glued")
-                .on_hover_text("Flat, face to face, with pins and glue zones")
-                .clicked()
-            {
-                next = Assembly::Glued;
-            }
-            if let Assembly::Spaced { gap } = now {
-                let mut mm = f64::from(gap.get()) / 1_000.0;
-                let r = ui
-                    .add(
-                        egui::DragValue::new(&mut mm)
-                            .speed(0.25)
-                            .range(1.0..=40.0)
-                            .suffix(" mm gap"),
-                    )
-                    .on_hover_text(
-                        "The gap between layers (each gap can have its own depth under Make)",
-                    );
-                self.track_gesture(&r);
-                if r.changed()
-                    && let Ok(g) = Um::from_mm_f64(mm)
-                {
-                    next = Assembly::Spaced { gap: g };
-                }
+        }
+    }
+}
+
+/// A back texture's name.
+fn texture_name(k: Option<Kind>) -> String {
+    let name = k.map_or("none", Kind::name);
+    let mut c = name.chars();
+    c.next()
+        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
+/// A silhouette's tagged regions (PLAN §8), each its own pattern on its own
+/// layer: a window in the layers in front, the base pattern behind.
+fn regions_rows(ui: &mut Ui, m: &mut Recipe) {
+    let Some(shape) = &m.shape else {
+        return;
+    };
+    let mut names: Vec<String> = shape.regions.iter().map(|(n, _)| n.clone()).collect();
+    names.dedup();
+    if names.is_empty() || m.style == Style::Ornament.id() {
+        return;
+    }
+    ui.add_space(4.0);
+    ui.label(crate::theme::strong("Regions")).on_hover_text(
+        "The shapes in the SVG with an id: each can have a pattern of its own on one layer, with a window in the layers in front of it. Where two overlap, the later one wins",
+    );
+    for name in &names {
+        let at = m.fills.iter().position(|f| f.region == *name);
+        let mut fill = at.map_or_else(
+            || Fill {
+                region: name.clone(),
+                family: String::new(),
+                layer: m.layers,
+            },
+            |k| m.fills[k].clone(),
+        );
+        ui.row(name, |ui, id| {
+            region_pick(ui, id, name, &mut fill.family);
+            if !fill.family.is_empty() {
+                let v = DragValue::new(&mut fill.layer)
+                    .range(1..=m.layers)
+                    .prefix("on layer ");
+                ui.num(v).labelled_by(id);
             }
         });
-        ui.end_row();
-        if next != now {
-            self.send_edit(Edit::SetAssembly(next));
-        }
-    }
-
-    /// A silhouette's tagged regions (PLAN §8), each its own pattern on its
-    /// own layer: a window in the layers in front, the base pattern behind.
-    fn regions_rows(&mut self, ui: &mut egui::Ui, m: &mut Recipe) {
-        let Some(shape) = &m.shape else {
-            return;
-        };
-        let mut names: Vec<String> = shape.regions.iter().map(|(n, _)| n.clone()).collect();
-        names.dedup();
-        if names.is_empty() || m.style == Style::Ornament.id() {
-            return;
-        }
-        ui.add_space(4.0);
-        ui.label("Regions").on_hover_text(
-            "Shapes in the SVG with an id: each can have its own pattern on one layer (a window on the layers in front, the base pattern behind). Later regions win where they overlap",
-        );
-        for name in &names {
-            let at = m.fills.iter().position(|f| f.region == *name);
-            let mut fill = at.map_or_else(
-                || Fill {
-                    region: name.clone(),
-                    family: String::new(),
-                    layer: m.layers,
-                },
-                |k| m.fills[k].clone(),
-            );
-            ui.horizontal(|ui| {
-                ui.label(name);
-                let word = |f: &str| if f.is_empty() { "none" } else { f }.to_owned();
-                egui::ComboBox::from_id_salt(("region", name.as_str()))
-                    .selected_text(word(&fill.family))
-                    .show_ui(ui, |ui| {
-                        for f in REGION_FAMILIES {
-                            ui.selectable_value(&mut fill.family, f.to_owned(), word(f));
-                        }
-                    });
-                ui.add(
-                    egui::DragValue::new(&mut fill.layer)
-                        .range(1..=m.layers)
-                        .prefix("layer "),
-                );
-            });
-            match at {
-                Some(k) if fill.family.is_empty() => {
-                    m.fills.remove(k);
-                }
-                Some(k) => m.fills[k] = fill,
-                None if !fill.family.is_empty() => m.fills.push(fill),
-                None => {}
+        match at {
+            Some(k) if fill.family.is_empty() => {
+                m.fills.remove(k);
             }
+            Some(k) => m.fills[k] = fill,
+            None if !fill.family.is_empty() => m.fills.push(fill),
+            None => {}
         }
     }
+}
+
+/// A pick of the pattern (or none) that fills a region.
+pub(super) fn region_pick(ui: &mut Ui, label: egui::Id, name: &str, family: &mut String) {
+    let word = |f: &str| match f {
+        "" => "None".to_owned(),
+        f => words::family(f).unwrap_or(f).to_owned(),
+    };
+    let combo = ComboBox::from_id_salt(("region", name)).selected_text(word(family));
+    ui.pick(combo, |ui| {
+        for f in REGION_FAMILIES {
+            ui.selectable_value(family, f.to_owned(), word(f));
+        }
+    })
+    .response
+    .labelled_by(label);
 }
 
 /// The families a region can be filled with ("" = none).
@@ -321,3 +355,80 @@ const REGION_FAMILIES: [&str; 15] = [
     "flow",
     "solid",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::new_document;
+    use egui::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+    use ll_gen::recipe::Wood;
+
+    /// Types `n` into the number called `label`.
+    fn type_in(h: &mut Harness<'_, App>, label: &str, n: &str) {
+        h.get_by_role_and_label(Role::SpinButton, label).click();
+        h.run_steps(2);
+        h.event(egui::Event::Text(n.to_owned()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+    }
+
+    #[test]
+    fn layers_is_what_the_piece_has() {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1_440.0, 900.0))
+            .build_eframe(|cc| {
+                let mut app = App::new(&cc.egui_ctx);
+                let doc = new_document(5, 160, Style::Lace, false, Wood::PLY);
+                app.open_piece(crate::app::document::Opening::made(doc));
+                app
+            });
+        let layers = |h: &Harness<'_, App>| h.state().doc.project.piece.layers.len();
+        let until = |h: &mut Harness<'_, App>, n: usize| {
+            for _ in 0..500 {
+                h.step();
+                if layers(h) == n {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("{} layers, not {n}", layers(h));
+        };
+        let says = |h: &Harness<'_, App>| {
+            let node = h.get_by_role_and_label(Role::SpinButton, "Layers");
+            node.value().unwrap_or_default()
+        };
+        until(&mut h, 5);
+        // One taken out by hand: it says so, and its number makes all five
+        // again, though the recipe always said five.
+        h.get_by_label("Delete").click();
+        until(&mut h, 4);
+        h.run_steps(2);
+        assert_eq!(says(&h), "4");
+        type_in(&mut h, "Layers", "5");
+        until(&mut h, 5);
+        // A diffuser takes the back layer's place.
+        h.get_by_label("Backlit").click();
+        until(&mut h, 4);
+        h.run_steps(2);
+        assert_eq!(says(&h), "4");
+        type_in(&mut h, "Layers", "6");
+        until(&mut h, 6);
+        assert!(h.state().doc.project.piece.make.backlit);
+    }
+
+    #[test]
+    fn a_region_offers_patterns_by_their_names() {
+        for f in REGION_FAMILIES {
+            assert!(f.is_empty() || words::family(f).is_some(), "{f}");
+        }
+        assert_eq!(texture_name(None), "None");
+        assert!(
+            Kind::ALL
+                .iter()
+                .all(|k| { texture_name(Some(*k)).starts_with(char::is_uppercase) })
+        );
+    }
+}

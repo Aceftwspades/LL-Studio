@@ -5,6 +5,7 @@
 
 use crate::mandala::SheetFile;
 use ll_model::offcut::Offcut;
+use ll_model::words::count;
 
 /// The saved offcuts of `material` at `thickness`, or none (no profile
 /// folder, nothing saved, or an unreadable file, which is reported).
@@ -68,12 +69,14 @@ pub(crate) fn lines(used: usize, added: usize) -> Vec<String> {
     let mut lines = Vec::new();
     if used > 0 {
         lines.push(format!(
-            "Offcuts: {used} saved offcut(s) used for spacers or fence arcs, saving fresh sheets; the files say which."
+            "Offcuts: {} used for spacers or fence arcs, saving fresh sheets; the files say which.",
+            count(used, "saved offcut")
         ));
     }
     if added > 0 {
         lines.push(format!(
-            "Offcuts: what's left of {added} sheet(s) is saved for later spacers and fence arcs (keep the leftovers; `ll-cli offcuts` lists them, `ll-cli offcuts drop ID` forgets one)."
+            "Offcuts: what's left of {} is saved for later spacers and fence arcs (keep the leftovers; `ll-cli offcuts` lists them, `ll-cli offcuts drop ID` forgets one).",
+            count(added, "sheet")
         ));
     }
     lines
@@ -111,7 +114,7 @@ pub(crate) fn command(args: &[String]) -> Result<Vec<String>, String> {
         [c] if c == "clear" => {
             let n = all.len();
             ll_io::offcuts::save(&dir, &[])?;
-            Ok(vec![format!("Forgot {n} offcut(s).")])
+            Ok(vec![format!("Forgot {}.", count(n, "offcut"))])
         }
         [c, id] if c == "drop" => {
             let before = all.len();

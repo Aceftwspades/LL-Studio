@@ -41,6 +41,8 @@ mkdir -p "$stage"
 ditto "$app" "$stage/LL Studio.app"
 cp "$out/ll-cli" LICENSE-MIT LICENSE-APACHE CHANGELOG.md "$stage/"
 cp crates/ll-gen/assets/fonts/OFL.txt "$stage/Inter-OFL.txt"
+cp crates/ll-app/assets/fonts/Inter-OFL.txt "$stage/Inter-Variable-OFL.txt"
+cp crates/ll-app/assets/fonts/Phosphor-LICENSE.txt "$stage/"
 cp crates/ll-gen/assets/licenses/hatviz-BSD-3-Clause.txt "$stage/"
 if [ -f "$out/THIRD-PARTY-LICENSES.html" ]; then cp "$out/THIRD-PARTY-LICENSES.html" "$stage/"; fi
 ( cd "$out" && ditto -c -k --keepParent "ll-studio-$version" "ll-studio-$version-macos-universal.zip" )

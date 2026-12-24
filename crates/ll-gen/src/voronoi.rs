@@ -18,7 +18,7 @@
 //!   `wall` wide.
 
 use crate::lace::{circle, round};
-use crate::web::HOLE_MIN;
+use crate::web::{HOLE_MIN, between};
 use ll_core::arrange::faces::faces;
 use ll_core::arrange::snap::{Path, node};
 use ll_core::arrange::{Opened, open_faces};
@@ -258,18 +258,10 @@ pub fn voronoi(
         });
     }
     let all = faces(&node(&paths));
-    let (lo, hi) = (i64::from(r_in), i64::from(r_out));
-    // Inside the rim and outside the hub: every vertex, not an average (a
-    // sliver hugging the rim circle from outside averages to inside it).
     let seeds_n = pts.len();
     let cells: Vec<_> = all
         .into_iter()
-        .filter(|f| {
-            f.outer.iter().all(|p| {
-                let r2 = i64::from(p.x).pow(2) + i64::from(p.y).pow(2);
-                r2 <= (hi + 10).pow(2) && r2 >= (lo - 10).max(0).pow(2)
-            })
-        })
+        .filter(|f| between(f, r_in, r_out))
         .filter(|f| {
             // The medallion: a cell nearest one of the first seeds stays.
             if !medallion || f.outer.is_empty() {

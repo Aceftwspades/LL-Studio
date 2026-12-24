@@ -1,0 +1,326 @@
+//! The checks (UI_DESIGN §3.8): what was found on the piece, in plain words
+//! and worst first, one row for each kind of finding on a layer. Show brings
+//! its places into view one after the other; a note is accepted ("cut as
+//! it is"), which the export asks of every note.
+
+use super::App;
+use crate::controls::{BESIDE, Controls, IconButton, Tone};
+use crate::icon::Icon;
+use crate::io;
+use crate::theme::{self, colors};
+use eframe::egui;
+use egui::{Align, Label, Layout, Ui, Vec2};
+use ll_core::geom::Point;
+use ll_engine::coordinator::Msg;
+use ll_export::svg::write::mm;
+use ll_model::edit::Edit;
+use ll_model::issue::{IssueCode, IssueId, Severity};
+use ll_model::words::count;
+use std::collections::BTreeMap;
+
+/// The findings of one kind on one layer.
+struct Found {
+    /// The layer, 0 at the back.
+    layer: usize,
+    code: IssueCode,
+    /// Each place it was found at.
+    places: Vec<(IssueId, Point)>,
+}
+
+/// Findings by layer and kind: errors first, then the notes, each from the
+/// back layer to the front.
+fn grouped(list: impl Iterator<Item = (usize, IssueCode, IssueId, Point)>) -> Vec<Found> {
+    let mut by: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for (layer, code, id, at) in list {
+        let severity = code.severity();
+        if severity != Severity::Info {
+            by.entry((severity != Severity::Hard, layer, code))
+                .or_default()
+                .push((id, at));
+        }
+    }
+    by.into_iter()
+        .map(|((_, layer, code), places)| Found {
+            layer,
+            code,
+            places,
+        })
+        .collect()
+}
+
+/// `words` as a sentence.
+fn sentence(words: &str) -> String {
+    let mut c = words.chars();
+    c.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(c).collect::<String>() + "."
+    })
+}
+
+impl App {
+    /// The errors on the open piece, and the notes nobody has accepted.
+    pub(super) fn found(&self) -> (usize, usize) {
+        let (mut errors, mut notes) = (0, 0);
+        if let Some((_, _, e)) = &self.eval {
+            for issue in &e.issues {
+                match issue.finding.code.severity() {
+                    Severity::Hard => errors += 1,
+                    Severity::Advisory if !self.accepted(&issue.id) => notes += 1,
+                    _ => {}
+                }
+            }
+        }
+        (errors, notes)
+    }
+
+    /// Whether a note was accepted.
+    pub(super) fn accepted(&self, id: &IssueId) -> bool {
+        self.doc.acks.contains_key(id)
+    }
+
+    /// Accepts the notes `ids`, or takes that back.
+    fn accept(&self, ids: impl Iterator<Item = IssueId>, on: bool) {
+        for id in ids.filter(|id| self.accepted(id) != on) {
+            self.engine.send(if on {
+                Msg::Ack {
+                    issue: id,
+                    at: io::now_iso(),
+                }
+            } else {
+                Msg::Unack(id)
+            });
+        }
+    }
+
+    /// Accepts every note there is.
+    pub(super) fn accept_all(&mut self) {
+        let Some((_, _, e)) = &self.eval else {
+            return;
+        };
+        let notes = e
+            .issues
+            .iter()
+            .filter(|i| i.finding.code.severity() == Severity::Advisory);
+        self.accept(notes.map(|i| i.id), true);
+        self.say("Every note is accepted: the piece is cut as it is");
+    }
+
+    pub(super) fn checks_panel(&mut self, ui: &mut Ui) {
+        let focus = std::mem::take(&mut self.checks_focus);
+        let Some((_, _, e)) = &self.eval else {
+            return;
+        };
+        let list = grouped(
+            e.issues
+                .iter()
+                .map(|i| (i.index, i.finding.code, i.id, i.finding.at)),
+        );
+        if list.is_empty() && !focus {
+            return;
+        }
+        ui.add_space(4.0);
+        ui.separator();
+        let (_, open) = self.found();
+        let heading = ui
+            .horizontal(|ui| {
+                let heading = ui.heading("Checks");
+                if open > 0 {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let r = ui.button("Accept all notes");
+                        if r.on_hover_text("Cut the piece as it is: accepts every note on it")
+                            .clicked()
+                        {
+                            self.accept_all();
+                        }
+                    });
+                }
+                heading
+            })
+            .inner;
+        if focus {
+            heading.scroll_to_me(Some(Align::TOP));
+        }
+        if list.is_empty() {
+            ui.weak("Nothing to fix or look at.");
+        }
+        for found in &list {
+            self.found_row(ui, found);
+        }
+    }
+
+    /// One kind of finding on one layer.
+    fn found_row(&mut self, ui: &mut Ui, found: &Found) {
+        let c = colors(ui);
+        let ids = || found.places.iter().map(|p| p.0);
+        let hard = found.code.severity() == Severity::Hard;
+        let mut ok = !hard && ids().all(|id| self.accepted(&id));
+        let tone = match (hard, ok) {
+            (true, _) => Tone::Error,
+            (_, true) => Tone::Ok,
+            _ => Tone::Warning,
+        };
+        let n = found.places.len();
+        // Which of its places is in view.
+        let now = found.places.iter().position(|p| Some(p.0) == self.looking);
+        let place = match now {
+            Some(k) if n > 1 => format!(" · place {} of {n}", k + 1),
+            _ if n > 1 => format!(" · {}", count(n, "place")),
+            _ => String::new(),
+        };
+        let mut show = false;
+        let row = ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let side = Vec2::new(BESIDE, ui.spacing().interact_size.y);
+            let (at, _) = ui.allocate_exact_size(side, egui::Sense::hover());
+            tone.icon().paint(ui.painter(), at, tone.color(c));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let name = format!("Layer {}{place}", found.layer + 1);
+                ui.horizontal(|ui| {
+                    ui.label(theme::strong(name.as_str()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (what, about) = if now.is_some() && n > 1 {
+                            (
+                                "Show the next place",
+                                "The next of these places on the piece",
+                            )
+                        } else {
+                            ("Show the place", "Where it is on the piece")
+                        };
+                        let b = IconButton::new(Icon::TARGET, what).small();
+                        show = ui.add(b).on_hover_text(about).clicked();
+                    });
+                });
+                for words in self.found_words(found) {
+                    ui.add(Label::new(theme::small(words, ui)).wrap());
+                }
+                if let Some((name, edits)) = self.fix(found)
+                    && ui.button(name).clicked()
+                {
+                    self.in_one_step(edits);
+                }
+                if !hard {
+                    let r = ui.check(&mut ok, "Accept").on_hover_text(
+                        "Cut it as it is: once accepted, a note doesn't hold up the export",
+                    );
+                    if r.changed() {
+                        self.accept(ids(), ok);
+                    }
+                }
+            });
+        });
+        // Over its row the mouse brings its layer out on the piece, as it
+        // does over the layer's own.
+        if ui.rect_contains_pointer(row.response.rect) {
+            self.hover_layer = Some(found.layer);
+        }
+        ui.add_space(2.0);
+        if show {
+            let next = now.map_or(0, |k| (k + 1) % n);
+            self.look_at(found.layer, found.places[next]);
+        }
+    }
+
+    /// What's wrong, in a sentence or two: a pattern that couldn't be drawn
+    /// says why.
+    fn found_words(&self, found: &Found) -> Vec<String> {
+        if found.code == IssueCode::FeatureFailed
+            && let Some(layer) = self.doc.project.piece.layers.get(found.layer)
+        {
+            let why = self.failures(layer);
+            if !why.is_empty() {
+                return why;
+            }
+        }
+        let one = found.places.len() == 1;
+        let words = match (found.code, self.limits()) {
+            (IssueCode::ThinWall, Some(p)) => {
+                let walls = if one { "A wall" } else { "Walls" };
+                let least = mm(p.min_width);
+                if p.grain_milli > 1_000 {
+                    let across = i64::from(p.min_width) * i64::from(p.grain_milli) / 1_000;
+                    let across = mm(i32::try_from(across).unwrap_or(i32::MAX));
+                    format!(
+                        "{walls} too thin for this wood: it needs {least} mm along the grain, {across} mm across it."
+                    )
+                } else {
+                    format!("{walls} under {least} mm, too thin for this wood.")
+                }
+            }
+            (IssueCode::NarrowGap, Some(p)) => {
+                let gaps = if one { "A gap" } else { "Gaps" };
+                let least = mm(p.min_gap);
+                format!("{gaps} under {least} mm, too narrow to cut cleanly in this wood.")
+            }
+            (code, _) => sentence(code.words()),
+        };
+        vec![words]
+    }
+
+    /// The change that puts a finding right, when there's one that does: its
+    /// button's words and its edits.
+    fn fix(&self, found: &Found) -> Option<(String, Vec<Edit>)> {
+        if found.code != IssueCode::ThinWall {
+            return None;
+        }
+        let (edits, wall) = self.thicken(found.layer)?;
+        Some((format!("Thicken its walls to {} mm", mm(wall)), edits))
+    }
+
+    /// Brings a finding's place into view on the Stack, its layer selected.
+    pub(super) fn look_at(&mut self, layer: usize, (id, at): (IssueId, Point)) {
+        self.selected = layer;
+        // A hidden layer shows again.
+        if let Some(l) = self.doc.project.piece.layers.get(layer).map(|l| l.id)
+            && !self.layer_shown(l)
+        {
+            self.hidden.remove(&l);
+            self.solo = self.solo.filter(|s| *s == l);
+        }
+        self.looking = Some(id);
+        self.look_to = Some(at);
+        self.view = super::View::Stack;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn findings_come_together_by_layer_and_kind_errors_first() {
+        let at = |k: i32| Point::new(k, 0);
+        let id = |k: u8| IssueId([k; 32]);
+        let list = grouped(
+            [
+                (2, IssueCode::ThinWall, id(1), at(1)),
+                (0, IssueCode::FaceFilled, id(2), at(2)),
+                (2, IssueCode::NotConnected, id(3), at(3)),
+                (0, IssueCode::ThinWall, id(4), at(4)),
+                (2, IssueCode::ThinWall, id(5), at(5)),
+            ]
+            .into_iter(),
+        );
+        let told: Vec<_> = list
+            .iter()
+            .map(|f| (f.layer, f.code, f.places.len()))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (2, IssueCode::NotConnected, 1),
+                (0, IssueCode::ThinWall, 1),
+                (2, IssueCode::ThinWall, 2),
+            ]
+        );
+        assert_eq!(list[2].places, [(id(1), at(1)), (id(5), at(5))]);
+    }
+
+    #[test]
+    fn every_finding_reads_as_a_sentence() {
+        for code in IssueCode::ALL {
+            let s = sentence(code.words());
+            assert!(s.starts_with(char::is_uppercase) && s.ends_with('.'), "{s}");
+        }
+        assert_eq!(sentence(""), "");
+    }
+}

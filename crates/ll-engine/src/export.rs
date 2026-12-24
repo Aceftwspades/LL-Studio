@@ -22,6 +22,7 @@ use ll_export::svg::write::{Document, PathItem};
 use ll_model::issue::{IssueId, Severity};
 use ll_model::offcut::{Free, Offcut};
 use ll_model::project::{Assembly, Outline, Piece};
+use ll_model::words::count;
 use std::collections::BTreeSet;
 
 /// Sheet margin, µm.
@@ -49,7 +50,8 @@ impl std::fmt::Display for Blocked {
             Blocked::Errors(_) => f.write_str("Not written: fix the errors above."),
             Blocked::Unacked(n) => write!(
                 f,
-                "Not written: {n} note(s) to check. Re-run with --accept-notes to cut as is."
+                "Not written: {} to check. Re-run with --accept-notes to cut as is.",
+                count(*n, "note")
             ),
             Blocked::Outline => {
                 f.write_str("Not written: only round outlines are supported for now.")
@@ -559,7 +561,8 @@ fn assembly_steps_without_frame(
     use ll_export::svg::write::mm;
     let n = piece.layers.len();
     let cut = format!(
-        "Cut the sheets in file order (front layer first): {sheets} sheet(s) of {} × {} mm.",
+        "Cut the sheets in file order (front layer first): {} of {} × {} mm.",
+        count(sheets, "sheet"),
         mm(stock.0),
         mm(stock.1)
     );
@@ -1103,7 +1106,8 @@ pub fn bom_priced(
         ),
         fresh.to_string(),
         if leftovers > 0 {
-            format!("plus {leftovers} saved leftover(s) for the small parts")
+            let saved = ll_model::words::count(leftovers, "saved leftover");
+            format!("plus {saved} for the small parts")
         } else {
             String::new()
         },
@@ -1861,6 +1865,134 @@ fn ringed(fence: bool, frame: bool, i: usize, n: usize) -> bool {
     frame || (fence && i + 1 < n)
 }
 
+/// The piece's outline as material (positive area), about its centre.
+fn outline_material(piece: &Piece) -> Option<Vec<Shape>> {
+    let c = crate::pipeline::outline_contour(&piece.outline)?;
+    let mut o = flatten(&c, TOL_FULL);
+    if area2(&o) < 0 {
+        o.reverse();
+    }
+    Some(vec![vec![o]])
+}
+
+/// A frame's plain ring and its front lip, as material.
+type RingAndLip = (Vec<Shape>, Vec<Shape>);
+
+/// The stacked-ring frame's plain ring and its front lip, as material: the
+/// ring between the layer's slot (the outline and `kr`, the release kerf,
+/// as if cut around a layer) and the fence width beyond; the lip from 3 mm
+/// inside the outline.
+fn frame_material(piece: &Piece, kr: i32) -> Result<Option<RingAndLip>, EvalError> {
+    let Some(o) = outline_material(piece) else {
+        return Ok(None);
+    };
+    let outer = offset(&o, kr + FENCE_WIDTH, TOL_FULL)?;
+    let slot = offset(&o, kr, TOL_FULL)?;
+    let window = offset(&o, -FRAME_LIP, TOL_FULL)?;
+    Ok(Some((
+        boolean(&outer, &slot, Bool::Difference)?,
+        boolean(&outer, &window, Bool::Difference)?,
+    )))
+}
+
+/// The back panel as material: the frame's outer edge, and when it's
+/// `screwed` to a printed frame, its screws' holes and the LED wires' way
+/// out. Mirrored: it's cut scored face up and glued scored face out (to the
+/// wall), flipped left to right, so it matches the stack. `None` when the
+/// outline or the frame's pockets can't be made.
+fn back_material(
+    piece: &Piece,
+    stock: (i32, i32),
+    thickness: i32,
+    screwed: bool,
+) -> Result<Option<Vec<Shape>>, EvalError> {
+    let Some(mut o) = outline_material(piece) else {
+        return Ok(None);
+    };
+    for ring in o.iter_mut().flatten() {
+        for q in ring.iter_mut() {
+            q.x = -q.x;
+        }
+        ring.reverse();
+    }
+    if !screwed {
+        return Ok(Some(offset(&o, FENCE_WIDTH, TOL_FULL)?));
+    }
+    let outer = offset(&o, screwed_back_width(piece), TOL_FULL)?;
+    // The screws' holes over the frame's pockets: plate (y up) to design
+    // (y down), then mirrored like the panel.
+    let Ok(pockets) = crate::frame_print::pockets(piece, stock, thickness) else {
+        return Ok(None);
+    };
+    let mut holes: Vec<Shape> = pockets
+        .map(|p| p.at)
+        .unwrap_or_default()
+        .iter()
+        .map(|q| screw_hole(Point::new(-q.x, -q.y)))
+        .collect();
+    // The LED wires' way out, over the frame's wire channel.
+    if let Some((at, dir)) = crate::frame_print::wire_channel_at(piece) {
+        let mid = f64::from(ll_print::frame::FIT + crate::frame_print::WIRE_CHANNEL.1 / 2);
+        #[expect(clippy::cast_possible_truncation, reason = "within the piece")]
+        let c = Point::new(
+            -(f64::from(at.x) + dir.0 * mid).round() as i32,
+            -(f64::from(at.y) + dir.1 * mid).round() as i32,
+        );
+        holes.push(round_hole(c, crate::frame_print::WIRE_HOLE));
+    }
+    Ok(Some(boolean(&outer, &holes, Bool::Difference)?))
+}
+
+/// What the parts of a sheet plan look like, to show it: every kind but the
+/// layers (their own meshes are their shapes), as material about the middle
+/// of the part's box. [`PartKind::Fence`]`(0)` stands for the ring cut
+/// around any layer whose box has room for one. `kr` is the release kerf.
+pub fn part_shapes(
+    piece: &Piece,
+    stock: (i32, i32),
+    thickness: i32,
+    kr: i32,
+) -> Result<Vec<(PartKind, Vec<Shape>)>, EvalError> {
+    let mut disc = flatten(&spacer_disc(Point::new(0, 0)), TOL_FULL);
+    if area2(&disc) < 0 {
+        disc.reverse();
+    }
+    let mut out = vec![(PartKind::Spacer, vec![vec![disc]])];
+    let frame = frame_rings(piece, stock, thickness).is_some();
+    if (frame || fenced(piece, stock))
+        && let Some((ring, lip)) = frame_material(piece, kr)?
+    {
+        out.push((PartKind::Fence(0), ring.clone()));
+        out.push((PartKind::FrameRing, ring));
+        out.push((PartKind::FrameLip, lip));
+    }
+    let screwed = !frame && crate::frame_print::screwed_back(piece, stock, thickness);
+    if (frame_back(piece, frame) || screwed)
+        && let Some(back) = back_material(piece, stock, thickness, screwed)?
+    {
+        out.push((PartKind::FrameBack, back));
+        for k in [0, 1] {
+            out.push((PartKind::Hanger(k), hanger_plate(k)?));
+        }
+    }
+    if corner_locators(piece, stock) && !frame {
+        for (k, sh) in (0..).zip(locator_shapes(piece)?) {
+            let b = shape_box(&sh);
+            let (cx, cy) = ((b.0 + b.2) / 2, (b.1 + b.3) / 2);
+            let mut sh = sh;
+            for q in sh.iter_mut().flatten().flatten() {
+                *q = Point::new(q.x - cx, q.y - cy);
+            }
+            out.push((PartKind::Locator(k), sh));
+        }
+    }
+    if let Some(k) = fence_segments(piece, stock).filter(|_| !frame) {
+        let r = piece.outline.size().0 / 2;
+        out.push((PartKind::FenceSegment, fence_segment(r, k)));
+    }
+    Ok(out)
+}
+
 /// Clearance between a layer and its segmented fence, µm: the segments are
 /// cut apart from the layer, so their inner edge sits this far out (the
 /// planned 0.2 mm fit, PLAN §6.5).
@@ -1908,14 +2040,9 @@ pub fn corner_locators(piece: &Piece, stock: (i32, i32)) -> bool {
 /// (0.2 mm clear of the outline, 8 mm wide) inside two opposite corner
 /// windows of the outline's box, each 35% of its longer side.
 pub(crate) fn locator_shapes(piece: &Piece) -> Result<[Vec<Shape>; 2], EvalError> {
-    let Some(c) = crate::pipeline::outline_contour(&piece.outline) else {
+    let Some(o) = outline_material(piece) else {
         return Ok([Vec::new(), Vec::new()]);
     };
-    let mut o = flatten(&c, TOL_FULL);
-    if area2(&o) < 0 {
-        o.reverse();
-    }
-    let o = vec![vec![o]];
     let outer = offset(&o, SEGMENT_FIT + FENCE_WIDTH, TOL_FULL)?;
     let slot = offset(&o, SEGMENT_FIT, TOL_FULL)?;
     let ring = boolean(&outer, &slot, Bool::Difference)?;
@@ -2547,33 +2674,17 @@ pub fn export_sheets_woods(
             return Ok(emit(&[vec![outer]], kerf)?.1);
         }
         // Any other outline: the outline grown by a kerf plus the width.
-        let Some(c) = crate::pipeline::outline_contour(&piece.outline) else {
+        let Some(o) = outline_material(piece) else {
             return Ok(Vec::new());
         };
-        let mut o = flatten(&c, TOL_FULL);
-        if area2(&o) < 0 {
-            o.reverse();
-        }
-        let grown = offset(&[vec![o]], kr + FENCE_WIDTH, TOL_FULL)?;
+        let grown = offset(&o, kr + FENCE_WIDTH, TOL_FULL)?;
         Ok(emit(&grown, kerf)?.1)
     };
-    // The frame's plain rings and lip, cut on their own: the ring between
-    // the layer's slot (outline + a kerf, as if cut around a layer) and the
-    // fence width beyond; the lip from 3 mm inside the outline.
+    // The frame's plain rings and lip, cut on their own.
     let (plain_ring, lip) = if frame {
-        let Some(c) = crate::pipeline::outline_contour(&piece.outline) else {
+        let Some((ring_m, lip_m)) = frame_material(piece, s.kerf_release)? else {
             return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
         };
-        let mut o = flatten(&c, TOL_FULL);
-        if area2(&o) < 0 {
-            o.reverse();
-        }
-        let o = vec![vec![o]];
-        let outer = offset(&o, s.kerf_release + FENCE_WIDTH, TOL_FULL)?;
-        let slot = offset(&o, s.kerf_release, TOL_FULL)?;
-        let window = offset(&o, -FRAME_LIP, TOL_FULL)?;
-        let ring_m = boolean(&outer, &slot, Bool::Difference)?;
-        let lip_m = boolean(&outer, &window, Bool::Difference)?;
         (emit(&ring_m, s.kerf)?, emit(&lip_m, s.kerf)?)
     } else {
         ((Vec::new(), Vec::new()), (Vec::new(), Vec::new()))
@@ -2583,52 +2694,9 @@ pub fn export_sheets_woods(
     // and the two plates.
     let screwed = !frame && crate::frame_print::screwed_back(piece, stock, s.thickness);
     let (back, back_marks, plates) = if frame_back(piece, frame) || screwed {
-        let Some(c) = crate::pipeline::outline_contour(&piece.outline) else {
+        let Some(outer) = back_material(piece, stock, s.thickness, screwed)? else {
             return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
         };
-        // Mirrored: it's cut scored face up and glued scored face out (to
-        // the wall), flipped left to right, so it matches the stack.
-        let mut o: Vec<Point> = flatten(&c, TOL_FULL)
-            .into_iter()
-            .map(|q| Point::new(-q.x, q.y))
-            .collect();
-        if area2(&o) < 0 {
-            o.reverse();
-        }
-        let o = vec![vec![o]];
-        let mut outer = offset(
-            &o,
-            if screwed {
-                screwed_back_width(piece)
-            } else {
-                FENCE_WIDTH
-            },
-            TOL_FULL,
-        )?;
-        if screwed {
-            // The screws' holes over the frame's pockets: plate (y up) to
-            // design (y down), then mirrored like the panel.
-            let Ok(pockets) = crate::frame_print::pockets(piece, stock, s.thickness) else {
-                return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
-            };
-            let mut holes: Vec<Shape> = pockets
-                .map(|p| p.at)
-                .unwrap_or_default()
-                .iter()
-                .map(|q| screw_hole(Point::new(-q.x, -q.y)))
-                .collect();
-            // The LED wires' way out, over the frame's wire channel.
-            if let Some((at, dir)) = crate::frame_print::wire_channel_at(piece) {
-                let mid = f64::from(ll_print::frame::FIT + crate::frame_print::WIRE_CHANNEL.1 / 2);
-                #[expect(clippy::cast_possible_truncation, reason = "within the piece")]
-                let c = Point::new(
-                    -(f64::from(at.x) + dir.0 * mid).round() as i32,
-                    -(f64::from(at.y) + dir.1 * mid).round() as i32,
-                );
-                holes.push(round_hole(c, crate::frame_print::WIRE_HOLE));
-            }
-            outer = boolean(&outer, &holes, Bool::Difference)?;
-        }
         let (hw, hh) = (HANGER.0 / 2, HANGER.1 / 2);
         let mut y = -h / 2 + FENCE_WIDTH / 2 + hh;
         let mark = loop {
@@ -3555,6 +3623,57 @@ mod nested_tests {
         assert!(steps.iter().any(|l| l.starts_with("Jig corners:")));
         // Not asked: none.
         assert!(crate::jig::jig_corners(&p, stock, 3_000).unwrap().is_none());
+    }
+
+    /// Every part a plan places has a shape to show it by, about the middle
+    /// of its box and as big as the box less its room for the kerf.
+    #[test]
+    fn every_planned_part_has_its_shape() {
+        let big = (304_800, 304_800);
+        let mut framed = stack_piece(6_000);
+        framed.make.frame = true;
+        framed.make.frame_back = true;
+        let mut fenced = stack_piece(6_000);
+        fenced.assembly = Assembly::Glued;
+        fenced.make.fence = true;
+        let (d, _) = fenced.outline.size();
+        let tight = |w: i32, h: i32| (w + 2 * MARGIN + 4_000, h + 2 * MARGIN + 4_000);
+        let mut corners = fenced.clone();
+        let um = |v| ll_model::units::Um::new_checked(v).unwrap();
+        corners.outline = Outline::RoundedRect {
+            w: um(100_000),
+            h: um(120_000),
+            r: um(5_000),
+        };
+        let mut seen = BTreeSet::new();
+        for (p, stock) in [
+            (&stack_piece(6_000), big),
+            (&framed, big),
+            (&fenced, big),
+            (&fenced, tight(d, d)),
+            (&corners, tight(100_000, 120_000)),
+        ] {
+            let shapes = part_shapes(p, stock, 3_000, 150).unwrap();
+            let (w, _) = p.outline.size();
+            for q in plan_sheets(p, 3_000, stock).unwrap() {
+                // A layer's box has room for the ring round it, or none.
+                let kind = match q.kind {
+                    PartKind::Layer(_) if q.w == w => continue,
+                    PartKind::Layer(_) => PartKind::Fence(0),
+                    k => k,
+                };
+                let sh = &shapes.iter().find(|(k, _)| *k == kind).unwrap().1;
+                let b = shape_box(sh);
+                for (lo, hi, size) in [(b.0, b.2, q.w), (b.1, b.3, q.h)] {
+                    assert!((lo + hi).abs() <= 2, "{kind:?} is at {b:?}");
+                    // A circle's flats lie a few µm outside it.
+                    let room = size - (hi - lo);
+                    assert!((-20..=1_020).contains(&room), "{kind:?}: {b:?} in {q:?}");
+                }
+                seen.insert(format!("{kind:?}"));
+            }
+        }
+        assert_eq!(seen.len(), 10, "{seen:?}");
     }
 
     #[test]

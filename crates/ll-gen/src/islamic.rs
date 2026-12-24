@@ -14,7 +14,7 @@
 //! [`Tiling`]). A polygon is centred on the piece, so the pattern is too.
 
 use crate::lace::{circle, round};
-use crate::web::HOLE_MIN;
+use crate::web::{HOLE_MIN, between};
 use ll_core::arrange::faces::faces;
 use ll_core::arrange::snap::{Path, node};
 use ll_core::arrange::{Opened, open_faces};
@@ -123,6 +123,12 @@ impl Tiling {
             "elongated-triangles" | "3^6;3^3.4^2" => Self::ElongatedTriangles,
             _ => return None,
         })
+    }
+
+    /// Its name, one of [`Tiling::NAMES`].
+    pub fn name(self) -> &'static str {
+        let own = |n: &&str| Self::parse(n) == Some(self);
+        Self::NAMES.into_iter().find(own).unwrap_or("square")
     }
 
     /// Every tiling's name, as `--tiling` takes it.
@@ -957,23 +963,9 @@ pub fn islamic(
         });
     }
     let all = faces(&node(&paths));
-    let hi = i64::from(r_out);
-    let lo = i64::from(r_in);
-    // Inside the rim and outside the hub: every vertex, not an average (a
-    // sliver hugging the rim circle from outside averages to inside it).
-    // The margin covers the noding: snapping to the 10 µm grid moves a
-    // crossing up to 7 µm and the rim's flattening another 5, so a cell the
-    // rim cuts can have a corner 12 µm past it; 50 µm is still far thinner
-    // than any sliver that could open.
-    const MARGIN: i64 = 50;
     let cells: Vec<_> = all
         .into_iter()
-        .filter(|f| {
-            f.outer.iter().all(|p| {
-                let r2 = i64::from(p.x).pow(2) + i64::from(p.y).pow(2);
-                r2 <= (hi + MARGIN).pow(2) && r2 >= (lo - MARGIN).max(0).pow(2)
-            })
-        })
+        .filter(|f| between(f, r_in, r_out))
         .collect();
     let opened = open_faces(&cells, spec.wall, spec.corner, min_gap, HOLE_MIN, tol)?;
     let mut round_holes = Vec::new();

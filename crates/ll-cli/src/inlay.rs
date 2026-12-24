@@ -130,8 +130,8 @@ pub(crate) fn run(o: &Options) -> Result<(Files, Vec<String>), String> {
         ));
     }
     lines.push(format!(
-        "{} insert(s) of {} in {} (per-side gap {} mm{}).",
-        out.pieces,
+        "{} of {} in {} (per-side gap {} mm{}).",
+        ll_model::words::count(out.pieces, "insert"),
         im.name,
         gm.name,
         ll_export::svg::write::mm(o.gap),

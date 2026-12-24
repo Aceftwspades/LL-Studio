@@ -80,6 +80,12 @@ impl Motif {
         "lissajous",
     ];
 
+    /// Its name, one of [`Motif::NAMES`].
+    pub fn name(self) -> &'static str {
+        let own = |n: &&str| Self::parse(n) == Some(self);
+        Self::NAMES.into_iter().find(own).unwrap_or("petals")
+    }
+
     /// Parses one motif name.
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s.trim() {

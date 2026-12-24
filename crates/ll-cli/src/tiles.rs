@@ -286,7 +286,7 @@ mod tests {
             let m = run(&parse(&a).unwrap()).unwrap();
             let n = m.sheets.iter().filter(|(n, _)| n.contains("tiles")).count();
             assert_eq!(n, 1, "{t:?}: {}", m.lines[0]);
-            assert!(m.lines[0].contains("on 1 sheet(s)"), "{}", m.lines[0]);
+            assert!(m.lines[0].contains("on 1 sheet,"), "{}", m.lines[0]);
         }
     }
 

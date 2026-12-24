@@ -3,10 +3,15 @@
 //! solo, a cut-away and Save picture.
 
 use super::App;
+use super::canvas::nothing_yet;
+use super::notices::Do;
+use crate::controls::{Controls, floating};
 use crate::io;
 use eframe::egui;
 use eframe::egui_wgpu::wgpu;
+use ll_engine::key::Lod;
 use ll_engine::scene::{Role, drawn, scene_woods};
+use ll_model::ids::ModelRev;
 use ll_render::{Finish, Instance, Renderer, View};
 
 /// The view's state, kept across frames.
@@ -14,15 +19,40 @@ pub(super) struct View3D {
     renderer: Option<Renderer>,
     /// The egui texture showing the output, and the size it was bound at.
     texture: Option<(egui::TextureId, [u32; 2])>,
-    /// What the scene was built from, and what was last rendered.
-    built: Option<u64>,
+    /// What the scene was built from, how many have been built, and what was
+    /// last rendered.
+    built: Option<SceneKey>,
+    number: u64,
     shown: Option<(u64, [u32; 2], [u32; 10])>,
     pub(super) view: View,
     /// Parts drawn and the stack's depth, mm, for the caption.
     caption: String,
     /// Time per frame, ms (rendered and waited for), smoothed.
     frame_ms: Option<f32>,
-    message: String,
+}
+
+/// What the 3D scene is made from.
+#[derive(PartialEq)]
+struct SceneKey {
+    layers: (ModelRev, Lod),
+    thickness: i32,
+    sheet: (i32, i32),
+    /// The piece's own, then each layer's.
+    woods: (String, Vec<String>),
+    stain: Option<&'static str>,
+    /// Which layers show.
+    shown: Vec<bool>,
+    /// Whether its lights are on.
+    night: bool,
+}
+
+impl View3D {
+    /// Forgets the piece it shows: another one is opening.
+    pub(super) fn forget(&mut self) {
+        self.built = None;
+        self.shown = None;
+        self.caption.clear();
+    }
 }
 
 impl Default for View3D {
@@ -31,6 +61,7 @@ impl Default for View3D {
             renderer: None,
             texture: None,
             built: None,
+            number: 0,
             shown: None,
             view: View {
                 yaw: 20f32.to_radians(),
@@ -39,7 +70,6 @@ impl Default for View3D {
             },
             caption: String::new(),
             frame_ms: None,
-            message: String::new(),
         }
     }
 }
@@ -139,7 +169,7 @@ impl App {
     /// The piece's wood by name (for its tone), each of the `n` layers'
     /// (the front one in its own wood, if set), and the stain plan's
     /// strengths.
-    fn look(&self, n: usize) -> (String, Vec<String>, Vec<f32>) {
+    pub(super) fn look(&self, n: usize) -> (String, Vec<String>, Vec<f32>) {
         let own = self
             .profiles
             .as_ref()
@@ -156,7 +186,86 @@ impl App {
         (own, woods, stain)
     }
 
-    pub(super) fn canvas_3d(&mut self, ui: &mut egui::Ui) {
+    /// The 3D view's own controls, over the top of the canvas.
+    fn controls_3d(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        floating(ui, "controls_3d", rect, egui::Align2::CENTER_TOP, |ui| {
+            let v = &mut self.view3d.view;
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.spacing_mut().slider_width = 90.0;
+            let l = ui.label("Exploded").id;
+            ui.add(egui::Slider::new(&mut v.explode, 0.0..=1.0).show_value(false))
+                .labelled_by(l)
+                .on_hover_text("Spread the layers apart to see how the piece goes together");
+            let mut cut = v.cut.is_some();
+            ui.check(&mut cut, "Cut away")
+                .on_hover_text("Slice the piece to see its layers in section");
+            if cut {
+                let mut c = v.cut.unwrap_or(0.5);
+                let r = ui.add(egui::Slider::new(&mut c, 0.0..=1.0).show_value(false));
+                r.accessible_name("Cut away at");
+                v.cut = Some(c);
+            } else {
+                v.cut = None;
+            }
+            ui.check(&mut v.wall, "Wall")
+                .on_hover_text("The wall the piece hangs on, and its shadow on it");
+            let make = &self.doc.project.piece.make;
+            let lit = !make.led_rings.is_empty()
+                || make.front_wash.is_some()
+                || make.back_wash.is_some()
+                || make.front_ring.is_some()
+                || make.backlight_strip.is_some();
+            if lit {
+                ui.check(&mut v.night, "Lit")
+                    .on_hover_text("At night with the LEDs on in warm white: each ring lights the layers behind it and throws the lace in front onto them, a light board lights the diffuser, an edge-lit back the back panel");
+            } else {
+                v.night = false;
+            }
+            let mut smoke = v.halo > 0.0;
+            if ui
+                .check(&mut smoke, "Smoke stain")
+                .on_hover_text("The tan stain the laser's smoke leaves round the cuts on the face it enters; untick it for masked work")
+                .changed()
+            {
+                v.halo = if smoke { View::default().halo } else { 0.0 };
+            }
+            if ui
+                .button("Save picture")
+                .on_hover_text("A 2400 × 1800 px PNG of this view, in the piece's own folder")
+                .clicked()
+            {
+                match self.save_picture() {
+                    Ok(path) => self.offer("Saved the picture", Do::Show(path.into())),
+                    Err(e) => self.fail(e),
+                }
+            }
+        });
+    }
+
+    /// The parts drawn and the depth, small in the corner; under the mouse,
+    /// the time a frame takes.
+    fn caption_3d(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let v = &self.view3d;
+        if v.caption.is_empty() {
+            return;
+        }
+        // It lies over the wall, which is light in either theme.
+        let at = ui.painter_at(rect).text(
+            // Above the toolbar, which can be as wide as the canvas.
+            rect.left_bottom() + egui::vec2(12.0, -super::canvas::TOOLBAR),
+            egui::Align2::LEFT_BOTTOM,
+            &v.caption,
+            egui::TextStyle::Small.resolve(ui.style()),
+            egui::Color32::from_black_alpha(190),
+        );
+        if let Some(ms) = v.frame_ms {
+            let id = ui.scope_id().with("caption");
+            ui.interact(at, id, egui::Sense::hover())
+                .on_hover_text(format!("{ms:.0} ms a frame on this computer"));
+        }
+    }
+
+    pub(super) fn canvas_3d(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         // Solo is the Layers panel's (S on a layer).
         self.view3d.view.solo = self.solo.and_then(|id| {
             let k = self
@@ -168,65 +277,14 @@ impl App {
                 .position(|l| l.id == id)?;
             u32::try_from(k).ok()
         });
-        ui.horizontal(|ui| {
-            let v = &mut self.view3d.view;
-            let l = ui.label("Exploded").id;
-            ui.add(egui::Slider::new(&mut v.explode, 0.0..=1.0).show_value(false))
-                .labelled_by(l)
-                .on_hover_text("Spread the layers apart to see how the piece goes together");
-            let mut cut = v.cut.is_some();
-            ui.checkbox(&mut cut, "Cut away")
-                .on_hover_text("Slice the piece to see its layers in section");
-            if cut {
-                let mut c = v.cut.unwrap_or(0.5);
-                let l = ui.label("at").id;
-                ui.add(egui::Slider::new(&mut c, 0.0..=1.0).show_value(false))
-                    .labelled_by(l);
-                v.cut = Some(c);
-            } else {
-                v.cut = None;
-            }
-            ui.checkbox(&mut v.wall, "Wall");
-            let make = &self.doc.project.piece.make;
-            let lit = !make.led_rings.is_empty()
-                || make.front_wash.is_some()
-                || make.back_wash.is_some()
-                || make.front_ring.is_some()
-                || make.backlight_strip.is_some();
-            if lit {
-                ui.checkbox(&mut v.night, "Lit")
-                    .on_hover_text("At night with the LEDs on in warm white: each ring lights the layers behind it and throws the lace in front onto them, a light board lights the diffuser, an edge-lit back the back panel");
-            } else {
-                v.night = false;
-            }
-            let mut smoke = v.halo > 0.0;
-            if ui
-                .checkbox(&mut smoke, "Smoke stain")
-                .on_hover_text("The tan stain the laser's smoke leaves round the cuts on the face it enters; untick it for masked work")
-                .changed()
-            {
-                v.halo = if smoke { View::default().halo } else { 0.0 };
-            }
-            if ui
-                .button("Save picture")
-                .on_hover_text("A 2400 × 1800 px PNG of this view, in the piece's own folder")
-                .clicked()
-            {
-                self.view3d.message = self.save_picture();
-            }
-            if !self.view3d.caption.is_empty() {
-                let fps = self.view3d.frame_ms.map_or_else(String::new, |ms| {
-                    format!(" · {ms:.0} ms a frame")
-                });
-                ui.label(format!("{}{fps}", self.view3d.caption))
-                    .on_hover_text("The time to draw one frame on this computer, waiting for the graphics card to finish (under 33 ms is 30 frames a second)");
-            }
-            if !self.view3d.message.is_empty() {
-                ui.label(&self.view3d.message);
-            }
-        });
-        let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, egui::Sense::drag());
+        self.picture_3d(ui, &response);
+        self.controls_3d(ui, rect);
+    }
+
+    /// The picture itself, turned and zoomed by `response`.
+    fn picture_3d(&mut self, ui: &egui::Ui, response: &egui::Response) {
+        let rect = response.rect;
         let v = &mut self.view3d.view;
         // While turning or zooming, half the pixels (a slow GPU keeps up);
         // full size again once the view settles.
@@ -237,22 +295,17 @@ impl App {
             v.pitch = (v.pitch + d.y * 0.008).clamp(-1.3, 1.3);
         }
         if response.hovered() {
-            let scroll = ui.ctx().input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
-                v.zoom = (v.zoom * libm::expf(scroll * 0.002)).clamp(0.5, 8.0);
+            let (dy, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let factor = pinch * libm::expf(dy * 0.002);
+            if (factor - 1.0).abs() > 1e-4 {
+                v.zoom = (v.zoom * factor).clamp(0.5, 8.0);
                 moving = true;
             }
         }
         v.grain_along_x = !self.shell.grain_y;
         let painter = ui.painter_at(rect);
         let Some(rs) = self.render_state.clone() else {
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "The 3D view needs the wgpu renderer.",
-                egui::FontId::proportional(18.0),
-                egui::Color32::DARK_GRAY,
-            );
+            nothing_yet(ui, rect, "The 3D view needs the wgpu renderer.", "");
             return;
         };
         let ppp = ui.ctx().pixels_per_point();
@@ -269,17 +322,10 @@ impl App {
             ]
         };
         if !self.build_scene(&rs.device, &rs.queue) {
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Generating…",
-                egui::FontId::proportional(18.0),
-                egui::Color32::DARK_GRAY,
-            );
+            nothing_yet(ui, rect, "Generating…", "");
             return;
         }
-        let key = self.view3d.built.unwrap_or(0);
-        let state = (key, size, bits(&self.view3d.view));
+        let state = (self.view3d.number, size, bits(&self.view3d.view));
         let v3 = &mut self.view3d;
         if v3.shown != Some(state) {
             let Some(r) = v3.renderer.as_mut() else {
@@ -321,37 +367,34 @@ impl App {
                 egui::Color32::WHITE,
             );
         }
+        self.caption_3d(ui, rect);
     }
 
     /// (Re)builds the scene when the design, thickness, wood or stain
     /// changed; false while there's nothing to show yet.
     fn build_scene(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
-        let Some((rev, _, e)) = &self.eval else {
+        let Some((rev, lod, e)) = &self.eval else {
             return false;
         };
         let n = e.layers.len();
         let (own, woods, stain) = self.look(n);
-        let key = {
-            let mut h: u64 = rev.0 ^ (u64::from(self.thickness().unsigned_abs()) << 40);
-            let named = woods.iter().flat_map(|w| w.bytes().chain([0]));
-            for b in own
-                .bytes()
-                .chain(named)
-                .chain(self.finish.unwrap_or("").bytes())
-            {
-                h = h.rotate_left(5) ^ u64::from(b);
-            }
-            for id in &self.hidden {
-                h = h.rotate_left(7) ^ u64::from(id.get());
-            }
-            h ^ u64::from(self.view3d.view.night)
+        // Layers hidden in the Layers panel aren't drawn.
+        let layers = &self.doc.project.piece.layers;
+        let shown = (0..n)
+            .map(|k| layers.get(k).is_none_or(|l| self.layer_shown(l.id)))
+            .collect::<Vec<_>>();
+        let key = SceneKey {
+            layers: (*rev, *lod),
+            thickness: self.thickness(),
+            sheet: self.sheet(),
+            woods: (own.clone(), woods.clone()),
+            stain: self.finish,
+            shown,
+            night: self.view3d.view.night,
         };
-        if self.view3d.built == Some(key) && self.view3d.renderer.is_some() {
+        if self.view3d.built.as_ref() == Some(&key) && self.view3d.renderer.is_some() {
             return true;
         }
-        // Layers hidden in the Layers panel aren't drawn.
-        let ids: Vec<ll_model::ids::LayerId> =
-            self.doc.project.piece.layers.iter().map(|l| l.id).collect();
         let meshes: Vec<Option<&ll_mesh::Mesh2D>> = e
             .layers
             .iter()
@@ -360,7 +403,7 @@ impl App {
                 l.mesh
                     .as_ref()
                     .map(ll_engine::pipeline::Up::mesh)
-                    .filter(|_| ids.get(k).is_none_or(|id| !self.hidden.contains(id)))
+                    .filter(|_| key.shown[k])
             })
             .collect();
         if meshes.iter().all(Option::is_none) {
@@ -370,7 +413,7 @@ impl App {
         let sc = scene_woods(
             piece,
             self.thickness(),
-            super::STOCK,
+            self.sheet(),
             &self.woods().of_layer,
         );
         let d = drawn(&sc, &meshes);
@@ -378,7 +421,7 @@ impl App {
             .view3d
             .view
             .night
-            .then(|| ll_engine::scene::lights(piece, self.thickness(), super::STOCK));
+            .then(|| ll_engine::scene::lights(piece, self.thickness(), self.sheet()));
         let inst = instances(&d, &own, &woods, &stain, lights.as_ref().map(|l| l.band));
         let r = self
             .view3d
@@ -394,19 +437,19 @@ impl App {
             ll_export::svg::write::mm(sc.depth)
         );
         self.view3d.built = Some(key);
-        self.view3d.shown = None;
+        self.view3d.number += 1;
         true
     }
 
     /// Renders this view at 2× of 2400 × 1800 with a 4096² shadow map, in
     /// tiles a modest GPU can hold, averages it down and writes a PNG into
-    /// the piece's own folder.
-    pub(super) fn save_picture(&mut self) -> String {
+    /// the piece's own folder; its path.
+    pub(super) fn save_picture(&mut self) -> Result<String, String> {
         let Some(rs) = self.render_state.clone() else {
-            return "Pictures need the wgpu renderer.".to_owned();
+            return Err("Pictures need the wgpu renderer.".to_owned());
         };
         let Some((_, _, e)) = &self.eval else {
-            return "Nothing to picture yet.".to_owned();
+            return Err("There's nothing to picture yet.".to_owned());
         };
         let meshes: Vec<Option<&ll_mesh::Mesh2D>> = e
             .layers
@@ -417,13 +460,13 @@ impl App {
         let sc = scene_woods(
             &self.doc.project.piece,
             self.thickness(),
-            super::STOCK,
+            self.sheet(),
             &self.woods().of_layer,
         );
         let d = drawn(&sc, &meshes);
         let mut r = Renderer::new(&rs.device, 4_096);
         let lights = self.view3d.view.night.then(|| {
-            ll_engine::scene::lights(&self.doc.project.piece, self.thickness(), super::STOCK)
+            ll_engine::scene::lights(&self.doc.project.piece, self.thickness(), self.sheet())
         });
         r.set_scene(
             &rs.device,
@@ -436,17 +479,14 @@ impl App {
         }
         let Some((px, size)) = r.still(&rs.device, &rs.queue, [2_400, 1_800], 2, &self.view3d.view)
         else {
-            return "The picture couldn't be rendered.".to_owned();
+            return Err("The picture couldn't be drawn.".to_owned());
         };
         // Beside the piece's cut files. It isn't one of them: an export
         // without a picture leaves it there.
         let title = self.title();
         let to = io::export_for(&self.export_dir, &title);
         let name = format!("{} mock-up.png", ll_io::names::safe_name(&title));
-        match io::write_png(&to.dir().display().to_string(), &name, &px, size) {
-            Ok(path) => format!("Saved {path}"),
-            Err(e) => e,
-        }
+        io::write_png(&to.dir().display().to_string(), &name, &px, size)
     }
 }
 

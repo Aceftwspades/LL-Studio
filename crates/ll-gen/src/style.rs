@@ -242,6 +242,19 @@ impl Style {
         }
     }
 
+    /// The layers of wood it can have, and how many more to ask for: a
+    /// `backlit` piece of three or more has a diffuser in its back layer's
+    /// place.
+    #[must_use]
+    pub const fn wooden_layers(self, backlit: bool) -> (core::ops::RangeInclusive<u32>, u32) {
+        let (least, most) = (*self.layers().start(), *self.layers().end());
+        if backlit && most > 2 {
+            (least..=most - 1, 1)
+        } else {
+            (least..=most, 0)
+        }
+    }
+
     /// A new piece's name until it's given one.
     #[must_use]
     pub const fn untitled(self) -> &'static str {
@@ -438,6 +451,21 @@ mod tests {
              lsystem knot tracery deco hyperbolic growth isohedral regionfill kolam topo photo \
              opart vortex aligned ornament"
         );
+    }
+
+    #[test]
+    fn a_piece_has_as_many_layers_of_wood_as_were_picked() {
+        for s in Style::ALL.into_iter().filter(|s| *s != Style::Photo) {
+            for backlit in [false, true] {
+                let (range, more) = s.wooden_layers(backlit);
+                for n in [*range.start(), *range.end()] {
+                    let mut r = Recipe::new(s.id(), n + more, mm(200));
+                    r.backlit = backlit;
+                    let made = make(&r, Wood::PLY).unwrap().layers.len();
+                    assert_eq!(made, usize::try_from(n).unwrap(), "{s:?} {backlit}");
+                }
+            }
+        }
     }
 
     #[test]

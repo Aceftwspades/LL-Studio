@@ -61,6 +61,17 @@ impl Rules {
         })
     }
 
+    /// What cuts it, for the assembly sheet.
+    pub(crate) fn cutter(&self) -> Result<ll_export::assembly::Cutter, String> {
+        let m = self.material()?;
+        let laser = crate::catalog::get()?.profiles.machine(&m.machine);
+        Ok(ll_export::assembly::Cutter {
+            source: laser.map(|l| l.source),
+            software: self.software,
+            air: laser.is_none_or(|l| l.air_assist != ll_model::profiles::AirAssist::None),
+        })
+    }
+
     /// Engine profile inputs: the material's values with the overrides applied.
     pub(crate) fn profiles(&self, thickness: i32) -> Result<ProfilesIn, String> {
         let mut p = ProfilesIn::new(&self.material()?, thickness);

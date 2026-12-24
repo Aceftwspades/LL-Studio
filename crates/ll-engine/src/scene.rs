@@ -204,6 +204,13 @@ pub fn real_gaps(piece: &Piece, thickness: i32) -> Vec<i32> {
         .collect()
 }
 
+/// The piece's outline as material, µm about its middle; `None` when it
+/// can't be made.
+#[must_use]
+pub fn outline_shape(piece: &Piece) -> Option<Vec<Shape>> {
+    grown(piece, 0)
+}
+
 /// The piece's outline grown by `by` (negative shrinks), as material.
 fn grown(piece: &Piece, by: i32) -> Option<Vec<Shape>> {
     let c = crate::pipeline::outline_contour(&piece.outline)?;

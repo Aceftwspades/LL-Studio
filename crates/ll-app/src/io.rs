@@ -14,6 +14,7 @@ use ll_io::exports::Export;
 use ll_io::names::{free_name, safe_name};
 use ll_io::user_profiles::load;
 use ll_model::project::Document;
+use ll_model::words::count;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -123,24 +124,14 @@ pub(crate) fn export_for(dir: &str, title: &str) -> Export {
     Export::into_dir(Path::new(dir).join(safe_name(title)))
 }
 
-/// Ends the export of a sign, a lamp or another of Home's tools: `wrote`
-/// ("Wrote 3 files"), where to, and what was found there.
-pub(crate) fn finished(out: Export, wrote: &str) -> String {
-    let dir = out.dir().display().to_string();
-    match out.finish() {
-        Ok(r) => format!("{wrote} to {dir}.{}", export_words(&r)),
-        Err(e) => format!("{wrote} to {dir}. {e}."),
-    }
-}
-
 /// What an export found in its folder, in words to follow what it wrote
 /// ("" when there's nothing to say).
 pub(crate) fn export_words(r: &ll_io::exports::Report) -> String {
     let mut s = String::new();
     if !r.cleared.is_empty() {
         s.push_str(&format!(
-            " {} file(s) left from the last export were cleared away.",
-            r.cleared.len()
+            " {} from the last export cleared away.",
+            count(r.cleared.len(), "file")
         ));
     }
     if !r.yours.is_empty() {
@@ -160,8 +151,7 @@ pub(crate) fn write_text(dir: &str, name: &str, text: &str) -> Result<String, St
     Ok(path.display().to_string())
 }
 
-/// Writes a binary file (a 3MF or STL); returns the path written. `name`
-/// may hold folders (`wled/board/presets.json`), made as needed.
+/// Writes a file; returns the path written.
 pub(crate) fn write_bytes(dir: &str, name: &str, bytes: &[u8]) -> Result<String, String> {
     let path = PathBuf::from(dir).join(name);
     let folder = path
@@ -297,6 +287,13 @@ pub(crate) fn stem(path: &Path) -> String {
         || "Untitled".to_owned(),
         |s| s.to_string_lossy().into_owned(),
     )
+}
+
+/// A file's name, ending and all.
+pub(crate) fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// `<dir>/<name>.llproj`, the name made safe for any system.
@@ -489,6 +486,9 @@ pub(crate) struct ShellState {
     /// Measured stock thickness, µm (None: 3 mm).
     #[serde(default)]
     pub(crate) thickness_um: Option<i32>,
+    /// The size of the sheets as they lie on the bed, µm (None: 12 × 12 in).
+    #[serde(default)]
+    pub(crate) sheet_um: Option<(i32, i32)>,
     /// Solid wood's grain runs front ↔ back on the bed (default left ↔ right).
     #[serde(default)]
     pub(crate) grain_y: bool,
@@ -515,6 +515,13 @@ pub(crate) struct ShellState {
     /// (`ll_print::estimate::parse_prices`), for the BOM's filament cost.
     #[serde(default)]
     pub(crate) filament_prices: String,
+    /// Which theme the app is drawn in (`theme::THEMES`; None: the
+    /// computer's).
+    #[serde(default)]
+    pub(crate) theme: Option<String>,
+    /// The interface's size, percent (None: 100).
+    #[serde(default)]
+    pub(crate) scale: Option<u32>,
 }
 
 fn shell_path() -> Option<PathBuf> {

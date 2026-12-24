@@ -35,6 +35,7 @@ use ll_export::shapes::{circle, rect};
 use ll_export::svg::Op;
 use ll_export::svg::write::{Document, PathItem, mm};
 use ll_gen::tiles::{Tile, TileKind, Tiling, cover};
+use ll_model::words::tenths;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Sheet margin, µm.
@@ -619,17 +620,18 @@ pub fn make(t: &TileSet) -> Result<Made, String> {
             some(big, names.0),
             some(small, names.1),
             if merged > 0 {
-                format!("; {merged} small cut-off piece(s) joined to a neighbour")
+                let cut_off = ll_model::words::count(merged, "small cut-off piece");
+                format!("; {cut_off} joined to a neighbour")
             } else {
                 String::new()
             },
-            mm(long_um),
+            tenths(long_um),
             mm(t.border),
             if t.fill == Fill::Whole { " at least" } else { "" }
         ),
         format!(
             "Shared edges: {} m cut once for the tiles either side, in {} runs; then the frame's outer edge.",
-            mm(shared_um / 1_000),
+            tenths(shared_um / 1_000),
             cut_runs.len()
         ),
         "1. Cut the panel; leave every piece in place until the frame's outer edge is cut.".to_owned(),

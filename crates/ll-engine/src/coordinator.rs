@@ -112,6 +112,8 @@ pub enum Update {
         rev: ModelRev,
         /// The document.
         document: Arc<Document>,
+        /// Steps there are to undo, and to redo.
+        steps: (usize, usize),
     },
     /// Hand to the IO thread: write the recovery sidecar.
     Autosave {
@@ -292,6 +294,7 @@ impl Coordinator {
         Update::Committed {
             rev: self.timeline.rev(),
             document: Arc::new(self.timeline.document().clone()),
+            steps: self.timeline.depth(),
         }
     }
 
@@ -492,7 +495,7 @@ impl Coordinator {
                     }));
                 }
                 out.push(Update::Toast(
-                    "Something went wrong applying that change. [Report]".to_owned(),
+                    "Something went wrong with that change, so it wasn't made.".to_owned(),
                 ));
                 if !self.safe_mode && self.panics.len() >= SAFE_MODE_PANICS {
                     self.safe_mode = true;
@@ -668,9 +671,13 @@ mod tests {
             at: "t".into(),
         });
         let out = c.handle_guarded(Msg::Undo);
-        let Some(Update::Committed { document, .. }) = out.first() else {
+        let Some(Update::Committed {
+            document, steps, ..
+        }) = out.first()
+        else {
             panic!("expected a commit")
         };
+        assert_eq!(*steps, (0, 1), "one step to redo, none to undo");
         assert!(document.acks.contains_key(&IssueId([1; 32])));
     }
 

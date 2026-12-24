@@ -1,28 +1,51 @@
-//! The lamp-shade window (PLAN §5.0, M2f): the shade's shape, size, bulb
-//! and mount, its CPU 2D wrap preview, its 3D view by day and at night (M2c:
-//! the light it throws on the room), and Export.
+//! The lamp shade (PLAN §5.0, M2f): its shape, size, bulb and mount; the
+//! shade wrapped round as a line drawing, and in 3D by day and at night
+//! (M2c: the light it throws on the room).
 
 use super::App;
-use crate::io;
+use super::tools::{Made, Not, um};
+use crate::controls::{Controls, amount, floating, tally};
+use crate::theme::colors;
 use eframe::egui;
 use eframe::egui_wgpu::{RenderState, wgpu};
-use egui::{Color32, Pos2, Stroke};
-use ll_engine::lamp::{Lamp, Made, Mount, ShadeKind, StrokeKind, bulb, make};
-use ll_engine::pipeline::ProfilesIn;
+use egui::{Align2, ComboBox, Pos2, Rect, Sense, Stroke, TextEdit, Ui, vec2};
+use ll_engine::lamp::{self, Lamp, Mount, ShadeKind, StrokeKind, bulb, make};
 use ll_render::{Finish, Instance, Renderer, View};
 
 /// The shade's shape.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(super) enum Shape {
+enum Shape {
     #[default]
     Cylinder,
     Frustum,
     Prism,
 }
 
-/// The window's settings, mm.
+const MOUNTS: [(Mount, &str, &str); 4] = [
+    (
+        Mount::Uno,
+        "Table, socket ring",
+        "The bottom ring sits on a lamp holder's shade ring",
+    ),
+    (
+        Mount::Harp,
+        "Table, harp",
+        "The top ring sits on the harp's finial",
+    ),
+    (
+        Mount::Pendant,
+        "Pendant",
+        "Hung by the top ring from a cord set's socket",
+    ),
+    (
+        Mount::Puck(0),
+        "LED puck",
+        "A low-voltage puck on the bottom ring's hub",
+    ),
+];
+
+/// Its settings, mm.
 pub(super) struct LampState {
-    pub(super) open: bool,
     shape: Shape,
     diameter: f64,
     top: f64,
@@ -33,12 +56,10 @@ pub(super) struct LampState {
     bulb: String,
     mount: Mount,
     puck: f64,
-    /// A brittle wood's flexure risk acknowledged (after its bend test).
+    /// A brittle wood's flexure risk accepted (after its bend test).
     accept_risk: bool,
     /// Finger-jointed seams instead of seam strips.
     fingers: bool,
-    message: String,
-    /// The preview: the wrap, or the shade in 3D by day or at night.
     look: Look,
     /// A clear (filament) bulb in the 3D view.
     clear: bool,
@@ -48,7 +69,6 @@ pub(super) struct LampState {
 impl Default for LampState {
     fn default() -> Self {
         Self {
-            open: false,
             shape: Shape::Cylinder,
             diameter: 200.0,
             top: 150.0,
@@ -61,7 +81,6 @@ impl Default for LampState {
             puck: 70.0,
             accept_risk: false,
             fingers: false,
-            message: String::new(),
             look: Look::Wrap,
             clear: false,
             gl: Lamp3d::default(),
@@ -69,23 +88,30 @@ impl Default for LampState {
     }
 }
 
-#[expect(clippy::cast_possible_truncation, reason = "a shade's size in µm")]
-fn um(mm: f64) -> i32 {
-    (mm * 1_000.0).round() as i32
+impl LampState {
+    pub(super) fn key(&self) -> String {
+        let size = (self.diameter, self.top, self.sides, self.fold, self.height);
+        let light = (&self.bulb, self.mount, self.puck);
+        let how = (self.link, self.accept_risk, self.fingers);
+        format!("{:?}", (self.shape, size, light, how))
+    }
 }
 
 impl App {
-    /// The shade the window describes, with the current wood's kerf.
+    /// The shade the settings describe, in the current wood.
     fn lamp_spec(&self) -> Result<Lamp, String> {
         let s = &self.lamp;
-        let kerf = self
-            .profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material))
-            .map_or((0, 0), |m| {
-                let k = ProfilesIn::new(m, self.thickness()).kerf();
-                ((k.release.0 + k.release.1) / 2, (k.inner.0 + k.inner.1) / 2)
-            });
+        let k = self.own_profiles()?.kerf();
+        let stock = self.profiles.as_ref().and_then(|b| {
+            let m = b.material(&self.material)?;
+            let diode = b
+                .machine(&m.machine)
+                .is_some_and(|mp| mp.source == ll_model::profiles::LaserSource::BlueDiode);
+            Some(lamp::Stock {
+                accepted: s.accept_risk,
+                ..lamp::Stock::of(m, diode)
+            })
+        });
         Ok(Lamp {
             diameter: um(s.diameter),
             top: (s.shape == Shape::Frustum).then(|| um(s.top)),
@@ -100,293 +126,222 @@ impl App {
             thickness: self.thickness(),
             link: um(s.link),
             bulb: bulb(s.bulb.trim())
-                .ok_or("the bulb is A19, A21, G25, G30, G40 or a size in mm")?,
+                .ok_or("The bulb is A19, A21, G25, G30, G40 or its diameter in mm.")?,
             socket_hole: None,
-            sheet: super::STOCK,
-            kerf,
-            stock: self
-                .profiles
-                .as_ref()
-                .and_then(|b| {
-                    let m = b.material(&self.material)?;
-                    let diode = b
-                        .machine(&m.machine)
-                        .is_some_and(|mp| mp.source == ll_model::profiles::LaserSource::BlueDiode);
-                    Some(ll_engine::lamp::Stock {
-                        accepted: s.accept_risk,
-                        ..ll_engine::lamp::Stock::of(m, diode)
-                    })
-                })
-                .unwrap_or_default(),
+            sheet: self.sheet(),
+            kerf: ((k.release.0 + k.release.1) / 2, (k.inner.0 + k.inner.1) / 2),
+            stock: stock.unwrap_or_default(),
             fingers: s.fingers && s.shape != Shape::Frustum,
         })
     }
 
-    pub(super) fn lamp_window(&mut self, ctx: &egui::Context) {
-        if !self.lamp.open {
-            return;
-        }
-        let made: Result<Made, String> = self.lamp_spec().and_then(|l| make(&l));
-        // For the 3D view: the wood's tone, and a key for the shade drawn.
-        let wood = self
-            .profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material))
-            .map_or_else(|| self.material.clone(), |m| format!("{} {}", m.id, m.name));
-        let key = {
-            let s = &self.lamp;
-            let text = format!(
-                "{:?} {:?}",
-                (
-                    s.shape, s.diameter, s.top, s.sides, s.fold, s.height, s.link
-                ),
-                (
-                    &s.bulb,
-                    s.mount,
-                    s.puck,
-                    s.fingers,
-                    s.clear,
-                    &wood,
-                    self.thickness()
-                )
-            );
-            text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-            })
-        };
-        let rs = self.render_state.clone();
-        let mut open = true;
-        let mut export = false;
-        egui::Window::new("Lamp shade")
-            .open(&mut open)
-            .default_width(720.0)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(260.0);
-                        let s = &mut self.lamp;
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(&mut s.shape, Shape::Cylinder, "Cylinder");
-                            ui.selectable_value(&mut s.shape, Shape::Frustum, "Frustum");
-                            ui.selectable_value(&mut s.shape, Shape::Prism, "Prism");
-                        });
-                        let num = |ui: &mut egui::Ui, label: &str, v: &mut f64, r: (f64, f64), hover: &str| {
-                            ui.horizontal(|ui| {
-                                let l = ui.label(label).id;
-                                ui.add(egui::DragValue::new(v).range(r.0..=r.1).speed(1.0).suffix(" mm"))
-                                    .labelled_by(l)
-                                    .on_hover_text(hover);
-                            });
-                        };
-                        let across = if s.shape == Shape::Prism { "Across corners" } else if s.shape == Shape::Frustum { "Bottom Ø" } else { "Diameter" };
-                        num(ui, across, &mut s.diameter, (80.0, 600.0), "The shade's outside size at the bottom");
-                        if s.shape == Shape::Frustum {
-                            num(ui, "Top Ø", &mut s.top, (80.0, 600.0), "The outside diameter at the top: smaller for a tapered shade, larger for a flared one");
-                        }
-                        if s.shape == Shape::Prism {
-                            ui.horizontal(|ui| {
-                                let l = ui.label("Sides").id;
-                                ui.add(egui::DragValue::new(&mut s.sides).range(3..=16)).labelled_by(l);
-                            });
-                            num(ui, "Fold radius", &mut s.fold, (3.0, 60.0), "The corners' bend radius at the ply's middle: check it on your bend test");
-                        }
-                        num(ui, "Height", &mut s.height, (40.0, 290.0), "The shade's height");
-                        ui.horizontal(|ui| {
-                            let l = ui.label("Link").id;
-                            ui.add(egui::DragValue::new(&mut s.link).range(0.8..=3.0).speed(0.05).suffix(" mm"))
-                                .labelled_by(l)
-                                .on_hover_text("The hinge link width that passed your T8b bend test");
-                        });
-                        ui.horizontal(|ui| {
-                            let l = ui.label("Mount").id;
-                            egui::ComboBox::from_id_salt("lamp-mount")
-                                .selected_text(match s.mount {
-                                    Mount::Uno => "Table (socket ring)",
-                                    Mount::Harp => "Table (harp)",
-                                    Mount::Pendant => "Pendant",
-                                    Mount::Puck(_) => "LED puck",
-                                })
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut s.mount, Mount::Uno, "Table (socket ring)");
-                                    ui.selectable_value(&mut s.mount, Mount::Harp, "Table (harp)");
-                                    ui.selectable_value(&mut s.mount, Mount::Pendant, "Pendant");
-                                    ui.selectable_value(&mut s.mount, Mount::Puck(0), "LED puck");
-                                })
-                                .response
-                                .labelled_by(l);
-                        });
-                        if matches!(s.mount, Mount::Puck(_)) {
-                            num(ui, "Puck Ø", &mut s.puck, (20.0, 200.0), "The LED puck's diameter");
-                        } else {
-                            ui.horizontal(|ui| {
-                                let l = ui.label("Bulb").id;
-                                ui.add(egui::TextEdit::singleline(&mut s.bulb).desired_width(60.0))
-                                    .labelled_by(l)
-                                    .on_hover_text("A19, A21, G25, G30, G40 or its diameter in mm: LED only");
-                            });
-                        }
-                        if s.shape != Shape::Frustum {
-                            ui.checkbox(&mut s.fingers, "Finger-jointed seams")
-                                .on_hover_text("The panels' ends interlock instead of meeting over glued seam strips");
-                        }
-                        ui.checkbox(&mut s.accept_risk, "Bend test passed in this wood")
-                            .on_hover_text("Oak, padauk and purpleheart crack in flexures: tick this only after your T8b bend test in that wood passed");
-                        ui.add_space(6.0);
-                        if ui
-                            .add_enabled(made.is_ok(), egui::Button::new("Export"))
-                            .on_hover_text("Write the panels, rings and the wrap preview to a folder of its own in the LL Studio folder")
-                            .clicked()
-                        {
-                            export = true;
-                        }
-                        if !s.message.is_empty() {
-                            ui.label(&s.message);
-                        }
-                    });
-                    ui.separator();
-                    ui.vertical(|ui| match &made {
-                        Ok(m) => {
-                            let s = &mut self.lamp;
-                            ui.horizontal(|ui| {
-                                ui.selectable_value(&mut s.look, Look::Wrap, "Wrap")
-                                    .on_hover_text("The shade wrapped round, drawn in lines");
-                                ui.selectable_value(&mut s.look, Look::Day, "By day")
-                                    .on_hover_text("The shade assembled, in daylight; drag to turn it");
-                                ui.selectable_value(&mut s.look, Look::Night, "At night")
-                                    .on_hover_text("The bulb on and the room dark: the light the shade throws on the wall, ceiling and table");
-                                if s.look != Look::Wrap {
-                                    ui.checkbox(&mut s.clear, "Clear bulb").on_hover_text(
-                                        "A clear filament bulb throws the cuts' shadows sharp; a frosted one's glow blurs them",
-                                    );
-                                }
-                            });
-                            if s.look == Look::Wrap {
-                                preview(ui, m);
-                            } else {
-                                lamp_3d(ui, m, &mut s.gl, s.look, s.clear, rs.as_ref(), &wood, key);
-                            }
-                            for line in &m.lines {
-                                ui.label(line);
-                            }
-                        }
-                        Err(e) => {
-                            ui.colored_label(ui.visuals().error_fg_color, e);
-                        }
-                    });
-                });
+    pub(super) fn lamp_settings(&mut self, ui: &mut Ui) {
+        const MM: (usize, &str) = (1, " mm");
+        let s = &mut self.lamp;
+        ui.section("Shade", true, |ui| {
+            ui.row("Shape", |ui, _| {
+                ui.choose(
+                    &mut s.shape,
+                    &[
+                        (Shape::Cylinder, None, "Round", "The same width all the way up"),
+                        (Shape::Frustum, None, "Tapered", "Narrower or wider at the top"),
+                        (Shape::Prism, None, "Sided", "Flat sides with rounded corners"),
+                    ],
+                );
             });
-        if export && let Ok(m) = &made {
-            self.lamp.message = self.write_lamp(m);
-        }
-        self.lamp.open = open;
+            let (across, about) = match s.shape {
+                Shape::Cylinder => ("Diameter", "The shade's outside size"),
+                Shape::Frustum => ("Bottom", "Its outside diameter at the bottom"),
+                Shape::Prism => ("Across", "Its outside size from corner to corner"),
+            };
+            amount(ui, (across, about), &mut s.diameter, 80.0..=600.0, MM);
+            if s.shape == Shape::Frustum {
+                let top = ("Top", "Its outside diameter at the top");
+                amount(ui, top, &mut s.top, 80.0..=600.0, MM);
+            }
+            if s.shape == Shape::Prism {
+                tally(ui, ("Sides", ""), &mut s.sides, 3..=16);
+                let fold = (
+                    "Corners",
+                    "How tightly they bend, measured at the middle of the ply: try it on your bend test",
+                );
+                amount(ui, fold, &mut s.fold, 3.0..=60.0, MM);
+            }
+            amount(ui, ("Height", ""), &mut s.height, 40.0..=290.0, MM);
+        });
+        ui.section("Light", true, |ui| {
+            ui.row("Mount", |ui, id| {
+                let same =
+                    |m: Mount| std::mem::discriminant(&m) == std::mem::discriminant(&s.mount);
+                let now = MOUNTS.iter().find(|m| same(m.0)).map_or("", |m| m.1);
+                let combo = ComboBox::from_id_salt("lamp-mount").selected_text(now);
+                let r = ui.pick(combo, |ui| {
+                    let mut to = None;
+                    for (m, name, about) in MOUNTS {
+                        let r = ui.selectable_label(same(m), name);
+                        if r.on_hover_text(about).clicked() {
+                            to = Some(m);
+                        }
+                    }
+                    to
+                });
+                r.response.labelled_by(id);
+                if let Some(Some(m)) = r.inner {
+                    s.mount = m;
+                }
+            });
+            if matches!(s.mount, Mount::Puck(_)) {
+                let puck = ("Puck", "Its diameter");
+                amount(ui, puck, &mut s.puck, 20.0..=200.0, MM);
+            } else {
+                ui.row("Bulb", |ui, id| {
+                    ui.field(TextEdit::singleline(&mut s.bulb).desired_width(90.0))
+                        .labelled_by(id)
+                        .on_hover_text("A19, A21, G25, G30, G40 or its diameter in mm. LED only");
+                });
+            }
+        });
+        ui.section("Bending", true, |ui| {
+            let link = (
+                "Link",
+                "How wide the wood between the slots is: what passed your T8b bend test",
+            );
+            amount(ui, link, &mut s.link, 0.8..=3.0, (2, " mm"));
+            if s.shape != Shape::Frustum {
+                ui.check(&mut s.fingers, "Finger-jointed seams")
+                    .on_hover_text("The panels' ends lock into each other, instead of meeting over a glued strip");
+            }
+            ui.check(&mut s.accept_risk, "It passed the bend test in this wood")
+                .on_hover_text("Oak, padauk and purpleheart crack when they bend: tick this only after your T8b bend test in that wood");
+        });
     }
 
-    /// Writes the cut files (as the laser software wants them) and the
-    /// preview; returns what happened.
-    fn write_lamp(&self, m: &Made) -> String {
-        // Named after its shape and size: another shade gets its own folder.
+    pub(super) fn make_lamp(&self) -> Result<Made, Not> {
+        let mut made = make(&self.lamp_spec()?)?;
+        // Named after its shape and size: another shade, another folder.
         let s = &self.lamp;
         let shape = match s.shape {
             Shape::Cylinder => "round".to_owned(),
             Shape::Frustum => format!("tapered to {}", s.top),
             Shape::Prism => format!("{}-sided", s.sides),
         };
-        let title = format!("Lamp shade {} × {} mm, {shape}", s.diameter, s.height);
-        let mut out = io::export_for(&self.export_dir, &title);
-        let mut n = 0;
-        for (name, doc) in &m.sheets {
-            let stem = name.strip_suffix(".svg").unwrap_or(name).to_owned();
-            for (suffix, d) in ll_export::adapter::files(doc, self.software) {
-                let file = if suffix.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{stem}_{suffix}.svg")
-                };
-                if let Err(e) = io::export_sheet(&mut out, &file, &d) {
-                    return e;
-                }
-                n += 1;
+        let mut notes = std::mem::take(&mut made.lines);
+        notes.push("lamp_wrap-preview.svg, beside the cut files, is only to look at.".to_owned());
+        Ok(Made {
+            title: format!("Lamp shade {} × {} mm, {shape}", s.diameter, s.height),
+            sheets: std::mem::take(&mut made.sheets),
+            more: vec![(
+                "lamp_wrap-preview.svg".to_owned(),
+                std::mem::take(&mut made.preview).into_bytes(),
+            )],
+            notes,
+            lamp: Some(made),
+            ..Made::default()
+        })
+    }
+
+    /// The shade as `look` has it, and what it can be looked at as.
+    pub(super) fn lamp_canvas(&mut self, ui: &mut Ui, rect: Rect, made: &lamp::Made) {
+        let wood = self.wood_color(&self.material);
+        let key = self.page.number;
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        ui.painter().rect_filled(rect, 0.0, colors(ui).canvas);
+        let s = &mut self.lamp;
+        let free = Rect::from_min_max(rect.min, rect.max - vec2(0.0, super::canvas::TOOLBAR));
+        if s.look == Look::Wrap {
+            wrapped(ui, free.shrink(28.0), made);
+        } else {
+            let night = s.look == Look::Night;
+            let rs = self.render_state.as_ref();
+            let as_seen = (night, s.clear);
+            lamp_3d(ui, &resp, made, &mut s.gl, as_seen, rs, (wood, key));
+        }
+        floating(ui, "toolbar", rect, Align2::CENTER_BOTTOM, |ui| {
+            ui.choose(
+                &mut s.look,
+                &[
+                    (Look::Wrap, None, "Drawing", "The shade wrapped round, in lines"),
+                    (
+                        Look::Day,
+                        None,
+                        "By day",
+                        "The shade put together, in daylight: drag to turn it",
+                    ),
+                    (
+                        Look::Night,
+                        None,
+                        "At night",
+                        "Its bulb on and the room dark: the light it throws on the wall 500 mm behind, the ceiling and the table",
+                    ),
+                ],
+            );
+            if s.look != Look::Wrap {
+                ui.add_space(6.0);
+                ui.check(&mut s.clear, "Clear bulb").on_hover_text(
+                    "A clear bulb's filament throws the cuts' shadows sharp; a frosted one's glow blurs them",
+                );
             }
-        }
-        if let Err(e) = out.write("lamp_wrap-preview.svg", m.preview.as_bytes()) {
-            return e;
-        }
-        io::finished(
-            out,
-            &format!("Wrote {n} cut file(s) and lamp_wrap-preview.svg (a preview, not a cut file)"),
-        )
+        });
     }
 }
 
-/// The wrap preview, scaled to fit 420 × 360 points.
-fn preview(ui: &mut egui::Ui, m: &Made) {
-    let (resp, painter) = ui.allocate_painter(egui::vec2(420.0, 360.0), egui::Sense::hover());
-    let r = resp.rect;
-    painter.rect_filled(r, 4.0, ui.visuals().extreme_bg_color);
+/// The shade wrapped round, as a line drawing filling `rect`.
+fn wrapped(ui: &Ui, rect: Rect, m: &lamp::Made) {
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for &(x, y) in m
-        .drawn
-        .iter()
-        .filter(|s| s.kind != StrokeKind::Cut)
-        .flat_map(|s| &s.points)
-    {
+    let lines = m.drawn.iter().filter(|s| s.kind != StrokeKind::Cut);
+    for &(x, y) in lines.flat_map(|s| &s.points) {
         (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
     }
-    if x1 <= x0 {
+    if x1 <= x0 || y1 <= y0 {
         return;
     }
-    let k =
-        ((f64::from(r.width()) - 20.0) / (x1 - x0)).min((f64::from(r.height()) - 20.0) / (y1 - y0));
+    let k = (f64::from(rect.width()) / (x1 - x0)).min(f64::from(rect.height()) / (y1 - y0));
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let middle = rect.center();
     #[expect(clippy::cast_possible_truncation, reason = "screen points")]
-    let at = |(x, y): (f64, f64)| {
-        Pos2::new(
-            r.center().x + ((x - cx) * k) as f32,
-            r.center().y + ((y - cy) * k) as f32,
-        )
-    };
-    let ink = ui.visuals().text_color();
+    let at = |(x, y): (f64, f64)| middle + vec2(((x - cx) * k) as f32, ((y - cy) * k) as f32);
+    let c = colors(ui);
+    let painter = ui.painter_at(rect.expand(20.0));
     for s in &m.drawn {
-        let stroke = match s.kind {
-            StrokeKind::Edge => Stroke::new(1.2, ink),
-            StrokeKind::Hidden => Stroke::new(0.8, ink.gamma_multiply(0.35)),
-            StrokeKind::Seam => Stroke::new(1.0, Color32::from_rgb(0xcc, 0x88, 0x00)),
-            StrokeKind::Cut => Stroke::new(0.6, ink.gamma_multiply(0.8)),
+        let pen = match s.kind {
+            StrokeKind::Edge => Stroke::new(1.6, c.text),
+            StrokeKind::Hidden => Stroke::new(1.0, c.text.gamma_multiply(0.3)),
+            StrokeKind::Seam => Stroke::new(1.4, c.warning),
+            StrokeKind::Cut => Stroke::new(1.0, c.text.gamma_multiply(0.75)),
         };
         let mut pts: Vec<Pos2> = s.points.iter().copied().map(at).collect();
-        if s.closed
-            && let Some(&p) = pts.first()
-        {
-            pts.push(p);
+        if s.closed {
+            pts.extend(pts.first().copied());
         }
-        painter.add(egui::Shape::line(pts, stroke));
+        painter.add(egui::Shape::line(pts, pen));
     }
 }
 
-/// What the window's preview shows.
+/// What the shade is looked at as.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(super) enum Look {
-    /// The CPU 2D wrap preview.
+enum Look {
+    /// The line drawing.
     #[default]
     Wrap,
-    /// The shade in 3D, by day.
+    /// In 3D, by day.
     Day,
-    /// The shade in 3D at night, its bulb lighting the room through it.
+    /// In 3D at night, its bulb lighting the room through it.
     Night,
 }
 
-/// The window's 3D view (PLAN §9.1, M2c: the wrapped shade and its
-/// shadow).
-pub(super) struct Lamp3d {
+/// A shade a scene is built for, and whether its bulb is clear.
+type Shade = (u64, bool);
+
+/// The 3D view (PLAN §9.1, M2c: the wrapped shade and its shadow).
+struct Lamp3d {
     renderer: Option<Renderer>,
     texture: Option<(egui::TextureId, [u32; 2])>,
-    /// The shade the scene was built for.
-    built: Option<u64>,
+    /// What the scene was built for.
+    built: Option<Shade>,
     /// What's on screen: the shade, the size, the look and the turn.
-    shown: Option<(u64, [u32; 2], [u32; 3])>,
+    shown: Option<(Shade, [u32; 2], [u32; 3])>,
     yaw: f32,
     pitch: f32,
-    caption: String,
 }
 
 impl Default for Lamp3d {
@@ -398,26 +353,23 @@ impl Default for Lamp3d {
             shown: None,
             yaw: 24f32.to_radians(),
             pitch: 10f32.to_radians(),
-            caption: String::new(),
         }
     }
 }
 
-/// The 3D view of `m`'s shade in `wood` (its tone), `key` naming the
-/// shade, at `look`; drag to turn it.
-#[expect(clippy::too_many_arguments, reason = "the view's settings")]
+/// `m`'s shade in 3D where `resp` is, by day or at `night`, with a clear or
+/// a frosted bulb; drag it to turn. `number` tells one shade from another.
 fn lamp_3d(
-    ui: &mut egui::Ui,
-    m: &Made,
+    ui: &Ui,
+    resp: &egui::Response,
+    m: &lamp::Made,
     gl: &mut Lamp3d,
-    look: Look,
-    clear: bool,
+    (night, clear): (bool, bool),
     rs: Option<&RenderState>,
-    wood: &str,
-    key: u64,
+    (tone, number): ([f32; 3], u64),
 ) {
-    let (resp, painter) = ui.allocate_painter(egui::vec2(420.0, 360.0), egui::Sense::drag());
     let r = resp.rect;
+    let painter = ui.painter_at(r);
     if resp.dragged() {
         let d = resp.drag_delta();
         gl.yaw = (gl.yaw + d.x * 0.008).clamp(-1.3, 1.3);
@@ -426,19 +378,19 @@ fn lamp_3d(
     let Some(rs) = rs else {
         painter.text(
             r.center(),
-            egui::Align2::CENTER_CENTER,
+            Align2::CENTER_CENTER,
             "The 3D view needs the wgpu renderer.",
             egui::FontId::proportional(14.0),
-            ui.visuals().weak_text_color(),
+            colors(ui).secondary,
         );
         return;
     };
     let renderer = gl
         .renderer
         .get_or_insert_with(|| Renderer::new(&rs.device, 2_048));
+    let key = (number, clear);
     if gl.built != Some(key) {
         let d = m.shade.to_3d();
-        let tone = ll_render::wood_tone(wood);
         let parts: Vec<Instance> = d
             .parts
             .iter()
@@ -470,13 +422,6 @@ fn lamp_3d(
             }),
         );
         renderer.set_scene(&rs.device, &rs.queue, &d.slabs, &parts);
-        gl.caption = if clear {
-            "The wall 500 mm behind the bulb; a clear bulb's filament throws the shadows sharp."
-                .to_owned()
-        } else {
-            "The wall 500 mm behind the bulb; a frosted bulb's glow blurs fine cuts into a glow."
-                .to_owned()
-        };
         gl.built = Some(key);
         gl.shown = None;
     }
@@ -490,18 +435,14 @@ fn lamp_3d(
     let state = (
         key,
         size,
-        [
-            gl.yaw.to_bits(),
-            gl.pitch.to_bits(),
-            u32::from(look == Look::Night),
-        ],
+        [gl.yaw.to_bits(), gl.pitch.to_bits(), u32::from(night)],
     );
     if gl.shown != Some(state) {
         let view = View {
             yaw: gl.yaw,
             pitch: gl.pitch,
             zoom: 0.5,
-            night: look == Look::Night,
+            night,
             ..View::default()
         };
         let Some(out) = renderer.render(&rs.device, &rs.queue, size, &view) else {
@@ -530,9 +471,8 @@ fn lamp_3d(
         painter.image(
             id,
             r,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             egui::Color32::WHITE,
         );
     }
-    ui.label(&gl.caption);
 }

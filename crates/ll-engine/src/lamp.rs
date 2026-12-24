@@ -20,6 +20,7 @@ use ll_core::ops::Shape;
 use ll_export::shapes::{circle, rect};
 use ll_export::svg::Op;
 use ll_export::svg::write::{Document, PathItem, mm};
+use ll_model::words::{count, tenths};
 
 /// Solid band at the top and bottom of a panel (glued to the rings), µm.
 const BAND: i32 = 14_000;
@@ -793,7 +794,7 @@ impl Prism {
                 "; a window in {whole} of the {} flats (the rest hold the seams){}",
                 self.n,
                 if *islands > 0 {
-                    format!(", {islands} island(s) dropped (they'd fall out)")
+                    format!(", {} dropped (they'd fall out)", count(*islands, "island"))
                 } else {
                     String::new()
                 }
@@ -804,13 +805,14 @@ impl Prism {
             panels,
             l.height,
             format!(
-                "{panels} panel(s) for a {}-sided prism, {} mm across the flats (the longest {} × {} mm: flats {} mm, folds {} mm at the ply's middle)",
+                "{} for a {}-sided prism, {} mm across the flats (the longest {} × {} mm: flats {} mm, folds {} mm at the ply's middle)",
+                count(panels, "panel"),
                 self.n,
-                mm(2 * self.a_out),
-                mm(longest),
-                mm(l.height),
-                mm(self.flat),
-                mm(self.arc)
+                tenths(2 * self.a_out),
+                tenths(longest),
+                tenths(l.height),
+                tenths(self.flat),
+                tenths(self.arc)
             ) + &window_note,
         ))
     }
@@ -1026,10 +1028,11 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
             panels,
             l.height,
             format!(
-                "{panels} panel(s) of {} × {} mm (circumference {} mm at the ply's middle)",
-                mm(pw),
-                mm(l.height),
-                mm(circ)
+                "{} of {} × {} mm (circumference {} mm at the ply's middle)",
+                count(panels, "panel"),
+                tenths(pw),
+                tenths(l.height),
+                tenths(circ)
             ),
         )
     } else {
@@ -1124,9 +1127,9 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
         format!(
             "{info}, 2 rings, {}; link {} mm.",
             if l.fingers {
-                format!("{panels} finger-jointed seam(s)")
+                count(panels, "finger-jointed seam")
             } else {
-                format!("{panels} seam strip(s)")
+                count(panels, "seam strip")
             },
             mm(l.link)
         ),
@@ -1137,9 +1140,9 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
             } else {
                 "Bulb"
             },
-            mm(light),
-            mm(clear),
-            mm(need_clear)
+            tenths(light),
+            tenths(clear),
+            tenths(need_clear)
         ),
         if prism.is_some() {
             format!(
@@ -1203,7 +1206,7 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
         2,
         format!(
             "Ventilation: the top opens {} mm across{} (at least the bulb + 20 mm, {} mm).",
-            mm(open_top),
+            tenths(open_top),
             if spider_top {
                 " through the spider's windows, as one disc"
             } else {
@@ -1215,7 +1218,7 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
     if open_top < need {
         lines.push(format!(
             "advisory: the top opens only {} mm across{}; for ventilation it should be at least {} mm (the bulb + 20 mm): a wider top, or a smaller bulb",
-            mm(open_top),
+            tenths(open_top),
             if spider_top { " (the spider's windows, as one disc)" } else { "" },
             mm(need)
         ));
@@ -1252,7 +1255,7 @@ pub fn make(l: &Lamp) -> Result<Made, String> {
     if prism.is_none() && r_min < 75_000 {
         lines.push(format!(
             "note: a {} mm radius is a tight bend for 3 mm ply: check it against your T8b bend test",
-            mm(r_min)
+            tenths(r_min)
         ));
     }
     // The 3D view's rings, centred, without kerf: the open end's and the
@@ -1510,11 +1513,12 @@ fn frustum(
         panels,
         slant_um,
         format!(
-            "{panels} frustum panel(s) (each {:.1}° of the unrolled cone, slant {} mm, radii {} and {} mm from the apex)",
+            "{} (each {:.1}° of the unrolled cone, slant {} mm, radii {} and {} mm from the apex)",
+            count(panels, "frustum panel"),
             phi.to_degrees(),
-            mm(slant_um),
-            mm(rs_um),
-            mm(rb_um)
+            tenths(slant_um),
+            tenths(rs_um),
+            tenths(rb_um)
         ),
     ))
 }
@@ -1871,7 +1875,7 @@ mod tests {
         }
         // 3 panels round a 197 mm mid-plane: π · 197 ≈ 618.9 mm.
         assert!(
-            m.lines[0].starts_with("3 panel(s) of 206.298 × 180 mm"),
+            m.lines[0].starts_with("3 panels of 206.3 × 180 mm"),
             "{}",
             m.lines[0]
         );
@@ -1922,9 +1926,9 @@ mod tests {
         .unwrap();
         let names: Vec<&str> = m.sheets.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names.last(), Some(&"05_lamp_bottom-ring.svg"));
-        assert!(m.lines[0].contains("3 frustum panel(s)"), "{}", m.lines[0]);
+        assert!(m.lines[0].contains("3 frustum panels"), "{}", m.lines[0]);
         // Slant √(180² + 50²) mm (mid-plane radii 78.5 and 128.5 mm).
-        assert!(m.lines[0].contains("slant 186.815 mm"), "{}", m.lines[0]);
+        assert!(m.lines[0].contains("slant 186.8 mm"), "{}", m.lines[0]);
         for (_, d) in &m.sheets {
             let svg = ll_export::svg::write::write(d);
             assert!(ll_export::svg::lint::lint(&svg).is_empty());
@@ -1965,13 +1969,13 @@ mod tests {
         assert_eq!((p.a_out, p.flat, p.arc), (95_263, 85_174, 20_944));
         let m = make(&l).unwrap();
         assert!(
-            m.lines[0].contains("3 panel(s) for a 6-sided prism"),
+            m.lines[0].contains("3 panels for a 6-sided prism"),
             "{}",
             m.lines[0]
         );
         // Bulb clearance measured to the flats: 95.26 − 3 − 30 mm.
         assert!(
-            m.lines[1].contains("62.263 mm from the wood"),
+            m.lines[1].contains("62.3 mm from the wood"),
             "{}",
             m.lines[1]
         );
@@ -2025,7 +2029,7 @@ mod tests {
         let m = make(&l).unwrap();
         assert!(
             m.lines[0].contains("a window in 3 of the 6 flats")
-                && m.lines[0].contains("1 island(s) dropped"),
+                && m.lines[0].contains("1 island dropped"),
             "{}",
             m.lines[0]
         );
@@ -2258,7 +2262,7 @@ mod tests {
         })
         .unwrap();
         assert!(
-            m.lines[0].contains("3 finger-jointed seam(s)"),
+            m.lines[0].contains("3 finger-jointed seams"),
             "{}",
             m.lines[0]
         );

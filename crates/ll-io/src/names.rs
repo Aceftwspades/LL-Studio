@@ -49,14 +49,25 @@ pub fn safe_name(title: &str) -> String {
     name.to_owned()
 }
 
-/// `base`, or `base 2`, `base 3`, … : the first that isn't `taken`.
+/// `base`, or `base 2`, `base 3`, …: the first that isn't `taken`. One
+/// that's numbered so already is counted on from: after `Lace 2` comes
+/// `Lace 3`, not `Lace 2 2`.
 #[must_use]
 pub fn free_name(base: &str, taken: &dyn Fn(&str) -> bool) -> String {
     if !taken(base) {
         return base.to_owned();
     }
-    (2_u32..)
-        .map(|n| format!("{base} {n}"))
+    // A year at the end of a name isn't such a number.
+    let numbered = |(name, n): (_, &str)| {
+        let k = n.parse::<u32>().ok()?;
+        ((2..100).contains(&k) && k.to_string() == n).then_some((name, k + 1))
+    };
+    let (name, from) = base
+        .rsplit_once(' ')
+        .and_then(numbered)
+        .unwrap_or((base, 2));
+    (from..)
+        .map(|n| format!("{name} {n}"))
         .find(|n| !taken(n))
         .unwrap_or_else(|| base.to_owned())
 }
@@ -108,5 +119,12 @@ mod tests {
         let free = |b: &str| free_name(b, &|n| taken.contains(&n));
         assert_eq!(free("Rose"), "Rose");
         assert_eq!(free("Lace"), "Lace 3");
+        assert_eq!(free("Lace 2"), "Lace 3");
+        assert_eq!(free("Lace 7"), "Lace 7", "it's free");
+        let all = |b: &str| free_name(b, &|n| n == b);
+        assert_eq!(all("Wedding 2024"), "Wedding 2024 2");
+        assert_eq!(all("7 layers"), "7 layers 2");
+        assert_eq!(all("Lace 02"), "Lace 02 2");
+        assert_eq!(all("2"), "2 2");
     }
 }

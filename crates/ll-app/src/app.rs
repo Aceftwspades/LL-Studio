@@ -4,10 +4,11 @@
 //! Panels read the latest committed document and evaluation and **emit
 //! messages**; the coordinator applies them. The UI never mutates the model.
 
+use crate::controls::Controls;
 use crate::engine::Engine;
-use crate::io;
+use crate::{controls, io, theme};
 use eframe::egui;
-use egui::{Color32, Pos2, Stroke, Vec2};
+use egui::Vec2;
 use ll_engine::coordinator::{Msg, Update};
 use ll_engine::document::GestureId;
 use ll_engine::export::{NestedSheet, PartKind};
@@ -18,55 +19,52 @@ use ll_gen::recipe::Wood;
 use ll_gen::style::Style;
 use ll_io::exports::Export;
 use ll_io::recovery::{Held, Recoverable, Recovery};
-use ll_model::edit::Edit;
 use ll_model::ids::{LayerId, ModelRev};
-use ll_model::issue::Severity;
 use ll_model::profiles::LaserSoftware;
 use ll_model::project::{
     Document, History, JobSetup, LayerRole, Outline, ParamKey, ParamValue, Project,
 };
 use ll_model::recipe::Recipe;
 use ll_model::units::Um;
+use ll_model::words::count;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// Wood shades for the 2D stack, back (darkest) to front.
-const SHADES: [Color32; 9] = [
-    Color32::from_rgb(0x3b, 0x23, 0x14),
-    Color32::from_rgb(0x52, 0x33, 0x1d),
-    Color32::from_rgb(0x6a, 0x44, 0x27),
-    Color32::from_rgb(0x82, 0x56, 0x33),
-    Color32::from_rgb(0x99, 0x68, 0x40),
-    Color32::from_rgb(0xb0, 0x7c, 0x50),
-    Color32::from_rgb(0xc5, 0x92, 0x63),
-    Color32::from_rgb(0xd9, 0xaa, 0x79),
-    Color32::from_rgb(0xe8, 0xc1, 0x93),
-];
-/// The selection's accent (the selected layer in the views).
-const SELECTED: Color32 = Color32::from_rgb(0x3a, 0x7b, 0xd5);
-/// 12″ × 12″ stock, µm.
+/// The sheets everything is cut from unless they're set to another size:
+/// 12″ × 12″, µm.
 const STOCK: (i32, i32) = (304_800, 304_800);
 /// Stock thickness until Job setup lands, µm.
 const THICKNESS: i32 = 3_000;
 
+mod bars;
+mod canvas;
+mod checks;
+mod cut_it;
 mod document;
+mod export;
 mod first_run;
 mod home;
 mod import;
 mod inlay;
 mod lamp;
 mod layers;
+mod make;
 mod map;
 mod new_piece;
+mod notices;
 mod palette;
 mod piece;
 mod prefs;
+mod rail;
 mod sign;
 mod soundwave;
 mod starmap;
 mod subject;
 mod tiles;
+mod tools;
 mod view3d;
+mod window;
+mod wood;
 
 /// How the canvas shows the piece (UI_DESIGN §3.4: 2D stack, exploded,
 /// sheet layout).
@@ -102,6 +100,8 @@ enum Screen {
     Home,
     /// The open piece.
     Editor,
+    /// One of Home's tools (tools.rs).
+    Tool(tools::Tool),
 }
 
 /// `layers` layers of `style`, `mm` across, spaced or glued.
@@ -152,78 +152,6 @@ pub(super) fn document_of(piece: ll_model::project::Piece, name: &str) -> Docume
     }
 }
 
-/// The Make options' rules, applied whichever of Make's sections are open
-/// (a closed section's controls don't run): options that need another
-/// one, the printer, a spaced or glued stack, or room, are cleared without it.
-fn normalise_make(
-    m: &mut ll_model::project::MakeOptions,
-    piece: &ll_model::project::Piece,
-    thickness: i32,
-    printer: bool,
-) {
-    let glued = piece.assembly == ll_model::project::Assembly::Glued;
-    let stacked = piece.layers.len() > 1;
-    if !stacked {
-        return;
-    }
-    if !(printer && !m.backlit) {
-        m.printed_frame = false;
-    }
-    if m.frame {
-        m.printed_frame = false;
-    }
-    if !m.printed_frame {
-        m.frame_wall_um = None;
-        m.frame_chamfer_um = None;
-        m.front_wash = None;
-        m.front_ring = None;
-        m.back_wash = None;
-    }
-    if m.front_ring.is_some() {
-        m.front_wash = None;
-    } else {
-        m.ring_standoff_um = None;
-    }
-    if !(m.frame || m.printed_frame) {
-        m.frame_back = false;
-    }
-    let deep = ll_engine::frame_print::frame_depth(piece, thickness)
-        >= ll_print::frame::INSERT_MIN_DEPTH
-        && ll_engine::export::back_fits(piece, STOCK);
-    if m.printed_frame && !deep {
-        m.frame_back = false;
-    }
-    if !(m.frame_back && printer) {
-        m.printed_keyhole = false;
-    }
-    if glued || !printer || m.frame {
-        m.combs = false;
-    }
-    if !m.combs {
-        m.comb_ribs = false;
-    }
-    if !(m.backlit && printer) {
-        m.printed_diffuser = false;
-    }
-    if !m.backlit {
-        m.backlight_strip = None;
-    }
-    if m.backlight_strip.is_none() {
-        m.backlight_distance_um = None;
-        m.baffles = false;
-    }
-    if !(glued && m.fence && printer) {
-        m.printed_jig = false;
-    }
-    if !(m.printed_frame && !m.led_rings.is_empty()) {
-        m.ring_grooves = false;
-    }
-    if !(printer && ll_engine::relief::fits(piece)) {
-        m.printed_layers.clear();
-        m.relief = false;
-    }
-}
-
 /// A layer's name by its place in the stack (0 = back).
 fn place_word(i: usize, n: usize) -> &'static str {
     if n == 1 || i + 1 == n {
@@ -247,9 +175,14 @@ fn role_word(r: LayerRole) -> &'static str {
 pub(crate) struct App {
     engine: Engine,
     profiles: Option<Builtins>,
+    /// How many times they've been read: what's worked out from them is
+    /// worked out again.
+    profiles_number: u64,
     material: String,
     doc: Arc<Document>,
     rev: ModelRev,
+    /// Steps there are to undo, and to redo.
+    steps: (usize, usize),
     /// The open piece's file, and what's known about saving it.
     work: document::Work,
     /// The window's egui context.
@@ -279,12 +212,16 @@ pub(crate) struct App {
     render_state: Option<eframe::egui_wgpu::RenderState>,
     /// The 3D view.
     view3d: view3d::View3D,
+    /// The 2D views' picture.
+    canvas: canvas::Canvas,
     /// The front layer is cut from this material (another wood), if set.
     front_wood: Option<String>,
     selected: usize,
     seq: u64,
     gesture: Option<GestureId>,
     next_gesture: u64,
+    /// The layers of wood and the size in mm picked for new pieces
+    /// ([`App::new_measures`]: what the style makes of them).
     new_layers: u32,
     new_diameter: i32,
     new_style: Style,
@@ -315,7 +252,13 @@ pub(crate) struct App {
     /// The offcuts offered to the export in flight.
     export_offcuts: Vec<ll_model::offcut::Offcut>,
     export_dir: String,
-    message: String,
+    /// What's being said (notices.rs).
+    notices: notices::Notices,
+    /// Why the New piece window couldn't make its piece.
+    new_problem: String,
+    /// What the last export wrote and what to do with it, a line for each
+    /// thing (Export).
+    exported: Vec<String>,
     recovery: Option<Recovery>,
     held: Option<Held>,
     last_tick: u64,
@@ -358,26 +301,35 @@ pub(crate) struct App {
     /// The last export: (file, contents, time), and the total time.
     last_export: Vec<(String, String, String)>,
     last_total: String,
-    /// The Preferences window.
     prefs: Prefs,
+    /// The side panel opened from its strip in a narrow window (rail.rs).
+    unfolded: Option<rail::Side>,
+    /// The windows over the screen, one showing (window.rs).
+    windows: window::Windows,
+    /// Something was being typed in as the last frame ended. (Esc takes the
+    /// focus away before anything can ask.)
+    typing: bool,
+    /// The shortcut pressed while something was typed, done once that has
+    /// gone in.
+    after_typing: Option<egui::KeyboardShortcut>,
+    /// What the open tool made, and each tool's settings.
+    page: tools::Page,
     lamp: lamp::LampState,
     tiles: tiles::TilesState,
     inlay: inlay::InlayState,
     wave: soundwave::WaveState,
     stars: starmap::StarState,
     sign: sign::SignState,
-    /// The import window (bring-your-own layers).
+    /// Bring-your-own layers, and the street map.
     import: import::ImportState,
-    /// The street map window.
     map: map::MapState,
     /// First-run step (0 = done or skipped).
     first_run_step: u8,
-    first_run_thickness: String,
     /// The command palette (Ctrl K) and its filter text.
     palette_open: bool,
     palette: String,
-    /// The New piece window is open.
-    new_open: bool,
+    /// The one of its rows that Enter runs.
+    palette_at: usize,
     /// Layers hidden in the views (not in the files).
     hidden: std::collections::BTreeSet<LayerId>,
     /// The one layer shown alone, if any.
@@ -388,6 +340,10 @@ pub(crate) struct App {
     workspace: Workspace,
     /// Scroll the Checks list into view on the next frame.
     checks_focus: bool,
+    /// The finding shown last, ringed on the Stack, and where to bring into
+    /// view there on the next frame.
+    looking: Option<ll_model::issue::IssueId>,
+    look_to: Option<ll_core::geom::Point>,
     /// The 2D views' zoom (1 = fit) and pan, px.
     zoom: f32,
     pan: Vec2,
@@ -396,109 +352,17 @@ pub(crate) struct App {
 /// Preferences window state.
 #[derive(Default)]
 struct Prefs {
-    open: bool,
+    /// The two times typed to correct the estimates, and what's wrong with
+    /// them.
     estimated: String,
     actual: String,
-    result: String,
-    /// The comb fit and diffuser thickness as typed, mm.
-    comb_fit: String,
-    diffuser: String,
-    /// The split frame's joint clearance as typed, mm.
-    frame_joint: String,
-    /// The M3 insert pockets' diameter as typed, mm.
-    insert_hole: String,
-    printer_result: String,
-    /// Filament prices as typed (None until the window first shows them).
+    wrong_times: Option<String>,
+    /// Filament prices as typed (None until the window first shows them),
+    /// and what's wrong with them.
     prices: Option<String>,
-    prices_result: String,
-}
-
-/// A labelled pick of an LED strip (or none) for a wash ring, the strips
-/// grouped by line.
-/// A distance in mm for `value` (µm; None: `default`, shown until set),
-/// within `range`.
-fn mm_setting(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &mut Option<i32>,
-    (range, default): (core::ops::RangeInclusive<i32>, i32),
-    hover: &str,
-) {
-    let (lo, hi) = (
-        f64::from(*range.start()) / 1_000.0,
-        f64::from(*range.end()) / 1_000.0,
-    );
-    ui.horizontal(|ui| {
-        let l = ui.label(label).id;
-        let mut set = value.is_some();
-        if ui.checkbox(&mut set, "set").labelled_by(l).changed() {
-            *value = set.then_some(default);
-        }
-        if let Some(v) = value.as_mut() {
-            let mut mm = f64::from(*v) / 1_000.0;
-            if ui
-                .add(
-                    egui::DragValue::new(&mut mm)
-                        .speed(0.5)
-                        .range(lo..=hi)
-                        .suffix(" mm"),
-                )
-                .labelled_by(l)
-                .on_hover_text(hover)
-                .changed()
-            {
-                #[expect(clippy::cast_possible_truncation, reason = "within the range")]
-                let um = (mm * 1_000.0).round() as i32;
-                *v = um;
-            }
-        } else {
-            ui.weak(format!("{} mm", ll_export::svg::write::mm(default)))
-                .on_hover_text(hover);
-        }
-    });
-}
-
-fn strip_picker(
-    ui: &mut egui::Ui,
-    label: &str,
-    ring: &mut Option<ll_model::led::Ring>,
-    hover: &str,
-) {
-    let l = ui.label(label).id;
-    let now = ring.as_ref().map(|r| match r.width_um {
-        Some(w) => format!("{} mm strip", ll_export::svg::write::mm(w)),
-        None => r.strip.clone(),
-    });
-    egui::ComboBox::from_id_salt(label)
-        .selected_text(now.as_deref().unwrap_or("none"))
-        .show_ui(ui, |ui| {
-            if ui.selectable_label(now.is_none(), "none").clicked() {
-                *ring = None;
-            }
-            let mut last = "";
-            for st in ll_model::led::STRIPS {
-                let (line, rest) = st.name.split_once(", ").unwrap_or((st.name, ""));
-                if line != last {
-                    ui.separator();
-                    ui.strong(line);
-                    last = line;
-                }
-                if ui
-                    .selectable_label(now.as_deref() == Some(st.id), rest)
-                    .on_hover_text(st.id)
-                    .clicked()
-                {
-                    *ring = Some(ll_model::led::Ring {
-                        gap: 0,
-                        strip: st.id.to_owned(),
-                        width_um: None,
-                    });
-                }
-            }
-        })
-        .response
-        .labelled_by(l)
-        .on_hover_text(hover);
+    prices_wrong: Option<String>,
+    /// The test print saved last, and how to print and read it.
+    test_print: Option<(ll_engine::coupons::Coupon, Vec<String>)>,
 }
 
 /// A printed part's print check after its line in the export summary.
@@ -519,21 +383,29 @@ impl App {
             .saturating_sub(2);
         let engine = Engine::start(doc.clone(), ctx, workers);
         let engine_rev = engine.first_rev;
-        let (profiles, message) = match io::profiles() {
-            Ok(p) => (Some(p), String::new()),
-            Err(e) => (None, format!("Profiles couldn't load: {e}")),
-        };
+        let mut notices = notices::Notices::default();
+        let profiles = io::profiles()
+            .map_err(|e| {
+                let words = format!("The machine and wood profiles couldn't load: {e}");
+                notices.add(controls::Tone::Error, words, None);
+            })
+            .ok();
         let shell = io::load_shell();
+        theme::install(ctx);
+        theme::set_theme(ctx, shell.theme.as_deref().unwrap_or_default());
+        theme::set_scale(ctx, shell.scale.unwrap_or(100));
         let software = shell.laser_software();
         let mut app = Self {
             engine,
             profiles,
+            profiles_number: 0,
             material: shell
                 .material
                 .clone()
                 .unwrap_or_else(|| "ply-3mm-20w".to_owned()),
             doc: Arc::new(doc),
             rev: engine_rev,
+            steps: (0, 0),
             work: document::Work::default(),
             ctx: ctx.clone(),
             want: None,
@@ -547,6 +419,7 @@ impl App {
             new_texture: None,
             render_state: None,
             view3d: view3d::View3D::default(),
+            canvas: canvas::Canvas::default(),
             front_wood: None,
             selected: 4,
             seq: 0,
@@ -570,7 +443,9 @@ impl App {
                 .export_dir
                 .clone()
                 .unwrap_or_else(io::default_export_dir),
-            message,
+            notices,
+            new_problem: String::new(),
+            exported: Vec::new(),
             recovery: io::recovery_root().map(Recovery::new),
             held: None,
             last_tick: 0,
@@ -595,6 +470,11 @@ impl App {
             last_export: Vec::new(),
             last_total: String::new(),
             prefs: Prefs::default(),
+            unfolded: None,
+            windows: window::Windows::default(),
+            typing: false,
+            after_typing: None,
+            page: tools::Page::default(),
             lamp: lamp::LampState::default(),
             tiles: tiles::TilesState::default(),
             inlay: inlay::InlayState::default(),
@@ -604,15 +484,16 @@ impl App {
             import: import::ImportState::default(),
             map: map::MapState::default(),
             first_run_step: 0,
-            first_run_thickness: String::new(),
             palette_open: false,
             palette: String::new(),
-            new_open: false,
+            palette_at: 0,
             hidden: std::collections::BTreeSet::new(),
             solo: None,
             hover_layer: None,
             workspace: Workspace::Design,
             checks_focus: false,
+            looking: None,
+            look_to: None,
             zoom: 1.0,
             pan: Vec2::ZERO,
         };
@@ -652,7 +533,7 @@ impl App {
         if let Some(r) = &self.recovery {
             match r.claim(id, io::pid(), now, &|_| false) {
                 Ok(h) => self.held = Some(h),
-                Err(e) => self.message = format!("Recovery is off for this window: {e}"),
+                Err(e) => self.fail(format!("Autosaving is off for this window: {e}")),
             }
         }
     }
@@ -676,48 +557,79 @@ impl App {
             .request_repaint_after(std::time::Duration::from_secs(1));
     }
 
-    fn results_window(&mut self, ctx: &egui::Context) {
-        let Some(form) = self.results.as_mut() else {
-            return;
-        };
-        let Some(m) = self
+    /// Opens the test-cut results form for the current wood.
+    fn enter_results(&mut self) {
+        self.results = Some(crate::results_form::ResultsForm::new(io::today()));
+        self.open_window(window::Window::Results);
+    }
+
+    fn results_body(&mut self, ui: &mut egui::Ui) {
+        let m = self
             .profiles
             .as_ref()
-            .and_then(|b| b.material(&self.material))
-            .cloned()
-        else {
-            self.results = None;
-            return;
-        };
-        match form.show(ctx, &m) {
-            crate::results_form::Action::None => {}
-            crate::results_form::Action::Close => self.results = None,
-            crate::results_form::Action::Save(p) => {
-                match io::save_material(&p) {
-                    Ok(path) => {
-                        self.message = format!("Saved the test-cut results to {path}.");
-                        let id = p.id.clone();
-                        self.shell.pending_tests.retain(|(m, _)| *m != id);
-                        io::save_shell(&self.shell);
-                        match io::profiles() {
-                            Ok(b) => self.profiles = Some(b),
-                            Err(e) => self.message = format!("Profiles couldn't reload: {e}"),
-                        }
-                        self.send_profiles();
-                    }
-                    Err(e) => self.message = format!("Couldn't save the results: {e}"),
-                }
-                self.results = None;
-            }
+            .and_then(|b| b.material(&self.material));
+        if let (Some(form), Some(m)) = (&mut self.results, m) {
+            form.body(ui, m);
         }
     }
 
-    /// The stock thickness from first run (3 mm until measured), µm.
+    fn results_foot(&mut self, ui: &mut egui::Ui) {
+        let m = self
+            .profiles
+            .as_ref()
+            .and_then(|b| b.material(&self.material));
+        let (Some(form), Some(m)) = (&self.results, m) else {
+            return;
+        };
+        let to = form.preview(m);
+        let name = format!("Save to {}", m.name);
+        let save = ui.add_enabled(to.is_ok(), controls::Primary(&name));
+        if save.clicked()
+            && let Ok(a) = to
+        {
+            self.save_results(&a.profile);
+            self.close_window();
+        }
+        if ui.button("Cancel").clicked() {
+            self.close_window();
+        }
+    }
+
+    fn save_results(&mut self, p: &ll_model::profiles::MaterialProfile) {
+        match io::save_material(p) {
+            Ok(path) => {
+                self.offer(
+                    "Saved the test-cut results: the checks and the files use them now",
+                    notices::Do::Show(path.into()),
+                );
+                self.shell.pending_tests.retain(|(m, _)| *m != p.id);
+                io::save_shell(&self.shell);
+                self.reload_profiles();
+                self.send_profiles();
+            }
+            Err(e) => self.fail(format!("Couldn't save the results: {e}")),
+        }
+    }
+
+    /// Reads the profiles again, after one of them was saved.
+    fn reload_profiles(&mut self) {
+        match io::profiles() {
+            Ok(b) => self.profiles = Some(b),
+            Err(e) => self.fail(format!("The profiles couldn't reload: {e}")),
+        }
+        self.profiles_number += 1;
+    }
+
+    /// How thick the wood is (3 mm until it's measured), µm.
     fn thickness(&self) -> i32 {
         self.shell.thickness_um.unwrap_or(THICKNESS)
     }
 
-    /// What the current material asks of a new design (walls, gaps).
+    /// The size of the sheets it's cut from as they lie on the bed, µm.
+    fn sheet(&self) -> (i32, i32) {
+        self.shell.sheet_um.unwrap_or(STOCK)
+    }
+
     /// The wood's width rule (minimum width and grain), as [`Self::wood`].
     fn grain(&self) -> ll_gen::family::Grain {
         self.profiles
@@ -736,17 +648,22 @@ impl App {
             })
     }
 
+    /// What the current material asks of a new design (walls, gaps).
     fn wood(&self) -> Wood {
-        self.profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material))
-            .map_or(Wood::PLY, |m| {
-                let mut p = ProfilesIn::new(m, self.thickness());
-                if let Some(f) = self.front_material() {
-                    p = p.strictest(&ProfilesIn::new(&f, self.thickness()));
-                }
-                Wood::of(p.min_width, p.min_gap, p.grain_milli)
-            })
+        self.limits().map_or(Wood::PLY, |p| {
+            Wood::of(p.min_width, p.min_gap, p.grain_milli)
+        })
+    }
+
+    /// What the layers are checked for: the wood's limits, or the stricter
+    /// of two woods'.
+    fn limits(&self) -> Option<ProfilesIn> {
+        let m = self.profiles.as_ref()?.material(&self.material)?;
+        let own = ProfilesIn::new(m, self.thickness());
+        Some(match self.front_material() {
+            Some(f) => own.strictest(&ProfilesIn::new(&f, self.thickness())),
+            None => own,
+        })
     }
 
     /// The front layer's own material, when it's another wood.
@@ -817,156 +734,92 @@ impl App {
                 }
                 p
             })),
-            None => self.message = format!("No material `{}`.", self.material),
+            None => self.fail(format!("There's no wood called {}.", self.material)),
         }
     }
 
-    /// Files dropped on the window: a project opens; an .svg or a photo
-    /// becomes what the open tool, or the New piece window, starts from.
-    fn take_dropped(&mut self, ctx: &egui::Context) {
-        let project = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|f| f.path().to_path_buf())
-                .find(|p| {
-                    p.extension()
-                        .is_some_and(|e| e.eq_ignore_ascii_case(io::PROJECT))
-                })
+    /// Files dropped on the window: a project opens; anything else goes to
+    /// what's showing, or is what a new piece starts from.
+    fn take_dropped(&mut self) {
+        let dropped: Vec<std::path::PathBuf> = self.ctx.input(|i| {
+            let files = &i.raw.dropped_files;
+            files.iter().map(|f| f.path().to_path_buf()).collect()
         });
-        if let Some(p) = project {
-            if self.work.asking.is_none() {
-                self.open_file(&p);
+        if dropped.is_empty() || self.work.asking.is_some() {
+            return;
+        }
+        let is = |p: &std::path::Path, ends: &[&str]| {
+            let e = p.extension();
+            e.is_some_and(|e| ends.iter().any(|x| e.eq_ignore_ascii_case(x)))
+        };
+        let find = |ends: &[&str]| dropped.iter().find(|p| is(p, ends)).cloned();
+        if let Some(p) = find(&[io::PROJECT]) {
+            self.open_file(&p);
+            return;
+        }
+        match self.windows.top() {
+            Some(window::Window::StreetMap) => {
+                if let Some(p) = find(&["osm"]) {
+                    self.map.path = p.display().to_string();
+                }
+                return;
+            }
+            Some(window::Window::Import) => {
+                for p in dropped.iter().filter(|p| is(p, &["svg"])) {
+                    self.import.add(&p.display().to_string());
+                }
+                return;
+            }
+            _ => {}
+        }
+        if let Screen::Tool(t) = self.screen
+            && self.windows.top().is_none()
+        {
+            if !dropped.iter().any(|p| self.tool_takes(t, p)) {
+                self.fail(t.wants());
             }
             return;
         }
-        // The inlay window takes a dropped SVG as its motif.
-        if self.inlay.open {
-            return;
-        }
-        // The street map window takes a dropped .osm file.
-        if self.map.open {
-            let dropped: Option<String> = ctx.input(|i| {
-                i.raw
-                    .dropped_files
-                    .iter()
-                    .map(|f| f.path().to_path_buf())
-                    .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osm")))
-                    .map(|p| p.display().to_string())
-            });
-            if let Some(d) = dropped {
-                self.map.path = d;
-            }
-            return;
-        }
-        // The import window takes dropped SVGs as its drawing's files.
-        if self.import.open {
-            let dropped: Vec<String> = ctx.input(|i| {
-                i.raw
-                    .dropped_files
-                    .iter()
-                    .map(|f| f.path().to_path_buf())
-                    .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")))
-                    .map(|p| p.display().to_string())
-                    .collect()
-            });
-            for d in dropped {
-                self.import.add(&d);
-            }
-            return;
-        }
-        let photo = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|f| f.path().to_path_buf())
-                .find(|p| {
-                    p.extension().is_some_and(|e| {
-                        ["png", "jpg", "jpeg"]
-                            .iter()
-                            .any(|x| e.eq_ignore_ascii_case(x))
-                    })
-                })
-        });
-        if let Some(p) = photo {
+        if let Some(p) = find(&["png", "jpg", "jpeg"]) {
             self.new_photo_path = p.display().to_string();
             self.new_style = Style::Photo;
-            self.new_open = true;
-            self.message = format!(
-                "Photo {}: choose the size and layers, then Create.",
-                self.new_photo_path
+        } else if let Some(p) = find(&["svg"]) {
+            self.new_svg_path = p.display().to_string();
+            self.new_shape_svg = true;
+        } else {
+            self.fail(
+                "LL Studio opens projects (.llproj), photos (.png or .jpg) and drawings (.svg).",
             );
             return;
         }
-        let dropped = ctx.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .map(|f| f.path().to_path_buf())
-                .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")))
-        });
-        if let Some(p) = dropped {
-            self.new_svg_path = p.display().to_string();
-            self.new_shape_svg = true;
-            self.new_open = true;
-            self.message = format!(
-                "Shape from {}: choose the style and size, then Create.",
-                self.new_svg_path
-            );
-        }
+        self.open_window(window::Window::NewPiece);
     }
 
-    /// Reads the New piece window's SVG when "From an SVG…" is chosen (at the
-    /// current size); false, with a message, if it can't be used.
-    fn load_new_svg(&mut self) -> bool {
+    /// Reads the New piece window's SVG when "From an SVG" is chosen (at the
+    /// current size); or says why it can't be used.
+    fn load_new_svg(&mut self) -> Result<(), String> {
         if !self.new_shape_svg {
             self.new_svg = None;
-            return true;
+            return Ok(());
         }
         let path = self.new_svg_path.trim().to_owned();
         if path.is_empty() {
-            self.message = "Type or drop the path of an .svg file first.".to_owned();
-            return false;
+            return Err("Choose an .svg file first, or drop one on the window.".to_owned());
         }
-        let text = match io::read_text(&path) {
-            Ok(t) => t,
-            Err(e) => {
-                self.message = e;
-                return false;
-            }
-        };
-        match ll_io::svg_import::silhouette_regions(&text, self.new_diameter * 1_000) {
-            Ok((i, regions)) => {
-                let mut names: Vec<String> = regions.iter().map(|(n, _)| n.clone()).collect();
-                names.dedup();
-                self.message = format!(
-                    "Shape from {path}: {} × {} mm{}.",
-                    f64::from(i.1) / 1_000.0,
-                    f64::from(i.2) / 1_000.0,
-                    if names.is_empty() {
-                        String::new()
-                    } else {
-                        format!(
-                            ", regions {} (give them their own pattern under Regions)",
-                            names.join(", ")
-                        )
-                    }
-                );
-                // Keep the fills of regions the new file still has.
-                self.region_fills.retain(|f| names.contains(&f.region));
-                self.new_svg = Some((path, i, regions));
-                true
-            }
-            Err(e) => {
-                self.message = format!("{path}: {e}");
-                false
-            }
-        }
+        let text = io::read_text(&path)?;
+        let (shape, regions) =
+            ll_io::svg_import::silhouette_regions(&text, self.new_measures().0 * 1_000)
+                .map_err(|e| format!("{path}: {e}"))?;
+        // Keep the fills of regions the new file still has.
+        self.region_fills
+            .retain(|f| regions.iter().any(|(name, _)| *name == f.region));
+        self.new_svg = Some((path, shape, regions));
+        Ok(())
     }
 
-    /// The piece the New piece window describes; `None`, with a message,
-    /// when its photo can't be used.
-    fn new_piece(&mut self) -> Option<document::Opening> {
+    /// The piece the New piece window describes; or why its photo can't be
+    /// used.
+    fn new_piece(&mut self) -> Result<document::Opening, String> {
         // A landscape is stained atmospherically (light sky, darker toward
         // the front) unless a plan is already chosen.
         if self.new_style == Style::Landscape && self.finish.is_none() {
@@ -974,6 +827,9 @@ impl App {
         }
         let photo = if self.new_style == Style::Photo {
             let path = self.new_photo_path.trim().to_owned();
+            if path.is_empty() {
+                return Err("Choose a photo first, or drop one on the window.".to_owned());
+            }
             let photo = io::read_bytes(&path)
                 .and_then(|b| ll_io::photo::brightness(&b).map_err(|e| format!("{path}: {e}")))
                 .and_then(|(w, h, v)| {
@@ -999,21 +855,14 @@ impl App {
                 }
                 _ => photo,
             };
-            match photo {
-                Ok(h) => Some(Arc::from(h.encode())),
-                Err(e) => {
-                    self.message = if path.is_empty() {
-                        "Type or drop the path of a .png or .jpg photo first.".to_owned()
-                    } else {
-                        e
-                    };
-                    return None;
-                }
-            }
+            Some(Arc::from(photo?.encode()))
         } else {
             None
         };
-        let mm = self.new_diameter * 1_000;
+        let (mm, layers) = self.new_measures();
+        let mm = mm * 1_000;
+        // A diffuser takes a layer's place.
+        let (_, more) = self.new_style.wooden_layers(self.new_backlit);
         let recipe = Recipe {
             rect: self.new_rect,
             backlit: self.new_backlit,
@@ -1035,21 +884,24 @@ impl App {
                 .cloned()
                 .collect(),
             photo,
-            ..Recipe::new(self.new_style.id(), self.new_layers, um(mm))
+            ..Recipe::new(self.new_style.id(), layers + more, um(mm))
         };
-        let Some(doc) = made_document(recipe, self.new_glued, self.wood()) else {
-            self.message = "That picture couldn't be read.".to_owned();
-            return None;
-        };
-        Some(document::Opening::made(doc))
+        made_document(recipe, self.new_glued, self.wood())
+            .map(document::Opening::made)
+            .ok_or_else(|| "That picture couldn't be read.".to_owned())
     }
 
     fn poll(&mut self) {
         for u in self.engine.poll() {
             match u {
-                Update::Committed { rev, document } => {
+                Update::Committed {
+                    rev,
+                    document,
+                    steps,
+                } => {
                     self.rev = rev;
                     self.doc = document;
+                    self.steps = steps;
                 }
                 Update::Evaluated {
                     rev,
@@ -1073,11 +925,12 @@ impl App {
                 } => self.write_sheets(&sheets, glue_maps, steps),
                 Update::ExportBlocked(why) => {
                     use ll_engine::export::Blocked;
-                    self.message = why
+                    let words = why
                         .iter()
                         .map(|b| match b {
                             Blocked::Unacked(n) => format!(
-                                "Not exported: {n} note(s) to check. Accept them under Checks (right) to cut as is."
+                                "Not exported: {} to check. Accept under Checks (right) to cut as it is.",
+                                count(*n, "note")
                             ),
                             Blocked::Errors(_) => {
                                 "Not exported: fix the errors listed under Checks (right).".to_owned()
@@ -1086,12 +939,12 @@ impl App {
                         })
                         .collect::<Vec<_>>()
                         .join(" ");
+                    self.fail(words);
                 }
                 Update::Save { document, .. } => self.write_project(&document),
-                Update::Toast(t) => self.message = t,
+                Update::Toast(t) => self.fail(t),
                 Update::SafeMode => {
-                    self.message =
-                        "Something keeps going wrong: save your work and restart.".to_owned();
+                    self.fail("Something keeps going wrong: save your work and restart LL Studio.");
                 }
                 Update::Autosave { document, .. } => self.autosave(&document),
                 Update::EditAck(_) | Update::Exported { .. } => {}
@@ -1129,16 +982,23 @@ impl App {
         if n == 1 {
             return (
                 format!("{:02}_ornaments.svg", k + 1),
-                format!("{} ornament(s)", parts.len()),
+                count(parts.len(), "ornament"),
             );
         }
-        let what: Vec<String> = parts
+        let (files, names): (Vec<String>, Vec<String>) = parts
             .iter()
             .filter_map(|p| match p {
-                PartKind::Layer(i) => Some(format!(
-                    "L{}of{n}-{}",
-                    i + 1,
-                    role_word(layers[*i].role).to_uppercase()
+                PartKind::Layer(i) => Some((
+                    format!(
+                        "L{}of{n}-{}",
+                        i + 1,
+                        role_word(layers[*i].role).to_uppercase()
+                    ),
+                    if n > 3 && (1..n - 1).contains(i) {
+                        format!("layer {}", i + 1)
+                    } else {
+                        format!("layer {} ({})", i + 1, place_word(*i, n).to_lowercase())
+                    },
                 )),
                 PartKind::Spacer
                 | PartKind::Fence(_)
@@ -1149,7 +1009,7 @@ impl App {
                 | PartKind::Hanger(_)
                 | PartKind::Locator(_) => None,
             })
-            .collect();
+            .unzip();
         let arcs = parts
             .iter()
             .filter(|p| matches!(p, PartKind::FenceSegment | PartKind::Locator(_)))
@@ -1166,8 +1026,8 @@ impl App {
                 )
             })
             .count();
-        let what = if !what.is_empty() {
-            what.join("+")
+        let what = if !files.is_empty() {
+            files.join("+")
         } else if arcs > 0 {
             "fence".to_owned()
         } else if rings > 0 {
@@ -1180,7 +1040,11 @@ impl App {
             .iter()
             .filter(|p| matches!(p, PartKind::Fence(_)))
             .count();
-        let mut contents = what.replace('+', ", ");
+        let mut contents = if names.is_empty() {
+            what.clone()
+        } else {
+            names.join(", ")
+        };
         if fences > 0 {
             contents.push_str(if self.doc.project.piece.make.frame {
                 ", with its frame ring"
@@ -1200,14 +1064,15 @@ impl App {
             };
         }
         if arcs > 0 {
+            let arcs = count(arcs, "fence arc");
             contents = if what == "fence" {
-                format!("{arcs} fence arcs")
+                arcs
             } else {
-                format!("{contents}, {arcs} fence arcs")
+                format!("{contents}, {arcs}")
             };
         }
         if spacers > 0 && contents != "spacers" {
-            contents.push_str(&format!(", {spacers} spacers"));
+            contents.push_str(&format!(", {}", count(spacers, "spacer")));
         }
         (format!("{:02}_mandala_{what}.svg", k + 1), contents)
     }
@@ -1218,11 +1083,16 @@ impl App {
         if self.newer_only("export") {
             return;
         }
+        if let Some(off) = self.off_the_bed(self.sheet()) {
+            self.fail(format!("Not exported. {}", off.words));
+            return;
+        }
+        self.use_measured_fits();
         let copies = if self.doc.project.piece.layers.len() == 1 {
             match self.names() {
                 Some(Ok(n)) => n.len(),
                 Some(Err(e)) => {
-                    self.message = e;
+                    self.fail(e);
                     return;
                 }
                 None => self.copies,
@@ -1232,7 +1102,7 @@ impl App {
         };
         self.export_offcuts = io::offcuts_for(&self.material, self.thickness());
         self.engine.send(Msg::ExportSheets {
-            stock: STOCK,
+            stock: self.sheet(),
             copies,
             offcuts: self.export_offcuts.clone(),
             woods: self.woods(),
@@ -1249,27 +1119,38 @@ impl App {
     ) {
         let mut out = io::export_for(&self.export_dir, &self.title());
         let done = self.write_files(&mut out, sheets, glue_maps, steps);
-        self.message = match done {
-            Ok(said) => match out.finish() {
-                Ok(r) => said + &io::export_words(&r),
-                Err(e) => format!("{said} {e}."),
-            },
+        match done {
+            Ok(mut said) => {
+                let n = count(sheets.len(), "sheet");
+                let to = out.dir().join("00_mandala_assembly.html");
+                said.push(match out.finish() {
+                    Ok(r) => io::export_words(&r),
+                    Err(e) => format!("{e}."),
+                });
+                self.exported = said
+                    .iter()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                self.offer(format!("Exported {n}"), notices::Do::Show(to));
+            }
             // Half an export replaces nothing it didn't get to.
             Err(e) => match out.keep_all() {
-                Ok(_) => e,
-                Err(also) => format!("{e} {also}."),
+                Ok(_) => self.fail(e),
+                Err(also) => self.fail(format!("{e} {also}.")),
             },
-        };
+        }
     }
 
-    /// The files of an export; what to say about them, or what went wrong.
+    /// The files of an export; what to say about them, a line for each
+    /// thing, or what went wrong.
     fn write_files(
         &mut self,
         out: &mut Export,
         sheets: &[NestedSheet],
         glue_maps: Vec<ll_export::assembly::GlueMap>,
         steps: Vec<String>,
-    ) -> Result<String, String> {
+    ) -> Result<Vec<String>, String> {
         // Named copies: each name engraved along its ornament's rim.
         let named;
         let sheets = match self.names() {
@@ -1287,7 +1168,7 @@ impl App {
                     .unwrap_or(6_000);
                 let mut docs: Vec<_> = sheets.iter().map(|s| s.doc.clone()).collect();
                 let r = if names.len() > 1 {
-                    ll_engine::names::engrave(piece, STOCK, &names, rim, &mut docs)
+                    ll_engine::names::engrave(piece, self.sheet(), &names, rim, &mut docs)
                 } else {
                     docs.first_mut().map_or(Ok(()), |d| {
                         ll_engine::names::engrave_one(piece, &names[0], rim, d)
@@ -1384,44 +1265,56 @@ impl App {
         let bom = ll_engine::export::bom_priced(
             &self.doc.project.piece,
             sheets,
-            STOCK,
+            self.sheet(),
             self.thickness(),
             &wood_names,
             &prices,
         );
         let html = self.assembly_sheet(files, glue_maps, all, total.clone(), bom);
-        let sheet_msg = match out.write("00_mandala_assembly.html", html.as_bytes()) {
-            Ok(_) => "; the assembly sheet is 00_mandala_assembly.html",
-            Err(_) => "; the assembly sheet couldn't be written",
-        };
-        let mut combs_msg = self.write_combs(out);
-        combs_msg.push_str(&self.write_diffuser(out));
-        combs_msg.push_str(&self.write_printed(out));
-        combs_msg.push_str(&self.write_ring_band(out));
-        combs_msg.push_str(&self.write_keyhole(out));
-        combs_msg.push_str(&self.write_jig(out));
-        combs_msg.push_str(&self.write_frame(out));
-        combs_msg.push_str(&self.write_light_board(out));
-        combs_msg.push_str(&self.write_wled(out));
+        let mut said = vec![format!(
+            "{}, {total} to cut in all (an estimate until a sheet is timed).",
+            count(written, "sheet")
+        )];
+        if self.doc.project.piece.layers.len() > 1 {
+            said.push("Cut them in the order of their numbers: the front first.".to_owned());
+        }
+        said.push(
+            match out.write("00_mandala_assembly.html", html.as_bytes()) {
+                Ok(_) => "How to put it together is in 00_mandala_assembly.html.".to_owned(),
+                Err(e) => format!("The assembly sheet couldn't be written: {e}."),
+            },
+        );
+        said.push(self.write_combs(out));
+        said.push(self.write_diffuser(out));
+        said.push(self.write_printed(out));
+        said.push(self.write_ring_band(out));
+        said.push(self.write_keyhole(out));
+        said.push(self.write_jig(out));
+        said.push(self.write_frame(out));
+        said.push(self.write_light_board(out));
+        said.push(self.write_wled(out));
         let (used, added) = io::save_offcuts(&kept, &self.material, self.thickness());
-        let offcut_msg = match (used, added) {
+        said.push(match (used, added) {
             (0, 0) => String::new(),
             (0, a) => format!(
-                " What's left of {a} sheet(s) is saved for later spacers and fence arcs: keep the leftovers."
+                "What's left of {} is saved for later spacers and fence arcs: keep the leftovers.",
+                count(a, "sheet")
             ),
             (u, _) => format!(
-                " {u} saved offcut(s) take the small parts, saving fresh sheets: the in-offcut files say which leftover goes back on the bed."
+                "The small parts come from {}, saving fresh sheets: the in-offcut files say which leftover goes back on the bed.",
+                count(u, "saved offcut")
             ),
-        };
-        let picture = if self.mockup_on_export {
-            format!(" {}", self.save_picture())
-        } else {
-            String::new()
-        };
-        Ok(format!(
-            "Exported {written} sheet(s) to {}{sheet_msg}. Cut them in file order (front first): {total} of cutting.{combs_msg}{offcut_msg}{picture}",
-            out.dir().display()
-        ))
+        });
+        if self.mockup_on_export {
+            said.push(match self.save_picture() {
+                Ok(path) => {
+                    let name = io::file_name(std::path::Path::new(&path));
+                    format!("The picture is {name}.")
+                }
+                Err(e) => e,
+            });
+        }
+        Ok(said)
     }
 
     /// With edge combs on, writes `combs.3mf` and `comb.stl` beside the
@@ -1467,7 +1360,7 @@ impl App {
             return " The printed frame doesn't fit the printer's bed whole, and only round and rectangular frames are split: use the stacked-ring frame."
                 .to_owned();
         }
-        match ll_engine::frame_print::printed_frame(piece, STOCK, self.thickness()).and_then(
+        match ll_engine::frame_print::printed_frame(piece, self.sheet(), self.thickness()).and_then(
             |made| {
                 for (name, bytes) in &made.files {
                     out.write(name, bytes)?;
@@ -1484,7 +1377,7 @@ impl App {
                 " Print the frame from {files} ({words}).{}",
                 check_words(ll_engine::frame_print::print_check(
                     piece,
-                    STOCK,
+                    self.sheet(),
                     self.thickness()
                 ))
             ),
@@ -1492,7 +1385,6 @@ impl App {
         }
     }
 
-    /// With printed jig corners, writes `jig.3mf` and `jig.stl`.
     /// With a light board behind a backlit piece, writes `light_board.svg`.
     fn write_light_board(&self, out: &mut Export) -> String {
         let piece = &self.doc.project.piece;
@@ -1525,7 +1417,7 @@ impl App {
             height,
             self.thickness(),
             (m.strip.width, m.strip.height),
-            STOCK,
+            self.sheet(),
             kerf,
         )
         .and_then(|docs| {
@@ -1536,8 +1428,9 @@ impl App {
         });
         match baffles {
             Ok(n) => format!(
-                "{board} Cut the pixel baffles from baffles_1.svg… ({} slats on {n} sheet(s)) and paint them black.",
-                slats.len()
+                "{board} Cut the pixel baffles from baffles_1.svg… ({} slats on {}) and paint them black.",
+                slats.len(),
+                count(n, "sheet")
             ),
             Err(e) => format!("{board} The pixel baffles couldn't be written: {e}."),
         }
@@ -1569,12 +1462,13 @@ impl App {
         msg
     }
 
+    /// With printed jig corners, writes `jig.3mf` and `jig.stl`.
     fn write_jig(&self, out: &mut Export) -> String {
         let piece = &self.doc.project.piece;
-        if !ll_engine::jig::jig_asked(piece, STOCK, self.thickness()) {
+        if !ll_engine::jig::jig_asked(piece, self.sheet(), self.thickness()) {
             return String::new();
         }
-        match ll_engine::jig::jig_corners(piece, STOCK, self.thickness()) {
+        match ll_engine::jig::jig_corners(piece, self.sheet(), self.thickness()) {
             Ok(None) => {
                 " The jig corners don't fit the printer's bed: cut the corner locators.".to_owned()
             }
@@ -1598,7 +1492,7 @@ impl App {
     fn write_keyhole(&self, out: &mut Export) -> String {
         let piece = &self.doc.project.piece;
         if !ll_engine::hanger::keyhole_printed(piece)
-            || !ll_engine::export::back_panel(piece, STOCK, self.thickness())
+            || !ll_engine::export::back_panel(piece, self.sheet(), self.thickness())
         {
             return String::new();
         }
@@ -1612,7 +1506,6 @@ impl App {
         }
     }
 
-    /// With a printed diffuser, writes `diffuser.3mf` and `diffuser.stl`.
     /// With a forward ring, writes its band, `ring_band.3mf` and `.stl`.
     fn write_ring_band(&self, out: &mut Export) -> String {
         let piece = &self.doc.project.piece;
@@ -1624,11 +1517,7 @@ impl App {
         }
         match ll_engine::front_ring::printed_band(piece).and_then(|(solid, bytes, words)| {
             out.write("ring_band.3mf", &bytes)?;
-            io::write_bytes(
-                &self.export_dir,
-                "ring_band.stl",
-                &ll_print::stl::stl(&solid),
-            )?;
+            out.write("ring_band.stl", &ll_print::stl::stl(&solid))?;
             Ok(words)
         }) {
             Ok(words) => format!(" Print the forward ring's band from ring_band.3mf ({words})."),
@@ -1677,6 +1566,7 @@ impl App {
         msg
     }
 
+    /// With a printed diffuser, writes `diffuser.3mf` and `diffuser.stl`.
     fn write_diffuser(&self, out: &mut Export) -> String {
         let piece = &self.doc.project.piece;
         if !(piece.make.backlit && piece.make.printed_diffuser) {
@@ -1688,11 +1578,7 @@ impl App {
         }
         match ll_engine::backlit::printed_diffuser(piece).and_then(|(solid, bytes, words)| {
             out.write("diffuser.3mf", &bytes)?;
-            io::write_bytes(
-                &self.export_dir,
-                "diffuser.stl",
-                &ll_print::stl::stl(&solid),
-            )?;
+            out.write("diffuser.stl", &ll_print::stl::stl(&solid))?;
             Ok(words)
         }) {
             Ok(words) => format!(
@@ -1741,7 +1627,7 @@ impl App {
                 || self
                     .front_material()
                     .is_some_and(|f| f.grain_factor_milli > 1_000),
-            software: ll_export::adapter::name(self.software).to_owned(),
+            cutter: self.cutter(),
             material: m.map_or(self.material.clone(), |m| m.name.clone()),
             calibrated: m.is_some_and(|m| {
                 matches!(m.calibration, ll_model::profiles::Calibration::Tested(_))
@@ -1771,7 +1657,7 @@ impl App {
                 .and_then(|f| ll_export::assembly::finish_plan(f, n))
                 .unwrap_or_default(),
             settings: m.map_or_else(Vec::new, |m| {
-                ll_export::assembly::layer_settings(
+                self.cutter().settings(
                     m.speed_um_s,
                     m.passes,
                     matches!(m.calibration, ll_model::profiles::Calibration::Tested(_)),
@@ -1783,1776 +1669,17 @@ impl App {
         })
     }
 
-    /// Switches the left panel, and the canvas with it: Export shows the
-    /// sheets, and back from it, the stack.
-    fn go_to(&mut self, w: Workspace) {
-        let was = std::mem::replace(&mut self.workspace, w);
-        if w == was {
-            return;
-        }
-        let files = matches!(self.view, View::Sheets | View::CutIt);
-        if w == Workspace::Export && !files {
-            self.view = View::Sheets;
-        } else if was == Workspace::Export && files {
-            self.view = View::Stack;
-        }
-    }
-
-    /// The piece's name (click to rename it), whether it's saved, and Save.
-    fn title_row(&mut self, ui: &mut egui::Ui) {
-        let title = self.title();
-        let mut short: String = title.chars().take(36).collect();
-        if short.len() < title.len() {
-            short.push('…');
-        }
-        let name = egui::Button::new(egui::RichText::new(short).heading()).frame(false);
-        if ui
-            .add(name)
-            .on_hover_text(format!("{title}\nClick to rename it"))
-            .clicked()
-        {
-            self.ask_name();
-        }
-        if self.work.newer {
-            ui.weak("to look at only").on_hover_text(
-                "Saved by a newer LL Studio: update LL Studio to change, save or export it",
-            );
-            return;
-        }
-        let unsaved = self.unsaved();
-        if ui
-            .add_enabled(unsaved, egui::Button::new("Save"))
-            .on_hover_text(document::save_words(ui.ctx()))
-            .on_disabled_hover_text("Everything is saved")
-            .clicked()
-        {
-            self.save();
-        }
-        // In a space of its own, so the buttons after it never move.
-        let (state, more) = match self.work.restored {
-            Some(at) => {
-                let min = io::now_ms().saturating_sub(at) / 60_000;
-                let when = document::age(min);
-                (
-                    "restored",
-                    format!("Autosaved {when}, and brought back. It isn't saved yet"),
-                )
-            }
-            None if unsaved => ("unsaved", "There are changes to save".to_owned()),
-            None => ("", String::new()),
-        };
-        let size = egui::vec2(56.0, ui.spacing().interact_size.y);
-        ui.allocate_ui_with_layout(
-            size,
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.set_min_size(size);
-                if !state.is_empty() {
-                    ui.weak(state).on_hover_text(more);
-                }
-            },
-        );
-    }
-
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            if ui
-                .button("Home")
-                .on_hover_text("Close this piece and go to Home")
-                .clicked()
-            {
-                self.leave_for(document::Leave::Home);
-            }
-            self.project_menu(ui);
-            self.title_row(ui);
-            ui.separator();
-            let mut w = self.workspace;
-            for (to, name, hover) in [
-                (Workspace::Design, "Design", "The piece and its wood"),
-                (Workspace::Make, "Make", "What's added to build it: frame, holding, lights, printed parts, finish"),
-                (Workspace::Export, "Export", "The files for the laser and the printer"),
-            ] {
-                ui.selectable_value(&mut w, to, egui::RichText::new(name).strong())
-                    .on_hover_text(hover);
-            }
-            self.go_to(w);
-            ui.separator();
-            let (undo, redo) = document::undo_words(ui.ctx());
-            if ui.button("Undo").on_hover_text(undo).clicked() {
-                self.engine.send(Msg::Undo);
-            }
-            if ui.button("Redo").on_hover_text(redo).clicked() {
-                self.engine.send(Msg::Redo);
-            }
-            if ui
-                .button("Shuffle")
-                .on_hover_text("New seeds for every unlocked layer's pattern: same settings, a different draw (lock a layer in Layers to keep it)")
-                .clicked()
-            {
-                self.send_edit(Edit::Shuffle {
-                    salt: io::now_ms(),
-                });
-            }
-            ui.separator();
-            ui.selectable_value(&mut self.view, View::Stack, "Stack")
-                .on_hover_text("The layers stacked, seen from the front");
-            ui.selectable_value(&mut self.view, View::Exploded, "Exploded")
-                .on_hover_text("Every layer side by side");
-            ui.selectable_value(&mut self.view, View::Render3D, "3D")
-                .on_hover_text("The assembled piece in 3D: drag to turn it, scroll to zoom (D)");
-            ui.selectable_value(&mut self.view, View::Sheets, "Sheets")
-                .on_hover_text("The sheets as they will be cut");
-            ui.selectable_value(&mut self.view, View::CutIt, "Cut it")
-                .on_hover_text("The cutting guide: settings and steps");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .button("New piece…")
-                    .on_hover_text(document::new_words(ui.ctx()))
-                    .clicked()
-                {
-                    self.new_open = true;
-                }
-            });
-        });
-    }
-
+    /// The left panel.
     fn design_panel(&mut self, ui: &mut egui::Ui) {
         match self.workspace {
-            Workspace::Design => {}
-            Workspace::Make => {
-                ui.heading("Make");
-                self.make_section(ui);
-                return;
+            Workspace::Design => {
+                ui.section("Piece", true, |ui| self.piece_section(ui));
+                ui.section("Wood and finish", true, |ui| self.wood_section(ui));
+                self.wall_hint(ui);
             }
-            Workspace::Export => {
-                self.export_section(ui);
-                return;
-            }
+            Workspace::Make => self.make_panel(ui),
+            Workspace::Export => self.export_panel(ui),
         }
-        egui::CollapsingHeader::new(egui::RichText::new("Piece").heading())
-            .id_salt("piece_section")
-            .default_open(true)
-            .show(ui, |ui| self.piece_section(ui));
-        egui::CollapsingHeader::new(egui::RichText::new("Wood").heading())
-            .id_salt("wood_section")
-            .default_open(true)
-            .show(ui, |ui| self.wood_section(ui));
-    }
-
-    /// The wood (and a front in another wood), its calibration, and the
-    /// test-cut results form.
-    fn wood_section(&mut self, ui: &mut egui::Ui) {
-        let material_label = ui.label("Material").id;
-        let ids: Vec<(String, String)> = self
-            .profiles
-            .as_ref()
-            .map(|b| {
-                b.materials
-                    .iter()
-                    .map(|m| (m.id.clone(), m.name.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let current = ids
-            .iter()
-            .find(|(id, _)| *id == self.material)
-            .map_or(self.material.clone(), |(_, n)| n.clone());
-        let mut chosen = None;
-        egui::ComboBox::from_id_salt("material")
-            .selected_text(current)
-            .show_ui(ui, |ui| {
-                for (id, name) in &ids {
-                    if ui.selectable_label(*id == self.material, name).clicked() {
-                        chosen = Some(id.clone());
-                    }
-                }
-            })
-            .response
-            .labelled_by(material_label);
-        if let Some(id) = chosen {
-            self.material = id;
-            self.shell.material = Some(self.material.clone());
-            io::save_shell(&self.shell);
-            self.send_profiles();
-        }
-        if self.doc.project.piece.layers.len() > 1 {
-            let front_label = ui.label("Front layer").id;
-            let shown = self
-                .front_material()
-                .map_or_else(|| "Same wood".to_owned(), |m| m.name);
-            let mut front = None;
-            egui::ComboBox::from_id_salt("front_wood")
-                .selected_text(shown)
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(self.front_material().is_none(), "Same wood")
-                        .clicked()
-                    {
-                        front = Some(None);
-                    }
-                    // Woods for the same laser (their kerf and speeds).
-                    let machine = self
-                        .profiles
-                        .as_ref()
-                        .and_then(|b| b.material(&self.material))
-                        .map(|m| m.machine.clone());
-                    for (id, name) in &ids {
-                        let same_laser = self
-                            .profiles
-                            .as_ref()
-                            .and_then(|b| b.material(id))
-                            .is_some_and(|m| Some(&m.machine) == machine.as_ref());
-                        if *id != self.material
-                            && same_laser
-                            && ui
-                                .selectable_label(self.front_wood.as_ref() == Some(id), name)
-                                .clicked()
-                        {
-                            front = Some(Some(id.clone()));
-                        }
-                    }
-                })
-                .response
-                .on_hover_text("Cut the front layer from another wood (a walnut front on ply): it gets its own sheet and kerf, and every layer is checked for the stricter wood")
-                .labelled_by(front_label);
-            if let Some(f) = front {
-                self.front_wood = f;
-                self.send_profiles();
-            }
-        }
-        if let Some(m) = self
-            .profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material))
-        {
-            let state = match &m.calibration {
-                ll_model::profiles::Calibration::Tested(d) => format!("Tested {d}"),
-                ll_model::profiles::Calibration::Estimated => {
-                    "Estimated (no test cut yet)".to_owned()
-                }
-            };
-            ui.label(state);
-        }
-        self.wall_hint(ui);
-        if ui
-            .button("Enter test-cut results")
-            .on_hover_text("After `ll-cli test-cut mini`: type in what you measured")
-            .clicked()
-        {
-            self.results = Some(crate::results_form::ResultsForm::new(io::today()));
-        }
-    }
-
-    /// When the material asks for thicker walls than the piece has (solid
-    /// wood across the grain), one button thickens every layer's walls as a
-    /// single undo step.
-    fn wall_hint(&mut self, ui: &mut egui::Ui) {
-        let want = self.wood().wall;
-        let thin: Vec<(LayerId, ll_model::ids::BandId)> = self
-            .doc
-            .project
-            .piece
-            .layers
-            .iter()
-            .flat_map(|l| {
-                l.bands
-                    .iter()
-                    .filter_map(move |b| match b.params.get(&ParamKey("wall".into())) {
-                        Some(ParamValue::Len(w)) if w.get() < want => Some((l.id, b.id)),
-                        _ => None,
-                    })
-            })
-            .collect();
-        if thin.is_empty() {
-            return;
-        }
-        if ui
-            .button(format!(
-                "Thicken walls to {} mm for this wood",
-                ll_export::svg::write::mm(want)
-            ))
-            .on_hover_text("Walls that bridge across the grain need this much on solid wood")
-            .clicked()
-        {
-            let g = GestureId(self.next_gesture);
-            self.next_gesture += 1;
-            let v = ParamValue::Len(Um::new_checked(i64::from(want)).unwrap_or(Um::ZERO));
-            let d = self.doc.project.piece.outline.pattern_diameter();
-            let min_gap = self.wood().min_gap;
-            for (layer, band) in thin {
-                // A Flower of Life with thicker walls may need fewer rings
-                // for its petals to open.
-                let rings = self
-                    .doc
-                    .project
-                    .piece
-                    .layers
-                    .iter()
-                    .find(|l| l.id == layer)
-                    .and_then(|l| l.bands.iter().find(|b| b.id == band))
-                    .filter(|b| b.family == "flower")
-                    .and_then(|b| {
-                        let rim = match b.params.get(&ParamKey("rim".into())) {
-                            Some(ParamValue::Len(r)) => r.get(),
-                            _ => 18_000,
-                        };
-                        let have = match b.params.get(&ParamKey("generations".into())) {
-                            Some(ParamValue::Int(g)) => *g,
-                            _ => 1,
-                        };
-                        let fits = ll_gen::recipe::flower_generations(d, rim, want, min_gap)?;
-                        (i64::from(fits) < have).then_some(fits)
-                    });
-                self.gesture = Some(g);
-                self.send_edit(Edit::SetParam {
-                    layer,
-                    band,
-                    key: ParamKey("wall".into()),
-                    value: v.clone(),
-                });
-                if let Some(fits) = rings {
-                    self.send_edit(Edit::SetParam {
-                        layer,
-                        band,
-                        key: ParamKey("generations".into()),
-                        value: ParamValue::Int(i64::from(fits)),
-                    });
-                }
-            }
-            self.gesture = None;
-            self.engine.send(Msg::GestureEnd(g));
-        }
-    }
-
-    /// Make options (UI_DESIGN §4.5): what gets added for building the piece.
-    fn make_section(&mut self, ui: &mut egui::Ui) {
-        let piece = &Arc::clone(&self.doc.project.piece);
-        let glued = piece.assembly == ll_model::project::Assembly::Glued;
-        let mut m = piece.make.clone();
-        let stacked = piece.layers.len() > 1;
-        // No printer: the printed parts aren't offered.
-        let printer = self.shell.printer.as_deref() != Some("none");
-        let mut new_gaps: Option<Vec<i32>> = None;
-        if stacked {
-            egui::CollapsingHeader::new("Marks and tabs")
-                .default_open(true)
-                .show(ui, |ui| {
-                ui.checkbox(&mut m.labels, "Layer numbers")
-                    .on_hover_text("Scored at the bottom of each rim, except the front (1 = back)");
-                ui.checkbox(&mut m.tabs, "Micro-tabs")
-                    .on_hover_text("Each layer behind the front stays in its sheet by 4 small uncut tabs until you cut it free");
-                });
-        }
-        if stacked {
-            egui::CollapsingHeader::new("Frame and hanging")
-                .default_open(true)
-                .show(ui, |ui| {
-                ui.checkbox(&mut m.frame, "Stacked-ring frame")
-                    .on_hover_text("A frame that stays on the piece: an 8 mm ring cut around every layer, plain rings to the stack's depth and a front lip, glued in a stack. Needs room for the ring on the sheet");
-                if printer && !m.backlit {
-                    let was = m.printed_frame;
-                    ui.checkbox(&mut m.printed_frame, "Printed frame")
-                        .on_hover_text("The frame printed (lip and walls) instead of cut as rings: in one piece up to 229 mm (frame.3mf), and for bigger round or rectangular pieces in pieces joined by half-laps and filament pins, packed onto as few plates as they fit. With edge combs, the combs stand in notches in its walls and the lip holds the front layer, so nothing needs glue");
-                    if m.printed_frame && !was {
-                        m.frame = false;
-                    } else if m.frame {
-                        m.printed_frame = false;
-                    }
-                } else {
-                    m.printed_frame = false;
-                }
-                if m.printed_frame {
-                    let mut wall = f64::from(ll_engine::frame_print::wall(piece)) / 1_000.0;
-                    ui.horizontal(|ui| {
-                        let l = ui.label("Frame wall").id;
-                        if ui
-                            .add(
-                                egui::DragValue::new(&mut wall)
-                                    .speed(0.5)
-                                    .range(6.0..=20.0)
-                                    .suffix(" mm"),
-                            )
-                            .labelled_by(l)
-                            .on_hover_text("The printed frame's wall thickness (8 mm unless you change it): thicker is stiffer and wider round the piece")
-                            .changed()
-                        {
-                            #[expect(clippy::cast_possible_truncation, reason = "6–20 mm")]
-                            let um = (wall * 1_000.0).round() as i32;
-                            m.frame_wall_um = (um != ll_print::frame::WALL).then_some(um);
-                        }
-                    });
-                    let mut on = m.frame_chamfer_um.is_some();
-                    let mut c = f64::from(m.frame_chamfer_um.unwrap_or(1_000)) / 1_000.0;
-                    ui.horizontal(|ui| {
-                        let mut changed = ui
-                            .checkbox(&mut on, "Chamfered front edge")
-                            .on_hover_text("Bevels the frame's front outer edge at 45°: it prints face down without supports, and stops the first layer's squash showing")
-                            .changed();
-                        if on {
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut c)
-                                        .speed(0.1)
-                                        .range(0.4..=3.0)
-                                        .suffix(" mm"),
-                                )
-                                .on_hover_text("How far the bevel goes in, and up, from the edge")
-                                .changed();
-                        }
-                        if changed {
-                            #[expect(clippy::cast_possible_truncation, reason = "0.4–3 mm")]
-                            let um = (c * 1_000.0).round() as i32;
-                            m.frame_chamfer_um = on.then_some(um);
-                        }
-                    });
-                } else {
-                    m.frame_wall_um = None;
-                    m.frame_chamfer_um = None;
-                }
-                if m.frame || m.printed_frame {
-                    let deep = ll_engine::frame_print::frame_depth(piece, self.thickness())
-                        >= ll_print::frame::INSERT_MIN_DEPTH
-                        && ll_engine::export::back_fits(piece, STOCK);
-                    ui.add_enabled(m.frame || deep, egui::Checkbox::new(&mut m.frame_back, "Back panel and hanger"))
-                        .on_hover_text(if m.frame {
-                            "A back panel glued to the frame's back ring, with a doubled keyhole hanger plate on it to hang the piece by".to_owned()
-                        } else {
-                            format!("A laser back panel screwed to the printed frame's back edge with M3 screws into heat-set inserts (pockets in the walls), holding the stack in without glue, with a doubled keyhole hanger plate on it to hang the piece by. Needs a stack at least {} mm deep, and the panel (the frame's outer edge) must fit the sheet", ll_export::svg::write::mm(ll_print::frame::INSERT_MIN_DEPTH))
-                        });
-                    if m.printed_frame && !deep {
-                        m.frame_back = false;
-                    }
-                    if m.frame_back && printer {
-                        ui.checkbox(&mut m.printed_keyhole, "Printed keyhole insert")
-                            .on_hover_text("One printed PETG keyhole insert instead of the two laser hanger plates. Export writes keyhole.3mf; glue it on with epoxy or CA");
-                    } else {
-                        m.printed_keyhole = false;
-                    }
-                } else {
-                    m.frame_back = false;
-                    m.printed_keyhole = false;
-                }
-                        });
-        }
-        if stacked {
-            egui::CollapsingHeader::new("Holding the layers")
-                .default_open(true)
-                .show(ui, |ui| {
-                if !glued && stacked && printer {
-                    let was = m.combs;
-                    ui.checkbox(&mut m.combs, "Edge combs (3D printed)")
-                        .on_hover_text("Four printed combs hold the layers by their rims instead of spacer discs, each slot fitted to its layer. Export writes combs.3mf for Bambu Studio. Not with the stacked-ring frame, which goes where the combs stand; with the printed frame they lock into notches in its walls");
-                    if m.combs && !was {
-                        m.frame = false;
-                        if !m.printed_frame {
-                            m.frame_back = false;
-                        }
-                    } else if m.frame {
-                        m.combs = false;
-                    }
-                    if m.combs {
-                        ui.checkbox(&mut m.comb_ribs, "Crush ribs in the comb slots")
-                            .on_hover_text("Each slot 0.3 mm wider with a 0.3 mm rib on each wall that crushes as the layer goes in, so a sheet up to 0.3 mm thinner or thicker than its slot still holds. For ply that varies, or when you haven't measured each sheet");
-                    } else {
-                        m.comb_ribs = false;
-                    }
-                } else {
-                    m.combs = false;
-                }
-                if glued && stacked {
-                    ui.checkbox(&mut m.pins, "Registration pins")
-                        .on_hover_text("2 holes for 3 mm dowel in every layer behind the front; they only fit one way round");
-                    ui.checkbox(&mut m.glue_map, "Glue zones and map")
-                        .on_hover_text(
-                            "Engraves where the glue goes and prints a glue map on the assembly sheet",
-                        );
-                    ui.checkbox(&mut m.fence, "Outline fence")
-                        .on_hover_text("An 8 mm ring cut around each layer behind the front: stack the rings on a board to hold the outline while gluing. A round piece too big for a whole ring on the sheet gets it in arcs, glued in courses like brickwork");
-                    if m.fence && printer {
-                        ui.checkbox(&mut m.printed_jig, "Printed jig corners")
-                            .on_hover_text("Where the piece is too big for a whole fence ring and isn't round, print 2 corners as tall as the courses instead of cutting a pair of corner locators per layer. Export writes jig.3mf");
-                    } else {
-                        m.printed_jig = false;
-                    }
-                }
-                });
-        }
-        if stacked || m.backlit {
-            egui::CollapsingHeader::new("Lights")
-                .default_open(m.backlit || !m.led_rings.is_empty())
-                .show(ui, |ui| {
-                if m.backlit && printer {
-                    let t = ll_export::svg::write::mm(
-                        self.shell
-                            .diffuser_um
-                            .unwrap_or(ll_print::diffuser::THICKNESS),
-                    );
-                    ui.checkbox(&mut m.printed_diffuser, "Printed diffuser")
-                        .on_hover_text(format!("Print the diffuser in white PLA ({t} mm, solid; set in Preferences from the thickness coupon) instead of buying opal acrylic, where it fits the printer's bed. Export writes diffuser.3mf"));
-                }
-                if m.backlit {
-                    let l = ui.label("Light board").id;
-                    egui::ComboBox::from_id_salt("backlight")
-                        .selected_text(m.backlight_strip.as_deref().unwrap_or("none"))
-                        .show_ui(ui, |ui| {
-                            if ui.selectable_label(m.backlight_strip.is_none(), "none").clicked() {
-                                m.backlight_strip = None;
-                            }
-                            let mut last = "";
-                            for st in ll_model::led::STRIPS.iter().filter(|s| s.per_metre > 0) {
-                                let (line, rest) = st.name.split_once(", ").unwrap_or((st.name, ""));
-                                if line != last {
-                                    ui.separator();
-                                    ui.strong(line);
-                                    last = line;
-                                }
-                                if ui
-                                    .selectable_label(m.backlight_strip.as_deref() == Some(st.id), rest)
-                                    .on_hover_text(st.id)
-                                    .clicked()
-                                {
-                                    m.backlight_strip = Some(st.id.to_owned());
-                                }
-                            }
-                        })
-                        .response
-                        .labelled_by(l)
-                        .on_hover_text("A laser-cut light board behind the diffuser, with runs of this strip clipped to the piece's shape and scored on it, one LED pitch apart, 1.5× that behind the diffuser. Export writes light_board.svg");
-                    if m.backlight_strip.is_some() {
-                        ui.checkbox(&mut m.baffles, "Pixel baffles")
-                            .on_hover_text("An egg-crate of slats between the light board's LEDs, up to the diffuser, so each LED lights its own square: a crisp pixel look instead of an even glow. Export writes baffles_1.svg…; paint them black");
-                        mm_setting(
-                            ui,
-                            "Board distance",
-                            &mut m.backlight_distance_um,
-                            (
-                                ll_model::project::BACKLIGHT_DISTANCE_RANGE,
-                                ll_engine::backlight::of(piece).map_or(25_000, |b| b.distance),
-                            ),
-                            "The light board's distance behind the diffuser: 1.5 × the LED pitch unless you set it; print-coupon --diffuser-distance shows which looks even with your strip",
-                        );
-                    } else {
-                        m.backlight_distance_um = None;
-                        m.baffles = false;
-                    }
-                } else {
-                    m.backlight_strip = None;
-                    m.backlight_distance_um = None;
-                    m.baffles = false;
-                }
-                // The washes: a strip under the printed frame's lip, and one in a
-                // bay behind the back layer.
-                if m.printed_frame {
-                    strip_picker(
-                        ui,
-                        "Front wash",
-                        &mut m.front_wash,
-                        "A ring of LED strip in a bay in front of the front layer, under the printed frame's lip, facing in, so its light washes across the front face. The bay is the strip's width and the LED clearance either side; the lip widens to hide a tall strip; the front layer stands off the lip on 6 pads, or on the combs' long front fingers",
-                    );
-                    let had_ring = m.front_ring.is_some();
-                    strip_picker(
-                        ui,
-                        "Forward ring",
-                        &mut m.front_ring,
-                        "A ring of LED strip lying flat in a channel in the printed frame's walls round the front layer, its LEDs facing forward through a printed white band (ring_band.3mf) set flush in the frame's face: a glowing border round the piece. The walls widen for the channel (16 mm for a 10 mm strip, more with combs) and the frame deepens to at least the channel's floor. A frame printed in one piece only; it takes the front wash's place",
-                    );
-                    // Both light the front: the one just picked wins.
-                    if m.front_ring.is_some() && !had_ring {
-                        m.front_wash = None;
-                    } else if m.front_wash.is_some() {
-                        m.front_ring = None;
-                    }
-                    if m.front_ring.is_some() {
-                        mm_setting(
-                            ui,
-                            "Ring standoff",
-                            &mut m.ring_standoff_um,
-                            (
-                                ll_model::project::RING_STANDOFF_RANGE,
-                                ll_engine::front_ring::standoff(piece),
-                            ),
-                            "How far the forward ring's LEDs sit behind its band: 10 mm unless you set it; print-coupon --diffuser-distance shows which looks even with your strip. The frame deepens with it",
-                        );
-                    } else {
-                        m.ring_standoff_um = None;
-                    }
-                    strip_picker(
-                        ui,
-                        "Edge-lit back",
-                        &mut m.back_wash,
-                        "A ring of LED strip in a bay behind the back layer, on the printed frame's walls, facing in, lighting the back panel's whitened face so the glow comes back through the lace. The frame gets deeper by the bay; the combs' back fingers reach across it to the panel",
-                    );
-                } else {
-                    m.front_wash = None;
-                    m.front_ring = None;
-                    m.back_wash = None;
-                }
-                // Each gap's depth and its LED ring, if any.
-                if let ll_model::project::Assembly::Spaced { gap } = piece.assembly
-                    && piece.layers.len() > 1
-                {
-                    ui.label("Gaps and LED rings").on_hover_text("Each gap between two layers, back to front, at its own depth, and a ring of LEDs in it if you like: a strip stuck on its edge round the inside of the frame wall or the comb spines, facing in. Picking a strip makes its gap deep enough for it (its width and 1 mm each side). Widths are nominal: measure yours");
-                    if m.printed_frame && !m.led_rings.is_empty() {
-                        ui.checkbox(&mut m.ring_grooves, "Ring grooves")
-                            .on_hover_text("A groove round the printed frame's wall at each ring, as deep as the strip is tall and 0.3 mm wider: the strip presses in, flush with the wall, and stays put without tape. With a back panel the wall thickens so the insert pockets keep clear of the grooves");
-                    } else {
-                        m.ring_grooves = false;
-                    }
-                    let mut clear = f64::from(m.led_clearance()) / 1_000.0;
-                    ui.horizontal(|ui| {
-                        let l = ui.label("LED clearance").id;
-                        if ui
-                            .add(
-                                egui::DragValue::new(&mut clear)
-                                    .speed(0.1)
-                                    .range(0.0..=10.0)
-                                    .suffix(" mm"),
-                            )
-                            .labelled_by(l)
-                            .on_hover_text(
-                                "Room left either side of a strip in its gap (1 mm unless you change it)",
-                            )
-                            .changed()
-                        {
-                            #[expect(clippy::cast_possible_truncation, reason = "0–10 mm")]
-                            let um = (clear * 1_000.0).round() as i32;
-                            m.led_clearance_um = Some(um);
-                        }
-                    });
-                    let clearance = m.led_clearance();
-                    let mut gaps = piece.gap_list();
-                    let mut changed = false;
-                    for (k, depth) in gaps.iter_mut().enumerate() {
-                        let k32 = u32::try_from(k).unwrap_or(0);
-                        ui.horizontal(|ui| {
-                            let row = ui.label(format!("{}–{}", k + 1, k + 2)).id;
-                            let mut mm = f64::from(*depth) / 1_000.0;
-                            if ui
-                                .add(
-                                    egui::DragValue::new(&mut mm)
-                                        .speed(0.5)
-                                        .range(1.0..=100.0)
-                                        .suffix(" mm"),
-                                )
-                                .labelled_by(row)
-                                .changed()
-                            {
-                                #[expect(clippy::cast_possible_truncation, reason = "1–100 mm")]
-                                let um = (mm * 1_000.0).round() as i32;
-                                *depth = um;
-                                changed = true;
-                            }
-                            let ring = m.led_rings.iter().find(|r| r.gap == k32).cloned();
-                            let now = ring.as_ref().map(|r| match r.width_um {
-                                Some(w) => format!("{} mm strip", ll_export::svg::write::mm(w)),
-                                None => r.strip.clone(),
-                            });
-                            egui::ComboBox::from_id_salt(("led_ring", k))
-                                .selected_text(now.as_deref().unwrap_or("no LEDs"))
-                                .show_ui(ui, |ui| {
-                                    if ui.selectable_label(now.is_none(), "no LEDs").clicked() {
-                                        m.led_rings.retain(|r| r.gap != k32);
-                                    }
-                                    // Grouped by line: the name up to its first comma.
-                                    let mut last = "";
-                                    for st in ll_model::led::STRIPS {
-                                        let (line, rest) =
-                                            st.name.split_once(", ").unwrap_or((st.name, ""));
-                                        if line != last {
-                                            ui.separator();
-                                            ui.strong(line);
-                                            last = line;
-                                        }
-                                        if ui
-                                            .selectable_label(now.as_deref() == Some(st.id), rest)
-                                            .on_hover_text(format!("{} ({}); {}", st.name, st.id, st.note))
-                                            .clicked()
-                                        {
-                                            m.led_rings.retain(|r| r.gap != k32);
-                                            m.led_rings.push(ll_model::led::Ring {
-                                                gap: k32,
-                                                strip: st.id.to_owned(),
-                                                width_um: None,
-                                            });
-                                            m.led_rings.sort_by_key(|r| r.gap);
-                                            if *depth < st.gap_with(clearance) {
-                                                *depth = st.gap_with(clearance);
-                                                changed = true;
-                                            }
-                                        }
-                                    }
-                                    ui.separator();
-                                    let custom = ring.as_ref().is_some_and(|r| r.width_um.is_some());
-                                    if ui
-                                        .selectable_label(custom, "Another strip, by its width")
-                                        .clicked()
-                                        && !custom
-                                    {
-                                        m.led_rings.retain(|r| r.gap != k32);
-                                        m.led_rings.push(ll_model::led::Ring {
-                                            gap: k32,
-                                            strip: "custom".to_owned(),
-                                            width_um: Some(10_000),
-                                        });
-                                        m.led_rings.sort_by_key(|r| r.gap);
-                                        if *depth < 10_000 + 2 * clearance {
-                                            *depth = 10_000 + 2 * clearance;
-                                            changed = true;
-                                        }
-                                    }
-                                })
-                                .response
-                                .labelled_by(row)
-                                .on_hover_text(format!("LED ring in gap {}", k + 1));
-                            // A strip given by its width: the width, 2–40 mm.
-                            if let Some(r) = m
-                                .led_rings
-                                .iter_mut()
-                                .find(|r| r.gap == k32 && r.width_um.is_some())
-                            {
-                                let mut w = f64::from(r.width_um.unwrap_or(10_000)) / 1_000.0;
-                                if ui
-                                    .add(
-                                        egui::DragValue::new(&mut w)
-                                            .speed(0.1)
-                                            .range(2.0..=40.0)
-                                            .suffix(" mm wide"),
-                                    )
-                                    .labelled_by(row)
-                                    .changed()
-                                {
-                                    #[expect(clippy::cast_possible_truncation, reason = "2–40 mm")]
-                                    let um = (w * 1_000.0).round() as i32;
-                                    r.width_um = Some(um);
-                                    let need = um + 2 * clearance;
-                                    if *depth < need {
-                                        *depth = need;
-                                        changed = true;
-                                    }
-                                }
-                            }
-                            if let Some(st) = ring.as_ref().and_then(ll_model::led::Ring::strip)
-                                && *depth < st.gap_with(clearance)
-                            {
-                                ui.label(format!(
-                                    "too shallow: needs {} mm",
-                                    ll_export::svg::write::mm(st.gap_with(clearance))
-                                ));
-                            }
-                        });
-                    }
-                    if changed {
-                        new_gaps = Some(
-                            gaps.iter()
-                                .map(|&g| if g == gap.get() { 0 } else { g })
-                                .collect(),
-                        );
-                    }
-                }
-                let lit = !m.led_rings.is_empty()
-                    || m.front_wash.is_some()
-                    || m.front_ring.is_some()
-                    || m.back_wash.is_some()
-                    || m.backlight_strip.is_some();
-                if lit {
-                    let l = ui.label("WLED board").id;
-                    let now = m.led_controller();
-                    egui::ComboBox::from_id_salt("wled_board")
-                        .selected_text(now.name)
-                        .show_ui(ui, |ui| {
-                            for c in ll_model::led::CONTROLLERS {
-                                if ui
-                                    .selectable_label(now.id == c.id, c.name)
-                                    .on_hover_text(format!(
-                                        "WLED 0.15: {} LED outputs, {} segments",
-                                        c.outputs, c.segments
-                                    ))
-                                    .clicked()
-                                {
-                                    m.led_controller = (c.id != ll_model::led::CONTROLLERS[0].id)
-                                        .then(|| c.id.to_owned());
-                                }
-                            }
-                        })
-                        .response
-                        .labelled_by(l)
-                        .on_hover_text("The ESP board WLED runs on: Export writes wled/ with its settings, presets, depth map and a wled-effects-studio project, checked against this board's outputs and segments");
-                }
-                if !(m.backlit && printer) {
-                    m.printed_diffuser = false;
-                }
-                });
-        }
-        if let Some(g) = new_gaps {
-            let mut list: Vec<Um> = g
-                .into_iter()
-                .map(|v| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO))
-                .collect();
-            if list.iter().all(|u| u.get() == 0) {
-                list.clear();
-            }
-            self.send_edit(Edit::SetGaps(list));
-        }
-        if printer {
-            egui::CollapsingHeader::new("Printed parts")
-                .default_open(false)
-                .show(ui, |ui| {
-                if printer && (m.combs || m.printed_frame || m.printed_jig) {
-                    let now = ll_engine::filament::structural(piece).name.to_string();
-                    let text = self.print_filament.get_or_insert_with(|| now.clone());
-                    let l = ui.label("Printed parts filament").id;
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(text)
-                                .desired_width(200.0)
-                                .hint_text("PLA Basic Jade White"),
-                        )
-                        .labelled_by(l)
-                        .on_hover_text("The filament and colour the combs, printed frame and jig corners print in: Bambu PLA Basic Black, Bambu PLA Basic Jade White or Bambu PETG HF Black, or any colour in your Bambu Studio's catalogue by its name (PLA Matte Ash Gray). The BOM, estimates, steps and 3MF follow it");
-                        if ui.button("Use").clicked() {
-                            match io::pick_filament(text) {
-                                Ok(f) => {
-                                    self.print_filament_result = format!("Printing in {}.", f.name);
-                                    *text = f.name.to_string();
-                                    m.print_filament = (f != ll_print::printer::PLA_BASIC_BLACK)
-                                        .then(|| ll_engine::filament::record(&f));
-                                }
-                                Err(e) => self.print_filament_result = format!("{e}."),
-                            }
-                        }
-                    });
-                    if !self.print_filament_result.is_empty() {
-                        ui.label(&self.print_filament_result);
-                    }
-                }
-                // A mixed stack: layers printed instead of cut, and the colour
-                // relief (both need the printer).
-                if printer && stacked && ll_engine::relief::fits(piece) {
-                    ui.horizontal(|ui| {
-                        ui.label("Print layers").on_hover_text("Layers printed as plates as thick as the wood, instead of cut (1 = back): they drop out of the cut files and Export writes LN_plate.3mf for each, in the structural filament (Preferences) or Jade White");
-                        for i in 0..piece.layers.len() {
-                            let mut on = m.printed(i).is_some();
-                            if ui.toggle_value(&mut on, (i + 1).to_string()).changed() {
-                                m.printed_layers
-                                    .retain(|l| usize::try_from(l.layer).is_ok_and(|k| k != i));
-                                if on {
-                                    let f = m.print_filament.clone().unwrap_or_else(|| {
-                                        ll_engine::filament::record(
-                                            &ll_print::printer::PLA_BASIC_JADE_WHITE,
-                                        )
-                                    });
-                                    m.printed_layers.push(ll_model::project::PrintedLayer {
-                                        layer: u32::try_from(i).unwrap_or(0),
-                                        filament: f,
-                                    });
-                                }
-                            }
-                        }
-                    });
-                    ui.checkbox(&mut m.relief, "Colour relief").on_hover_text("Export also writes relief.3mf: the whole piece as one print, face up, a band of colour per layer (each filled in under the layers in front, so nothing overhangs; one filament change per layer). Give each band its filament in the slicer");
-                } else {
-                    m.printed_layers.clear();
-                    m.relief = false;
-                }
-                });
-        }
-        {
-            egui::CollapsingHeader::new("Finish")
-                .default_open(true)
-                .show(ui, |ui| {
-                let stain = ui.label("Stain plan").id;
-                egui::ComboBox::from_id_salt("finish")
-                    .selected_text(self.finish.unwrap_or("none"))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.finish, None, "none");
-                        for f in ["tunnel", "ombre", "alternate"] {
-                            ui.selectable_value(&mut self.finish, Some(f), f);
-                        }
-                    })
-                    .response
-                    .on_hover_text("Printed on the assembly sheet: tunnel = dark back to light front, ombre = the reverse, alternate = dark and light by turns")
-                    .labelled_by(stain);
-                });
-        }
-        // The printer's measured fit and diffuser thickness (Preferences)
-        // are recorded in the piece, so its exports and 3D view use them.
-        if m.combs && self.shell.comb_fit_um.is_some() {
-            m.comb_fit_um = self.shell.comb_fit_um;
-        }
-        if m.printed_diffuser && self.shell.diffuser_um.is_some() {
-            m.diffuser_um = self.shell.diffuser_um;
-        }
-        if m.printed_frame && self.shell.frame_joint_um.is_some() {
-            m.frame_joint_um = self.shell.frame_joint_um;
-        }
-        if m.printed_frame && m.frame_back && self.shell.insert_hole_um.is_some() {
-            m.insert_hole_um = self.shell.insert_hole_um;
-        }
-        normalise_make(&mut m, piece, self.thickness(), printer);
-        if m != piece.make {
-            self.send_edit(Edit::SetMake(Box::new(m)));
-        }
-    }
-
-    /// One parameter row; returns a new value when it changed.
-    fn param_widget(
-        &mut self,
-        ui: &mut egui::Ui,
-        family: &str,
-        key: &ParamKey,
-        value: &ParamValue,
-        label: egui::Id,
-    ) -> Option<ParamValue> {
-        let resp_value;
-        let resp = match value {
-            ParamValue::Int(v) => {
-                let mut x = *v;
-                let r = if matches!(key.0.as_str(), "twist" | "phase" | "rotation") {
-                    // Millidegrees, shown in degrees.
-                    let mut deg = x as f64 / 1_000.0;
-                    let r = ui.add(egui::DragValue::new(&mut deg).speed(0.5).suffix("°"));
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        reason = "a twist of ±180 000 millidegrees fits i64"
-                    )]
-                    let md = (deg * 1_000.0).round() as i64;
-                    x = md;
-                    r
-                } else {
-                    ui.add(egui::DragValue::new(&mut x).speed(0.1))
-                };
-                resp_value = (x != *v).then_some(ParamValue::Int(x));
-                r
-            }
-            ParamValue::Len(um) => {
-                let mut mm = f64::from(um.get()) / 1_000.0;
-                let r = ui.add(egui::DragValue::new(&mut mm).speed(0.1).suffix(" mm"));
-                resp_value = Um::from_mm_f64(mm)
-                    .ok()
-                    .filter(|n| n != um)
-                    .map(ParamValue::Len);
-                r
-            }
-            ParamValue::Text(t) if key.0 == "motifs" => {
-                // One drop-down per band (innermost first), plus add/remove.
-                const MOTIFS: [&str; 10] = ll_gen::rosette::Motif::NAMES;
-                let mut list: Vec<String> = t.split(',').map(str::to_owned).collect();
-                let mut changed = false;
-                let r = ui
-                    .horizontal_wrapped(|ui| {
-                        for (k, m) in list.iter_mut().enumerate() {
-                            egui::ComboBox::from_id_salt(("motif", k))
-                                .selected_text(m.clone())
-                                .width(70.0)
-                                .show_ui(ui, |ui| {
-                                    for o in MOTIFS {
-                                        if ui.selectable_label(m == o, o).clicked() && m != o {
-                                            *m = o.to_owned();
-                                            changed = true;
-                                        }
-                                    }
-                                })
-                                .response
-                                .on_hover_text(format!("Band {} from the centre", k + 1));
-                        }
-                        if list.len() < 6
-                            && ui.small_button("+").on_hover_text("Add a band").clicked()
-                        {
-                            let next = MOTIFS[list.len() % MOTIFS.len()].to_owned();
-                            list.push(next);
-                            changed = true;
-                        }
-                        if list.len() > 1
-                            && ui
-                                .small_button("-")
-                                .on_hover_text("Remove the outer band")
-                                .clicked()
-                        {
-                            list.pop();
-                            changed = true;
-                        }
-                    })
-                    .response;
-                resp_value = changed.then(|| ParamValue::Text(list.join(",")));
-                r
-            }
-            ParamValue::Text(t) => {
-                let options: &[&str] = match (family, key.0.as_str()) {
-                    (_, "motif") => &["lens", "drop"],
-                    ("truchet", "fill") => &["all", "two-colour"],
-                    ("truchet", "bridges") => &["grid", "corners"],
-                    ("kumiko", "pattern") => &ll_gen::kumiko::Pattern::NAMES,
-                    ("islamic", "tiling") => &ll_gen::islamic::Tiling::NAMES,
-                    ("shape", "folk") => &ll_gen::folk::NAMES,
-                    ("moire", "form") => &["lines", "rings", "spokes", "waves"],
-                    ("fractal", "kind") => &["carpet", "triangle"],
-                    ("julia", "c") => &ll_gen::julia::NAMES,
-                    ("julia", "form") => &["web", "window", "set"],
-                    (_, "fill") => &["petals", "all"],
-                    _ => &[],
-                };
-                if let Some((w, h)) = grid_size(t) {
-                    // A picture or a heightmap kept in the piece (a
-                    // photo's brightness, real ground): not for typing.
-                    let r = ui.weak(format!("picture data, {w} × {h} samples"));
-                    resp_value = None;
-                    r
-                } else if options.is_empty() {
-                    // Free text (a shape's expression): a draft while you
-                    // type, applied on Enter or on leaving the field.
-                    let id = ui.make_persistent_id(("text-edit", family, key.0.clone()));
-                    let mut draft: String = ui
-                        .data_mut(|d| d.get_temp::<String>(id))
-                        .unwrap_or_else(|| t.clone());
-                    let r = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(280.0));
-                    if r.changed() {
-                        ui.data_mut(|d| d.insert_temp(id, draft.clone()));
-                    }
-                    let commit = r.lost_focus();
-                    if commit {
-                        ui.data_mut(|d| d.remove::<String>(id));
-                    }
-                    resp_value = (commit && draft != *t).then_some(ParamValue::Text(draft));
-                    r
-                } else {
-                    let mut pick = None;
-                    let r = egui::ComboBox::from_id_salt(("text", key.0.clone()))
-                        .selected_text(t.clone())
-                        .show_ui(ui, |ui| {
-                            for o in options {
-                                let r = ui.selectable_label(t == o, *o);
-                                // A folk preset credits its tradition.
-                                let r = match ll_gen::folk::preset(o) {
-                                    Some(p) if key.0 == "folk" => r.on_hover_text(p.credit),
-                                    _ => r,
-                                };
-                                if r.clicked() {
-                                    pick = Some(ParamValue::Text((*o).to_owned()));
-                                }
-                            }
-                        })
-                        .response;
-                    let r = match ll_gen::folk::preset(t) {
-                        Some(p) if key.0 == "folk" => r.on_hover_text(p.credit),
-                        _ => r,
-                    };
-                    resp_value = pick.filter(|p| p != value);
-                    r
-                }
-            }
-            ParamValue::Bool(b) => {
-                let mut x = *b;
-                let r = ui.checkbox(&mut x, "");
-                resp_value = (x != *b).then_some(ParamValue::Bool(x));
-                r
-            }
-        };
-        let resp = resp.labelled_by(label);
-        // Gestures: a drag is one undo step and evaluates Coarse until it ends.
-        if resp.drag_started() {
-            self.gesture = Some(GestureId(self.next_gesture));
-            self.next_gesture += 1;
-        }
-        if resp.drag_stopped()
-            && let Some(g) = self.gesture.take()
-        {
-            self.engine.send(Msg::GestureEnd(g));
-        }
-        resp_value
-    }
-
-    /// Errors and notes in plain words, worst first. Clicking one selects its
-    /// layer; a note is accepted ("cut as is") with its checkbox, which the
-    /// export needs for every note (an undoable edit, saved with the project).
-    fn issues_panel(&mut self, ui: &mut egui::Ui) {
-        let Some((_, _, e)) = &self.eval else {
-            return;
-        };
-        let mut list: Vec<_> = e
-            .issues
-            .iter()
-            .filter(|i| i.finding.code.severity() != Severity::Info)
-            .cloned()
-            .collect();
-        if list.is_empty() {
-            self.checks_focus = false;
-            return;
-        }
-        list.sort_by_key(|i| (i.finding.code.severity() != Severity::Hard, i.index));
-        ui.separator();
-        let heading = ui.heading("Checks");
-        if self.checks_focus {
-            heading.scroll_to_me(Some(egui::Align::TOP));
-            self.checks_focus = false;
-        }
-        let notes: Vec<_> = list
-            .iter()
-            .filter(|i| i.finding.code.severity() == Severity::Advisory)
-            .map(|i| i.id)
-            .collect();
-        let unacked = notes
-            .iter()
-            .filter(|id| !self.doc.acks.contains_key(id))
-            .count();
-        if unacked > 0 {
-            ui.label(format!(
-                "{unacked} note(s) to look at. Accept each one you're happy to cut as is."
-            ));
-            if ui
-                .button("Accept all notes")
-                .on_hover_text("Cut as is: every note on this piece")
-                .clicked()
-            {
-                for id in notes.iter().filter(|id| !self.doc.acks.contains_key(id)) {
-                    self.engine.send(Msg::Ack {
-                        issue: *id,
-                        at: io::now_iso(),
-                    });
-                }
-            }
-        }
-        egui::ScrollArea::vertical()
-            .max_height(360.0)
-            .show(ui, |ui| {
-                for issue in &list {
-                    let hard = issue.finding.code.severity() == Severity::Hard;
-                    let (x, y) = (issue.finding.at.x, issue.finding.at.y);
-                    let text = format!(
-                        "Layer {}: {} (near {}, {} mm)",
-                        issue.index + 1,
-                        issue.finding.code.words(),
-                        ll_export::svg::write::mm(x),
-                        ll_export::svg::write::mm(y)
-                    );
-                    ui.horizontal_wrapped(|ui| {
-                        if hard {
-                            ui.colored_label(Color32::from_rgb(0xd0, 0x30, 0x30), "Error");
-                        } else {
-                            let mut ok = self.doc.acks.contains_key(&issue.id);
-                            let before = ok;
-                            ui.checkbox(&mut ok, "Accept")
-                                .on_hover_text("Cut as is: this note won't block the export");
-                            if ok != before {
-                                if ok {
-                                    self.engine.send(Msg::Ack {
-                                        issue: issue.id,
-                                        at: io::now_iso(),
-                                    });
-                                } else {
-                                    self.engine.send(Msg::Unack(issue.id));
-                                }
-                            }
-                        }
-                        if ui.link(text).clicked() {
-                            self.selected = issue.index;
-                        }
-                    });
-                }
-            });
-    }
-
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let (mut errs, mut notes, mut infos) = (0, 0, 0);
-            let state = match &self.eval {
-                Some((r, lod, e)) => {
-                    for issue in &e.issues {
-                        match issue.finding.code.severity() {
-                            Severity::Hard => errs += 1,
-                            Severity::Advisory => notes += 1,
-                            Severity::Info => infos += 1,
-                        }
-                    }
-                    infos += e
-                        .layers
-                        .iter()
-                        .map(|l| l.geom.layer().filled.len())
-                        .sum::<usize>();
-                    if *r != self.rev || *lod != Lod::Full {
-                        "Checking…"
-                    } else {
-                        "Checked"
-                    }
-                }
-                None => "Checking…",
-            };
-            if ui
-                .link(format!("Errors {errs} · Notes {notes} · Info {infos}"))
-                .on_hover_text("Show the checks (right, under the layers)")
-                .clicked()
-            {
-                self.checks_focus = true;
-            }
-            ui.separator();
-            ui.label(state);
-            if let Some(share) = self.through_share() {
-                ui.separator();
-                let text = format!("Light through {:.0}%", share * 100.0);
-                if share < ll_engine::backlit::DARK_SHARE {
-                    ui.colored_label(Color32::from_rgb(0xc0, 0x80, 0x10), text)
-                        .on_hover_text("Under 5% of the window lets light straight through every layer: lit from behind, it will look dark. Use larger openings toward the back, or fewer layers");
-                } else {
-                    ui.label(text).on_hover_text(
-                        "The share of the window where light passes straight through every layer",
-                    );
-                }
-            }
-            if !self.message.is_empty() {
-                ui.separator();
-                ui.add(egui::Label::new(&self.message).truncate())
-                    .on_hover_text(&self.message);
-            }
-        });
-    }
-
-    /// The Export workspace (UI_DESIGN §4.6): the laser software, where the
-    /// files go, what's written, and the one Export button.
-    fn export_section(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Export");
-        if let Some((_, _, e)) = &self.eval {
-            let errs = e
-                .issues
-                .iter()
-                .filter(|i| i.finding.code.severity() == Severity::Hard)
-                .count();
-            let open = e
-                .issues
-                .iter()
-                .filter(|i| {
-                    i.finding.code.severity() == Severity::Advisory
-                        && !self.doc.acks.contains_key(&i.id)
-                })
-                .count();
-            if errs > 0 {
-                ui.colored_label(
-                    Color32::from_rgb(0xd0, 0x30, 0x30),
-                    format!("{errs} error(s) to fix first: see Checks (right)."),
-                );
-            } else if open > 0 {
-                ui.colored_label(
-                    Color32::from_rgb(0xc0, 0x80, 0x10),
-                    format!(
-                        "{open} note(s) to check: accept them under Checks (right) to cut as is."
-                    ),
-                );
-            }
-        }
-        egui::Grid::new("export_grid")
-            .num_columns(2)
-            .spacing([10.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Laser software");
-                let was = self.software;
-                egui::ComboBox::from_id_salt("software")
-                    .selected_text(ll_export::adapter::name(self.software))
-                    .show_ui(ui, |ui| {
-                        for (s, n) in ll_export::adapter::ALL {
-                            ui.selectable_value(&mut self.software, s, n);
-                        }
-                    });
-                if self.software != was {
-                    self.shell.set_laser_software(self.software);
-                    io::save_shell(&self.shell);
-                }
-                ui.end_row();
-                ui.label("Folder");
-                let to = io::export_for(&self.export_dir, &self.title());
-                let to = to.dir();
-                ui.horizontal(|ui| {
-                    // The piece's own folder; the one it's in is in
-                    // Preferences.
-                    let name = to.file_name().map(|n| n.to_string_lossy().into_owned());
-                    ui.add(egui::Label::new(name.unwrap_or_default()).truncate())
-                        .on_hover_text(format!(
-                            "{}\nThis piece's own folder. The LL Studio folder it's in is in Preferences",
-                            to.display()
-                        ));
-                    if io::exists(to)
-                        && ui.button("Show").on_hover_text("Open the folder").clicked()
-                        && let Err(e) = io::reveal(&to.join("00_mandala_assembly.html"))
-                    {
-                        self.message = e;
-                    }
-                });
-                ui.end_row();
-                if self.doc.project.piece.layers.len() == 1 {
-                    ui.label("Copies");
-                    ui.add_enabled(
-                        self.names_path.trim().is_empty(),
-                        egui::DragValue::new(&mut self.copies).range(1..=200),
-                    )
-                    .on_hover_text("How many to nest on the sheets (an ornament set)");
-                    ui.end_row();
-                    ui.label("Names");
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.names_path)
-                                .hint_text("order CSV (optional)")
-                                .desired_width(document::path_width(200.0)),
-                        )
-                        .on_hover_text("A CSV with a name per row (the first column, or the one headed `name`): one copy each, its name engraved along the bottom of its rim");
-                        self.browse(ui, document::Want::Names);
-                    });
-                    ui.end_row();
-                }
-            });
-        ui.add_space(4.0);
-        ui.label("Also write:");
-        ui.checkbox(&mut self.export_lbrn2, "LightBurn projects (.lbrn2)")
-            .on_hover_text("Each sheet as a LightBurn project: layers 00–03 with the material's speed and passes and seed powers (100 % cut, 15 % score, 20 % engrave) to check in LightBurn");
-        ui.checkbox(&mut self.export_gcode, "G-code (.gcode)")
-            .on_hover_text("Each sheet as GRBL G-code: laser off on every travel, dynamic power, seed settings. Run it once at power 0 (a dry run) before cutting");
-        ui.checkbox(&mut self.mockup_on_export, "Mock-up picture")
-            .on_hover_text("A 2400 × 1800 PNG of the 3D view with the sheets");
-        ui.add_space(6.0);
-        if ui
-            .add_enabled(
-                !self.work.newer,
-                egui::Button::new(egui::RichText::new("Export sheets").strong()),
-            )
-            .on_hover_text("The cut files, one per 12 in sheet, front layer first, the assembly sheet and the printed parts. Exporting again replaces the last export; files of your own in the folder stay")
-            .on_disabled_hover_text("Saved by a newer LL Studio: update LL Studio to export it")
-            .clicked()
-        {
-            self.export_sheets();
-        }
-        if !self.last_total.is_empty() {
-            ui.label(format!(
-                "Cutting time in all: {} (an estimate until a sheet is timed).",
-                self.last_total
-            ));
-        }
-        if !self.message.is_empty() {
-            ui.label(&self.message);
-        }
-        ui.add_space(6.0);
-        if ui
-            .link("The steps at the laser: Cut it")
-            .on_hover_text("The cutting guide: the settings for each layer and the sheets in order")
-            .clicked()
-        {
-            self.view = View::CutIt;
-        }
-    }
-
-    fn canvas(&mut self, ui: &mut egui::Ui) {
-        // D: into 3D and back to the 2D view it came from (not while typing).
-        let d = ui.input(|i| i.key_pressed(egui::Key::D) && i.modifiers.is_none());
-        if d && !ui.ctx().egui_wants_keyboard_input() {
-            if self.view == View::Render3D {
-                self.view = self.view_2d;
-            } else {
-                self.view_2d = self.view;
-                self.view = View::Render3D;
-            }
-        }
-        // The 2D views zoom and pan together: scroll or pinch to zoom at the
-        // mouse, drag to move, double-click (or Ctrl 0) to fit.
-        if matches!(self.view, View::Stack | View::Exploded | View::Sheets) {
-            let rect = ui.available_rect_before_wrap();
-            let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
-            self.zoom_pan(ui, &resp);
-            match self.view {
-                View::Stack => self.canvas_stack(ui, &resp),
-                View::Exploded => self.canvas_exploded(ui, &resp),
-                _ => self.canvas_sheets(ui, &resp),
-            }
-            ui.painter_at(rect).text(
-                rect.left_bottom() + Vec2::new(8.0, -8.0),
-                egui::Align2::LEFT_BOTTOM,
-                "Scroll to zoom · drag to move · double-click to fit",
-                egui::FontId::proportional(11.0),
-                Color32::from_gray(0x80),
-            );
-            return;
-        }
-        match self.view {
-            View::Stack | View::Exploded | View::Sheets => {}
-            View::CutIt => {
-                egui::ScrollArea::vertical().show(ui, |ui| self.cut_it(ui));
-            }
-            View::Render3D => self.canvas_3d(ui),
-        }
-    }
-
-    /// Zoom (about the mouse) and pan from `resp`'s input.
-    fn zoom_pan(&mut self, ui: &egui::Ui, resp: &egui::Response) {
-        let fit = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Num0));
-        if resp.double_clicked() || fit {
-            self.zoom = 1.0;
-            self.pan = Vec2::ZERO;
-            return;
-        }
-        if resp.dragged() {
-            self.pan += resp.drag_delta();
-        }
-        if let Some(p) = resp.hover_pos() {
-            let (dy, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
-            let factor = pinch * libm::expf(dy * 0.0015);
-            if (factor - 1.0).abs() > 1e-4 {
-                let z = (self.zoom * factor).clamp(0.5, 40.0);
-                let c = resp.rect.center();
-                // The point under the mouse stays put.
-                self.pan = (p - c) - (p - c - self.pan) * (z / self.zoom);
-                self.zoom = z;
-            }
-        }
-    }
-
-    /// A point laid out for the canvas `rect` at zoom 1, zoomed and panned.
-    fn view_pos(&self, rect: egui::Rect, p: Pos2) -> Pos2 {
-        rect.center() + (p - rect.center()) * self.zoom + self.pan
-    }
-
-    /// One layer's mesh into `painter`, centred at `centre`, `scale` px/µm.
-    fn paint_layer(
-        painter: &egui::Painter,
-        m: &ll_mesh::Mesh2D,
-        centre: Pos2,
-        scale: f32,
-        color: Color32,
-    ) {
-        let em = egui::Mesh {
-            vertices: m
-                .vertices
-                .iter()
-                .map(|v| egui::epaint::Vertex {
-                    pos: centre + Vec2::new(v[0] as f32, v[1] as f32) * scale,
-                    uv: egui::epaint::WHITE_UV,
-                    color,
-                })
-                .collect(),
-            indices: m.indices.clone(),
-            ..Default::default()
-        };
-        painter.add(egui::Shape::mesh(em));
-    }
-
-    fn canvas_exploded(&mut self, ui: &mut egui::Ui, resp: &egui::Response) {
-        let rect = resp.rect;
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(0xf4, 0xef, 0xe6));
-        let Some((_, _, e)) = &self.eval else {
-            return;
-        };
-        let n = e.layers.len().max(1);
-        let cols = (1..=n).find(|c| c * c >= n).unwrap_or(n);
-        let rows = n.div_ceil(cols);
-        let cell = Vec2::new(rect.width() / cols as f32, rect.height() / rows as f32);
-        let (ow, oh) = self.doc.project.piece.outline.size();
-        let scale = (cell.x / ow as f32).min((cell.y - 18.0) / oh as f32) * 0.9 * self.zoom;
-        let ids: Vec<LayerId> = self.doc.project.piece.layers.iter().map(|l| l.id).collect();
-        let click = resp
-            .clicked()
-            .then(|| resp.interact_pointer_pos())
-            .flatten();
-        let mut pick = None;
-        for (i, layer) in e.layers.iter().enumerate() {
-            let (c, r) = (i % cols, i / cols);
-            let centre = self.view_pos(
-                rect,
-                rect.min
-                    + Vec2::new(
-                        cell.x * (c as f32 + 0.5),
-                        cell.y * r as f32 + (cell.y - 18.0) / 2.0,
-                    ),
-            );
-            let min = rect.min + Vec2::new(cell.x * c as f32, cell.y * r as f32);
-            let area =
-                egui::Rect::from_min_max(self.view_pos(rect, min), self.view_pos(rect, min + cell));
-            if click.is_some_and(|p| area.contains(p)) {
-                pick = Some(i);
-            }
-            if i == self.selected {
-                painter.rect_stroke(
-                    area.shrink(3.0),
-                    6.0,
-                    Stroke::new(2.0, SELECTED),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            let shown = ids.get(i).is_none_or(|id| self.layer_shown(*id));
-            if let Some(m) = &layer.mesh
-                && shown
-            {
-                let color = SHADES[(i * (SHADES.len() - 1)) / (n - 1).max(1)];
-                Self::paint_layer(&painter, m.mesh(), centre, scale, color);
-            }
-            let label = format!(
-                "{} {}{}",
-                i + 1,
-                place_word(i, n),
-                if shown { "" } else { " (hidden)" }
-            );
-            let at = Pos2::new(centre.x, area.max.y - 10.0 * self.zoom.min(1.0));
-            painter.text(
-                at,
-                egui::Align2::CENTER_CENTER,
-                label,
-                egui::FontId::proportional(14.0),
-                Color32::DARK_GRAY,
-            );
-        }
-        if let Some(i) = pick {
-            self.selected = i;
-        }
-    }
-
-    fn canvas_sheets(&mut self, ui: &mut egui::Ui, resp: &egui::Response) {
-        let rect = resp.rect;
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, Color32::from_rgb(0xe8, 0xe4, 0xdc));
-        let Some((_, _, e)) = &self.eval else {
-            return;
-        };
-        let piece = &self.doc.project.piece;
-        let plan = match if piece.layers.len() == 1 {
-            ll_engine::export::plan_copies(piece, STOCK, self.copies)
-        } else {
-            ll_engine::export::plan_sheets_woods(
-                piece,
-                self.thickness(),
-                STOCK,
-                &[],
-                &self.woods().of_layer,
-            )
-            .map(|p| p.parts)
-        } {
-            Ok(p) => p,
-            Err(why) => {
-                painter.text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    format!("Doesn't fit the sheet: {why}"),
-                    egui::FontId::proportional(16.0),
-                    Color32::DARK_RED,
-                );
-                return;
-            }
-        };
-        let sheets = plan
-            .iter()
-            .map(|p| p.sheet)
-            .max()
-            .map_or(0, |m| m + 1)
-            .max(1);
-        let cols = (1..=sheets).find(|c| c * c >= sheets).unwrap_or(sheets);
-        let rows = sheets.div_ceil(cols);
-        let cell = Vec2::new(rect.width() / cols as f32, rect.height() / rows as f32);
-        let base = (cell.x / STOCK.0 as f32).min((cell.y - 18.0) / STOCK.1 as f32) * 0.92;
-        let scale = base * self.zoom;
-        let n = e.layers.len();
-        for k in 0..sheets {
-            let (c, r) = (k % cols, k / cols);
-            let origin = self.view_pos(
-                rect,
-                rect.min
-                    + Vec2::new(
-                        cell.x * c as f32 + (cell.x - STOCK.0 as f32 * base) / 2.0,
-                        cell.y * r as f32 + 4.0,
-                    ),
-            );
-            let sheet = egui::Rect::from_min_size(
-                origin,
-                Vec2::new(STOCK.0 as f32, STOCK.1 as f32) * scale,
-            );
-            painter.rect_filled(sheet, 0.0, Color32::from_rgb(0xfb, 0xf7, 0xf0));
-            painter.rect_stroke(
-                sheet,
-                0.0,
-                Stroke::new(1.0, Color32::GRAY),
-                egui::StrokeKind::Inside,
-            );
-            painter.text(
-                Pos2::new(sheet.center().x, sheet.max.y + 9.0),
-                egui::Align2::CENTER_CENTER,
-                format!("Sheet {}", k + 1),
-                egui::FontId::proportional(13.0),
-                Color32::DARK_GRAY,
-            );
-            for p in plan.iter().filter(|p| p.sheet == k) {
-                let centre =
-                    origin + Vec2::new((p.x + p.w / 2) as f32, (p.y + p.h / 2) as f32) * scale;
-                match p.kind {
-                    ll_engine::export::PartKind::Layer(i) => {
-                        if let Some(m) = &e.layers[i].mesh {
-                            let color = SHADES[(i * (SHADES.len() - 1)) / (n - 1).max(1)];
-                            Self::paint_layer(&painter, m.mesh(), centre, scale, color);
-                        }
-                    }
-                    ll_engine::export::PartKind::FrameBack
-                    | ll_engine::export::PartKind::Hanger(_) => {
-                        let r = egui::Rect::from_center_size(
-                            centre,
-                            Vec2::new(p.w as f32, p.h as f32) * scale,
-                        );
-                        painter.rect_stroke(
-                            r,
-                            4.0,
-                            egui::Stroke::new(1.5, SHADES[0]),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                    ll_engine::export::PartKind::Locator(_) => {
-                        let r = egui::Rect::from_center_size(
-                            centre,
-                            Vec2::new(p.w as f32, p.h as f32) * scale,
-                        );
-                        painter.rect_stroke(
-                            r,
-                            0.0,
-                            egui::Stroke::new(1.5, SHADES[0]),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                    ll_engine::export::PartKind::FrameRing
-                    | ll_engine::export::PartKind::FrameLip => {
-                        painter.circle_stroke(
-                            centre,
-                            p.w as f32 * scale / 2.0 - 4.0 * 1_000.0 * scale,
-                            egui::Stroke::new((8.0 * 1_000.0 * scale).max(1.0), SHADES[0]),
-                        );
-                    }
-                    ll_engine::export::PartKind::Spacer
-                    | ll_engine::export::PartKind::Fence(_)
-                    | ll_engine::export::PartKind::FenceSegment => {
-                        painter.circle_filled(
-                            centre,
-                            (p.w as f32 * scale / 2.0).max(1.5),
-                            SHADES[0],
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    /// The cutting guide (UI_DESIGN §4.6): what blocks the export, the laser
-    /// software, the sheets, and the steps with each LightBurn layer's
-    /// settings from the material (the SVG carries no speeds).
-    fn cut_it(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Cut it");
-        ui.label(format!(
-            "For {} (change it under Export).",
-            ll_export::adapter::name(self.software)
-        ));
-        for n in ll_export::adapter::notes(self.software) {
-            ui.label(n);
-        }
-        ui.separator();
-        let piece = &self.doc.project.piece;
-        let plan = if piece.layers.len() == 1 {
-            ll_engine::export::plan_copies(piece, STOCK, self.copies)
-        } else {
-            ll_engine::export::plan_sheets_woods(
-                piece,
-                self.thickness(),
-                STOCK,
-                &[],
-                &self.woods().of_layer,
-            )
-            .map(|p| p.parts)
-        };
-        let Ok(plan) = plan else {
-            ui.label("The parts don't fit a 12 in sheet.");
-            return;
-        };
-        let sheets = plan.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
-        let m = self
-            .profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material))
-            .cloned();
-        let wood = m
-            .as_ref()
-            .map_or_else(|| self.material.clone(), |m| m.name.clone());
-        ui.strong("0 Before you start");
-        let air = match self.shell.air_assist.as_deref() {
-            Some("none") => "no air assist: expect more char, and watch for flare-ups",
-            Some("auto") => "air assist (the laser switches it)",
-            _ => "switch air assist on by hand",
-        };
-        let mut safety = format!(
-            "{} kerf offset 0 on every layer · {air} · laser glasses OD5+ for 445–455 nm · exhaust on, vented outdoors · extinguisher within reach · honeycomb or metal tray · stay with the laser",
-            ll_export::adapter::name(self.software)
-        );
-        if m.as_ref().is_some_and(|m| m.sensitiser) {
-            safety.push_str(&format!(
-                " · {wood} dust and smoke can cause allergic reactions"
-            ));
-        }
-        ui.label(safety);
-        ui.strong(format!(
-            "1 In {}, once",
-            ll_export::adapter::name(self.software)
-        ));
-        ui.label(match self.software {
-            LaserSoftware::LightBurn => "Optimize cut path off (the file order is the cut order); layer 00 on Fill. Then set each layer:",
-            LaserSoftware::Xcs | LaserSoftware::LaserGrbl => "Give each operation's file these settings (by its colour: 00 engrave, 01 score, 02 holes, 03 outlines):",
-            LaserSoftware::Glowforge => "Set the steps in this order, one per colour:",
-            LaserSoftware::K40Whisperer => "Red is one vector cut (holes, then outlines), blue a vector engrave, black a raster engrave:",
-        });
-        if let Some(m) = &m {
-            for l in ll_export::assembly::layer_settings(
-                m.speed_um_s,
-                m.passes,
-                matches!(m.calibration, ll_model::profiles::Calibration::Tested(_)),
-            ) {
-                ui.label(format!("    {l}"));
-            }
-        }
-        for k in 0..sheets {
-            let parts: Vec<PartKind> = plan
-                .iter()
-                .filter(|p| p.sheet == k)
-                .map(|p| p.kind)
-                .collect();
-            let (mut name, mut contents) = self.sheet_name(k, &parts);
-            let mut sheet_wood = wood.clone();
-            // The front in its own wood: its sheet is named for it.
-            if let Some(f) = self.front_material()
-                && parts.contains(&PartKind::Layer(piece.layers.len() - 1))
-            {
-                let stem = name.strip_suffix(".svg").unwrap_or(&name).to_owned();
-                name = format!("{stem}_{}.svg", f.id);
-                contents.push_str(&format!(" (in {})", f.name));
-                sheet_wood = f.name;
-            }
-            let time = self
-                .last_export
-                .iter()
-                .find(|(n, _, _)| *n == name)
-                .map(|(_, _, t)| format!(" · {t}"))
-                .unwrap_or_default();
-            ui.strong(format!("{} Sheet {}", k + 2, k + 1));
-            let hold = if matches!(piece.outline, Outline::Circle { .. }) {
-                "pins or magnets on the scored crosses"
-            } else {
-                "pins or magnets near each part"
-            };
-            let open = if matches!(self.software, LaserSoftware::LaserGrbl | LaserSoftware::Xcs) {
-                let stem = name.strip_suffix(".svg").unwrap_or(&name);
-                format!(
-                    "open {stem}_1-…, _2-… in number order ({contents}{time}), one operation each"
-                )
-            } else {
-                format!("open {name} ({contents}{time})")
-            };
-            ui.label(format!(
-                "Load a 12 in sheet of {sheet_wood} → {hold} → {open} → Start."
-            ));
-        }
-        ui.separator();
-        if !self.last_total.is_empty() {
-            ui.label(format!(
-                "Cutting time in all: {} (an estimate until a sheet is timed).",
-                self.last_total
-            ));
-        }
-        ui.label(format!(
-            "Export writes these files to {} (Export, left).",
-            self.export_dir
-        ));
     }
 
     /// The through-light share of a backlit piece (worked out once per full
@@ -3572,93 +1699,6 @@ impl App {
         }
         self.through.map(|(_, s)| s)
     }
-
-    fn canvas_stack(&mut self, ui: &mut egui::Ui, resp: &egui::Response) {
-        let rect = resp.rect;
-        let painter = ui.painter_at(rect);
-        // Backlit: a warm glow behind the stack, so every gap that goes
-        // straight through all the layers lights up (the through-light set).
-        let backdrop = if self.doc.project.piece.make.backlit {
-            Color32::from_rgb(0xff, 0xe9, 0xa8)
-        } else {
-            Color32::from_rgb(0xf4, 0xef, 0xe6)
-        };
-        painter.rect_filled(rect, 0.0, backdrop);
-        let Some((_, _, e)) = &self.eval else {
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "Generating…",
-                egui::FontId::proportional(18.0),
-                Color32::DARK_GRAY,
-            );
-            return;
-        };
-        let (ow, oh) = self.doc.project.piece.outline.size();
-        let d = ow.max(oh) as f32;
-        let scale = rect.size().min_elem() * 0.9 / d * self.zoom;
-        let centre = self.view_pos(rect, rect.center());
-        let n = e.layers.len();
-        let ids: Vec<LayerId> = self.doc.project.piece.layers.iter().map(|l| l.id).collect();
-        for (i, layer) in e.layers.iter().enumerate() {
-            let Some(m) = &layer.mesh else { continue };
-            if ids.get(i).is_some_and(|id| !self.layer_shown(*id)) {
-                continue;
-            }
-            let mesh = m.mesh();
-            // Deeper layers sit slightly down-right, like a stack seen at an angle.
-            let off = Vec2::splat((n - 1 - i) as f32 * 2.0);
-            let mut color = SHADES[(i * (SHADES.len() - 1)) / (n - 1).max(1)];
-            // The layer under the mouse in Layers, tinted to find it.
-            if self.hover_layer == Some(i) && n > 1 {
-                color = color.lerp_to_gamma(SELECTED, 0.55);
-            }
-            let em = egui::Mesh {
-                vertices: mesh
-                    .vertices
-                    .iter()
-                    .map(|v| egui::epaint::Vertex {
-                        pos: centre + off + Vec2::new(v[0] as f32, v[1] as f32) * scale,
-                        uv: egui::epaint::WHITE_UV,
-                        color,
-                    })
-                    .collect(),
-                indices: mesh.indices.clone(),
-                ..Default::default()
-            };
-            painter.add(egui::Shape::mesh(em));
-        }
-        // Issue markers on top; clicking one selects its layer and shows
-        // the checks.
-        let click = resp
-            .clicked()
-            .then(|| resp.interact_pointer_pos())
-            .flatten();
-        let mut pick = None;
-        for issue in &e.issues {
-            let at = Pos2::new(
-                centre.x + issue.finding.at.x as f32 * scale,
-                centre.y + issue.finding.at.y as f32 * scale,
-            );
-            // Info (a cell left solid): a small grey dot.
-            if issue.finding.code.severity() == Severity::Info {
-                painter.circle_filled(at, 3.0, Color32::from_gray(0x90));
-                continue;
-            }
-            let color = match issue.finding.code.severity() {
-                Severity::Hard => Color32::from_rgb(0xd0, 0x30, 0x30),
-                _ => Color32::from_rgb(0xe0, 0xa0, 0x20),
-            };
-            painter.circle_stroke(at, 8.0, Stroke::new(2.5, color));
-            if click.is_some_and(|p| p.distance(at) <= 10.0) {
-                pick = Some(issue.index);
-            }
-        }
-        if let Some(i) = pick {
-            self.selected = i;
-            self.checks_focus = true;
-        }
-    }
 }
 
 impl eframe::App for App {
@@ -3673,25 +1713,14 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
         self.shortcuts();
-        self.recovery_dialog();
-        self.results_window(&ctx);
-        self.prefs_window(&ctx);
-        self.lamp_window(&ctx);
-        self.tiles_window(&ctx);
-        self.inlay_window(&ctx);
-        self.wave_window(&ctx);
-        self.star_window(&ctx);
-        self.sign_window(&ctx);
-        self.import_window(&ctx);
-        self.map_window(&ctx);
-        self.first_run_window(&ctx);
-        self.palette_window(&ctx);
-        self.new_piece_window(&ctx);
-        self.subject_window(&ctx);
+        self.show_window();
+        if !self.recovery_dialog() {
+            self.first_run();
+        }
+        self.show_palette();
         self.questions();
-        self.take_dropped(&ctx);
+        self.take_dropped();
         match self.screen {
             Screen::Home => {
                 egui::CentralPanel::default().show(ui, |ui| {
@@ -3699,8 +1728,11 @@ impl eframe::App for App {
                 });
             }
             Screen::Editor => self.editor(ui),
+            Screen::Tool(t) => self.tool_page(ui, t),
         }
+        self.show_notices();
         self.open_dialog(frame);
+        self.typing = ui.ctx().text_edit_focused();
     }
 
     #[cfg(not(feature = "glow"))]
@@ -3714,39 +1746,75 @@ impl eframe::App for App {
     }
 }
 
+/// How narrow and how wide a side panel goes.
+const PANEL: core::ops::RangeInclusive<f32> = 272.0..=460.0;
+
+/// A side panel's contents: they scroll, and the bar has a strip of its own
+/// at the edge.
+fn scrolled(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, add);
+        });
+}
+
+/// The ground of a bar or a panel, with room round what's on it.
+fn ground(fill: egui::Color32, x: i8, y: i8) -> egui::Frame {
+    egui::Frame::new()
+        .fill(fill)
+        .inner_margin(egui::Margin::symmetric(x, y))
+}
+
+/// The panel at the left or the right of a screen, to be [`scrolled`].
+fn side_panel(ui: &egui::Ui, id: &'static str, left: bool) -> egui::Panel {
+    let p = if left {
+        egui::Panel::left(id)
+    } else {
+        egui::Panel::right(id)
+    };
+    p.frame(ground(theme::colors(ui).panel, 0, 0))
+        .default_size(if id == "tool" { 340.0 } else { 312.0 })
+        .size_range(PANEL)
+}
+
 impl App {
     /// The open piece: the top bar, the panels and the canvas.
     fn editor(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        egui::Panel::left("design")
-            .default_size(300.0)
-            .min_size(280.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.design_panel(ui));
+        let c = theme::colors(ui);
+        egui::Panel::top("top")
+            .frame(ground(c.bar, 8, 6))
+            .show(ui, |ui| self.top_bar(ui));
+        egui::Panel::bottom("status")
+            .frame(ground(c.bar, 8, 3))
+            .show(ui, |ui| self.status_bar(ui));
+        if self.folded(rail::Side::Left) {
+            self.left_strip(ui);
+        } else {
+            side_panel(ui, "design", true).show(ui, |ui| {
+                scrolled(ui, "design_scroll", |ui| self.design_panel(ui));
             });
-        egui::Panel::right("layers")
-            .default_size(300.0)
-            .min_size(280.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("layers_scroll")
-                    .show(ui, |ui| self.layers_panel(ui));
+        }
+        if self.folded(rail::Side::Right) {
+            self.right_strip(ui);
+        } else {
+            side_panel(ui, "layers", false).show(ui, |ui| {
+                scrolled(ui, "layers_scroll", |ui| self.layers_panel(ui));
             });
-        egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
+        }
+        let canvas = egui::CentralPanel::no_frame()
+            .frame(ground(c.canvas, 0, 0))
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                self.canvas(ui);
+                rect
+            })
+            .inner;
+        self.open_strip(canvas);
     }
-}
-
-/// The sides of a grid of samples kept as a band's text (a photo, a
-/// heightmap: `w h` then the samples), or `None` for ordinary text.
-fn grid_size(t: &str) -> Option<(usize, usize)> {
-    if t.len() < 64 {
-        return None;
-    }
-    let mut it = t.split_ascii_whitespace();
-    let w: usize = it.next()?.parse().ok()?;
-    let h: usize = it.next()?.parse().ok()?;
-    (it.take(w * h + 1).count() == w * h).then_some((w, h))
 }
 
 /// The depth of the photo at `path` (near 1), estimated by the model that
@@ -3777,23 +1845,6 @@ mod tests {
     use super::*;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-
-    #[test]
-    fn picture_data_is_told_from_ordinary_text() {
-        let mut grid = "3 2".to_owned();
-        for k in 0..6 {
-            grid.push_str(&format!(" {}", 1000 + k));
-        }
-        grid.push_str(&" ".repeat(40));
-        assert_eq!(grid_size(&grid), Some((3, 2)));
-        assert_eq!(grid_size("3 2 1 2 3"), None);
-        assert_eq!(
-            grid_size(&format!("sin(x) * cos(y) {}", "+ 0".repeat(30))),
-            None
-        );
-        // Too few samples for its sides: text, not a grid.
-        assert_eq!(grid_size(&format!("9 9 {}", "1 ".repeat(40))), None);
-    }
 
     /// UI_DESIGN §10: open the screen, find every main control by name,
     /// and drive it. The engine runs for real (threads, stage jobs).
@@ -3942,6 +1993,53 @@ mod tests {
         );
     }
 
+    /// One layer with walls too thin says how thin is too thin, and has the
+    /// button that puts it right; the wood isn't blamed for it.
+    #[test]
+    fn thin_walls_are_thickened_from_their_own_check() {
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(1600.0, 900.0))
+            .build_eframe(|cc| {
+                let mut app = App::new(&cc.egui_ctx);
+                let doc = new_document(3, 160, Style::Lace, false, Wood::PLY);
+                app.enter(document::Opening::made(doc));
+                app
+            });
+        let until = |h: &mut Harness<'_, App>, what: &str, there: bool| {
+            for _ in 0..3_000 {
+                h.step();
+                let checked = h.query_by_label("Checked").is_some();
+                if checked && h.query_by_label_contains(what).is_some() == there {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("{what:?} is there: {}", !there);
+        };
+        until(&mut h, "Thicken", false);
+        let wall = |h: &Harness<'_, App>| {
+            let b = &h.state().doc.project.piece.layers[2].bands[0];
+            b.params.get(&ParamKey("wall".to_owned())).cloned()
+        };
+        let was = wall(&h);
+        let (layer, band) = {
+            let l = &h.state().doc.project.piece.layers[2];
+            (l.id, l.bands[0].id)
+        };
+        h.state_mut().send_edit(ll_model::edit::Edit::SetParam {
+            layer,
+            band,
+            key: ParamKey("wall".to_owned()),
+            value: ParamValue::Len(um(900)),
+        });
+        until(&mut h, "Walls under 2 mm, too thin for this wood.", true);
+        let all = "Thicken walls to 2.5 mm for this wood";
+        assert!(h.query_by_label(all).is_none());
+        h.get_by_label("Thicken its walls to 2.5 mm").click();
+        until(&mut h, "too thin", false);
+        assert!(wall(&h) == was && was.is_some());
+    }
+
     #[test]
     fn notes_can_be_read_and_accepted() {
         // A glued lace mandala: its layers get glue-reach notes.
@@ -3962,6 +2060,24 @@ mod tests {
         }
         assert!(h.query_by_label("Checks").is_some(), "the notes are listed");
         assert!(h.query_by_label_contains("35 mm from any glue").is_some());
+        // A row shows its place on the Stack, and is accepted by itself.
+        h.state_mut().view = View::Exploded;
+        let (_, notes) = h.state().found();
+        h.get_all_by_label("Show the place").next().unwrap().click();
+        h.run_steps(3);
+        assert!(h.state().view == View::Stack && h.state().looking.is_some());
+        // Accepted, and the check taken off again.
+        for left in [notes - 1, notes] {
+            h.get_all_by_label("Accept").next().unwrap().click();
+            for _ in 0..200 {
+                h.step();
+                if h.state().found().1 == left {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(h.state().found().1, left);
+        }
         h.get_by_label("Accept all notes").click();
         for _ in 0..200 {
             h.step();
@@ -3974,35 +2090,6 @@ mod tests {
             h.query_by_label("Accept all notes").is_none(),
             "every note is accepted"
         );
-    }
-
-    #[test]
-    fn the_tile_panel_window_opens_from_home_and_sums_up_the_panel() {
-        let mut h = Harness::builder()
-            .with_size(Vec2::new(1440.0, 900.0))
-            .build_eframe(|cc| App::new(&cc.egui_ctx));
-        h.run_steps(2);
-        h.get_by_label("Tile panel…").click();
-        h.run_steps(3);
-        let _ = h.get_by_label("Kites & darts");
-        assert!(
-            h.query_by_label_contains("kites, ").is_some(),
-            "the summary counts the kites"
-        );
-        h.get_by_label("Rhombs").click();
-        h.run_steps(3);
-        assert!(h.query_by_label_contains("thick rhombs").is_some());
-        // Spectres start at 12 mm sides, curved; straight ones build too.
-        h.get_by_label("Spectres").click();
-        h.run_steps(3);
-        assert!(
-            h.query_by_label_contains("turned spectres").is_some()
-                && h.query_by_label_contains("side 12 mm").is_some(),
-            "the summary counts the spectres"
-        );
-        h.get_by_label("Curved sides").click();
-        h.run_steps(3);
-        assert!(h.query_by_label_contains("turned spectres").is_some());
     }
 
     #[test]
@@ -4065,10 +2152,11 @@ mod tests {
         h.run_steps(3);
         let app = h.state();
         assert_eq!(app.screen, Screen::Editor);
-        assert!(!app.map.open);
+        assert!(app.windows.top().is_none());
         // The back plate, the streets, the main road.
         assert_eq!(app.doc.project.piece.layers.len(), 3);
-        assert!(app.message.contains("OpenStreetMap"), "{}", app.message);
+        let said = app.notices.last();
+        assert!(said.contains("OpenStreetMap"), "{said}");
         assert_eq!(app.doc.project.name, "Street map: Gridton");
     }
 
@@ -4087,7 +2175,7 @@ mod tests {
         h.state_mut().import.add(&path);
         h.run_steps(3);
         assert!(
-            h.query_by_label_contains("2 layer(s), 120 × 120 mm")
+            h.query_by_label_contains("2 layers, 120 × 120 mm")
                 .is_some()
         );
         let _ = h.get_by_label("1. Back");
@@ -4095,7 +2183,7 @@ mod tests {
         h.run_steps(3);
         let app = h.state();
         assert_eq!(app.screen, Screen::Editor);
-        assert!(!app.import.open);
+        assert!(app.windows.top().is_none());
         let piece = &app.doc.project.piece;
         assert_eq!(piece.layers.len(), 2);
         // True size, less the curve flattening (within 0.01 mm).
@@ -4135,7 +2223,7 @@ mod tests {
         };
         checked(&mut h);
         assert!(
-            h.query_by_label("Errors 0 · Notes 0 · Info 0").is_some(),
+            h.query_by_label("No errors or notes").is_some(),
             "a clean mandala"
         );
         // An edit goes to the engine and comes back a few frames later (on
@@ -4153,14 +2241,7 @@ mod tests {
             checked(h);
         };
         assert!(h.query_by_label("Create").is_none(), "the window closed");
-        for name in [
-            "5 Front",
-            "4 Middle",
-            "1 Back",
-            "New piece…",
-            "Shuffle",
-            "Duplicate",
-        ] {
+        for name in ["5 Front", "4 Middle", "1 Back", "Shuffle", "Duplicate"] {
             let _found = h.get_by_label_contains(name);
         }
         let _ = h.get_by_label("Undo");
@@ -4172,8 +2253,8 @@ mod tests {
         h.run_steps(3);
         assert!(h.query_by_label_contains("Layer 1 · Back").is_some());
         assert!(
-            h.query_by_label("flower").is_some(),
-            "the back is a Flower of Life"
+            h.query_by_label("1 Back, Flower of Life").is_some(),
+            "a layer's row says what its pattern is"
         );
         // A copy of the back goes in just in front of it; Delete takes it out.
         h.get_by_label("Duplicate").click();
@@ -4181,6 +2262,11 @@ mod tests {
         assert!(h.query_by_label_contains("Layer 2 · Middle").is_some());
         h.get_by_label("Delete").click();
         shows(&mut h, "5 Front", "five again");
+        assert!(h.query_by_label("Deleted layer 2").is_some(), "it says so");
+        // The notice's own Undo brings it back, and the notice goes.
+        h.get_all_by_label("Undo").last().unwrap().click();
+        shows(&mut h, "6 Front", "the layer is back");
+        assert!(h.query_by_label("Deleted layer 2").is_none());
         // The Piece section makes it again live at another layer count.
         {
             let app = h.state_mut();
@@ -4191,7 +2277,7 @@ mod tests {
         }
         shows(&mut h, "7 Front", "seven layers");
         h.get_by_label("Undo").click();
-        shows(&mut h, "5 Front", "one undo step");
+        shows(&mut h, "6 Front", "one undo step");
         // D: into the 3D view (its toolbar) and back to the 2D one.
         h.key_press(egui::Key::D);
         h.run_steps(2);
@@ -4209,14 +2295,14 @@ mod tests {
         for name in ["Export sheets", "Save", "Mock-up picture", "Laser software"] {
             let _found = h.get_by_label(name);
         }
-        assert!(h.query_by_label_contains("Errors 0").is_some());
+        assert!(h.query_by_label("No errors or notes").is_some());
         h.get_by_label("Make").click();
         h.run_steps(3);
         for name in [
             "Marks and tabs",
             "Frame and hanging",
             "Holding the layers",
-            "Finish",
+            "Printed parts",
         ] {
             let _found = h.get_by_label(name);
         }

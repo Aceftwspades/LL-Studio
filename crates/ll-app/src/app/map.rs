@@ -4,9 +4,13 @@
 //! piece: it opens in the editor with LL Studio's frame.
 
 use super::App;
-use super::document::{Opening, Want, path_width};
-use crate::io;
+use super::document::{Opening, Want};
+use super::import::thumbnail;
+use super::tools::file_row;
+use crate::controls::{Controls, Primary, Tone, amount, tally};
+use crate::{io, theme};
 use eframe::egui;
+use egui::{Label, ScrollArea, TextEdit, Ui};
 use ll_engine::byo::DrawnLayer;
 use ll_engine::streetmap::{Map, Rank, Water};
 use ll_model::project::Assembly;
@@ -17,12 +21,13 @@ type Made = (Vec<DrawnLayer>, Vec<String>, bool);
 
 /// The window's settings and what it made.
 pub(super) struct MapState {
-    pub(super) open: bool,
     /// The `.osm` file.
     pub(super) path: String,
-    /// Metres from the centre to the window's edge (0: half the area).
+    /// A part of the area in the file, not all of it.
+    part: bool,
+    /// Metres from the part's centre to the map's edge.
     radius: f64,
-    /// The centre as typed, "lat,lon" (empty: the area's middle).
+    /// The part's centre as typed, "lat,lon" (empty: the area's middle).
     centre: String,
     /// Layers, 2–4.
     layers: u32,
@@ -36,9 +41,9 @@ pub(super) struct MapState {
 impl Default for MapState {
     fn default() -> Self {
         Self {
-            open: false,
             path: String::new(),
-            radius: 0.0,
+            part: false,
+            radius: 500.0,
             centre: String::new(),
             layers: 3,
             title: String::new(),
@@ -65,10 +70,10 @@ fn centre_of(text: &str) -> Option<(f64, f64)> {
 }
 
 impl App {
-    /// Sets the window's radius (tests).
+    /// Takes in only what's within `m` metres of the middle (tests).
     #[cfg(test)]
     pub(super) fn map_radius_for_test(&mut self, m: f64) {
-        self.map.radius = m;
+        (self.map.part, self.map.radius) = (true, m);
     }
 
     /// The map's layers for the window's settings: the layers, notes, and
@@ -80,18 +85,19 @@ impl App {
         let path = self.map.path.trim();
         if path.is_empty() {
             return Err(
-                "Type or drop the .osm file you exported from openstreetmap.org.".to_owned(),
+                "Choose the .osm file you exported from openstreetmap.org, or drop it here."
+                    .to_owned(),
             );
         }
         let data = ll_io::osm::read(&io::read_text(path)?).map_err(|e| e.to_string())?;
         let (a, b, c, d) = data.bounds.unwrap_or((0.0, 0.0, 0.0, 0.0));
-        let centre = if self.map.centre.trim().is_empty() {
+        let centre = if !self.map.part || self.map.centre.trim().is_empty() {
             ((a + c) / 2.0, (b + d) / 2.0)
         } else {
             centre_of(&self.map.centre)
                 .ok_or("The centre is latitude,longitude in degrees, e.g. 51.5074,-0.1278")?
         };
-        let radius = if self.map.radius > 0.0 {
+        let radius = if self.map.part {
             self.map.radius
         } else {
             let ns = (c - a) / 2.0 * 110_574.0;
@@ -125,90 +131,112 @@ impl App {
         Ok((layers, notes, wet))
     }
 
-    pub(super) fn map_window(&mut self, ctx: &egui::Context) {
-        if !self.map.open {
-            return;
+    pub(super) fn map_body(&mut self, ui: &mut Ui) {
+        ui.label("The roads of a place, in layers: the main roads stand proud at the front, and lakes and rivers are cut through the back.");
+        let words = (
+            "Map file",
+            "an OpenStreetMap export (.osm)",
+            "On openstreetmap.org, move to the place, click Export and save the .osm file. You can also drop it on the window",
+        );
+        let browse = file_row(ui, words, &mut self.map.path);
+        let m = &mut self.map;
+        ui.row("Area", |ui, _| {
+            ui.choose(
+                &mut m.part,
+                &[
+                    (
+                        false,
+                        None,
+                        "All of it",
+                        "The widest circle in the area you exported",
+                    ),
+                    (true, None, "Part of it", "A circle round a place in it"),
+                ],
+            );
+        });
+        if m.part {
+            ui.row("Centre", |ui, id| {
+                let e = TextEdit::singleline(&mut m.centre).hint_text("the middle of the area");
+                ui.field(e)
+                    .labelled_by(id)
+                    .on_hover_text("Latitude,longitude in degrees, such as 51.5074,-0.1278");
+            });
+            let reach = (
+                "Reaches",
+                "From the centre to the map's edge, on the ground",
+            );
+            amount(ui, reach, &mut m.radius, 50.0..=20_000.0, (0, " m"));
         }
-        let diameter = self.new_diameter * 1_000;
+        let size = ("Size", "The piece's diameter");
+        // The New piece window's size, which can be an ornament's.
+        let mut mm = f64::from(self.new_diameter.clamp(120, 290));
+        if amount(ui, size, &mut mm, 120.0..=290.0, (0, " mm")) {
+            #[expect(clippy::cast_possible_truncation, reason = "120 to 290")]
+            let mm = mm.round() as i32;
+            self.new_diameter = mm;
+        }
+        tally(ui, ("Layers", ""), &mut m.layers, 2..=4);
+        ui.row("Title", |ui, id| {
+            let e = TextEdit::singleline(&mut m.title).hint_text("none");
+            ui.field(e)
+                .labelled_by(id)
+                .on_hover_text("The place's name, scored along the bottom of the frame");
+        });
+        ui.add_space(4.0);
+        let diameter = self.new_diameter.clamp(120, 290) * 1_000;
+        let m = &self.map;
         let key = format!(
-            "{}|{}|{}|{}|{}|{}",
-            self.map.path.trim(),
-            self.map.radius,
-            self.map.centre.trim(),
-            self.map.layers,
+            "{}|{:?}|{}|{}|{}|{}",
+            m.path.trim(),
+            m.part.then_some(m.radius),
+            m.centre.trim(),
+            m.layers,
             diameter,
             self.material
         );
-        if self.map.made.as_ref().is_none_or(|(k, _)| *k != key) {
+        if m.made.as_ref().is_none_or(|(k, _)| *k != key) {
             let made = self.make_map_layers(diameter);
             self.map.made = Some((key, made));
         }
-        let mut open = true;
-        let mut create = false;
-        egui::Window::new("Street map")
-            .open(&mut open)
-            .default_width(520.0)
-            .show(ctx, |ui| {
-                ui.label("A layered map of a place's roads. On openstreetmap.org, move to the place, click Export and save the .osm file; then type its path here or drop it on the window. The main roads stand proud at the front; lakes and rivers are cut through the back plate.");
-                let l = ui.label(".osm file").id;
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.map.path).desired_width(path_width(500.0)))
-                        .labelled_by(l);
-                    self.browse(ui, Want::Map);
-                });
-                ui.horizontal(|ui| {
-                    let r = ui.label("Radius (m, 0 = the whole area)").id;
-                    ui.add(egui::DragValue::new(&mut self.map.radius).range(0.0..=50_000.0).speed(10.0))
-                        .labelled_by(r);
-                    let c = ui.label("Centre (lat,lon; blank = the middle)").id;
-                    ui.add(egui::TextEdit::singleline(&mut self.map.centre).desired_width(160.0))
-                        .labelled_by(c);
-                });
-                ui.horizontal(|ui| {
-                    let n = ui.label("Layers").id;
-                    ui.add(egui::DragValue::new(&mut self.map.layers).range(2..=4)).labelled_by(n);
-                    ui.weak(format!("{} mm round (the new piece's size)", self.new_diameter));
-                });
-                ui.horizontal(|ui| {
-                    let t = ui.label("Title").id;
-                    ui.add(egui::TextEdit::singleline(&mut self.map.title).desired_width(220.0))
-                        .labelled_by(t)
-                        .on_hover_text("The place's name, scored along the bottom of the frame (leave blank for none)");
-                });
-                ui.separator();
-                let Some((_, made)) = &self.map.made else {
-                    return;
-                };
-                match made {
-                    Err(e) => {
-                        ui.label(e);
-                    }
-                    Ok((layers, notes, _)) => {
-                        let half = diameter / 2;
-                        let bbox = (-half, -half, half, half);
-                        egui::ScrollArea::horizontal().show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                for (k, (name, rings)) in layers.iter().enumerate() {
-                                    ui.vertical(|ui| {
-                                        let (rect, _) = ui.allocate_exact_size(egui::vec2(110.0, 110.0), egui::Sense::hover());
-                                        super::import::thumbnail(ui, rect, rings, bbox);
-                                        ui.label(format!("{}. {name}", k + 1));
-                                    });
-                                }
+        match &self.map.made {
+            None => {}
+            // Nothing is wrong yet: the file is still to be chosen.
+            Some((_, Err(e))) if self.map.path.trim().is_empty() => {
+                ui.weak(e);
+            }
+            Some((_, Err(e))) => {
+                ui.notice(Tone::Error, e.as_str());
+            }
+            Some((_, Ok((layers, notes, _)))) => {
+                let half = diameter / 2;
+                let bbox = (-half, -half, half, half);
+                ScrollArea::horizontal().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (k, (name, rings)) in layers.iter().enumerate() {
+                            ui.vertical(|ui| {
+                                thumbnail(ui, 128.0, rings, bbox);
+                                ui.label(format!("{}. {name}", k + 1));
                             });
-                        });
-                        for n in notes {
-                            ui.weak(n);
                         }
-                        ui.add_space(6.0);
-                        if ui.button("Make the map").on_hover_text("Open it in the editor, the back plate at the back").clicked() {
-                            create = true;
-                        }
-                    }
+                    });
+                });
+                for n in notes {
+                    ui.add(Label::new(theme::small(n, ui)).wrap());
                 }
-            });
-        self.map.open = open;
-        if create {
+            }
+        }
+        if browse {
+            self.want_file(Want::Map);
+        }
+    }
+
+    pub(super) fn map_foot(&mut self, ui: &mut Ui) {
+        let ready = matches!(&self.map.made, Some((_, Ok(_))));
+        if ui
+            .add_enabled(ready, Primary("Make the map"))
+            .on_hover_text("Open it in the editor, the back plate at the back")
+            .clicked()
+        {
             self.make_map();
         }
     }
@@ -244,7 +272,7 @@ impl App {
                 let doc = super::document_of(b.piece, &name);
                 self.open_piece(Opening::made(doc).saying(format!("Street map made. {notes}.")));
             }
-            Err(e) => self.message = e,
+            Err(e) => self.fail(e),
         }
     }
 }

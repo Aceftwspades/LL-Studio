@@ -3,7 +3,7 @@
 (
     format: 1,
     id: "ply-3mm-glowforge",
-    name: "1/8 in Baltic birch ply (glowforge)",
+    name: "1/8 in Baltic birch ply",
     machine: "glowforge",
     kerf: (
         inner: (x: (top: 180, bottom: 140), y: (top: 180, bottom: 140)),

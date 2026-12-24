@@ -3,7 +3,7 @@
 (
     format: 1,
     id: "ply-3mm-co2-60w",
-    name: "1/8 in Baltic birch ply (co2-60w)",
+    name: "1/8 in Baltic birch ply",
     machine: "co2-60w",
     kerf: (
         inner: (x: (top: 170, bottom: 130), y: (top: 170, bottom: 130)),

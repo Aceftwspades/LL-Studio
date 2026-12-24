@@ -1,6 +1,6 @@
 # LL Studio — UI & UX Design Spec
 
-Status: **v4.1, 2026-11-21, frozen after review round 17**. Round 17 added the control map (§10.1), the guided test cut, results-to-profile mapping, M2a Make and Export layouts, per-sheet LightBurn settings, band/lock/history behaviour, undoable checks, egui focus mechanics, shortcut fixes, the GPU setting, solid-wood grain and safety. v4 (round 16) covered the UX walkthroughs and the cross-document audit. v3 (round 15) added the per-milestone scope, the "Cut it" panel, recovery, the naming pass and the egui 0.37 prototype facts. **Top-priority reference for all UI work.** **Owner priority: the GUI is very important; layered patterns come first; accuracy over speed.**
+Status: **v4.2, 2026-12-24.** v4.2 brings §3.2, §3.7, §3.8, §4.5, §4.6, §5, §6, §8 and §9 in line with the app as redrawn in M12 B; what's marked *not built* is still the plan. v4.1 (2026-11-21) was frozen after review round 17. Round 17 added the control map (§10.1), the guided test cut, results-to-profile mapping, M2a Make and Export layouts, per-sheet LightBurn settings, band/lock/history behaviour, undoable checks, egui focus mechanics, shortcut fixes, the GPU setting, solid-wood grain and safety. v4 (round 16) covered the UX walkthroughs and the cross-document audit. v3 (round 15) added the per-milestone scope, the "Cut it" panel, recovery, the naming pass and the egui 0.37 prototype facts. **Top-priority reference for all UI work.** **Owner priority: the GUI is very important; layered patterns come first; accuracy over speed.**
 Companions: `ENGINEERING.md` (rules, performance budgets), `ARCHITECTURE.md` (ViewModel §12, Intents/Edits §6, threads §5), `GLOSSARY.md` (terms and UI words).
 All sizes are **egui points**. *Italic text inside wireframes is an annotation, not UI copy.*
 
@@ -28,7 +28,7 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 6. **Problems are guidance**: on canvas, one-sentence why, **named fixes** ("Thicken bridge", "Remove petal"), never a generic "Fix". A fix previews its effect on hover **or keyboard focus**.
 7. **Discoverable first, fast later**: labelled buttons show their shortcuts; **Ctrl K** palette.
 8. **Calm and consistent**: one accent, one icon set, one spacing scale.
-9. **Speak maker**: plain words from GLOSSARY's "UI word" column. No "DFM", "adapter", "NFP", "sender" or "coupon" in the UI ("test cut").
+9. **Speak maker**: plain words from GLOSSARY's "UI word" column. No "DFM", "adapter", "NFP", "sender" or "coupon" in the UI ("test cut"; "test print" for one from the 3D printer).
 10. **Hide what isn't built**: no "coming soon" teasers. **Everything with a milestone declares `since`**: forms, sections, samples, onboarding steps, drop routes, export groups, test cuts and families. The shell reads it (§3.4).
 11. **The job doesn't end at the SVG**: the app guides you through LightBurn and the bench (Export → "Cut it", §4.6).
 12. **Accuracy first**: the app never hides an estimate. "~" marks anything uncalibrated, and export is blocked until every note is checked.
@@ -54,33 +54,33 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 | Paint & stain · **paint group** | finish · finish group |
 | thin bridge | neck |
 | Penrose kite & dart / Penrose rhombs | P2 / P3 |
-| **test cut** | coupon |
+| **test cut** (laser) · **test print** (3D printer) | coupon |
 | **error ✕ / note to check ⚠ / info ⓘ** | Hard / Advisory / Info |
-| **[Cut as is]** (acknowledge a note) | OK / acknowledge |
-| **[Go to]** | Go |
+| **Accept** (cut it as it is: acknowledges a note) | OK / acknowledge |
+| **Show the place** | Go |
 | **Shuffle** (whole piece) · **Re-roll band** | re-seed |
 | **Bulb & fitting** | Light (lamp-shade section) |
 | "Arranging pieces… 62%" | NFP progress |
 
 ### 3.2 Project window (≥ 1440 pt)
 ```
-┌ ◉ Lotus Mandala ▾   [Design] Make  Export                   ↶ ↷   ⌕ Ctrl K   ?   ⚙ ─────────────┐
-│ DESIGN               │                                             │ LAYERS              7    │
-│ ▸ Piece type & assembly│                                             │ ▣ 7 Front        ⚠ 1     │
-│ ▸ Outline            │                                             │ ▣ 6 Detail               │
-│ ▾ Pattern            │                CANVAS                       │ ▣ …                      │
-│   Source  Generated ▾│                                             ├──────────────────────────┤
-│   Family  Mandala ▾  │                                             │ INSPECTOR                │
-│   Folds  12 ◂▸       │        ┌───────────────────────────────┐    │ Layer 7 · Front          │
-│   ▸ More…            │        │ [2D stack|Exploded]  ⊡ fit  ±  │    │ min width 2.0 mm ⓘ       │
-│ ▸ Layer count & spacing│      └───────────────────────────────┘    │ ⚠ thin bridge 0.8 mm     │
-│ ▸ Paint & stain      │                                             │ [Thicken bridge] [Go to] │
-│ [⟳ Shuffle R] [⊞ Variations V]   ▫▫▫▫▫ history                     │                          │
-├──────────────────────┴─────────────────────────────────────────────┴──────────────────────────┤
-│ ✕ 0 · ⚠ 1 · 20 W diode ▾ · Birch 12″ ▾ · 3 sheets · ~1 h 48 m · Checking… 62% [Cancel]        │
-└───────────────────────────────────────────────────────────────────────────────────────────────┘
+┌ ⌂  Project ▾  Lotus Mandala          Design  Make  Export               ↶  ↷  ⚂  ⌕  ⚙ ┐
+│ ▾ Piece              │                                        │ LAYERS          ↑ ↓ ⧉ 🗑 │
+│   Style  Mandala ▾   │                                        │ ▦ 7 Front      ⚠1  🔒 ◎ 👁 │
+│   Shape  ○ ▯ ⌂       │                                        │   Petals                 │
+│   Size   260 mm      │                CANVAS                  │ ▦ 6 …                    │
+│   Layers 7           │                                        ├──────────────────────────┤
+│   Assembly Spaced    │                                        │ LAYER 7 · FRONT          │
+│   …                  │                                        │   Pattern  Mandala ▾  ⚂  │
+│ ▾ Wood and finish    │   ┌──────────────────────────────────┐ │   its settings, by name  │
+│   Wood  Ply 3 mm ▾   │   │ Stack Exploded 3D Sheets Cut it  │ ├──────────────────────────┤
+│   Sheet 12 in ▾      │   │ − 100% +  Fit                    │ │ CHECKS   1 note          │
+│   Stain None ▾       │   └──────────────────────────────────┘ │   Thin bridge ◎ ☐ Accept │
+├──────────────────────┴────────────────────────────────────────┴──────────────────────────┤
+│ ⚠ 1 note   Checked                                                                         │
+└───────────────────────────────────────────────────────────────────────────────────────────┘
 ```
-*Glyphs are placeholders for Phosphor icons. Source options other than Generated appear from M2p.*
+*Glyphs are placeholders for Phosphor icons.*
 
 - **Project menu** ("◉ Lotus Mandala ▾"):
   - New piece… Ctrl N
@@ -96,33 +96,31 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
   - Ctrl S on an Untitled project opens Save as… with "Lotus Mandala.llproj" in the project folder.
   - Closing the window with unsaved work is intercepted (`viewport().close_requested()` + `ViewportCommand::CancelClose`) and shows the §3.9 prompt.
 - **Top-bar icons, each with a tooltip:**
+  - ⌂: Home, on every page
   - ↶/↷: undo/redo
+  - ⚂: Shuffle
   - ⌕: palette
-  - **?**: Help menu (§9)
+  - **?**: Help menu (§9; *not built*)
   - **⚙**: Preferences (Ctrl ,)
-  - The theme (System/Dark/Light) lives in Preferences and the palette.
+  - The theme (Dark / Light / Like the computer) lives in Preferences and the palette.
 - **Canvas toolbar** (floating, bottom-centre; segmented):
-  - The **canvas modes the form registers** (§3.3).
+  - The views: Stack, Exploded, 3D, Sheets, Cut it.
   - ⊡ fit (Ctrl 0), zoom ± (Ctrl +/−).
   - When a form has no layers, the left section "Layer count & spacing" is replaced by the form's own sections.
 - **Status bar:**
-  - `✕ errors · ⚠ notes to check`.
-  - "~" values have the tooltip "Estimate: do a test cut to firm it up".
-  - Cost/margin is **hidden by default** (Preference "Show cost & margin").
-  - The **laser and sheet chips open Job setup** (§3.7).
-  - **Long jobs show progress here** with [Cancel].
-  - Below 600 pt of window height the bar shows icons only.
+  - what the checks found, the worst first (a click leads to Checks), and "Checking…" or "Checked";
+  - for a backlit piece, the share of the window that lets light straight through.
+  - *Not built:* the laser, wood and sheets with the cutting time ("~" for an estimate), progress with [Cancel] for long jobs, icons only below 600 pt of height.
 - **Variations (V)** replace the canvas with a 3×3 grid until Esc or a pick (§4.3).
 - **Breakpoints:** logical width from `ctx.content_rect()` (egui 0.37 [✓]).
 
   | Width | Behaviour |
   |---|---|
-  | ≥ 1440 pt | full three columns (left 280, right 300) |
-  | 1100–1440 pt | panels narrow to their minimums (left 240, right 260) |
-  | < 1100 pt | right panel becomes a **rail** |
-  | < 900 pt | both panels become rails |
+  | ≥ 1100 pt | full three columns (312 each to start with; you can drag them from 272 to 460) |
+  | < 1100 pt | right panel becomes a **strip** |
+  | < 900 pt | both panels become strips |
 
-  - **Rail:** 36 pt wide, icons with tooltips. Clicking opens the panel as a 320 pt overlay above the canvas; Esc or a click outside closes it.
+  - **Strip:** 50 pt wide. The left one has the workspaces' icons; the right one the layers' own pictures with their numbers. Clicking opens the panel as a 320 pt overlay above the canvas; Esc or a click outside closes it.
   - **Minimum window:** 800 × 500 pt. Export content sits in a ScrollArea.
   - **Test configurations:** 1920×1080 @125% (1536 pt, full layout), 1920×1080 @175% (1097 pt, right rail), 1280×720 @150% (853×480 pt, both rails, short height).
 - **Docking:** fixed, resizable, collapsible panels with "Reset layout".
@@ -231,29 +229,23 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
   | cut-through | passes × speed for both cut types (inner, release) |
 
 - The write-back emits `Intent::SaveTestResults`.
-### 3.7 Job setup popover (from the laser and sheet chips)
-- **Laser:** "A20 Pro 20 W ▾", with a "Laser software: LightBurn" line.
-- **Wood per layer** (layered forms):
-  - "Layers 1–6: Ply 3 mm ▾ · Layer 7: Walnut ▾", each with its calibration state: "Ply ✓ 3 Nov · Walnut ~ [Test cut]";
-  - an ⓘ for sensitiser woods;
-  - "Warnings off · [Turn on]" if an untested-wood warning was skipped.
-- **This board:**
-  - "12″ (298.5 × 298.5 mm, measured) · 3.12 mm [Measure]";
-  - for solid wood: "Grain runs ○ left ↔ right ○ up ↕ down";
-  - for boards: the measured width.
-- [Edit profiles…]
-### 3.8 Issue drawer
-- **Opens from:** the ⚠/✕ chip or the Inspector.
-- **Rows:**
-  - grouped as errors first, then notes to check, then info;
-  - each row: icon · layer · one-sentence why · [named fix] · [Go to] · (notes) [Cut as is];
-  - "Cut as is" emits `Intent::Ack` and shows the toast "Marked as checked. [Undo check]".
-- **Last group:** "**Checked (cut as is)**", e.g. "thin bridge, layer 6 · [Undo check]" (`Intent::Unack`).
-- **Ctrl Z never changes checks:** acks survive undo (ARCHITECTURE §3), and Undo check is the only way back.
-- **Footer:** "2 notes to check before export · Checking 12/40".
+### 3.7 Job setup
+No popover: each setting is where its choice is made.
+- **Design → Wood and finish** (`app/wood.rs`): the wood (one for all layers), a front layer in another wood, the measured thickness, "Grain runs ↔ / ↕" (solid wood), the sheet you have (12 × 12 in, others that fit your laser's bed, or your own size; "Turn the sheet"), the stain plan, and the test-cut results form.
+- **Preferences → Laser**: the laser, its program and its air assist. Choosing a laser keeps your wood if there's a profile for it on that laser, and takes the nearest one otherwise.
+- **A sheet larger than the laser's bed is said at the setting**, with a button for one that fits ("Turn the sheet", "Use 400 × 400 mm sheets"). A piece too large for the sheet is said in the Sheets view and in Cut it.
+- *Not built:* "Warnings off · [Turn on]" for untested woods, the calibration state beside each wood.
+### 3.8 Checks
+- **Where:** a section of the right panel, under the layers; the counts in the status bar lead there; a click on a mark on the piece selects it there.
+- **Rows:** one for each kind of finding on a layer, errors first, then notes to check, then what's only good to know:
+  - icon · layer · one sentence with the limit in mm · how many places · **Show the place** (each in turn) · the named fix, where there is one (so far: "Thicken its walls to 2.5 mm") · (notes) **Accept**;
+  - "Accept all notes" when there's more than one.
+- **An accepted note stays in its row, ticked**; unticking takes it back (`Msg::Unack`).
+- **Ctrl Z never changes checks:** acks survive undo (ARCHITECTURE §3).
+- **On the piece:** a badge at each place. More than 40 in view are small marks (an error a diamond, a note a dot) until you zoom in; those near the mouse and the one being looked at are badges.
 ### 3.9 Prompts
 - **Unsaved changes:** "Save changes to Lotus Mandala?" [Save] [Don't save] [Cancel], shown on Close project, on Open while dirty, and on closing the window.
-- **Delete layer:** none. The action is undoable and shows a toast with Undo.
+- **Delete layer:** none. The action is undoable and shows a notice with Undo.
 
 ## 4. Key flows
 ### 4.1 First run
@@ -299,64 +291,30 @@ One dialog with a breadcrumb: *1 Piece type › 2 Assembly › 3 Start from*.
 - A blocked export explains why and links to the drawer.
 
 ### 4.5 Make
-Layout: the left panel holds the Make options, the **canvas shows the sheet layout** with sheet tabs A/B/C and grain arrows on solid stock, and the right panel lists the sheets.
+The left panel holds what's added to build the piece, in sections that fold away; the canvas keeps its view (Sheets shows each part where it will be cut). A row shows only when it goes with what's chosen: combs aren't offered for a glued piece.
 
-```
-┌ MAKE ─────────────────────────────────────────────────────────────────────────┐
-│ ASSEMBLY  Spaced · gap 6 mm ▾       SPACERS  Wood kit · 24 pcs · 1 sheet ▾        │
-│ ALIGNMENT  Registration pins ☑ (3 mm dowel) · Outline fence: L-fences ▾           │
-│ LABELS  in hidden areas ☑   TABS  ☐   GLUE  Dot map + glue-zone engrave ☑ (glued) │
-│ GRAIN  Parts aligned ✓ (solid wood)                                               │
-│ SHEETS (in cut order)                                                           │
-│  A  Walnut 3.1 mm · Layer 7 Front     ~22 m · 71% used                           │
-│  B  Ply 3 mm · Layers 5–6              ~31 m · 64% used                           │
-│  C  Ply 3 mm · Layers 1–4 + spacers    ~55 m · 78% used                           │
-└────────────────────────────────────────────────────────────────────────────────┘
-```
+| Section | Rows |
+|---|---|
+| **Marks and tabs** | Layer numbers · Micro-tabs |
+| **Frame and hanging** | Frame (None / Cut from wood / Printed) · its wall, chamfer, back panel and hanger · printed keyhole insert |
+| **Holding the layers** | Hold with (Spacers / Combs) · crush ribs; for a glued piece: registration pins · glue zones and map · outline fence · printed jig corners |
+| **Lights** | printed diffuser · light board, pixel baffles, board distance · front wash · forward ring · edge-lit back · gaps and LED rings · WLED board |
+| **Printed parts** | filament · layers to print · colour relief |
+
+A distance that depends on your LED strip has its **test print** beside it (an arrow: saves the file).
 Every control emits `Edit::SetMake` (ARCHITECTURE §3).
 ### 4.6 Export (a workspace tab; Ctrl E switches to it)
-- **Layout:** full width inside a ScrollArea; no canvas.
-- Output groups are shown only when relevant (`since` + form).
-
-**M2a example (7-layer spaced mandala):**
-```
-┌ EXPORT · Lotus Mandala ─────────────────────────────────────────────────────────┐
-│ ⚠ 1 note to check: thin bridge, layer 6   [Cut as is] [Go to]                     │
-│ LASER → LightBurn  (from your laser profile) ▾                                     │
-│   A ▢ Walnut 3.1 mm · Layer 7 Front · ~22 m                                        │
-│   B ▢ Ply 3 mm · Layers 5–6 · ~31 m                                                │
-│   C ▢ Ply 3 mm · Layers 1–4 + spacer kit · ~55 m                                   │
-│   Files: 01_lotus_L7of7-FRONT_sheetA_walnut.svg …   Folder: Documents\LL Studio ▾  │
-│ ☑ Assembly sheet (opens in browser)                                                │
-│ Total ~1 h 48 m · 3 sheets                                                         │
-├────────────────────────────────────────────────────────────────────────────────────┤
-│ CUT IT                                                                             │
-│ 0 Before you start: LightBurn kerf offset 0 · air assist on (by hand) · glasses on │
-│   · exhaust on · extinguisher within reach · honeycomb or metal tray · stay with   │
-│   the laser · Walnut dust and smoke can cause allergic reactions                   │
-│ 1 In LightBurn: layer 00 on Fill, optimisation off (once)                           │
-│ 2 Load walnut (grain left ↔ right) → open file 01 → in Cuts/Layers set              │
-│   02 Cut: 4 mm/s × 2 · 03 Release: 4 mm/s × 3 (from your walnut test, 3 Nov) → Start │
-│ 3 Load ply → open file 02 → 02 Cut: 8 mm/s × 2 · 03 Release: 8 mm/s × 3 → Start      │
-│ 4 Load ply → open file 03 → same settings → Start                                   │
-│                                       [Export]   [Export & open folder]             │
-└────────────────────────────────────────────────────────────────────────────────────┘
-```
-- **Glued pieces** add a row: "Outline fence: cut from sheet C's offcut".
-- **K40 Whisperer selected:** "ⓘ K40 Whisperer orders cuts itself: heat spreading and extra release passes are lost."
-- **Per-sheet settings:** each sheet step lists the speed × passes per LightBurn layer from that wood's calibration. **Estimated values show "~" with [Test cut {wood}]**. The SVG carries no speeds, so this line is how the right settings reach LightBurn.
-- **M2f example (inlay coaster), shown here only as an illustration:**
-  - **untested-wood banner:** "⚠ Walnut 3 mm isn't tested on this laser, and the basswood–walnut fit is estimated. [Test cut walnut 8 min] [Fit ladder 6 min] [Use estimates]  ☐ Don't ask again for walnut on this laser";
-  - **sheets:** "A Basswood 3 mm · pocket board" and "B Walnut 3 mm · inserts · MIRRORED, flip after cut";
-  - **cut steps:** "Load basswood → open file 01".
-- **The untested-wood banner:**
-  - it doesn't block export; [Use estimates] is not "Cut as is", because nothing is acknowledged;
-  - "Don't ask again" is stored per (wood, laser) as `skip_untested_warning` and can be reversed in Job setup.
-- **Laser software target:** it defaults to the laser profile's `target_software`. Changing it asks "Use for this project only / Make it my default for A20 Pro" (`Edit::SetLaserSoftware`, plus a profile write for the default).
-- **Test-cut detour:** it **returns to Export** with the new values applied and a diff ("kerf 0.22 → 0.17; 2 notes resolved").
-- **File names** follow the PLAN §7.2 pattern (Preferences → filename pattern), numbered in cut order.
-- **After export:** the assembly sheet opens in the browser, and an optional **"Open in LightBurn"** button uses the path from Preferences.
-- **Safety step 0:** always shown; it lists the sensitiser woods actually in the job.
+- **Going there** shows the Sheets view; going back to Design or Make shows the view from before.
+- **The panel:** what stands in the way first (errors, notes to check, each with its button), then
+  - **Files:** laser software (the same setting as in Preferences), folder; for a single layer, copies and names for a set;
+  - **Also write:** LightBurn project, G-code, mock-up picture;
+  - **Export sheets**, and under it **The steps at the laser** (Cut it).
+- **After an export:** a short report, one line each: how many sheets and how long they take, "Cut them in the order of their numbers", the assembly sheet's name, printed parts, the picture; a notice with **Show** opens the folder.
+- **Cut it** (a view on the canvas toolbar, `app/cut_it.rs`): before you start; then each sheet with its wood, how it lies, its file, and speed × passes per LightBurn layer. **Estimated values show "~".** The SVG carries no speeds, so this is how the right settings reach LightBurn.
+- **Safety step 0:** always shown; the glasses are for this laser's own light, and it lists the sensitiser woods actually in the job.
+- **K40 Whisperer selected:** "K40 Whisperer orders cuts itself: heat spreading and extra release passes are lost."
+- **File names** follow the PLAN §7.2 pattern, numbered in cut order, in a folder per piece (`ll_io::exports`).
+- *Not built:* the untested-wood banner with "Don't ask again" (`skip_untested_warning`), the test-cut detour that comes back to Export with a diff, a filename pattern of your own, "Open in LightBurn".
 ### 4.7 Long work
 Export checks, arranging pieces and variations show progress, an ETA and Cancel in the status bar. Editing during a run marks the results stale and restarts the job.
 
@@ -405,10 +363,13 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
 - **Playback** uses `rodio` [V: licence, Windows output] or is dropped. This is decided at M2p start.
 
 ## 5. Controls and widgets
+- **Every row is made by one trait** (`controls.rs`): a label of one width, then the control: a number, a gauge (a number with a slider for an aesthetic range), a list, a tick, a choice of two or three side by side. A panel never lays out a row itself.
 - **Numbers:**
-  - `DragValue` with units; a slider for bounded aesthetic parameters
-  - hard clamps show a tooltip with the reason
-  - **number locale** (decimal comma) via `DragValue::custom_formatter` + `custom_parser`, both driven by the Preference
+  - `DragValue` with units; hovering says what it does and its limits
+  - **the piece follows while you drag**; one undo step per drag
+  - **a typed number counts once it's entered** (Enter, Tab, or a click elsewhere): never at each digit, which passes through values nobody asked for. Esc leaves it as it was; Save and Export enter it first
+  - **what can be typed** (`controls.rs`, `typed`): the number with or without its unit; a length in inches or centimetres too; a decimal comma. Anything unclear leaves the number as it was
+  - **number locale** for what's shown, driven by a Preference (*not built*)
   - **units rule:** nominal sizes appear as labels ("12″ plywood"); measured values in the preference unit ("298.5 mm")
 - **Changed-from-default dot**: right-click → Reset, or Ctrl+click.
 - **Locks**: shown on hover **or focus**, always visible when locked.
@@ -417,14 +378,15 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   - user and history thumbnails render on workers
   - grids use **`ScrollArea::show_rows`** with a constant row height and a column count computed from available width [✓]
   - `TextureHandle` cache by key, **re-rendered when `pixels_per_point` changes** (moving between monitors)
-- **Toasts:**
-  - **our own**, on `egui::Area`, about 150 lines
-  - egui-notify hard-codes emoji glyphs and colours and has no action button [✓]
-  - each toast: icon + text + optional action ("Undo")
-  - it stays 4 s, or 8 s with an action, and **pauses while hovered or focused**; at most 3 stacked
-  - Ctrl Z always works regardless of the toast
-  - toasts are announced through an AccessKit live region: `ctx.accesskit_node_builder(id, |n| n.set_live(accesskit::Live::Polite))` on an `Area` with `accessibility_parent` [✓ source, round 17]
-  - while a toast is shown, F6 includes the toast stack, so its action is reachable by keyboard
+- **Notices** (`app/notices.rs`; this document's older "toasts"):
+  - our own, on an `egui::Area` at the bottom of the canvas, over the toolbar
+  - each: icon + a sentence + an optional button (**Undo**, **Show**) + a cross
+  - it stays 4 s and a little longer per word, at least 8 s with a button, and **pauses while the mouse is over it**; at most 3 stacked; **errors stay until closed**
+  - a new one takes the place of one that says the same
+  - Ctrl Z always works regardless of the notice
+  - they are announced through an AccessKit live region (`set_live(Live::Polite)`) [✓]
+- **Windows** (`app/window.rs`): one frame for all (name, cross, body that scrolls, a foot with its buttons), one at a time, moved by its name. Esc or the cross closes it; the one it was opened from shows again, and the focus goes back to what opened it. Questions (save changes?) are the same frame as a modal.
+- **Pages:** Home's makers (name sign, star map, sound wave, inlay, lamp shade, tile panel) fill the screen like the editor: settings on the left with Export pinned under them, what they make in its wood in the middle, what you'll cut on the right (under the settings when it's narrow). The house or Ctrl W goes back.
 - **Command palette:** our own, on **`egui::Modal`** (present in 0.37 [✓]) with `nucleo-matcher`. It restores the previous focus on close.
 - **Undo/redo:** the model ring of roots (ADR-0005); drags coalesce per gesture; a typed value commits on lost focus as its own step.
 - **Widget state table** (every custom widget implements every state):
@@ -442,9 +404,9 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   | stale | 60% opacity |
 
 - **Focus rules:**
-  - Esc closes, in order: palette → modal → overlay rail panel → drawer → Variations → selection
+  - Esc closes, in order: palette → modal → window → opened strip → Variations → selection; while you type, it only ends the typing
   - focus returns to the opener after a modal
-  - **Regions:** F6 / Shift F6 cycle regions (left panel → canvas → right panel → status bar → toasts).
+  - **Regions** (*not built*): F6 / Shift F6 cycle regions (left panel → canvas → right panel → status bar → notices).
     - Each frame, a `RegionRegistry` records each region's first and last focusable widget ids.
     - F6 calls `request_focus(first)`.
     - Tab on a region's last id, or Shift Tab on its first, is consumed and wraps within the region.
@@ -483,16 +445,9 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   Tab is reserved for keyboard navigation.
 
 ## 6. Visual design system
-- **Tokens:**
-  - `crates/ll-app/assets/theme/{dark,light}.ron` (created in M2a)
-  - **hot reload in debug with `notify` 8, watching the directory** (editors save by rename) [✓]
-  - `apply_theme` writes **both** dark and light styles (`all_styles_mut` / `style_mut_of(Theme)`); following the OS uses `ctx.set_theme(ThemePreference::System)` [✓]
-  - It compiles against 0.37 field names [✓]:
-    - `visuals.selection`
-    - `widgets.{noninteractive,inactive,hovered,active,open}.{bg_fill,weak_bg_fill,bg_stroke,fg_stroke,corner_radius,expansion}`
-    - `window_corner_radius` (CornerRadius), `menu_corner_radius`
-    - `spacing.{item_spacing,interact_size,button_padding,window_margin}`
-    - named text styles
+- **Tokens** are constants in `crates/ll-app/src/theme.rs` (`DARK`, `LIGHT`), checked by its tests: every text and outline colour against every ground it's used on. (Planned as RON files with hot reload; a constant is checked when it's compiled, and there was nothing to gain from a file.)
+  - `theme::install` writes **both** styles; following the OS uses `ctx.set_theme(ThemePreference::System)` [✓]
+  - code outside `theme.rs` never names a colour: it asks `colors(ui)`
 - **Dark theme** (WCAG contrast measured on panel #1D1F23 [✓], recomputed in round 16):
 
   | Token | Hex | Contrast | Maps to |
@@ -505,7 +460,8 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   | field.border | **#767B85** | 3.9 panel / **3.5 raised** / 4.3 field | input outlines (≥ 3:1 everywhere; #6B7079 was 2.97 on raised popovers) |
   | **accent** | #3EC1D3 cyan | 7.7 | focus ring, primary button fill, links |
   | **text.on_accent** | #111214 | **8.7** on accent | primary button text (white on accent would be 2.2) |
-  | **selection.bg** | #295861 (accent 35% over panel) | text.primary on it **6.5** | `visuals.selection.bg_fill` |
+  | **selection.bg** | #295861 (accent 35% over panel) | text on it #ECF8FA **7.3** | `visuals.selection.bg_fill` |
+  | button / hovered / held | #30343B / #3B4049 / #454B56 | text ≥ 4.5 on each | `widgets.*.weak_bg_fill` |
   | warning | #E8B931 | 9.0 | always with ⚠ (accent vs warning differ by hue; luminance contrast 1.17) |
   | error | #FF6B6F | 6.0 / 5.3 raised | |
   | ok | #3FB97F | 6.7 | |
@@ -524,6 +480,8 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   | error | **#B71C1C** | 6.6 / 6.1 / 5.7 |
   | ok | **#186A41** | 6.6 / 6.2 / 5.7 |
   | field.border | **#7D838C** | 3.8 / 3.6 / 3.3 |
+  | selection.bg, text on it | #CBE3E7, #084049 | 8.5 |
+  | button / hovered / held | #E3E6EB / #D7DBE2 / #C9CFD8 | text ≥ 4.5 on each |
 
 - **On the canvas** (wood colours vary, so tokens alone can't guarantee contrast):
   - **selection and focus rings** are a 2 pt cyan ring inside a 1 pt #111214 outer ring. **Rule: at least one ring is ≥ 3:1 on every built-in wood colour**, tested on all of them: birch #E3C9A0 dark 11.7; walnut dark 2.0 / cyan 4.4; padauk dark 3.4 / cyan 2.5;
@@ -534,18 +492,20 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   - **Inter Variable (OFL), base 14 pt**, weights chosen via the `wght` axis (variable fonts are supported in 0.37 [✓])
   - scale 12 / 14 / 16 / 20 / 26; minimum 12
   - egui 0.37 **does hint** (`font_hinting = true`) and shapes text with harfrust; 14 pt is chosen for readability at 100–125% scaling [✓]
-  - OpenType features can't be selected, so we ship an **Inter subset with `tnum` frozen** (pyftfeatfreeze) [✓ need] [V: Inter OFL has no Reserved Font Name]
+  - OpenType features can't be selected, so Inter is shipped whole **with its own fixed-width digits in place of the usual ones** (`packaging/fonts/tabular_digits.py`): a value doesn't wobble as it's dragged. Inter's OFL has no Reserved Font Name [✓]
 - **Fonts and fallback:**
   - Fonts live in `crates/ll-app/assets/fonts/`, with a README naming the source and licence.
-  - `families[Proportional] = [Inter, Phosphor]`. **Phosphor goes after Inter**, otherwise it blanks a–z [✓]. **Phosphor is vendored** (MIT), because egui-phosphor 0.14 pins egui 0.36 [✓].
+  - **Phosphor is vendored** (MIT) and has **a font family of its own** (`theme::icons()`, `icon.rs` names the icons in use), so an icon never stands in for a letter. Semi-bold Inter is a family too: headings and what stands out.
   - **CJK and other scripts** on screen use eframe's default **`system_fonts`** fallback [✓]. For **cutting** non-Latin text (M2p), the user picks an installed or bundled outline font; the app warns when glyphs are missing.
-- **Icons:** Phosphor regular, 16 pt in rows, 20 pt in toolbars. **No emoji anywhere**; kittest enforces this by panicking on missing glyphs [✓].
-- **Spacing:** 4 / 8 / 12 / 16 / 24; controls 24 pt high (28 primary); radius 6/8; 1 pt borders.
-- **Canvas:**
-  - `bg.canvas`, sheet outline, optional grid
-  - layers in paint colours, or a **depth-tint luminance ramp** plus numbers when they share one wood
-  - a **layer-colour legend** linking to the LightBurn colour meanings (00 engrave · 01 score · 02 cut · 03 release)
-  - **2D stack shadows** = 2–3 offset copies at decreasing alpha (`epaint::Shadow` is rectangles only); no blur or glass
+- **Icons:** Phosphor regular, 16 pt in rows, 18 pt in toolbars. **No emoji anywhere**; kittest enforces this by panicking on missing glyphs [✓].
+- **Spacing:** 4 / 8 / 12 / 16 / 24; controls 26 pt high; radius 6, windows 10; 1 pt borders.
+- **Interface size:** 80–200 % in eight steps (Preferences, the palette, Ctrl Alt + / − / 0).
+- **Canvas** (`ll_render::flat`, `app/canvas.rs`):
+  - every layer in **its own wood**: its colour, grain running as it lies on the sheet, edges browned by the laser, and its stain when there's a plan
+  - **soft shadows** from each layer on the ones behind, wider the deeper they fall, and each layer a little darker than the one before it, so a stack in one wood still reads as a stack
+  - a backlit piece glows from behind
+  - Sheets: the sheet's outline and number, each part in place, the cut lines crisp at any zoom
+  - without wgpu, egui draws the same shapes flat
 - **Motion:** 100–150 ms `animate_bool`; a **Reduced motion** preference, defaulting from Windows `SPI_GETCLIENTAREAANIMATION` (windows crate) [V].
 
 ## 7. Accessibility
@@ -571,7 +531,7 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   - the coordinator calls `request_repaint()` after sending (ARCHITECTURE §5)
   - animations use `request_repaint_after`
   - `repaint_causes` in debug builds [S][✓]
-- **Canvas:** the wgpu paint callback with persistent buffers. Pan and zoom happen via the uniform, with overlays in `egui::Scene`/`set_transform_layer` [✓] (ADR-0002).
+- **Canvas:** an off-screen picture drawn by `ll_render::flat` from persistent buffers, and drawn again only when something in it changed: a pan, a zoom, a layer, the size (ADR-0002). Marks, highlights and names are egui shapes over it.
 - **Caching:** thumbnails as cached textures; static galleys; shadow copies cached.
 - Budgets and profiling: ENGINEERING §7.
 
@@ -580,19 +540,14 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   - Home samples and the **Your first cut** card
   - dismissible first-run **coach marks** (Shuffle, notes chip, Export)
   - **Help menu (?)**: Docs, Glossary, "Your first cut" guide, Keyboard shortcuts (F1), Report a problem (`--diag` bundle), About (versions, engine fingerprint, licences)
-- **Preferences:**
-  - Units, **number locale**, currency (from M2b); theme (System/Dark/Light), UI scale, reduced motion
-  - Default laser and sheet; project folder; export folder and **filename pattern**
-  - **LightBurn path**; Bambu Studio path (from M4)
-  - "Show advanced controls", "Show cost & margin" (from M2b), tips on/off
-  - **Autosave every 1 min**, recovery retention (7 days), **memory cache** (1.5 GB; 768 MB–4 GB) and **disk geometry cache** (512 MB) (ARCHITECTURE §8, §10)
-  - **Renderer:** wgpu / Compatibility (OpenGL).
-  - **Graphics card:** "○ Automatic (Windows decides) ○ Power saving: Intel UHD 630 ○ High performance: NVIDIA RTX 2070 · Takes effect after restart [Restart now]".
+- **Preferences** (a window; every change is kept as it's made):
+  - **Look:** theme, interface size · **Laser:** which, its program, its air assist · **Files:** the LL Studio folder · **3D printer:** whether you have one, its measured fits (each with its test print) and filament prices · **Cutting times:** what makes the estimates fit your machine
+  - *Not built:* units, number locale, currency, reduced motion, filename pattern, tips on/off, cache sizes, the paths of LightBurn and Bambu Studio
+  - **Renderer:** wgpu / Compatibility (OpenGL) (*not built: the app falls back by itself*).
+  - **Graphics card** (*not built*): "○ Automatic (Windows decides) ○ Power saving: Intel UHD 630 ○ High performance: NVIDIA RTX 2070 · Takes effect after restart [Restart now]".
     - Names are filled from `enumerate_adapters`.
     - Automatic maps to `PowerPreference::None`; the explicit choices use a `native_adapter_selector` by device type. egui-wgpu's own default is HighPerformance, which would wake the discrete GPU on every launch [✓ source].
     - The default is Automatic.
-    - A warning is logged if `WGPU_POWER_PREF` is set.
-    - About and `--diag` show the adapter actually chosen.
 - **Empty and error states** (each with a headline + one action):
 
   | State | Copy / action |
@@ -613,10 +568,9 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   | geometry changed after an engine update | (ADR-0006) |
 
 ## 10. Implementation notes (egui 0.37)
-- **Structure:**
-  - `ll-app/src/ui/`: `home`, `recovery`, `first_run`, `new_piece`, `top_bar`, `project_menu`, `design/{form_sections…}`, `make`, `export`, `right_list`, `inspector`, `canvas/{mod,a11y,overlays,toolbar}`, `status_bar`, `job_setup`, `issue_drawer`, `calibration`, `palette`, `toasts`, `dropzone`, `variations`, `prefs`, `help`
-  - plus `widgets/` (param_row, lockable_drag_value, thumb_grid, issue_chip, list_row, glossary_tip, focus_ring, rail)
-  - plus `theme.rs`, `fonts.rs`, `shortcuts.rs` (per-form maps)
+- **Structure (as built):**
+  - `ll-app/src/app.rs`: the app's state and its frame; `app/`: a file per part of the screen: `home`, `first_run`, `new_piece`, `bars` (top and status bar), `piece`, `wood`, `make`, `export`, `layers` (list and inspector), `checks`, `canvas`, `view3d`, `cut_it`, `rail` (narrow windows), `window`, `notices`, `palette`, `prefs`, `tools` with a file per tool, `import`, `map`, `subject`, `document` (files, prompts, shortcuts)
+  - plus `theme.rs`, `icon.rs`, `controls.rs`; the words for every pattern's settings are in `ll_gen::words`, beside the patterns
 - **Pattern:**
   - panels read the immutable **ViewModel** (ARCHITECTURE §12) and return **`Vec<Edit>` / `Vec<Intent>`**
   - the coordinator applies them; the UI never mutates the model

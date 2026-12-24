@@ -15,12 +15,16 @@
 //!   every minute and when the window goes, and offered at the next start;
 //!   what's turned down with "Don't save" can be brought back for 7 days.
 
+use super::notices::Do;
+use super::tools::Tool;
+use super::window::{Window, choice, dialog, dialog_that_stays};
 use super::{App, Screen, View, Workspace};
+use crate::controls::{Controls, Primary, Tone, keys_of};
 use crate::dialogs::{self, Ask};
 use crate::engine::Engine;
 use crate::io::{self, ProjectFile, SaveError, Sources};
 use eframe::egui;
-use egui::{Key, KeyboardShortcut, Modifiers, ViewportCommand};
+use egui::{Key, KeyboardShortcut, Modifiers, TextEdit, ViewportCommand};
 use ll_engine::coordinator::Msg;
 use ll_io::recovery::Recoverable;
 use ll_model::edit::Edit;
@@ -70,7 +74,7 @@ pub(super) struct Opening {
     /// it was autosaved.
     restored: Option<(Option<String>, u64)>,
     /// What to say once it's open.
-    message: String,
+    message: Option<String>,
 }
 
 impl Opening {
@@ -83,7 +87,7 @@ impl Opening {
             clean: false,
             newer: false,
             restored: None,
-            message: String::new(),
+            message: None,
         }
     }
 
@@ -97,7 +101,7 @@ impl Opening {
 
     /// Says `message` once it's open.
     pub(super) fn saying(mut self, message: impl Into<String>) -> Self {
-        self.message = message.into();
+        self.message = Some(message.into());
         self
     }
 
@@ -110,11 +114,9 @@ impl Opening {
             sources: loaded.sources,
             clean: true,
             newer,
-            message: if newer {
+            message: newer.then(|| {
                 "This project was saved by a newer LL Studio: you can look at it, and update LL Studio to change, save or export it.".to_owned()
-            } else {
-                format!("Opened {}", path.display())
-            },
+            }),
             ..Self::made(loaded.document)
         })
     }
@@ -124,6 +126,8 @@ impl Opening {
 pub(super) enum Leave {
     /// Home.
     Home,
+    /// To one of Home's tools.
+    Tool(Tool),
     /// Out: the window closes.
     Quit,
     /// To a project file.
@@ -234,7 +238,7 @@ pub(super) fn age(min: u64) -> String {
     }
 }
 
-/// The keys that work anywhere in the window (UI_DESIGN §7). The palette
+/// The keys that work anywhere in the window (UI_DESIGN §5). The palette
 /// and the menus show them as this system writes them.
 pub(super) mod keys {
     use super::{Key, KeyboardShortcut, Modifiers};
@@ -259,6 +263,20 @@ pub(super) mod keys {
     pub(crate) const REDO: KeyboardShortcut = shift_cmd(Key::Z);
     /// Redo as Windows has it.
     pub(crate) const REDO_Y: KeyboardShortcut = cmd(Key::Y);
+    /// The canvas closer, further and back to the whole piece. + is on =
+    /// where that needs Shift.
+    pub(crate) const ZOOM_IN: [KeyboardShortcut; 2] = [cmd(Key::Equals), cmd(Key::Plus)];
+    pub(crate) const ZOOM_OUT: KeyboardShortcut = cmd(Key::Minus);
+    pub(crate) const FIT: KeyboardShortcut = cmd(Key::Num0);
+
+    const fn alt_cmd(key: Key) -> KeyboardShortcut {
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::ALT), key)
+    }
+
+    /// The whole interface larger, smaller and at its own size.
+    pub(crate) const LARGER: [KeyboardShortcut; 2] = [alt_cmd(Key::Equals), alt_cmd(Key::Plus)];
+    pub(crate) const SMALLER: KeyboardShortcut = alt_cmd(Key::Minus);
+    pub(crate) const FULL_SIZE: KeyboardShortcut = alt_cmd(Key::Num0);
 }
 
 impl App {
@@ -290,9 +308,9 @@ impl App {
     /// like that can't do here.
     pub(super) fn newer_only(&mut self, what: &str) -> bool {
         if self.work.newer {
-            self.message = format!(
+            self.tell(format!(
                 "This project was saved by a newer LL Studio. Update LL Studio to {what} it."
-            );
+            ));
         }
         self.work.newer
     }
@@ -304,15 +322,20 @@ impl App {
         self.leave_for(Leave::Piece(Box::new(o)));
     }
 
-    /// Opens the project at `path`, once the open piece can be left.
-    pub(super) fn open_file(&mut self, path: &Path) {
+    /// Opens the project at `path`, once the open piece can be left; false,
+    /// with the reason said, when it can't be opened.
+    pub(super) fn open_file(&mut self, path: &Path) -> bool {
         // Read it first: a file that can't be opened shouldn't cost a
         // question, or the piece that's open. It's read again on the way in,
         // since it may be this piece's own file, about to be saved.
         match Opening::read(path) {
             Ok(_) => self.leave_for(Leave::File(path.to_path_buf())),
-            Err(e) => self.message = e,
+            Err(e) => {
+                self.fail(e);
+                return false;
+            }
         }
+        true
     }
 
     /// Goes to `to`, asking first when the open piece has changes to save.
@@ -326,10 +349,15 @@ impl App {
 
     fn go(&mut self, to: Leave) {
         match to {
-            Leave::Home => {
+            Leave::Home | Leave::Tool(_) => {
                 self.let_go();
                 self.work = Work::default();
-                self.screen = Screen::Home;
+                self.windows.clear();
+                if let Leave::Tool(t) = to {
+                    self.enter_tool(t);
+                } else {
+                    self.screen = Screen::Home;
+                }
             }
             Leave::Quit => {
                 self.quitting = true;
@@ -343,7 +371,7 @@ impl App {
                 }
                 Err(e) => {
                     self.go(Leave::Home);
-                    self.message = e;
+                    self.fail(e);
                 }
             },
         }
@@ -365,8 +393,13 @@ impl App {
             .saturating_sub(2);
         self.engine = Engine::start(o.doc.clone(), &self.ctx, workers);
         self.rev = self.engine.first_rev;
+        self.steps = (0, 0);
         self.eval = None;
         self.through = None;
+        // Every piece's revs start at 1: what's drawn is told apart by rev,
+        // so none of the last piece's may stay.
+        self.canvas.forget();
+        self.view3d.forget();
         self.gesture = None;
         self.selected = o.doc.project.piece.layers.len().saturating_sub(1);
         self.hidden.clear();
@@ -397,10 +430,11 @@ impl App {
         self.doc = Arc::new(o.doc);
         self.screen = Screen::Editor;
         // The windows a piece is made in have done their work.
-        self.new_open = false;
-        self.import.open = false;
-        self.map.open = false;
-        self.message = o.message;
+        self.windows.clear();
+        self.exported.clear();
+        if let Some(words) = o.message {
+            self.tell(words);
+        }
         self.send_profiles();
         // A piece that's nowhere but here is autosaved from the start.
         self.autosave(&Arc::clone(&self.doc));
@@ -475,7 +509,11 @@ impl App {
             .map(|f| f.bytes.as_slice());
         match io::save_project(&path, last, doc, &self.work.sources) {
             Ok(bytes) => {
-                self.message = format!("Saved {}", path.display());
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                self.offer(
+                    format!("Saved {}", name.unwrap_or_default()),
+                    Do::Show(path.clone()),
+                );
                 self.remember(&path);
                 self.work.file = Some(ProjectFile { path, bytes });
                 self.work.saved = Some((Arc::clone(&doc.project), doc.acks.clone()));
@@ -549,7 +587,7 @@ impl App {
             .map(|f| f.path.display().to_string());
         let now = io::now_ms();
         if let Err(e) = r.autosave(h, &doc, &self.work.sources, path.as_deref(), now) {
-            self.message = format!("Autosave failed: {e}");
+            self.fail(format!("Autosaving failed: {e}"));
         }
     }
 
@@ -612,25 +650,29 @@ impl App {
                     sources: loaded.sources,
                     newer: loaded.readability == Readability::NewerReadOnly,
                     restored: Some((live.then(|| found.id.clone()), found.meta.saved_ms)),
-                    message: "Your work is back as it was autosaved. It isn't saved yet."
-                        .to_owned(),
+                    message: Some(
+                        "Your work is back as it was autosaved. It isn't saved yet.".to_owned(),
+                    ),
                     ..Opening::made(loaded.document)
                 });
             }
-            Err(e) => self.message = format!("Couldn't bring it back: {e}"),
+            Err(e) => self.fail(format!("Couldn't bring it back: {e}")),
         }
     }
 
     /// Finds work to offer: what a session left whose lock is stale. A live
     /// window keeps its lock fresh every second, so its work is never
     /// offered; started again straight after a crash, the lock still looks
-    /// fresh, so this looks once more when it can't be.
+    /// fresh, so this looks once more when it can't be. What it finds then
+    /// doesn't come between you and a piece you've already opened: a notice
+    /// tells of it, and it's offered on Home.
     pub(super) fn look_for_work(&mut self, now: u64) {
         let Some(r) = &self.recovery else {
             return;
         };
         self.rescan_at = now + ll_io::recovery::STALE_MS + 2_000;
         let me = io::pid();
+        let before = self.offers.len();
         for o in r.scan(now, &|p| p == me) {
             let mine = self.held.as_ref().is_some_and(|h| h.id == o.id);
             if !mine && !self.offered.contains(&o.id) {
@@ -640,13 +682,20 @@ impl App {
         }
         self.offers
             .sort_by_key(|o| std::cmp::Reverse(o.meta.saved_ms));
+        if self.offers.len() > before && self.screen != Screen::Home {
+            self.offers_wait = true;
+            let words = "LL Studio closed with work that wasn't saved";
+            let show = Some(Do::Recover);
+            self.notices.add(Tone::Warning, words.to_owned(), show);
+        }
     }
 
-    /// Offers the work the last session left unsaved.
-    pub(super) fn recovery_dialog(&mut self) {
+    /// Offers the work the last session left unsaved; whether there's any
+    /// to offer now.
+    pub(super) fn recovery_dialog(&mut self) -> bool {
         let wait = self.offers_wait && self.screen != Screen::Home;
         if self.offers.is_empty() || self.work.asking.is_some() || wait {
-            return;
+            return false;
         }
         enum Do {
             Restore,
@@ -656,55 +705,50 @@ impl App {
         let mut pick = None;
         let mut later = false;
         let now = io::now_ms();
-        egui::Window::new("Recover your work")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(&self.ctx.clone(), |ui| {
-                ui.label("LL Studio closed with work that wasn't saved.");
-                ui.add_space(6.0);
-                egui::Grid::new("offers")
-                    .num_columns(2)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        for (k, o) in self.offers.iter().enumerate() {
-                            let min = now.saturating_sub(o.meta.saved_ms) / 60_000;
-                            ui.label(format!("{} · autosaved {}", o.meta.name, age(min)));
-                            ui.horizontal(|ui| {
-                                if ui.button("Restore").clicked() {
-                                    pick = Some((k, Do::Restore));
-                                }
-                                let file = o.meta.path.as_deref().map(Path::new);
-                                if file.is_some_and(io::exists)
-                                    && ui
-                                        .button("Open the saved one")
-                                        .on_hover_text("The project as you last saved it, without these changes")
-                                        .clicked()
-                                {
-                                    pick = Some((k, Do::Saved));
-                                }
-                                if ui
-                                    .button("Discard")
-                                    .on_hover_text("Kept for 7 days under Project, Recover discarded work")
-                                    .clicked()
-                                {
-                                    pick = Some((k, Do::Discard));
-                                }
-                            });
-                            ui.end_row();
-                        }
-                    });
-                ui.add_space(6.0);
-                later = ui
-                    .button("Not now")
-                    .on_hover_text("They're offered again the next time LL Studio starts")
-                    .clicked();
-            });
-        if later {
+        let ctx = self.ctx.clone();
+        let esc = dialog_that_stays(&ctx, "Recover your work", |ui| {
+            ui.label("LL Studio closed with work that wasn't saved.");
+            ui.add_space(4.0);
+            for (k, o) in self.offers.iter().enumerate() {
+                let min = now.saturating_sub(o.meta.saved_ms) / 60_000;
+                ui.separator();
+                ui.label(format!("{} · autosaved {}", o.meta.name, age(min)));
+                ui.horizontal(|ui| {
+                    if ui.button("Restore").clicked() {
+                        pick = Some((k, Do::Restore));
+                    }
+                    let file = o.meta.path.as_deref().map(Path::new);
+                    if file.is_some_and(io::exists)
+                        && ui
+                            .button("Open the saved one")
+                            .on_hover_text(
+                                "The project as you last saved it, without these changes",
+                            )
+                            .clicked()
+                    {
+                        pick = Some((k, Do::Saved));
+                    }
+                    if ui
+                        .button("Discard")
+                        .on_hover_text("Kept for 7 days: Find a command, Recover discarded work")
+                        .clicked()
+                    {
+                        pick = Some((k, Do::Discard));
+                    }
+                });
+            }
+            ui.separator();
+            later = ui
+                .button("Not now")
+                .on_hover_text("They're offered again the next time LL Studio starts")
+                .clicked();
+        });
+        // Esc puts them off too; a click beside the question doesn't.
+        if later || esc {
             self.offers.clear();
         }
         let Some(((k, what), r)) = pick.zip(self.recovery.clone()) else {
-            return;
+            return true;
         };
         let found = self.offers.remove(k);
         // The others wait on Home, out of the way of the one taken.
@@ -718,6 +762,7 @@ impl App {
                 }
             }
         }
+        true
     }
 
     /// Lists the work turned down in the last 7 days, to bring back.
@@ -787,7 +832,9 @@ impl App {
         };
         let text = path.display().to_string();
         match want {
-            Want::Open => self.open_file(path),
+            Want::Open => {
+                self.open_file(path);
+            }
             Want::SaveAs => {
                 let named = path
                     .extension()
@@ -804,10 +851,10 @@ impl App {
             Want::Photo => self.new_photo_path = text,
             Want::Shape => self.new_svg_path = text,
             Want::Names => self.names_path = text,
-            Want::Motif => self.inlay.svg_path = text,
+            Want::Motif => self.inlay.path = text,
             Want::Sound => self.wave.path = text,
             Want::Map => self.map.path = text,
-            Want::Stars => self.stars.catalog = text,
+            Want::Stars => self.stars.path = text,
             Want::Drawing => {
                 for p in paths {
                     self.import.add(&p.display().to_string());
@@ -863,7 +910,7 @@ impl App {
             }
         };
         if let Err(e) = io::reveal(&path) {
-            self.message = e;
+            self.fail(e);
         }
     }
 
@@ -879,12 +926,12 @@ impl App {
             let item = |ui: &mut egui::Ui, name: &str, keys: Option<KeyboardShortcut>, on: bool| {
                 let mut b = egui::Button::new(name);
                 if let Some(k) = keys {
-                    b = b.shortcut_text(ui.ctx().format_shortcut(&k));
+                    b = b.shortcut_text(keys_of(ui.ctx(), &k));
                 }
                 ui.add_enabled(on, b).clicked()
             };
             if item(ui, "New piece…", Some(keys::NEW), true) {
-                self.new_open = true;
+                self.open_window(Window::NewPiece);
             }
             if item(ui, "Open…", Some(keys::OPEN), true) {
                 self.open();
@@ -932,48 +979,113 @@ impl App {
             return;
         }
         let ctx = self.ctx.clone();
+        self.press_ends_typing();
         let hit = |k: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&k));
         if hit(keys::PALETTE) {
-            self.palette_open = !self.palette_open;
-            self.palette.clear();
+            if self.palette_open {
+                self.palette_open = false;
+            } else {
+                self.open_palette();
+            }
         }
-        if self.palette_open {
+        if self.palette_open || self.first_run_step != 0 {
             return;
         }
-        if hit(keys::NEW) {
-            self.new_open = true;
+        if self.hit_once_typed(keys::NEW) {
+            self.open_window(Window::NewPiece);
         }
-        if hit(keys::OPEN) {
+        if self.hit_once_typed(keys::OPEN) {
             self.open();
         }
         if hit(keys::PREFS) {
-            self.prefs.open = true;
+            self.open_window(Window::Preferences);
+        }
+        // The longer of two that start the same goes first, here and below.
+        if hit(keys::LARGER[0]) || hit(keys::LARGER[1]) {
+            self.resize_interface(1);
+        }
+        if hit(keys::SMALLER) {
+            self.resize_interface(-1);
+        }
+        if hit(keys::FULL_SIZE) {
+            self.resize_interface(0);
+        }
+        if self.screen == Screen::Home {
+            return;
+        }
+        if hit(keys::ZOOM_IN[0]) || hit(keys::ZOOM_IN[1]) {
+            self.zoom_by(1.25);
+        }
+        if hit(keys::ZOOM_OUT) {
+            self.zoom_by(0.8);
+        }
+        if hit(keys::FIT) {
+            self.zoom_fit();
+        }
+        // A window over the screen goes first.
+        if self.hit_once_typed(keys::CLOSE) {
+            if self.windows.top().is_some() {
+                self.close_window();
+            } else {
+                self.leave_for(Leave::Home);
+            }
         }
         if self.screen != Screen::Editor {
             return;
         }
-        // The longer of two that start the same goes first.
-        if hit(keys::SAVE_AS) {
+        if self.hit_once_typed(keys::SAVE_AS) {
             self.save_as();
         }
-        if hit(keys::SAVE) {
+        if self.hit_once_typed(keys::SAVE) {
             self.save();
         }
-        if hit(keys::CLOSE) {
-            self.leave_for(Leave::Home);
-        }
-        if hit(keys::EXPORT) {
-            self.go_to(Workspace::Export);
+        if self.hit_once_typed(keys::EXPORT) {
+            self.show_workspace(Workspace::Export);
         }
         // While you're typing, undo is the text's.
         if !ctx.text_edit_focused() {
             if hit(keys::REDO) || hit(keys::REDO_Y) {
-                self.engine.send(Msg::Redo);
+                self.redo();
             }
             if hit(keys::UNDO) {
-                self.engine.send(Msg::Undo);
+                self.undo();
             }
         }
+    }
+
+    /// What's typed in a box goes in as the mouse goes down beside it, so
+    /// it's there for the button that's clicked.
+    fn press_ends_typing(&self) {
+        let ctx = &self.ctx;
+        let press = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()));
+        let Some(at) = press.flatten().filter(|_| ctx.text_edit_focused()) else {
+            return;
+        };
+        let typed = ctx
+            .memory(egui::Memory::focused)
+            .and_then(|id| ctx.read_response(id));
+        if typed.is_some_and(|r| !r.rect.contains(at)) {
+            ctx.memory_mut(egui::Memory::stop_text_input);
+        }
+    }
+
+    /// Whether `k` was pressed. Pressed while something's typed, it counts
+    /// in the next frame, when that has gone in: Save saves it too.
+    fn hit_once_typed(&mut self, k: KeyboardShortcut) -> bool {
+        if self.after_typing == Some(k) {
+            self.after_typing = None;
+            return true;
+        }
+        if !self.ctx.input_mut(|i| i.consume_shortcut(&k)) {
+            return false;
+        }
+        if !self.ctx.text_edit_focused() {
+            return true;
+        }
+        self.ctx.memory_mut(egui::Memory::stop_text_input);
+        self.after_typing = Some(k);
+        self.ctx.request_repaint();
+        false
     }
 
     /// Keeps the window's title in step: "● Name — LL Studio", the dot when
@@ -981,6 +1093,7 @@ impl App {
     pub(super) fn show_title(&mut self) {
         let title = match self.screen {
             Screen::Home => "LL Studio".to_owned(),
+            Screen::Tool(t) => format!("{} — LL Studio", t.name()),
             Screen::Editor => {
                 let dot = if self.unsaved() { "● " } else { "" };
                 format!("{dot}{} — LL Studio", self.title())
@@ -1114,29 +1227,23 @@ impl App {
     ) {
         let mut done = None;
         let modal = dialog(ctx, "Save as", |ui| {
-            egui::Grid::new("save_as")
-                .num_columns(2)
-                .spacing([10.0, 6.0])
-                .show(ui, |ui| {
-                    let l = ui.label("Name").id;
-                    let edit = egui::TextEdit::singleline(&mut name).desired_width(320.0);
-                    let r = ui.add(edit).labelled_by(l);
-                    if fresh {
-                        select_all(ui, &r, &name);
-                    }
-                    ui.end_row();
-                    let l = ui.label("Folder").id;
-                    ui.add(egui::TextEdit::singleline(&mut folder).desired_width(320.0))
-                        .labelled_by(l);
-                    ui.end_row();
-                });
+            ui.set_width(ui.max_rect().width());
+            ui.row("Name", |ui, id| {
+                let r = ui.field(TextEdit::singleline(&mut name)).labelled_by(id);
+                if fresh {
+                    select_all(ui, &r, &name);
+                }
+            });
+            ui.row("Folder", |ui, id| {
+                ui.field(TextEdit::singleline(&mut folder)).labelled_by(id);
+            });
             let path = io::project_path(Path::new(folder.trim()), &name);
             let ok = !name.trim().is_empty() && !folder.trim().is_empty();
             ui.weak(path.display().to_string());
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let save = ui.add_enabled(ok, egui::Button::new("Save")).clicked()
-                    || (ok && entered(ui, fresh));
+                let save =
+                    ui.add_enabled(ok, Primary("Save")).clicked() || (ok && entered(ui, fresh));
                 if save {
                     done = Some(Some(path));
                 }
@@ -1164,6 +1271,7 @@ impl App {
         let mut done = None;
         let found = io::list_projects(&self.export_dir, &self.shell.recent, 12);
         let modal = dialog(ctx, "Open a project", |ui| {
+            ui.set_width(ui.max_rect().width());
             for f in &found {
                 let b = ui.button(format!("{} · {}", f.name, age(f.age_min)));
                 if b.on_hover_text(f.path.display().to_string()).clicked() {
@@ -1171,15 +1279,9 @@ impl App {
                 }
             }
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let l = ui.label("Or its path").id;
-                let r = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut path)
-                            .hint_text("a .llproj file")
-                            .desired_width(320.0),
-                    )
-                    .labelled_by(l);
+            ui.row("Or its path", |ui, id| {
+                let e = TextEdit::singleline(&mut path).hint_text("a .llproj file");
+                let r = ui.field(e).labelled_by(id);
                 if fresh {
                     r.request_focus();
                 }
@@ -1187,25 +1289,17 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let ok = !path.trim().is_empty();
-                if ui.add_enabled(ok, egui::Button::new("Open")).clicked()
-                    || (ok && entered(ui, fresh))
-                {
+                if ui.add_enabled(ok, Primary("Open")).clicked() || (ok && entered(ui, fresh)) {
                     done = Some(Some(PathBuf::from(path.trim())));
                 }
                 if ui.button("Cancel").clicked() {
                     done = Some(None);
                 }
             });
-            if !self.message.is_empty() {
-                ui.label(&self.message);
-            }
         });
         match done {
             Some(Some(p)) => {
-                self.message.clear();
-                self.open_file(&p);
-                // It couldn't be opened: the reason shows under the path.
-                if !self.message.is_empty() && self.work.asking.is_none() && !self.is_open(&p) {
+                if !self.open_file(&p) {
                     self.work.asking = Some(Asking::Open(path));
                 }
             }
@@ -1215,28 +1309,22 @@ impl App {
         }
     }
 
-    fn is_open(&self, path: &Path) -> bool {
-        self.work.file.as_ref().is_some_and(|f| f.path == path)
-    }
-
     fn ask_rename(&mut self, ctx: &egui::Context, mut name: String, why: String, fresh: bool) {
         let mut done = None;
         let modal = dialog(ctx, "Rename", |ui| {
-            ui.horizontal(|ui| {
-                let l = ui.label("Name").id;
-                let r = ui
-                    .add(egui::TextEdit::singleline(&mut name).desired_width(320.0))
-                    .labelled_by(l);
+            ui.set_width(ui.max_rect().width());
+            ui.row("Name", |ui, id| {
+                let r = ui.field(TextEdit::singleline(&mut name)).labelled_by(id);
                 if fresh {
                     select_all(ui, &r, &name);
                 }
             });
             if !why.is_empty() {
-                ui.colored_label(ui.visuals().error_fg_color, &why);
+                ui.notice(Tone::Error, why.as_str());
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.button("Rename").clicked() || entered(ui, fresh) {
+                if ui.add(Primary("Rename")).clicked() || entered(ui, fresh) {
                     done = Some(true);
                 }
                 if ui.button("Cancel").clicked() {
@@ -1303,51 +1391,6 @@ pub(super) const fn path_width(full: f32) -> f32 {
     if dialogs::SYSTEM { full - 74.0 } else { full }
 }
 
-/// A dialog in the middle of the window, the rest dimmed; true when it was
-/// put away with Esc or a click outside.
-fn dialog(ctx: &egui::Context, title: &str, add: impl FnOnce(&mut egui::Ui)) -> bool {
-    egui::Modal::new(egui::Id::unique("question"))
-        .show(ctx, |ui| {
-            ui.set_min_width(300.0);
-            ui.set_max_width(460.0);
-            ui.heading(title);
-            ui.add_space(6.0);
-            add(ui);
-        })
-        .should_close()
-}
-
-/// Asks to choose one of `buttons`: its place in them, or `None` until it's
-/// answered. The first is the default (Enter presses it when the dialog
-/// opens); Esc is the last.
-fn choice(
-    ctx: &egui::Context,
-    title: &str,
-    lines: &[&str],
-    buttons: &[&str],
-    fresh: bool,
-) -> Option<usize> {
-    let mut answer = None;
-    let away = dialog(ctx, title, |ui| {
-        for l in lines {
-            ui.label(*l);
-        }
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            for (k, b) in buttons.iter().enumerate() {
-                let r = ui.button(*b);
-                if fresh && k == 0 {
-                    r.request_focus();
-                }
-                if r.clicked() {
-                    answer = Some(k);
-                }
-            }
-        });
-    });
-    answer.or_else(|| away.then(|| buttons.len() - 1))
-}
-
 /// Enter was pressed in a dialog (not the press that opened it).
 fn entered(ui: &egui::Ui, fresh: bool) -> bool {
     !fresh && ui.input(|i| i.key_pressed(Key::Enter))
@@ -1363,27 +1406,35 @@ fn select_all(ui: &egui::Ui, r: &egui::Response, text: &str) {
     state.store(ui.ctx(), r.id);
 }
 
-/// The New piece button's tooltip.
-pub(super) fn new_words(ctx: &egui::Context) -> String {
-    format!("Start another piece ({})", ctx.format_shortcut(&keys::NEW))
-}
-
 /// The Save button's tooltip.
 pub(super) fn save_words(ctx: &egui::Context) -> String {
-    format!("Save the project ({})", ctx.format_shortcut(&keys::SAVE))
+    format!("Save the project ({})", keys_of(ctx, &keys::SAVE))
+}
+
+/// The zoom's tooltips: closer, further and fit.
+pub(super) fn zoom_words(ctx: &egui::Context) -> (String, String, String) {
+    (
+        format!("Zoom in ({})", keys_of(ctx, &keys::ZOOM_IN[0])),
+        format!("Zoom out ({})", keys_of(ctx, &keys::ZOOM_OUT)),
+        format!(
+            "Fit the whole piece ({}, or double-click)",
+            keys_of(ctx, &keys::FIT)
+        ),
+    )
 }
 
 /// Undo's and redo's keys as this system writes them, for the tooltips.
 pub(super) fn undo_words(ctx: &egui::Context) -> (String, String) {
     (
-        format!("Undo ({})", ctx.format_shortcut(&keys::UNDO)),
-        format!("Redo ({})", ctx.format_shortcut(&keys::REDO)),
+        format!("Undo ({})", keys_of(ctx, &keys::UNDO)),
+        format!("Redo ({})", keys_of(ctx, &keys::REDO)),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::window::Window as Over;
     use crate::app::{Style, new_document};
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
@@ -1429,7 +1480,7 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        panic!("{what}: {}", h.state().message);
+        panic!("{what}: {}", h.state().notices.last());
     }
 
     fn small() -> Document {
@@ -1581,7 +1632,9 @@ mod tests {
             ("home", |a, _| a.leave_for(Leave::Home)),
             ("a sample", |a, _| a.open_piece(Opening::sample(small()))),
             ("another piece", |a, _| a.open_piece(Opening::made(small()))),
-            ("a file", |a, p| a.open_file(p)),
+            ("a file", |a, p| {
+                a.open_file(p);
+            }),
             ("closing", |a, _| a.leave_for(Leave::Quit)),
             ("a file from the system's dialog", |a, p| {
                 a.chosen(Want::Open, &[p.to_path_buf()]);
@@ -1655,6 +1708,49 @@ mod tests {
         until(&mut h, "redone", App::unsaved);
     }
 
+    /// A number counts once it's typed, all of it as one change; Save, by
+    /// its keys or its button, waits for it.
+    #[test]
+    fn a_typed_number_is_one_change_and_is_saved() {
+        let mut h = window();
+        new_piece(&mut h, "Mine");
+        save_as(&mut h, "Mine");
+        let size = |a: &App| a.doc.project.piece.outline.size().0 / 1_000;
+        let type_size = |h: &mut Window, digits: &str| {
+            h.get_by_role_and_label(egui::Role::SpinButton, "Size")
+                .click();
+            h.run_steps(3);
+            for d in digits.chars() {
+                h.event(egui::Event::Text(d.to_string()));
+                h.run_steps(2);
+            }
+        };
+        let saved = |h: &Window| {
+            let doc = ll_io::project_file::from_bytes(&bytes(&at(h, "Mine")));
+            let doc = doc.unwrap().document;
+            doc.project.piece.outline.size().0 / 1_000
+        };
+        type_size(&mut h, "200");
+        assert!(size(h.state()) == 160 && !h.state().unsaved());
+        h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+        until(&mut h, "saved", |a| size(a) == 200 && !a.unsaved());
+        assert_eq!(saved(&h), 200);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        until(&mut h, "undone in one step", |a| size(a) == 160);
+        type_size(&mut h, "180");
+        h.get_by_label("Save").click();
+        until(&mut h, "saved", |a| size(a) == 180 && !a.unsaved());
+        assert_eq!(saved(&h), 180);
+        // Esc leaves it as it was.
+        type_size(&mut h, "220");
+        h.key_press(Key::Escape);
+        h.run_steps(5);
+        // Whatever it sent would have been answered before this is.
+        h.get_by_label("Backlit").click();
+        until(&mut h, "backlit", |a| a.doc.project.piece.make.backlit);
+        assert_eq!(size(h.state()), 180);
+    }
+
     #[test]
     fn undo_is_the_texts_while_typing() {
         let mut h = window();
@@ -1663,8 +1759,8 @@ mod tests {
         let changed = Arc::clone(&h.state().doc.project);
         click(&mut h, "Export");
         h.state_mut().palette_open = false;
-        h.state_mut().prefs.open = true;
-        h.run_steps(2);
+        h.state_mut().open_window(Over::Preferences);
+        h.run_steps(3);
         h.get_by_label("LL Studio folder").focus();
         h.run_steps(2);
         h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
@@ -1744,9 +1840,55 @@ mod tests {
         let mut h = window_recovering(&root);
         click(&mut h, "Restore");
         assert_eq!(h.state().title(), "Lotus");
-        assert!(h.state().is_open(&there) && h.state().unsaved());
+        let file = h.state().work.file.as_ref().map(|f| f.path.clone());
+        assert!(file.as_ref() == Some(&there) && h.state().unsaved());
         h.state_mut().save();
         until(&mut h, "saved back", |a| !a.unsaved());
+    }
+
+    /// A stray click doesn't lose sight of unsaved work; Esc puts it off to
+    /// the next start.
+    #[test]
+    fn the_offer_goes_away_with_esc_not_with_a_click_beside_it() {
+        let root = PathBuf::from(io::default_export_dir());
+        let mut h = window_recovering(&root);
+        new_piece(&mut h, "Mine");
+        change(&mut h);
+        h.state_mut().last_thing();
+        drop(h);
+        let mut h = window_recovering(&root);
+        let offered = |h: &Window| h.query_by_label("Recover your work").is_some();
+        h.hover_at(egui::pos2(20.0, 400.0));
+        h.drag_at(egui::pos2(20.0, 400.0));
+        h.drop_at(egui::pos2(20.0, 400.0));
+        h.run_steps(3);
+        assert!(offered(&h));
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert!(!offered(&h) && h.state().screen == Screen::Home);
+        h.state_mut().last_thing();
+        drop(h);
+        assert!(offered(&window_recovering(&root)));
+    }
+
+    #[test]
+    fn work_found_late_doesnt_come_between_you_and_your_piece() {
+        let root = PathBuf::from(io::default_export_dir());
+        let mut h = window_recovering(&root);
+        new_piece(&mut h, "Mine");
+        change(&mut h);
+        h.state_mut().last_thing();
+        drop(h);
+        // Started again at once, and at work before the lock is stale.
+        let r = ll_io::recovery::Recovery::new(&root);
+        let mut h = window_with(move |app| app.recovery = Some(r));
+        new_piece(&mut h, "Another");
+        h.state_mut().look_for_work(io::now_ms());
+        h.run_steps(3);
+        let offered = |h: &Window| h.query_by_label("Recover your work").is_some();
+        assert!(!offered(&h) && h.state().notices.last().contains("wasn't saved"));
+        click(&mut h, "Show");
+        assert!(offered(&h));
     }
 
     #[test]
@@ -1854,7 +1996,7 @@ mod tests {
         assert!(Arc::ptr_eq(&h.state().doc.project, &before));
         assert!(h.state().work.asking.is_none());
         assert_eq!(super::tests::bytes(&path), bytes);
-        assert!(h.state().message.contains("Update LL Studio"));
+        assert!(h.state().notices.last().contains("Update LL Studio"));
     }
 
     #[test]
@@ -1867,9 +2009,9 @@ mod tests {
                     .as_ref()
                     .is_some_and(|(rev, lod, _)| *rev == a.rev && *lod == ll_engine::key::Lod::Full)
             });
-            h.state_mut().message.clear();
+            h.state_mut().notices.clear();
             h.state_mut().export_sheets();
-            until(h, "exported", |a| a.message.starts_with("Exported"));
+            until(h, "exported", |a| a.notices.last().starts_with("Exported"));
         };
         h.state_mut().open_piece(Opening::made(ornament()));
         let first = h.state().title();
@@ -1898,7 +2040,34 @@ mod tests {
         assert!(io::exists(&more));
         h.state_mut().copies = 1;
         export(&mut h);
-        assert!(!io::exists(&more), "{}", h.state().message);
+        assert!(!io::exists(&more), "{:?}", h.state().exported);
+    }
+
+    #[test]
+    fn printed_parts_go_in_the_pieces_folder() {
+        let mut h = window();
+        let mut doc = new_document(3, 120, Style::Lace, false, Wood::PLY);
+        let mut project = (*doc.project).clone();
+        let mut piece = (*project.piece).clone();
+        piece.make.backlit = true;
+        piece.make.printed_diffuser = true;
+        project.piece = Arc::new(piece);
+        doc.project = Arc::new(project);
+        h.state_mut().open_piece(Opening::made(doc));
+        until(&mut h, "checked", |a| {
+            a.eval
+                .as_ref()
+                .is_some_and(|(rev, lod, _)| *rev == a.rev && *lod == ll_engine::key::Lod::Full)
+        });
+        h.state_mut().export_sheets();
+        until(&mut h, "exported", |a| {
+            a.notices.last().starts_with("Exported")
+        });
+        let dir = PathBuf::from(&h.state().export_dir);
+        for name in ["diffuser.3mf", "diffuser.stl"] {
+            assert!(io::exists(&dir.join(h.state().title()).join(name)));
+            assert!(!io::exists(&dir.join(name)), "{name} is loose");
+        }
     }
 
     #[test]
@@ -1911,7 +2080,7 @@ mod tests {
         h.run_steps(2);
         h.key_press(Key::Enter);
         h.run_steps(3);
-        assert!(h.state().message.contains("Couldn't read"));
+        assert!(h.state().notices.last().contains("Couldn't read"));
         assert_eq!(h.state().title(), "Mine");
         assert!(h.query_by_label("Open a project").is_some(), "to try again");
     }

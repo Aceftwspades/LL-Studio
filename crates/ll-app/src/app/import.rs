@@ -4,17 +4,21 @@
 //! opens in the editor, cut as drawn.
 
 use super::App;
-use super::document::{Opening, Want, path_width};
-use crate::io;
+use super::document::{Opening, Want};
+use crate::controls::{Controls, IconButton, Primary, Tone};
+use crate::icon::Icon;
+use crate::theme::{self, colors};
+use crate::{dialogs, io};
 use eframe::egui;
+use egui::{Label, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2, vec2};
 use ll_io::svg_layers::{Dpi, Layers};
 use ll_model::project::Assembly;
 use ll_model::units::Um;
+use ll_model::words::{count, tenths};
 
 /// The window's settings and what it read.
 #[derive(Default)]
 pub(super) struct ImportState {
-    pub(super) open: bool,
     /// The files, one per line (one file: its layers; more: a layer each).
     pub(super) paths: String,
     illustrator: bool,
@@ -60,7 +64,7 @@ fn read(files: &[String], dpi: Dpi) -> Result<Layers, String> {
         })
         .collect::<Result<_, _>>()?;
     match texts.as_slice() {
-        [] => Err("Type or drop the .svg file(s) of your drawing.".to_owned()),
+        [] => Err("Choose the .svg file or files of your drawing, or drop them here.".to_owned()),
         [(name, text)] => {
             ll_io::svg_layers::read(text, name, dpi).map_err(|e| format!("{name}: {e}"))
         }
@@ -72,156 +76,158 @@ fn read(files: &[String], dpi: Dpi) -> Result<Layers, String> {
     }
 }
 
-/// µm as mm to the nearest 0.1 ("120", "84.5"): a drawing's curves are
-/// flattened inside its true size, so finer would read 119.996.
-fn tenth(um: i32) -> String {
-    let t = (i64::from(um) + 50).div_euclid(100);
-    if t % 10 == 0 {
-        format!("{}", t / 10)
-    } else {
-        format!("{}.{}", t.div_euclid(10), t.rem_euclid(10))
+/// A layer's rings in a picture `side` points square, at the scale of the
+/// whole drawing's box (so the pictures show how the layers register).
+pub(super) fn thumbnail(
+    ui: &mut Ui,
+    side: f32,
+    rings: &[Vec<(i32, i32)>],
+    (x0, y0, x1, y1): (i32, i32, i32, i32),
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+    let c = colors(ui);
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 6.0, c.field);
+    #[expect(clippy::cast_precision_loss, reason = "µm to points")]
+    let (w, h) = ((x1 - x0).max(1) as f32, (y1 - y0).max(1) as f32);
+    let k = (side - 10.0) / w.max(h);
+    for r in rings {
+        #[expect(clippy::cast_precision_loss, reason = "µm to points")]
+        let at = |&(x, y): &(i32, i32)| {
+            let from = vec2((x - x0) as f32 - w / 2.0, (y - y0) as f32 - h / 2.0);
+            rect.center() + from * k
+        };
+        let ring = r.iter().map(at).collect();
+        p.add(egui::Shape::closed_line(ring, Stroke::new(1.0, c.text)));
     }
 }
 
-/// A layer's rings drawn in `rect`, at the scale of the whole drawing's
-/// box (so the thumbnails show how the layers register).
-pub(super) fn thumbnail(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    rings: &[Vec<(i32, i32)>],
-    bbox: (i32, i32, i32, i32),
-) {
-    let p = ui.painter_at(rect);
-    p.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
-    let (x0, y0, x1, y1) = bbox;
-    #[expect(clippy::cast_precision_loss, reason = "µm to pixels")]
-    let (w, h) = ((x1 - x0).max(1) as f32, (y1 - y0).max(1) as f32);
-    let k = ((rect.width() - 6.0) / w).min((rect.height() - 6.0) / h);
-    let stroke = egui::Stroke::new(1.0, ui.visuals().text_color());
-    for r in rings {
-        #[expect(clippy::cast_precision_loss, reason = "µm to pixels")]
-        let pts: Vec<egui::Pos2> = r
-            .iter()
-            .map(|&(x, y)| {
-                egui::pos2(
-                    rect.center().x + ((x - x0) as f32 - w / 2.0) * k,
-                    rect.center().y + ((y - y0) as f32 - h / 2.0) * k,
-                )
-            })
-            .collect();
-        p.add(egui::Shape::closed_line(pts, stroke));
+/// The drawing's layers side by side in their `order`, back first, to move
+/// and flip.
+fn drawn_layers(ui: &mut Ui, layers: &Layers, order: &mut [usize]) {
+    let all = layers.layers.iter().flat_map(|l| l.rings.iter().flatten());
+    let bbox = all.fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |b, &(x, y)| {
+        (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y))
+    });
+    ui.horizontal(|ui| {
+        ui.label(format!(
+            "{}, {} × {} mm. Back first:",
+            count(layers.layers.len(), "layer"),
+            tenths(bbox.2 - bbox.0),
+            tenths(bbox.3 - bbox.1)
+        ));
+        if ui
+            .button("Flip order")
+            .on_hover_text("Front first instead")
+            .clicked()
+        {
+            order.reverse();
+        }
+    });
+    let mut swap: Option<(usize, usize)> = None;
+    ScrollArea::horizontal().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            for (pos, &k) in order.iter().enumerate() {
+                let Some(layer) = layers.layers.get(k) else {
+                    continue;
+                };
+                ui.vertical(|ui| {
+                    thumbnail(ui, 112.0, &layer.rings, bbox);
+                    ui.label(format!("{}. {}", pos + 1, layer.name));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        let move_to = |ui: &mut Ui, on: bool, icon, name, about| {
+                            let b = IconButton::new(icon, name).small();
+                            ui.add_enabled(on, b).on_hover_text(about).clicked()
+                        };
+                        let back = "Further back";
+                        if move_to(ui, pos > 0, Icon::ARROW_LEFT, back, back) {
+                            swap = Some((pos, pos - 1));
+                        }
+                        let forth = "Further forward";
+                        let on = pos + 1 < order.len();
+                        if move_to(ui, on, Icon::ARROW_RIGHT, forth, forth) {
+                            swap = Some((pos, pos + 1));
+                        }
+                        ui.label(theme::small(count(layer.rings.len(), "cut"), ui));
+                    });
+                });
+            }
+        });
+    });
+    if let Some((a, b)) = swap {
+        order.swap(a, b);
+    }
+    for n in &layers.notes {
+        ui.add(Label::new(theme::small(n, ui)).wrap());
     }
 }
 
 impl App {
-    pub(super) fn import_window(&mut self, ctx: &egui::Context) {
-        if !self.import.open {
+    /// Reads the files again when they, or how they're read, have changed.
+    fn read_drawing(&mut self) {
+        let s = &mut self.import;
+        let files = s.files();
+        let key = format!("{}|{}", files.join("\n"), s.illustrator);
+        if s.read.as_ref().is_some_and(|(k, _)| *k == key) {
             return;
         }
-        let dpi = if self.import.illustrator {
+        let dpi = if s.illustrator {
             Dpi::Illustrator
         } else {
             Dpi::Css
         };
-        let files = self.import.files();
-        let key = format!("{}|{}", files.join("\n"), self.import.illustrator);
-        if self.import.read.as_ref().is_none_or(|(k, _)| *k != key) {
-            let r = read(&files, dpi);
-            self.import.order = r
-                .as_ref()
-                .map(|l| (0..l.layers.len()).collect())
-                .unwrap_or_default();
-            self.import.read = Some((key, r));
+        let r = read(&files, dpi);
+        let n = r.as_ref().map_or(0, |l| l.layers.len());
+        s.order = (0..n).collect();
+        s.read = Some((key, r));
+    }
+
+    pub(super) fn import_body(&mut self, ui: &mut Ui) {
+        ui.label("A layered piece from your own drawing: an SVG's layers (Inkscape's layers, or Illustrator's top-level groups), or a file for each layer, back first. It's cut exactly as drawn; the checks say what's too thin or would fall out.");
+        let l = ui.label("SVG files, one to a line; or drop them here").id;
+        ui.horizontal_top(|ui| {
+            let room = if dialogs::SYSTEM { 92.0 } else { 0.0 };
+            let e = TextEdit::multiline(&mut self.import.paths)
+                .desired_rows(2)
+                .desired_width(ui.available_width() - room);
+            ui.field(e).labelled_by(l);
+            self.browse(ui, Want::Drawing);
+        });
+        let s = &mut self.import;
+        ui.horizontal_wrapped(|ui| {
+            ui.check(&mut s.illustrator, "Illustrator file (72 px per inch)")
+                .on_hover_text("For a file whose size is in px or unitless: Illustrator's px are 1/72 in, Inkscape's 1/96");
+            ui.check(&mut s.border, "LL Studio's frame")
+                .on_hover_text("Replace the drawing's own edge with a solid border inside the outline (18 mm; 6 mm on one layer), so the frame, combs and spacers have wood to sit on");
+            ui.check(&mut s.bridge, "Bridge loose pieces")
+                .on_hover_text("Tie islands and cut-off wood back with bridges a wall wide, hidden behind the layer in front where they can be; otherwise they're reported and stop the export");
+            ui.check(&mut s.glued, "Glued")
+                .on_hover_text("Glue the layers face to face instead of spacing them apart");
+        });
+        ui.add_space(4.0);
+        self.read_drawing();
+        let empty = self.import.paths.trim().is_empty();
+        match &self.import.read {
+            None => {}
+            // Nothing is wrong yet: the files are still to be chosen.
+            Some((_, Err(e))) if empty => {
+                ui.weak(e);
+            }
+            Some((_, Err(e))) => {
+                ui.notice(Tone::Error, e.as_str());
+            }
+            Some((_, Ok(layers))) => drawn_layers(ui, layers, &mut self.import.order),
         }
-        let mut open = true;
-        let mut create = false;
-        egui::Window::new("Import layers")
-            .open(&mut open)
-            .default_width(560.0)
-            .show(ctx, |ui| {
-                ui.label("A layered piece from your own drawing: an SVG's layers (Inkscape layers, or Illustrator's top-level groups), or one file per layer, back first. It's cut exactly as drawn; the checks say what's too thin or would fall out.");
-                let l = ui.label("SVG files, one per line (or drop them on the window)").id;
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::multiline(&mut self.import.paths).desired_rows(2).desired_width(path_width(540.0)))
-                        .labelled_by(l);
-                    self.browse(ui, Want::Drawing);
-                });
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.import.illustrator, "Illustrator file (72 px per inch)")
-                        .on_hover_text("For a file whose size is in px or unitless: Illustrator's px are 1/72 in, Inkscape's 1/96");
-                    ui.checkbox(&mut self.import.border, "LL Studio's frame")
-                        .on_hover_text("Replace the drawing's own edge with a solid border inside the outline (18 mm; 6 mm on one layer), so the frame, combs and spacers have wood to sit on");
-                    ui.checkbox(&mut self.import.bridge, "Bridge loose pieces")
-                        .on_hover_text("Tie islands and cut-off wood back with bridges a wall wide, hidden behind the layer in front where they can be; otherwise they're reported and stop the export");
-                    ui.checkbox(&mut self.import.glued, "Glued")
-                        .on_hover_text("Glue the layers face to face instead of spacing them apart");
-                });
-                ui.separator();
-                let Some((_, read)) = &self.import.read else {
-                    return;
-                };
-                match read {
-                    Err(e) => {
-                        ui.label(e);
-                    }
-                    Ok(layers) => {
-                        let all: Vec<&(i32, i32)> = layers.layers.iter().flat_map(|l| l.rings.iter().flatten()).collect();
-                        let bbox = all.iter().fold((i32::MAX, i32::MAX, i32::MIN, i32::MIN), |b, &&(x, y)| {
-                            (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y))
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label(format!(
-                                "{} layer(s), {} × {} mm. Back first:",
-                                layers.layers.len(),
-                                tenth(bbox.2 - bbox.0),
-                                tenth(bbox.3 - bbox.1)
-                            ));
-                            if ui.button("Flip order").on_hover_text("Front first instead").clicked() {
-                                self.import.order.reverse();
-                            }
-                        });
-                        let mut swap: Option<(usize, usize)> = None;
-                        egui::ScrollArea::horizontal().show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let n = self.import.order.len();
-                                for (pos, &k) in self.import.order.iter().enumerate() {
-                                    let Some(layer) = layers.layers.get(k) else { continue };
-                                    ui.vertical(|ui| {
-                                        let (rect, _) = ui.allocate_exact_size(egui::vec2(96.0, 96.0), egui::Sense::hover());
-                                        thumbnail(ui, rect, &layer.rings, bbox);
-                                        ui.label(format!("{}. {}", pos + 1, layer.name));
-                                        ui.weak(format!("{} cut(s)", layer.rings.len()));
-                                        ui.horizontal(|ui| {
-                                            if pos > 0 && ui.small_button("Back").on_hover_text("Further back").clicked() {
-                                                swap = Some((pos, pos - 1));
-                                            }
-                                            if pos + 1 < n && ui.small_button("Forward").on_hover_text("Further forward").clicked() {
-                                                swap = Some((pos, pos + 1));
-                                            }
-                                        });
-                                    });
-                                }
-                            });
-                        });
-                        if let Some((a, b)) = swap {
-                            self.import.order.swap(a, b);
-                        }
-                        for n in &layers.notes {
-                            ui.weak(n);
-                        }
-                        ui.add_space(6.0);
-                        if ui
-                            .button("Make the piece")
-                            .on_hover_text("Open it in the editor, the first layer at the back")
-                            .clicked()
-                        {
-                            create = true;
-                        }
-                    }
-                }
-            });
-        self.import.open = open;
-        if create {
+    }
+
+    pub(super) fn import_foot(&mut self, ui: &mut Ui) {
+        let ready = matches!(&self.import.read, Some((_, Ok(_))));
+        if ui
+            .add_enabled(ready, Primary("Make the piece"))
+            .on_hover_text("Open it in the editor, the first layer at the back")
+            .clicked()
+        {
             self.make_imported();
         }
     }
@@ -266,7 +272,7 @@ impl App {
                     b.notes.join(" ")
                 )));
             }
-            Err(e) => self.message = e,
+            Err(e) => self.fail(e),
         }
     }
 }
@@ -283,7 +289,7 @@ mod tests {
         assert_eq!(s.files(), ["/a/back.svg", "/a/front.svg"]);
         assert!(read(&[], Dpi::Css).is_err());
         assert_eq!(
-            [tenth(119_996), tenth(84_460), tenth(84_440), tenth(0)],
+            [tenths(119_996), tenths(84_460), tenths(84_440), tenths(0)],
             ["120", "84.5", "84.4", "0"]
         );
     }

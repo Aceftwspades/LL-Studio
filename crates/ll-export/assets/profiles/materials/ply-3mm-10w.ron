@@ -3,7 +3,7 @@
 (
     format: 1,
     id: "ply-3mm-10w",
-    name: "1/8 in Baltic birch ply (blue-diode-10w)",
+    name: "1/8 in Baltic birch ply",
     machine: "blue-diode-10w",
     kerf: (
         inner: (x: (top: 220, bottom: 120), y: (top: 220, bottom: 120)),

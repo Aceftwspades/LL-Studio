@@ -55,6 +55,7 @@ use ll_export::shapes::{circle, rect};
 use ll_export::svg::Op;
 use ll_export::svg::write::{Document, PathItem, mm};
 use ll_gen::tiles::{Tile, TileKind, Tiling, cover};
+use ll_model::words::tenths;
 
 /// Sheet margin, µm.
 const MARGIN: i32 = 5_000;
@@ -927,16 +928,16 @@ pub fn puzzle(p: &Puzzle) -> Result<Made, String> {
     };
     let mut lines = vec![
         format!(
-            "{} tiles to place ({}), {edge_word} {} mm, never repeating; {} spare of each kind; nested as their own lattices on {} sheet(s), {} mm apart.",
+            "{} tiles to place ({}), {edge_word} {} mm, never repeating; {} spare of each kind; nested as their own lattices on {}, {} mm apart.",
             solution.len(),
             counts
                 .iter()
                 .map(|(k, n, _)| count_of(*k, *n))
                 .collect::<Vec<_>>()
                 .join(", "),
-            mm(long_um),
+            tenths(long_um),
             p.spares,
-            n_tile_sheets,
+            ll_model::words::count(n_tile_sheets, "sheet"),
             mm(p.gap)
         ),
         match p.tiling {

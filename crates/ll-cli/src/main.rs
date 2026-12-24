@@ -676,15 +676,21 @@ fn profiles() -> ExitCode {
             ll_model::profiles::Calibration::Tested(_) => " ",
         };
         out::line(&format!(
-            " {}{:<22}{mark} {} — kerf {}/{} mm, w {} / g {} mm, {} passes{}",
+            " {}{:<22}{mark} {}{} — kerf {}/{} mm, w {} / g {} mm, {}{}",
             mine(&m.id),
             m.id,
             m.name,
+            // The same wood has settings for each laser.
+            if m.machine == ll_export::builtins::DEFAULT_MACHINE {
+                String::new()
+            } else {
+                format!(" ({})", m.machine)
+            },
             mm(k.top.get()),
             mm(k.bottom.get()),
             mm(m.min_width.get()),
             mm(m.min_gap.get()),
-            m.passes,
+            ll_model::words::count(m.passes, "pass"),
             if m.sensitiser { ", sensitiser" } else { "" }
         ));
     }

@@ -289,10 +289,11 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
 
 ## 9. Canvas rendering (ADR-0002)
 - **Normal path from M2a:**
-  - Layer meshes (S14) are uploaded **once** to persistent wgpu buffers through an `egui_wgpu` `CallbackTrait`.
-  - Pan and zoom only change the transform uniform.
+  - Layer meshes (S14) are uploaded **once** to persistent wgpu buffers (`ll_render::flat::Flat::set_meshes`) and drawn into an off-screen picture that egui shows as a native texture.
+  - Pan and zoom only change a uniform and a few numbers per item, and the picture is drawn again only when something in it changed.
+  - The small pictures in the layer list come from the same meshes and the same renderer.
   - `Shape::Mesh(Arc<Mesh>)` is copied every frame, so it is **only** for small overlays [✓].
-- **Overlays** (selection, issue pins, grid, grain arrows, fix-preview ghosts) use egui shapes inside `egui::Scene`/`set_transform_layer` [✓].
+- **Overlays** (selection, issue pins, names, grain arrows, fix-preview ghosts) are egui shapes over the picture.
 - **GPU choice:** see UI_DESIGN §9 (Automatic → `PowerPreference::None`; explicit choices via the adapter selector; applies after restart).
 - **OpenGL (glow) fallback:** on wgpu failure, the app restarts with glow and draws **coarse-LOD** `egui::Mesh` layers. 3D is disabled; there is no second 3D renderer.
 

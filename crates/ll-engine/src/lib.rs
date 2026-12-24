@@ -11,6 +11,7 @@ pub mod byo;
 pub mod cache;
 pub mod combs;
 pub mod coordinator;
+pub mod coupons;
 pub mod document;
 pub mod export;
 pub mod filament;
