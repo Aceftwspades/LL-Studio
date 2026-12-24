@@ -718,6 +718,7 @@ mod tests {
             format: d.project.format,
             name: "Stack".into(),
             piece: Arc::new(stack_piece(gap)),
+            recipe: None,
             setup: Arc::new(JobSetup {
                 machine: "a20".into(),
                 stock_by_layer: BTreeMap::new(),

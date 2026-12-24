@@ -14,6 +14,9 @@ use ll_engine::export::{NestedSheet, PartKind};
 use ll_engine::key::Lod;
 use ll_engine::pipeline::{Evaluation, ProfilesIn};
 use ll_export::builtins::Builtins;
+use ll_gen::recipe::Wood;
+use ll_gen::style::Style;
+use ll_io::exports::Export;
 use ll_io::recovery::{Held, Recoverable, Recovery};
 use ll_model::edit::Edit;
 use ll_model::ids::{LayerId, ModelRev};
@@ -22,6 +25,7 @@ use ll_model::profiles::LaserSoftware;
 use ll_model::project::{
     Document, History, JobSetup, LayerRole, Outline, ParamKey, ParamValue, Project,
 };
+use ll_model::recipe::Recipe;
 use ll_model::units::Um;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -45,6 +49,7 @@ const STOCK: (i32, i32) = (304_800, 304_800);
 /// Stock thickness until Job setup lands, µm.
 const THICKNESS: i32 = 3_000;
 
+mod document;
 mod first_run;
 mod home;
 mod import;
@@ -99,309 +104,33 @@ enum Screen {
     Editor,
 }
 
-/// A new piece's design style.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Style {
-    /// Flower of Life back, twisted web laces.
-    Lace,
-    /// Polygon windows turning layer by layer.
-    Vortex,
-    /// Straight spokes shared by every layer (made for gluing).
-    Aligned,
-    /// Banded rosettes, motifs changing layer to layer.
-    Rosette,
-    /// A one-layer rosette ornament (cut as a set).
-    Ornament,
-    /// Islamic star lace layers.
-    Islamic,
-    /// Organic Voronoi lace layers.
-    Voronoi,
-    /// Voronoi lace on a sunflower's spiral.
-    Sunflower,
-    /// Rosette layers with crossing curve (guilloché and spiral) bands.
-    Guilloche,
-    /// Apollonian circle packings.
-    Apollonian,
-    /// Doyle spirals.
-    Doyle,
-    /// Dot fields, fine at the back, large at the front.
-    Bokeh,
-    /// A kumiko lattice: the pattern on the front, its frame behind.
-    Kumiko,
-    /// Moiré: gratings offset layer to layer.
-    Moire,
-    /// A Sierpinski carpet, a level deeper per layer back.
-    Fractal,
-    /// Two complementary bulged checkerboards.
-    OpArt,
-    /// A tunnel of escape-time windows down onto a Julia set.
-    Julia,
-    /// A Chladni figure per layer, coarse to fine.
-    Chladni,
-    /// Interference crests cut to a level per layer.
-    Ripple,
-    /// An SDF shape's iso-level windows, growing toward the front.
-    Shape,
-    /// A folk paper-cut preset's windows, growing toward the front.
-    Folk,
-    /// A landscape scene: mountains and hills under seeded skylines.
-    Landscape,
-    /// Theta mazes, coarse in front of fine.
-    Maze,
-    /// De Bruijn multigrids (quasicrystals), fine to coarse.
-    Quasicrystal,
-    /// A coral pattern grown by reaction–diffusion.
-    Reaction,
-    /// Wreaths of L-system trees round the rim.
-    Lsystem,
-    /// Celtic interlace: Turk's-head knots.
-    Knot,
-    /// Gothic tracery: rose windows.
-    Tracery,
-    /// Art deco sunbursts.
-    Deco,
-    /// Hyperbolic {p, q} tilings.
-    Hyperbolic,
-    /// Organic growth: leaf venations.
-    Growth,
-    /// Isohedral tessellations.
-    Isohedral,
-    /// Region fills.
-    RegionFill,
-    /// Single-line kolams.
-    Kolam,
-    /// A glued topographic relief.
-    Topo,
-    /// A photo's light and shade.
-    Photo,
+/// `layers` layers of `style`, `mm` across, spaced or glued.
+fn new_document(layers: u32, mm: i32, style: Style, glued: bool, wood: Wood) -> Document {
+    let recipe = Recipe::new(style.id(), layers, um(mm * 1_000));
+    made_document(recipe, glued, wood).unwrap_or_else(|| {
+        // Only a photo's style has nothing to make without its picture.
+        let gap = ll_gen::style::GAP;
+        let piece = ll_gen::recipe::mandala_piece(layers, mm * 1_000, gap, wood);
+        document_of(piece, style.untitled())
+    })
 }
 
-impl Style {
-    /// A new piece's name.
-    const fn untitled(self) -> &'static str {
-        match self {
-            Style::Ornament => "Untitled ornament",
-            Style::Landscape => "Untitled landscape",
-            _ => "Untitled mandala",
-        }
-    }
-
-    /// Every style, in the New piece window's order.
-    const ALL: [Style; 36] = [
-        Style::Lace,
-        Style::Rosette,
-        Style::Islamic,
-        Style::Voronoi,
-        Style::Sunflower,
-        Style::Guilloche,
-        Style::Apollonian,
-        Style::Doyle,
-        Style::Bokeh,
-        Style::Kumiko,
-        Style::Moire,
-        Style::Fractal,
-        Style::Julia,
-        Style::Chladni,
-        Style::Ripple,
-        Style::Shape,
-        Style::Folk,
-        Style::Landscape,
-        Style::Maze,
-        Style::Quasicrystal,
-        Style::Reaction,
-        Style::Lsystem,
-        Style::Knot,
-        Style::Tracery,
-        Style::Deco,
-        Style::Hyperbolic,
-        Style::Growth,
-        Style::Isohedral,
-        Style::RegionFill,
-        Style::Kolam,
-        Style::Topo,
-        Style::Photo,
-        Style::OpArt,
-        Style::Vortex,
-        Style::Aligned,
-        Style::Ornament,
-    ];
-
-    const fn word(self) -> &'static str {
-        match self {
-            Style::Lace => "Lace mandala",
-            Style::Vortex => "Vortex",
-            Style::Aligned => "Aligned (for gluing)",
-            Style::Rosette => "Rosette",
-            Style::Ornament => "Ornament",
-            Style::Islamic => "Islamic stars",
-            Style::Voronoi => "Voronoi",
-            Style::Sunflower => "Sunflower",
-            Style::Guilloche => "Guilloché",
-            Style::Apollonian => "Apollonian",
-            Style::Doyle => "Doyle spirals",
-            Style::Bokeh => "Bokeh",
-            Style::Kumiko => "Kumiko",
-            Style::Moire => "Moiré",
-            Style::Fractal => "Fractal",
-            Style::OpArt => "Op art",
-            Style::Julia => "Julia tunnel",
-            Style::Chladni => "Chladni figures",
-            Style::Ripple => "Ripples",
-            Style::Shape => "Shape (SDF)",
-            Style::Folk => "Folk paper-cut",
-            Style::Landscape => "Landscape",
-            Style::Maze => "Maze",
-            Style::Quasicrystal => "Quasicrystal",
-            Style::Reaction => "Reaction–diffusion",
-            Style::Lsystem => "L-system wreath",
-            Style::Knot => "Celtic knot",
-            Style::Tracery => "Rose window",
-            Style::Deco => "Art deco sunburst",
-            Style::Hyperbolic => "Hyperbolic tiling",
-            Style::Growth => "Leaf veins",
-            Style::Isohedral => "Isohedral tessellation",
-            Style::RegionFill => "Region fills",
-            Style::Kolam => "Kolam",
-            Style::Topo => "Topographic relief",
-            Style::Photo => "Photo",
-        }
-    }
-}
-
-fn new_document(
-    layers: u32,
-    diameter_mm: i32,
-    style: Style,
-    glued: bool,
-    wood: ll_gen::recipe::Wood,
-) -> Document {
-    new_document_shaped(layers, diameter_mm, style, glued, wood, false, None)
-}
-
-/// [`new_document`]; `rect` makes a 3:4 portrait rounded rectangle whose
-/// height is the size (so it fits wherever the round piece does), with the
-/// pattern in its inscribed circle. `silhouette` (an imported SVG shape,
-/// already scaled so its longer side is the size) wins over `rect`: the
-/// pattern is drawn in the circle covering it and clipped to it.
-fn new_document_shaped(
-    layers: u32,
-    diameter_mm: i32,
-    style: Style,
-    glued: bool,
-    wood: ll_gen::recipe::Wood,
-    rect: bool,
-    silhouette: Option<&ll_io::svg_import::Imported>,
-) -> Document {
-    let (size, gap) = (diameter_mm * 1_000, 2 * THICKNESS);
-    // A rectangle's pattern circle is its width; a silhouette's covers it.
-    let d = if let Some((_, w, h)) = silhouette {
-        let (w, h) = (i64::from(*w), i64::from(*h));
-        i32::try_from((w * w + h * h).isqrt())
-            .unwrap_or(size)
-            .min(290_000)
-    } else if rect {
-        size * 3 / 4
-    } else {
-        size
-    };
-    let mut piece = match style {
-        Style::Vortex => ll_gen::recipe::vortex_piece(layers, d, gap, wood),
-        Style::Lace => ll_gen::recipe::mandala_piece(layers, d, gap, wood),
-        Style::Aligned => ll_gen::recipe::aligned_piece(layers, d, gap, wood),
-        Style::Rosette => ll_gen::recipe::rosette_piece(layers, d, gap, wood),
-        Style::Ornament => ll_gen::recipe::ornament_piece(d, wood),
-        Style::Islamic => ll_gen::recipe::islamic_piece(layers, d, gap, wood),
-        Style::Voronoi => ll_gen::recipe::voronoi_piece(layers, d, gap, wood),
-        Style::Sunflower => ll_gen::recipe::sunflower_piece(layers, d, gap, wood),
-        Style::Guilloche => ll_gen::recipe::guilloche_piece(layers, d, gap, wood),
-        Style::Apollonian => ll_gen::recipe::apollonian_piece(layers, d, gap, wood),
-        Style::Doyle => ll_gen::recipe::doyle_piece(layers, d, gap, wood),
-        Style::Bokeh => ll_gen::recipe::bokeh_piece(layers, d, gap, wood),
-        Style::Kumiko => {
-            ll_gen::recipe::kumiko_piece(layers, d, gap, wood, ll_gen::kumiko::Pattern::Asanoha)
-        }
-        Style::Moire => {
-            ll_gen::recipe::moire_piece(layers, d, gap, wood, ll_gen::moire::Form::Lines)
-        }
-        Style::Fractal => {
-            ll_gen::recipe::fractal_piece(layers, d, gap, wood, ll_gen::fractal::Kind::Carpet)
-        }
-        Style::OpArt => ll_gen::recipe::opart_piece(d, gap, wood),
-        // The rabbit plans at every size the app offers.
-        Style::Julia => ll_gen::recipe::julia_piece(layers, d, gap, wood, "rabbit")
-            .unwrap_or_else(|| ll_gen::recipe::mandala_piece(layers, d, gap, wood)),
-        Style::Chladni => ll_gen::recipe::chladni_piece(layers, d, gap, wood),
-        Style::Ripple => ll_gen::recipe::ripple_piece(layers, d, gap, wood, 6),
-        Style::Shape => ll_gen::recipe::shape_piece(layers, d, gap, wood, None),
-        Style::Folk => ll_gen::recipe::folk_piece(layers, d, gap, wood, "lowicz")
-            .unwrap_or_else(|| ll_gen::recipe::shape_piece(layers, d, gap, wood, None)),
-        Style::Maze => ll_gen::recipe::maze_piece(layers, d, gap, wood),
-        Style::Quasicrystal => ll_gen::recipe::multigrid_piece(layers, d, gap, wood),
-        Style::Reaction => {
-            ll_gen::recipe::reaction_piece(layers, d, gap, wood, ll_gen::reaction::Preset::Coral)
-        }
-        Style::Knot => ll_gen::recipe::knot_piece(layers, d, gap, wood),
-        Style::Tracery => ll_gen::recipe::tracery_piece(layers, d, gap, wood),
-        Style::Deco => ll_gen::recipe::deco_piece(layers, d, gap, wood),
-        Style::Hyperbolic => ll_gen::recipe::hyperbolic_piece(layers, d, gap, wood),
-        Style::Growth => ll_gen::recipe::growth_piece(layers, d, gap, wood),
-        Style::Isohedral => ll_gen::recipe::isohedral_piece(layers, d, gap, wood),
-        Style::RegionFill => ll_gen::recipe::regionfill_piece(layers, d, gap, wood),
-        Style::Kolam => ll_gen::recipe::kolam_piece(layers, d, gap, wood),
-        Style::Topo => ll_gen::recipe::topo_piece(layers, d, gap, wood),
-        // The photo is read when the piece is made (`restart`).
-        Style::Photo => ll_gen::recipe::mandala_piece(layers, d, gap, wood),
-        Style::Lsystem => {
-            ll_gen::recipe::lsystem_piece(layers, d, gap, wood, ll_gen::lsystem::Preset::Tree)
-        }
-        Style::Landscape => {
-            let (w, h) = if rect { (d, size) } else { (size, 0) };
-            ll_gen::recipe::landscape_piece(
-                layers,
-                w,
-                h,
-                gap,
-                wood,
-                ll_gen::recipe::Scene::default(),
-            )
-        }
-    };
+/// The document `recipe` makes in `wood`, spaced or glued; `None` when the
+/// recipe can't be made (a photo without its picture).
+fn made_document(recipe: Recipe, glued: bool, wood: Wood) -> Option<Document> {
+    let mut piece = ll_gen::style::make(&recipe, wood)?;
     if glued {
         piece.assembly = ll_model::project::Assembly::Glued;
     }
-    if let Some((pts, w, h)) = silhouette {
-        let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
-        // The frame hides the spacers on a layered piece (the mandalas' rim).
-        let frame = if style == Style::Ornament {
-            6_000
-        } else {
-            18_000
-        };
-        piece.outline = Outline::Silhouette {
-            w: um(*w),
-            h: um(*h),
-            frame: um(frame),
-            points: Arc::new(pts.clone()),
-            regions: std::sync::Arc::new(Vec::new()),
-        };
-        ll_gen::recipe::without_hang_holes(&mut piece);
-    } else if rect {
-        let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
-        piece.outline = Outline::RoundedRect {
-            w: um(d),
-            h: um(size),
-            r: um(12_000),
-        };
-        ll_gen::recipe::without_hang_holes(&mut piece);
-    }
-    document_of(
-        piece,
-        match style {
-            Style::Ornament => "Untitled ornament",
-            Style::Landscape => "Untitled landscape",
-            _ => "Untitled mandala",
-        },
-    )
+    let name = Style::from_id(&recipe.style).map_or("Untitled", Style::untitled);
+    let mut doc = document_of(piece, name);
+    Arc::make_mut(&mut doc.project).recipe = Some(Arc::new(recipe));
+    Some(doc)
+}
+
+/// A length, µm (0 when out of range).
+fn um(v: i32) -> Um {
+    Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO)
 }
 
 /// A new document holding `piece`, named `name`, on the default machine.
@@ -411,6 +140,7 @@ pub(super) fn document_of(piece: ll_model::project::Piece, name: &str) -> Docume
             format: ll_model::format::FileKind::Project.current(),
             name: name.to_owned(),
             piece: Arc::new(piece),
+            recipe: None,
             setup: Arc::new(JobSetup {
                 machine: ll_export::builtins::DEFAULT_MACHINE.to_owned(),
                 stock_by_layer: BTreeMap::new(),
@@ -420,90 +150,6 @@ pub(super) fn document_of(piece: ll_model::project::Piece, name: &str) -> Docume
         acks: BTreeMap::new(),
         history: History::default(),
     }
-}
-
-/// What the open piece was made from (the New piece window's choices),
-/// kept so the Piece section can make it again live: at another size or
-/// layer count, in another style, backlit or not.
-#[derive(Clone)]
-struct Made {
-    style: Style,
-    layers: u32,
-    /// mm.
-    diameter: i32,
-    glued: bool,
-    rect: bool,
-    backlit: bool,
-    dots: bool,
-    texture: Option<ll_gen::texture::Kind>,
-    /// An SVG shape, its regions, and the size (mm) it was read at.
-    silhouette: Option<(
-        ll_io::svg_import::Imported,
-        Vec<ll_model::project::Region>,
-        i32,
-    )>,
-    /// Region fills: (region, family, layer number, 1 = back).
-    fills: Vec<(String, String, usize)>,
-    /// A photo stack's picture (brightness, or depth and brightness).
-    photo: Option<Arc<ll_gen::topo::Heights>>,
-}
-
-/// A piece from its recipe, in `wood`.
-fn build_piece(m: &Made, wood: ll_gen::recipe::Wood) -> ll_model::project::Piece {
-    // An SVG shape scales with the size: it was read at `at` mm.
-    let shape = m.silhouette.as_ref().map(|((pts, w, h), regions, at)| {
-        let k = |v: i32| -> i32 {
-            i32::try_from(i64::from(v) * i64::from(m.diameter) / i64::from((*at).max(1)))
-                .unwrap_or(v)
-        };
-        let pts: Vec<(i32, i32)> = pts.iter().map(|&(x, y)| (k(x), k(y))).collect();
-        let regions: Vec<ll_model::project::Region> = regions
-            .iter()
-            .map(|(n, p)| (n.clone(), p.iter().map(|&(x, y)| (k(x), k(y))).collect()))
-            .collect();
-        ((pts, k(*w), k(*h)), regions)
-    });
-    let doc = new_document_shaped(
-        m.layers,
-        m.diameter,
-        m.style,
-        m.glued,
-        wood,
-        m.rect,
-        shape.as_ref().map(|(i, _)| i),
-    );
-    let mut piece = (*doc.project.piece).clone();
-    if let Some((_, regions)) = shape
-        && let Outline::Silhouette { regions: r, .. } = &mut piece.outline
-    {
-        *r = Arc::new(regions);
-    }
-    if let Some(h) = &m.photo {
-        let assembly = piece.assembly;
-        piece = ll_gen::recipe::photo_piece(m.layers, m.diameter * 1_000, 2 * THICKNESS, wood, h);
-        piece.assembly = assembly;
-    }
-    if m.style != Style::Ornament {
-        if let Some(kind) = m.texture {
-            piece = ll_gen::recipe::with_texture(piece, kind, ll_gen::texture::Tone::Sun);
-        }
-        if m.backlit {
-            ll_gen::recipe::backlit(&mut piece);
-        }
-        if m.dots {
-            ll_gen::recipe::with_through_dots(&mut piece);
-        }
-    }
-    if !m.fills.is_empty() && m.silhouette.is_some() {
-        let n = piece.layers.len();
-        let fills: Vec<(String, String, usize)> = m
-            .fills
-            .iter()
-            .map(|(r, f, k)| (r.clone(), f.clone(), (*k).clamp(1, n) - 1))
-            .collect();
-        ll_gen::recipe::with_regions(&mut piece, &fills);
-    }
-    piece
 }
 
 /// The Make options' rules, applied whichever of Make's sections are open
@@ -604,7 +250,21 @@ pub(crate) struct App {
     material: String,
     doc: Arc<Document>,
     rev: ModelRev,
-    saved_rev: Option<ModelRev>,
+    /// The open piece's file, and what's known about saving it.
+    work: document::Work,
+    /// The window's egui context.
+    ctx: egui::Context,
+    /// A system file dialog something asked for this frame.
+    want: Option<document::Want>,
+    /// The system file dialog that's open, and where its answer comes.
+    dialog: Option<(
+        document::Want,
+        std::sync::mpsc::Receiver<Vec<std::path::PathBuf>>,
+    )>,
+    /// The window is closing: nothing is left to ask.
+    quitting: bool,
+    /// The window's title as last set.
+    window_title: String,
     eval: Option<(ModelRev, Lod, Arc<Evaluation>)>,
     /// The through-light share of the last full evaluation (backlit
     /// pieces), with the rev it was worked out for.
@@ -637,9 +297,8 @@ pub(crate) struct App {
         ll_io::svg_import::Imported,
         Vec<ll_model::project::Region>,
     )>,
-    /// Region fills for new silhouette pieces: (region, family, layer
-    /// number, 1 = back), "" family = none.
-    region_fills: Vec<(String, String, usize)>,
+    /// Region fills for new silhouette pieces ("" family = none).
+    region_fills: Vec<ll_model::recipe::Fill>,
     /// The SVG path typed in the New piece window.
     new_svg_path: String,
     /// The New piece window's photo (a PNG) for the Photo style.
@@ -660,15 +319,19 @@ pub(crate) struct App {
     recovery: Option<Recovery>,
     held: Option<Held>,
     last_tick: u64,
+    /// When to look again for work a crash left (its lock takes a moment to
+    /// go stale); 0 once done.
+    rescan_at: u64,
+    /// The recovered work offered so far (each is offered once a session).
+    offered: Vec<String>,
+    /// One was taken: the others wait on Home.
+    offers_wait: bool,
     /// Crashed sessions found at startup (the recovery dialog, §4.9).
     offers: Vec<Recoverable>,
     /// The open test-cut results form, if any.
     results: Option<crate::results_form::ResultsForm>,
     screen: Screen,
     shell: io::ShellState,
-    open_text: String,
-    /// "Save changes?" before going Home.
-    confirm_home: bool,
     /// Stain plan preset for the assembly sheet (`tunnel`, `ombre`, `alternate`).
     finish: Option<&'static str>,
     /// The printed parts' filament as typed (Make), and what came of it.
@@ -713,11 +376,6 @@ pub(crate) struct App {
     /// The command palette (Ctrl K) and its filter text.
     palette_open: bool,
     palette: String,
-    /// What the open piece was made from, if from the New piece window.
-    made: Option<Made>,
-    /// Each piece made from a recipe (the same `Arc` the document holds)
-    /// and its recipe, so undo and redo bring the recipe back with it.
-    made_log: Vec<(Arc<ll_model::project::Piece>, Made)>,
     /// The New piece window is open.
     new_open: bool,
     /// Layers hidden in the views (not in the files).
@@ -855,7 +513,7 @@ fn check_words(check: Result<Option<String>, String>) -> String {
 impl App {
     /// A new window with a 5-layer, 260 mm mandala.
     pub(crate) fn new(ctx: &egui::Context) -> Self {
-        let doc = new_document(5, 260, Style::Lace, false, ll_gen::recipe::Wood::PLY);
+        let doc = new_document(5, 260, Style::Lace, false, Wood::PLY);
         let workers = std::thread::available_parallelism()
             .map_or(2, std::num::NonZeroUsize::get)
             .saturating_sub(2);
@@ -876,7 +534,12 @@ impl App {
                 .unwrap_or_else(|| "ply-3mm-20w".to_owned()),
             doc: Arc::new(doc),
             rev: engine_rev,
-            saved_rev: None,
+            work: document::Work::default(),
+            ctx: ctx.clone(),
+            want: None,
+            dialog: None,
+            quitting: false,
+            window_title: String::new(),
             eval: None,
             through: None,
             new_backlit: false,
@@ -911,12 +574,13 @@ impl App {
             recovery: io::recovery_root().map(Recovery::new),
             held: None,
             last_tick: 0,
+            rescan_at: 0,
+            offered: Vec::new(),
+            offers_wait: false,
             offers: Vec::new(),
             results: None,
             screen: Screen::Home,
             shell,
-            open_text: String::new(),
-            confirm_home: false,
             finish: None,
             print_filament: None,
             print_filament_result: String::new(),
@@ -943,8 +607,6 @@ impl App {
             first_run_thickness: String::new(),
             palette_open: false,
             palette: String::new(),
-            made: None,
-            made_log: Vec::new(),
             new_open: false,
             hidden: std::collections::BTreeSet::new(),
             solo: None,
@@ -955,14 +617,14 @@ impl App {
             pan: Vec2::ZERO,
         };
         let now = io::now_ms();
-        let me = io::pid();
         if let Some(r) = &app.recovery {
-            // Only sessions whose lock is stale and whose process is gone; this
-            // process is the only one known to be alive (a live window keeps
-            // its heartbeat fresh every second, so it is never offered).
-            app.offers = r.scan(now, &|p| p == me);
+            // Discarded work is kept 7 days.
+            let _ignored = r.prune(now);
         }
-        app.claim_new(now);
+        app.look_for_work(now);
+        if let Some(p) = io::asked_for() {
+            app.open_file(&p);
+        }
         app.send_profiles();
         // First launch: the setup questions (never in tests: no shell file).
         if !app.shell.first_run_done && io::recovery_root().is_some() {
@@ -995,25 +657,9 @@ impl App {
         }
     }
 
-    /// Replaces the project with `doc` (a new piece or a restored one).
-    fn start_with(&mut self, ctx: &egui::Context, doc: Document) {
-        let workers = std::thread::available_parallelism()
-            .map_or(2, std::num::NonZeroUsize::get)
-            .saturating_sub(2);
-        self.engine = Engine::start(doc.clone(), ctx, workers);
-        self.selected = doc.project.piece.layers.len().saturating_sub(1);
-        self.doc = Arc::new(doc);
-        self.rev = self.engine.first_rev;
-        self.saved_rev = None;
-        self.eval = None;
-        self.made = None;
-        self.made_log.clear();
-        self.hidden.clear();
-        self.solo = None;
-        self.send_profiles();
-    }
-
-    fn tick(&mut self, ctx: &egui::Context) {
+    /// Every second: the engine's clock (it autosaves by it) and the lock's
+    /// heartbeat.
+    fn tick(&mut self) {
         let now = io::now_ms();
         if now.saturating_sub(self.last_tick) >= 1_000 {
             self.last_tick = now;
@@ -1021,59 +667,13 @@ impl App {
             if let (Some(r), Some(h)) = (&self.recovery, &self.held) {
                 let _ignored = r.heartbeat(h, now);
             }
-        }
-        ctx.request_repaint_after(std::time::Duration::from_secs(1));
-    }
-
-    fn recovery_dialog(&mut self, ctx: &egui::Context) {
-        if self.offers.is_empty() {
-            return;
-        }
-        let mut restore = None;
-        let mut discard = None;
-        let mut skip = false;
-        egui::Window::new("Recover unsaved work")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.label("LL Studio closed without saving. Restore what it autosaved?");
-                let now = io::now_ms();
-                for o in &self.offers {
-                    ui.horizontal(|ui| {
-                        let mins = now.saturating_sub(o.meta.saved_ms) / 60_000;
-                        ui.label(format!("{} · saved {mins} min ago", o.meta.name));
-                        if ui.button("Restore").clicked() {
-                            restore = Some(o.id.clone());
-                        }
-                        if ui.button("Discard").clicked() {
-                            discard = Some(o.id.clone());
-                        }
-                    });
-                }
-                if ui.button("Start without restoring").clicked() {
-                    skip = true;
-                }
-            });
-        let now = io::now_ms();
-        if let (Some(id), Some(r)) = (restore, self.recovery.clone()) {
-            match r.restore(&id) {
-                Ok(loaded) => {
-                    self.start_with(ctx, loaded.document);
-                    self.claim(&id, now);
-                    self.message = "Restored your unsaved work.".to_owned();
-                }
-                Err(e) => self.message = format!("Couldn't restore: {e}"),
+            if self.rescan_at != 0 && now >= self.rescan_at {
+                self.look_for_work(now);
+                self.rescan_at = 0;
             }
-            self.offers.retain(|o| o.id != id);
         }
-        if let (Some(id), Some(r)) = (discard, &self.recovery) {
-            let _ignored = r.discard(&id, now);
-            self.offers.retain(|o| o.id != id);
-        }
-        if skip {
-            self.offers.clear();
-        }
+        self.ctx
+            .request_repaint_after(std::time::Duration::from_secs(1));
     }
 
     fn results_window(&mut self, ctx: &egui::Context) {
@@ -1112,36 +712,6 @@ impl App {
         }
     }
 
-    fn home_confirm(&mut self, ctx: &egui::Context) {
-        if !self.confirm_home {
-            return;
-        }
-        egui::Window::new("Save changes?")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.label(format!(
-                    "Save changes to {} before going Home?",
-                    self.doc.project.name
-                ));
-                ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
-                        self.engine.send(Msg::Save);
-                        self.confirm_home = false;
-                        self.screen = Screen::Home;
-                    }
-                    if ui.button("Don't save").clicked() {
-                        self.confirm_home = false;
-                        self.screen = Screen::Home;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.confirm_home = false;
-                    }
-                });
-            });
-    }
-
     /// The stock thickness from first run (3 mm until measured), µm.
     fn thickness(&self) -> i32 {
         self.shell.thickness_um.unwrap_or(THICKNESS)
@@ -1166,16 +736,16 @@ impl App {
             })
     }
 
-    fn wood(&self) -> ll_gen::recipe::Wood {
+    fn wood(&self) -> Wood {
         self.profiles
             .as_ref()
             .and_then(|b| b.material(&self.material))
-            .map_or(ll_gen::recipe::Wood::PLY, |m| {
+            .map_or(Wood::PLY, |m| {
                 let mut p = ProfilesIn::new(m, self.thickness());
                 if let Some(f) = self.front_material() {
                     p = p.strictest(&ProfilesIn::new(&f, self.thickness()));
                 }
-                ll_gen::recipe::Wood::of(p.min_width, p.min_gap, p.grain_milli)
+                Wood::of(p.min_width, p.min_gap, p.grain_milli)
             })
     }
 
@@ -1251,8 +821,25 @@ impl App {
         }
     }
 
-    /// An .svg dropped on the window becomes the New piece window's shape.
-    fn take_dropped_svg(&mut self, ctx: &egui::Context) {
+    /// Files dropped on the window: a project opens; an .svg or a photo
+    /// becomes what the open tool, or the New piece window, starts from.
+    fn take_dropped(&mut self, ctx: &egui::Context) {
+        let project = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .find(|p| {
+                    p.extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case(io::PROJECT))
+                })
+        });
+        if let Some(p) = project {
+            if self.work.asking.is_none() {
+                self.open_file(&p);
+            }
+            return;
+        }
         // The inlay window takes a dropped SVG as its motif.
         if self.inlay.open {
             return;
@@ -1366,7 +953,7 @@ impl App {
                     }
                 );
                 // Keep the fills of regions the new file still has.
-                self.region_fills.retain(|(n, _, _)| names.contains(n));
+                self.region_fills.retain(|f| names.contains(&f.region));
                 self.new_svg = Some((path, i, regions));
                 true
             }
@@ -1377,7 +964,9 @@ impl App {
         }
     }
 
-    fn restart(&mut self, ctx: &egui::Context) {
+    /// The piece the New piece window describes; `None`, with a message,
+    /// when its photo can't be used.
+    fn new_piece(&mut self) -> Option<document::Opening> {
         // A landscape is stained atmospherically (light sky, darker toward
         // the front) unless a plan is already chosen.
         if self.new_style == Style::Landscape && self.finish.is_none() {
@@ -1411,65 +1000,48 @@ impl App {
                 _ => photo,
             };
             match photo {
-                Ok(h) => Some(Arc::new(h)),
+                Ok(h) => Some(Arc::from(h.encode())),
                 Err(e) => {
                     self.message = if path.is_empty() {
                         "Type or drop the path of a .png or .jpg photo first.".to_owned()
                     } else {
                         e
                     };
-                    return;
+                    return None;
                 }
             }
         } else {
             None
         };
-        let made = Made {
-            style: self.new_style,
-            layers: self.new_layers,
-            diameter: self.new_diameter,
-            glued: self.new_glued,
+        let mm = self.new_diameter * 1_000;
+        let recipe = Recipe {
             rect: self.new_rect,
             backlit: self.new_backlit,
             dots: self.new_dots,
-            texture: self.new_texture,
-            silhouette: self
-                .new_svg
-                .as_ref()
-                .map(|(_, i, r)| (i.clone(), r.clone(), self.new_diameter)),
+            texture: self.new_texture.map(|t| t.name().to_owned()),
+            shape: self.new_svg.as_ref().map(|(_, (points, w, h), regions)| {
+                Arc::new(ll_model::recipe::Shape {
+                    points: points.clone(),
+                    w: um(*w),
+                    h: um(*h),
+                    regions: regions.clone(),
+                    at: um(mm),
+                })
+            }),
             fills: self
                 .region_fills
                 .iter()
-                .filter(|(_, f, _)| !f.is_empty())
+                .filter(|f| !f.family.is_empty())
                 .cloned()
                 .collect(),
             photo,
+            ..Recipe::new(self.new_style.id(), self.new_layers, um(mm))
         };
-        let piece = build_piece(&made, self.wood());
-        let front = piece.layers.len().saturating_sub(1);
-        let doc = document_of(piece, made.style.untitled());
-        self.open_document(doc, ctx, front);
-        self.made_log
-            .push((Arc::clone(&self.doc.project.piece), made.clone()));
-        self.made = Some(made);
-    }
-
-    /// Makes `doc` the piece being edited, layer `selected` selected.
-    pub(super) fn open_document(&mut self, doc: Document, ctx: &egui::Context, selected: usize) {
-        let workers = std::thread::available_parallelism()
-            .map_or(2, std::num::NonZeroUsize::get)
-            .saturating_sub(2);
-        self.engine = Engine::start(doc.clone(), ctx, workers);
-        self.doc = Arc::new(doc);
-        self.rev = self.engine.first_rev;
-        self.saved_rev = None;
-        self.eval = None;
-        self.selected = selected;
-        self.made = None;
-        self.made_log.clear();
-        self.hidden.clear();
-        self.solo = None;
-        self.send_profiles();
+        let Some(doc) = made_document(recipe, self.new_glued, self.wood()) else {
+            self.message = "That picture couldn't be read.".to_owned();
+            return None;
+        };
+        Some(document::Opening::made(doc))
     }
 
     fn poll(&mut self) {
@@ -1478,15 +1050,6 @@ impl App {
                 Update::Committed { rev, document } => {
                     self.rev = rev;
                     self.doc = document;
-                    // Undo and redo bring back a piece made from another
-                    // recipe: the Piece section follows it.
-                    if let Some((_, m)) = self
-                        .made_log
-                        .iter()
-                        .find(|(p, _)| Arc::ptr_eq(p, &self.doc.project.piece))
-                    {
-                        self.made = Some(m.clone());
-                    }
                 }
                 Update::Evaluated {
                     rev,
@@ -1524,31 +1087,19 @@ impl App {
                         .collect::<Vec<_>>()
                         .join(" ");
                 }
-                Update::Save { rev, document } => {
-                    match io::save_project(&self.export_dir, &document) {
-                        Ok(path) => {
-                            self.saved_rev = Some(rev);
-                            self.message = format!("Saved {path}");
-                        }
-                        Err(e) => self.message = format!("Couldn't save: {e}"),
-                    }
-                }
+                Update::Save { document, .. } => self.write_project(&document),
                 Update::Toast(t) => self.message = t,
                 Update::SafeMode => {
                     self.message =
                         "Something keeps going wrong: save your work and restart.".to_owned();
                 }
-                Update::Autosave { document, .. } => {
-                    if let (Some(r), Some(h)) = (&self.recovery, &self.held)
-                        && let Err(e) =
-                            r.autosave(h, &document, &BTreeMap::new(), None, io::now_ms())
-                    {
-                        self.message = format!("Autosave failed: {e}");
-                    }
-                }
+                Update::Autosave { document, .. } => self.autosave(&document),
                 Update::EditAck(_) | Update::Exported { .. } => {}
             }
         }
+        // Only now: another piece brings another engine, and none of these
+        // updates are about it.
+        self.after_saving();
     }
 
     /// The names in the order CSV, if one is given.
@@ -1664,6 +1215,9 @@ impl App {
     /// Asks the engine for the sheets: copies for a one-layer piece, the
     /// saved offcuts of this material offered to spacers and fence arcs.
     fn export_sheets(&mut self) {
+        if self.newer_only("export") {
+            return;
+        }
         let copies = if self.doc.project.piece.layers.len() == 1 {
             match self.names() {
                 Some(Ok(n)) => n.len(),
@@ -1685,12 +1239,37 @@ impl App {
         });
     }
 
+    /// Writes the sheets and everything that goes with them into the
+    /// piece's own folder, clearing away what only its last export had.
     fn write_sheets(
         &mut self,
         sheets: &[NestedSheet],
         glue_maps: Vec<ll_export::assembly::GlueMap>,
         steps: Vec<String>,
     ) {
+        let mut out = io::export_for(&self.export_dir, &self.title());
+        let done = self.write_files(&mut out, sheets, glue_maps, steps);
+        self.message = match done {
+            Ok(said) => match out.finish() {
+                Ok(r) => said + &io::export_words(&r),
+                Err(e) => format!("{said} {e}."),
+            },
+            // Half an export replaces nothing it didn't get to.
+            Err(e) => match out.keep_all() {
+                Ok(_) => e,
+                Err(also) => format!("{e} {also}."),
+            },
+        };
+    }
+
+    /// The files of an export; what to say about them, or what went wrong.
+    fn write_files(
+        &mut self,
+        out: &mut Export,
+        sheets: &[NestedSheet],
+        glue_maps: Vec<ll_export::assembly::GlueMap>,
+        steps: Vec<String>,
+    ) -> Result<String, String> {
         // Named copies: each name engraved along its ornament's rim.
         let named;
         let sheets = match self.names() {
@@ -1714,10 +1293,7 @@ impl App {
                         ll_engine::names::engrave_one(piece, &names[0], rim, d)
                     })
                 };
-                if let Err(e) = r {
-                    self.message = format!("Not exported: {e}");
-                    return;
-                }
+                r.map_err(|e| format!("Not exported: {e}"))?;
                 named = sheets
                     .iter()
                     .zip(docs)
@@ -1725,10 +1301,7 @@ impl App {
                     .collect::<Vec<_>>();
                 &named[..]
             }
-            Some(Err(e)) => {
-                self.message = e;
-                return;
-            }
+            Some(Err(e)) => return Err(e),
             _ => sheets,
         };
         let mut written = 0;
@@ -1754,7 +1327,7 @@ impl App {
                 ));
             }
             kept.push(ll_io::offcuts::Written {
-                path: format!("{}/{name}", self.export_dir),
+                path: out.dir().join(&name).display().to_string(),
                 size: (s.doc.width_um, s.doc.height_um),
                 offcut,
                 free: s.free.clone(),
@@ -1768,25 +1341,16 @@ impl App {
                 } else {
                     format!("{stem}_{suffix}.svg")
                 };
-                if let Err(e) = io::write_sheet(&self.export_dir, &file, &d) {
-                    self.message = e;
-                    return;
-                }
+                io::export_sheet(out, &file, &d)?;
             }
             // A LightBurn project and G-code beside the SVG, if asked.
             if self.export_lbrn2 {
                 let (text, _) = ll_export::lbrn2::write(&s.doc, cut, None);
-                if let Err(e) = io::write_text(&self.export_dir, &format!("{stem}.lbrn2"), &text) {
-                    self.message = e;
-                    return;
-                }
+                out.write(&format!("{stem}.lbrn2"), text.as_bytes())?;
             }
             if self.export_gcode {
                 let text = ll_export::gcode::write(&s.doc, cut, 1_000);
-                if let Err(e) = io::write_text(&self.export_dir, &format!("{stem}.gcode"), &text) {
-                    self.message = e;
-                    return;
-                }
+                out.write(&format!("{stem}.gcode"), text.as_bytes())?;
             }
             written += 1;
             let e = ll_export::time::estimate(&doc, cut, &motion);
@@ -1826,19 +1390,19 @@ impl App {
             &prices,
         );
         let html = self.assembly_sheet(files, glue_maps, all, total.clone(), bom);
-        let sheet_msg = match io::write_text(&self.export_dir, "00_mandala_assembly.html", &html) {
+        let sheet_msg = match out.write("00_mandala_assembly.html", html.as_bytes()) {
             Ok(_) => "; the assembly sheet is 00_mandala_assembly.html",
             Err(_) => "; the assembly sheet couldn't be written",
         };
-        let mut combs_msg = self.write_combs();
-        combs_msg.push_str(&self.write_diffuser());
-        combs_msg.push_str(&self.write_printed());
-        combs_msg.push_str(&self.write_ring_band());
-        combs_msg.push_str(&self.write_keyhole());
-        combs_msg.push_str(&self.write_jig());
-        combs_msg.push_str(&self.write_frame());
-        combs_msg.push_str(&self.write_light_board());
-        combs_msg.push_str(&self.write_wled());
+        let mut combs_msg = self.write_combs(out);
+        combs_msg.push_str(&self.write_diffuser(out));
+        combs_msg.push_str(&self.write_printed(out));
+        combs_msg.push_str(&self.write_ring_band(out));
+        combs_msg.push_str(&self.write_keyhole(out));
+        combs_msg.push_str(&self.write_jig(out));
+        combs_msg.push_str(&self.write_frame(out));
+        combs_msg.push_str(&self.write_light_board(out));
+        combs_msg.push_str(&self.write_wled(out));
         let (used, added) = io::save_offcuts(&kept, &self.material, self.thickness());
         let offcut_msg = match (used, added) {
             (0, 0) => String::new(),
@@ -1854,16 +1418,16 @@ impl App {
         } else {
             String::new()
         };
-        self.message = format!(
+        Ok(format!(
             "Exported {written} sheet(s) to {}{sheet_msg}. Cut them in file order (front first): {total} of cutting.{combs_msg}{offcut_msg}{picture}",
-            self.export_dir
-        );
+            out.dir().display()
+        ))
     }
 
     /// With edge combs on, writes `combs.3mf` and `comb.stl` beside the
     /// sheets (every slot fitted to the stock thickness) and says so, with
     /// any rim the combs can't grip.
-    fn write_combs(&self) -> String {
+    fn write_combs(&self, out: &mut Export) -> String {
         let piece = &self.doc.project.piece;
         if !piece.make.combs {
             return String::new();
@@ -1879,10 +1443,8 @@ impl App {
             Err(e) => return format!(" No combs: {e}."),
         };
         let written = ll_engine::combs::three_mf(&c)
-            .and_then(|b| io::write_bytes(&self.export_dir, "combs.3mf", &b))
-            .and_then(|_| {
-                io::write_bytes(&self.export_dir, "comb.stl", &ll_engine::combs::stl(&c))
-            });
+            .and_then(|b| out.write("combs.3mf", &b))
+            .and_then(|_| out.write("comb.stl", &ll_engine::combs::stl(&c)));
         let notes = c.notes.join(" ");
         match written {
             Ok(_) => format!(
@@ -1896,7 +1458,7 @@ impl App {
     }
 
     /// With a printed frame, writes `frame.3mf` and `frame.stl`.
-    fn write_frame(&self) -> String {
+    fn write_frame(&self, out: &mut Export) -> String {
         let piece = &self.doc.project.piece;
         if !piece.make.printed_frame {
             return String::new();
@@ -1908,7 +1470,7 @@ impl App {
         match ll_engine::frame_print::printed_frame(piece, STOCK, self.thickness()).and_then(
             |made| {
                 for (name, bytes) in &made.files {
-                    io::write_bytes(&self.export_dir, name, bytes)?;
+                    out.write(name, bytes)?;
                 }
                 let files = match made.plates.as_slice() {
                     [one] => one.clone(),
@@ -1932,7 +1494,7 @@ impl App {
 
     /// With printed jig corners, writes `jig.3mf` and `jig.stl`.
     /// With a light board behind a backlit piece, writes `light_board.svg`.
-    fn write_light_board(&self) -> String {
+    fn write_light_board(&self, out: &mut Export) -> String {
         let piece = &self.doc.project.piece;
         let Some(m) = ll_engine::backlight::of(piece) else {
             return String::new();
@@ -1945,7 +1507,7 @@ impl App {
                 ProfilesIn::new(p, self.thickness()).kerf()
             });
         let board = match ll_engine::backlight::board(piece, &m, kerf)
-            .and_then(|doc| io::write_sheet(&self.export_dir, "light_board.svg", &doc))
+            .and_then(|doc| io::export_sheet(out, "light_board.svg", &doc))
         {
             Ok(_) => format!(
                 " Cut the light board from light_board.svg: {} runs of strip, {} LEDs.",
@@ -1968,7 +1530,7 @@ impl App {
         )
         .and_then(|docs| {
             for (k, d) in docs.iter().enumerate() {
-                io::write_sheet(&self.export_dir, &format!("baffles_{}.svg", k + 1), d)?;
+                io::export_sheet(out, &format!("baffles_{}.svg", k + 1), d)?;
             }
             Ok(docs.len())
         });
@@ -1982,7 +1544,7 @@ impl App {
     }
 
     /// With LED rings or a light board, writes the WLED setup in `wled/`.
-    fn write_wled(&self) -> String {
+    fn write_wled(&self, out: &mut Export) -> String {
         let mut leds = ll_engine::wled::setup(&self.doc.project.piece, self.thickness());
         // A light board's pixels under solid wood stay dark.
         if leds.board.is_some()
@@ -1996,7 +1558,7 @@ impl App {
             return String::new();
         }
         for (name, bytes) in &files {
-            if let Err(e) = io::write_bytes(&self.export_dir, name, bytes) {
+            if let Err(e) = out.write(name, bytes) {
                 return format!(" The WLED setup couldn't be written: {e}.");
             }
         }
@@ -2007,7 +1569,7 @@ impl App {
         msg
     }
 
-    fn write_jig(&self) -> String {
+    fn write_jig(&self, out: &mut Export) -> String {
         let piece = &self.doc.project.piece;
         if !ll_engine::jig::jig_asked(piece, STOCK, self.thickness()) {
             return String::new();
@@ -2017,8 +1579,8 @@ impl App {
                 " The jig corners don't fit the printer's bed: cut the corner locators.".to_owned()
             }
             Ok(Some(j)) => match ll_engine::jig::three_mf(&j).and_then(|bytes| {
-                io::write_bytes(&self.export_dir, "jig.3mf", &bytes)?;
-                io::write_bytes(&self.export_dir, "jig.stl", &ll_engine::jig::stl(&j))?;
+                out.write("jig.3mf", &bytes)?;
+                out.write("jig.stl", &ll_engine::jig::stl(&j))?;
                 Ok(())
             }) {
                 Ok(()) => format!(
@@ -2033,7 +1595,7 @@ impl App {
     }
 
     /// With a printed keyhole insert, writes `keyhole.3mf` and `keyhole.stl`.
-    fn write_keyhole(&self) -> String {
+    fn write_keyhole(&self, out: &mut Export) -> String {
         let piece = &self.doc.project.piece;
         if !ll_engine::hanger::keyhole_printed(piece)
             || !ll_engine::export::back_panel(piece, STOCK, self.thickness())
@@ -2041,8 +1603,8 @@ impl App {
             return String::new();
         }
         match ll_engine::hanger::keyhole_insert().and_then(|(solid, bytes, words)| {
-            io::write_bytes(&self.export_dir, "keyhole.3mf", &bytes)?;
-            io::write_bytes(&self.export_dir, "keyhole.stl", &ll_print::stl::stl(&solid))?;
+            out.write("keyhole.3mf", &bytes)?;
+            out.write("keyhole.stl", &ll_print::stl::stl(&solid))?;
             Ok(words)
         }) {
             Ok(words) => format!(" Print the keyhole insert from keyhole.3mf ({words})."),
@@ -2052,7 +1614,7 @@ impl App {
 
     /// With a printed diffuser, writes `diffuser.3mf` and `diffuser.stl`.
     /// With a forward ring, writes its band, `ring_band.3mf` and `.stl`.
-    fn write_ring_band(&self) -> String {
+    fn write_ring_band(&self, out: &mut Export) -> String {
         let piece = &self.doc.project.piece;
         if piece.make.front_ring.is_none() {
             return String::new();
@@ -2061,7 +1623,7 @@ impl App {
             return " No forward ring: it needs a printed frame in one piece.".to_owned();
         }
         match ll_engine::front_ring::printed_band(piece).and_then(|(solid, bytes, words)| {
-            io::write_bytes(&self.export_dir, "ring_band.3mf", &bytes)?;
+            out.write("ring_band.3mf", &bytes)?;
             io::write_bytes(
                 &self.export_dir,
                 "ring_band.stl",
@@ -2076,7 +1638,7 @@ impl App {
 
     /// A mixed stack's printed layers and the colour relief, from the
     /// latest evaluation.
-    fn write_printed(&self) -> String {
+    fn write_printed(&self, out: &mut Export) -> String {
         let piece = &self.doc.project.piece;
         if piece.make.printed_layers.is_empty() && !piece.make.relief {
             return String::new();
@@ -2091,7 +1653,7 @@ impl App {
             let name = format!("L{}_plate.3mf", i + 1);
             match ll_engine::relief::layer_plate(piece, e, i, self.thickness()).and_then(
                 |(_, bytes, words)| {
-                    io::write_bytes(&self.export_dir, &name, &bytes)?;
+                    out.write(&name, &bytes)?;
                     Ok(words)
                 },
             ) {
@@ -2104,7 +1666,7 @@ impl App {
         if piece.make.relief {
             match ll_engine::relief::relief(piece, e, self.thickness()).and_then(
                 |(_, bytes, words)| {
-                    io::write_bytes(&self.export_dir, "relief.3mf", &bytes)?;
+                    out.write("relief.3mf", &bytes)?;
                     Ok(words)
                 },
             ) {
@@ -2115,7 +1677,7 @@ impl App {
         msg
     }
 
-    fn write_diffuser(&self) -> String {
+    fn write_diffuser(&self, out: &mut Export) -> String {
         let piece = &self.doc.project.piece;
         if !(piece.make.backlit && piece.make.printed_diffuser) {
             return String::new();
@@ -2125,7 +1687,7 @@ impl App {
                 .to_owned();
         }
         match ll_engine::backlit::printed_diffuser(piece).and_then(|(solid, bytes, words)| {
-            io::write_bytes(&self.export_dir, "diffuser.3mf", &bytes)?;
+            out.write("diffuser.3mf", &bytes)?;
             io::write_bytes(
                 &self.export_dir,
                 "diffuser.stl",
@@ -2171,7 +1733,7 @@ impl App {
         };
         let n = piece.layers.len();
         ll_export::assembly::html(&ll_export::assembly::Sheet {
-            title: self.doc.project.name.clone(),
+            title: self.title(),
             summary: format!("{size}, {n} layers, {gap}"),
             bom,
             side: ll_engine::export::side(piece, self.thickness()),
@@ -2221,64 +1783,105 @@ impl App {
         })
     }
 
+    /// Switches the left panel, and the canvas with it: Export shows the
+    /// sheets, and back from it, the stack.
+    fn go_to(&mut self, w: Workspace) {
+        let was = std::mem::replace(&mut self.workspace, w);
+        if w == was {
+            return;
+        }
+        let files = matches!(self.view, View::Sheets | View::CutIt);
+        if w == Workspace::Export && !files {
+            self.view = View::Sheets;
+        } else if was == Workspace::Export && files {
+            self.view = View::Stack;
+        }
+    }
+
+    /// The piece's name (click to rename it), whether it's saved, and Save.
+    fn title_row(&mut self, ui: &mut egui::Ui) {
+        let title = self.title();
+        let mut short: String = title.chars().take(36).collect();
+        if short.len() < title.len() {
+            short.push('…');
+        }
+        let name = egui::Button::new(egui::RichText::new(short).heading()).frame(false);
+        if ui
+            .add(name)
+            .on_hover_text(format!("{title}\nClick to rename it"))
+            .clicked()
+        {
+            self.ask_name();
+        }
+        if self.work.newer {
+            ui.weak("to look at only").on_hover_text(
+                "Saved by a newer LL Studio: update LL Studio to change, save or export it",
+            );
+            return;
+        }
+        let unsaved = self.unsaved();
+        if ui
+            .add_enabled(unsaved, egui::Button::new("Save"))
+            .on_hover_text(document::save_words(ui.ctx()))
+            .on_disabled_hover_text("Everything is saved")
+            .clicked()
+        {
+            self.save();
+        }
+        // In a space of its own, so the buttons after it never move.
+        let (state, more) = match self.work.restored {
+            Some(at) => {
+                let min = io::now_ms().saturating_sub(at) / 60_000;
+                let when = document::age(min);
+                (
+                    "restored",
+                    format!("Autosaved {when}, and brought back. It isn't saved yet"),
+                )
+            }
+            None if unsaved => ("unsaved", "There are changes to save".to_owned()),
+            None => ("", String::new()),
+        };
+        let size = egui::vec2(56.0, ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(
+            size,
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_size(size);
+                if !state.is_empty() {
+                    ui.weak(state).on_hover_text(more);
+                }
+            },
+        );
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let dirty = self.saved_rev != Some(self.rev);
             if ui
                 .button("Home")
                 .on_hover_text("Close this piece and go to Home")
                 .clicked()
             {
-                if dirty {
-                    self.confirm_home = true;
-                } else {
-                    self.screen = Screen::Home;
-                }
+                self.leave_for(document::Leave::Home);
             }
-            ui.heading(format!(
-                "{}{}",
-                self.doc.project.name,
-                if dirty { " (unsaved)" } else { "" }
-            ));
+            self.project_menu(ui);
+            self.title_row(ui);
             ui.separator();
-            let was = self.workspace;
-            for (w, name, hover) in [
+            let mut w = self.workspace;
+            for (to, name, hover) in [
                 (Workspace::Design, "Design", "The piece and its wood"),
                 (Workspace::Make, "Make", "What's added to build it: frame, holding, lights, printed parts, finish"),
                 (Workspace::Export, "Export", "The files for the laser and the printer"),
             ] {
-                ui.selectable_value(&mut self.workspace, w, egui::RichText::new(name).strong())
+                ui.selectable_value(&mut w, to, egui::RichText::new(name).strong())
                     .on_hover_text(hover);
             }
-            if self.workspace != was {
-                // Export shows the sheets; back from it, the stack.
-                match self.workspace {
-                    Workspace::Export => {
-                        if !matches!(self.view, View::Sheets | View::CutIt) {
-                            self.view = View::Sheets;
-                        }
-                    }
-                    _ if was == Workspace::Export => {
-                        if matches!(self.view, View::Sheets | View::CutIt) {
-                            self.view = View::Stack;
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            self.go_to(w);
             ui.separator();
-            if ui
-                .button("Undo")
-                .on_hover_text(format!("Undo ({})", palette::UNDO_KEYS))
-                .clicked()
-            {
+            let (undo, redo) = document::undo_words(ui.ctx());
+            if ui.button("Undo").on_hover_text(undo).clicked() {
                 self.engine.send(Msg::Undo);
             }
-            if ui
-                .button("Redo")
-                .on_hover_text(format!("Redo ({})", palette::REDO_KEYS))
-                .clicked()
-            {
+            if ui.button("Redo").on_hover_text(redo).clicked() {
                 self.engine.send(Msg::Redo);
             }
             if ui
@@ -2286,13 +1889,8 @@ impl App {
                 .on_hover_text("New seeds for every unlocked layer's pattern: same settings, a different draw (lock a layer in Layers to keep it)")
                 .clicked()
             {
-                self.seq += 1;
-                self.engine.send(Msg::Edit {
-                    seq: self.seq,
-                    edit: Edit::Shuffle {
-                        salt: io::now_ms(),
-                    },
-                    gesture: None,
+                self.send_edit(Edit::Shuffle {
+                    salt: io::now_ms(),
                 });
             }
             ui.separator();
@@ -2309,28 +1907,13 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .button("New piece…")
-                    .on_hover_text(format!("Start another piece ({})", palette::NEW_KEYS))
+                    .on_hover_text(document::new_words(ui.ctx()))
                     .clicked()
                 {
                     self.new_open = true;
                 }
             });
         });
-        // Keyboard shortcuts.
-        let (undo, redo) = ui.input(|i| {
-            (
-                i.modifiers.command && i.key_pressed(egui::Key::Z) && !i.modifiers.shift,
-                i.modifiers.command
-                    && (i.key_pressed(egui::Key::Y)
-                        || (i.modifiers.shift && i.key_pressed(egui::Key::Z))),
-            )
-        });
-        if undo {
-            self.engine.send(Msg::Undo);
-        }
-        if redo {
-            self.engine.send(Msg::Redo);
-        }
     }
 
     fn design_panel(&mut self, ui: &mut egui::Ui) {
@@ -2520,38 +2103,30 @@ impl App {
                         let fits = ll_gen::recipe::flower_generations(d, rim, want, min_gap)?;
                         (i64::from(fits) < have).then_some(fits)
                     });
-                self.seq += 1;
-                self.engine.send(Msg::Edit {
-                    seq: self.seq,
-                    edit: Edit::SetParam {
-                        layer,
-                        band,
-                        key: ParamKey("wall".into()),
-                        value: v.clone(),
-                    },
-                    gesture: Some(g),
+                self.gesture = Some(g);
+                self.send_edit(Edit::SetParam {
+                    layer,
+                    band,
+                    key: ParamKey("wall".into()),
+                    value: v.clone(),
                 });
                 if let Some(fits) = rings {
-                    self.seq += 1;
-                    self.engine.send(Msg::Edit {
-                        seq: self.seq,
-                        edit: Edit::SetParam {
-                            layer,
-                            band,
-                            key: ParamKey("generations".into()),
-                            value: ParamValue::Int(i64::from(fits)),
-                        },
-                        gesture: Some(g),
+                    self.send_edit(Edit::SetParam {
+                        layer,
+                        band,
+                        key: ParamKey("generations".into()),
+                        value: ParamValue::Int(i64::from(fits)),
                     });
                 }
             }
+            self.gesture = None;
             self.engine.send(Msg::GestureEnd(g));
         }
     }
 
     /// Make options (UI_DESIGN §4.5): what gets added for building the piece.
     fn make_section(&mut self, ui: &mut egui::Ui) {
-        let piece = &self.doc.project.piece;
+        let piece = &Arc::clone(&self.doc.project.piece);
         let glued = piece.assembly == ll_model::project::Assembly::Glued;
         let mut m = piece.make.clone();
         let stacked = piece.layers.len() > 1;
@@ -3016,12 +2591,7 @@ impl App {
             if list.iter().all(|u| u.get() == 0) {
                 list.clear();
             }
-            self.seq += 1;
-            self.engine.send(Msg::Edit {
-                seq: self.seq,
-                edit: Edit::SetGaps(list),
-                gesture: None,
-            });
+            self.send_edit(Edit::SetGaps(list));
         }
         if printer {
             egui::CollapsingHeader::new("Printed parts")
@@ -3120,12 +2690,7 @@ impl App {
         }
         normalise_make(&mut m, piece, self.thickness(), printer);
         if m != piece.make {
-            self.seq += 1;
-            self.engine.send(Msg::Edit {
-                seq: self.seq,
-                edit: Edit::SetMake(Box::new(m)),
-                gesture: None,
-            });
+            self.send_edit(Edit::SetMake(Box::new(m)));
         }
     }
 
@@ -3477,6 +3042,7 @@ impl App {
             .spacing([10.0, 6.0])
             .show(ui, |ui| {
                 ui.label("Laser software");
+                let was = self.software;
                 egui::ComboBox::from_id_salt("software")
                     .selected_text(ll_export::adapter::name(self.software))
                     .show_ui(ui, |ui| {
@@ -3484,13 +3050,30 @@ impl App {
                             ui.selectable_value(&mut self.software, s, n);
                         }
                     });
-                ui.end_row();
-                ui.label("Folder");
-                let edit = ui.add(egui::TextEdit::singleline(&mut self.export_dir).desired_width(200.0));
-                if edit.lost_focus() {
-                    self.shell.export_dir = Some(self.export_dir.clone());
+                if self.software != was {
+                    self.shell.set_laser_software(self.software);
                     io::save_shell(&self.shell);
                 }
+                ui.end_row();
+                ui.label("Folder");
+                let to = io::export_for(&self.export_dir, &self.title());
+                let to = to.dir();
+                ui.horizontal(|ui| {
+                    // The piece's own folder; the one it's in is in
+                    // Preferences.
+                    let name = to.file_name().map(|n| n.to_string_lossy().into_owned());
+                    ui.add(egui::Label::new(name.unwrap_or_default()).truncate())
+                        .on_hover_text(format!(
+                            "{}\nThis piece's own folder. The LL Studio folder it's in is in Preferences",
+                            to.display()
+                        ));
+                    if io::exists(to)
+                        && ui.button("Show").on_hover_text("Open the folder").clicked()
+                        && let Err(e) = io::reveal(&to.join("00_mandala_assembly.html"))
+                    {
+                        self.message = e;
+                    }
+                });
                 ui.end_row();
                 if self.doc.project.piece.layers.len() == 1 {
                     ui.label("Copies");
@@ -3501,12 +3084,15 @@ impl App {
                     .on_hover_text("How many to nest on the sheets (an ornament set)");
                     ui.end_row();
                     ui.label("Names");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.names_path)
-                            .hint_text("order CSV (optional)")
-                            .desired_width(200.0),
-                    )
-                    .on_hover_text("A CSV with a name per row (the first column, or the one headed `name`): one copy each, its name engraved along the bottom of its rim");
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.names_path)
+                                .hint_text("order CSV (optional)")
+                                .desired_width(document::path_width(200.0)),
+                        )
+                        .on_hover_text("A CSV with a name per row (the first column, or the one headed `name`): one copy each, its name engraved along the bottom of its rim");
+                        self.browse(ui, document::Want::Names);
+                    });
                     ui.end_row();
                 }
             });
@@ -3519,18 +3105,17 @@ impl App {
         ui.checkbox(&mut self.mockup_on_export, "Mock-up picture")
             .on_hover_text("A 2400 × 1800 PNG of the 3D view with the sheets");
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if ui
-                .add(egui::Button::new(egui::RichText::new("Export sheets").strong()))
-                .on_hover_text("The cut files, one per 12 in sheet, front layer first, the assembly sheet and the printed parts")
-                .clicked()
-            {
-                self.export_sheets();
-            }
-            if ui.button("Save project").clicked() {
-                self.engine.send(Msg::Save);
-            }
-        });
+        if ui
+            .add_enabled(
+                !self.work.newer,
+                egui::Button::new(egui::RichText::new("Export sheets").strong()),
+            )
+            .on_hover_text("The cut files, one per 12 in sheet, front layer first, the assembly sheet and the printed parts. Exporting again replaces the last export; files of your own in the folder stay")
+            .on_disabled_hover_text("Saved by a newer LL Studio: update LL Studio to export it")
+            .clicked()
+        {
+            self.export_sheets();
+        }
         if !self.last_total.is_empty() {
             ui.label(format!(
                 "Cutting time in all: {} (an estimate until a sheet is timed).",
@@ -4077,12 +3662,21 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    // Every frame, and also while the window is minimised or out of sight,
+    // when `ui` isn't called: autosaving and saving go on.
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick();
+        self.poll();
+        self.poll_dialog();
+        self.mind_the_close();
+        self.show_title();
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.tick(&ctx);
-        self.recovery_dialog(&ctx);
+        self.shortcuts();
+        self.recovery_dialog();
         self.results_window(&ctx);
-        self.home_confirm(&ctx);
         self.prefs_window(&ctx);
         self.lamp_window(&ctx);
         self.tiles_window(&ctx);
@@ -4096,14 +3690,33 @@ impl eframe::App for App {
         self.palette_window(&ctx);
         self.new_piece_window(&ctx);
         self.subject_window(&ctx);
-        self.poll();
-        self.take_dropped_svg(&ctx);
-        if self.screen == Screen::Home {
-            egui::CentralPanel::default().show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.home(ui));
-            });
-            return;
+        self.questions();
+        self.take_dropped(&ctx);
+        match self.screen {
+            Screen::Home => {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.home(ui));
+                });
+            }
+            Screen::Editor => self.editor(ui),
         }
+        self.open_dialog(frame);
+    }
+
+    #[cfg(not(feature = "glow"))]
+    fn on_exit(&mut self) {
+        self.last_thing();
+    }
+
+    #[cfg(feature = "glow")]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.last_thing();
+    }
+}
+
+impl App {
+    /// The open piece: the top bar, the panels and the canvas.
+    fn editor(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::Panel::left("design")
@@ -4121,25 +3734,6 @@ impl eframe::App for App {
                     .show(ui, |ui| self.layers_panel(ui));
             });
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
-    }
-
-    // A clean close removes the recovery sidecar (§4.9).
-    #[cfg(not(feature = "glow"))]
-    fn on_exit(&mut self) {
-        self.release();
-    }
-
-    #[cfg(feature = "glow")]
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.release();
-    }
-}
-
-impl App {
-    fn release(&mut self) {
-        if let (Some(r), Some(h)) = (&self.recovery, self.held.take()) {
-            let _ignored = r.release(&h);
-        }
     }
 }
 
@@ -4205,7 +3799,7 @@ mod tests {
     /// and drive it. The engine runs for real (threads, stage jobs).
     #[test]
     fn an_ornament_is_one_rosette_layer() {
-        let d = new_document(1, 80, Style::Ornament, false, ll_gen::recipe::Wood::PLY);
+        let d = new_document(1, 80, Style::Ornament, false, Wood::PLY);
         let p = &d.project.piece;
         assert_eq!(p.layers.len(), 1);
         assert_eq!(p.layers[0].bands[0].family, "rosette");
@@ -4217,15 +3811,17 @@ mod tests {
         let heart = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 90"><path d="M50 88 C20 65 0 45 0 25 A25 25 0 0 1 50 20 A25 25 0 0 1 100 25 C100 45 80 65 50 88 Z"/></svg>"#;
         let shape = ll_io::svg_import::silhouette(heart, 200_000).unwrap();
         for (style, frame) in [(Style::Lace, 18_000), (Style::Ornament, 6_000)] {
-            let d = new_document_shaped(
-                3,
-                200,
-                style,
-                false,
-                ll_gen::recipe::Wood::PLY,
-                false,
-                Some(&shape),
-            );
+            let recipe = Recipe {
+                shape: Some(Arc::new(ll_model::recipe::Shape {
+                    points: shape.0.clone(),
+                    w: um(shape.1),
+                    h: um(shape.2),
+                    regions: Vec::new(),
+                    at: um(200_000),
+                })),
+                ..Recipe::new(style.id(), 3, um(200_000))
+            };
+            let d = made_document(recipe, false, Wood::PLY).unwrap();
             let piece = &d.project.piece;
             let Outline::Silhouette { w, frame: f, .. } = &piece.outline else {
                 panic!("not a silhouette");
@@ -4253,15 +3849,11 @@ mod tests {
     #[test]
     fn a_landscape_is_a_sky_and_ridges() {
         for rect in [false, true] {
-            let d = new_document_shaped(
-                5,
-                240,
-                Style::Landscape,
-                false,
-                ll_gen::recipe::Wood::PLY,
+            let recipe = Recipe {
                 rect,
-                None,
-            );
+                ..Recipe::new(Style::Landscape.id(), 5, um(240_000))
+            };
+            let d = made_document(recipe, false, Wood::PLY).unwrap();
             let p = &d.project.piece;
             assert_eq!(d.project.name, "Untitled landscape");
             assert_eq!(p.layers.len(), 5);
@@ -4287,26 +3879,22 @@ mod tests {
 
     #[test]
     fn a_rectangle_is_three_by_four() {
-        let d = new_document_shaped(
-            3,
-            240,
-            Style::Rosette,
-            false,
-            ll_gen::recipe::Wood::PLY,
-            true,
-            None,
-        );
+        let recipe = Recipe {
+            rect: true,
+            ..Recipe::new(Style::Rosette.id(), 3, um(240_000))
+        };
+        let d = made_document(recipe, false, Wood::PLY).unwrap();
         assert_eq!(d.project.piece.outline.size(), (180_000, 240_000));
     }
 
     #[test]
     fn new_pieces_take_the_chosen_style_and_assembly() {
-        let d = new_document(4, 200, Style::Aligned, true, ll_gen::recipe::Wood::PLY);
+        let d = new_document(4, 200, Style::Aligned, true, Wood::PLY);
         let p = &d.project.piece;
         assert_eq!(p.assembly, ll_model::project::Assembly::Glued);
         assert_eq!(p.layers.len(), 4);
         assert!(p.layers.iter().all(|l| l.bands[0].family == "web"));
-        let spaced = new_document(3, 160, Style::Lace, false, ll_gen::recipe::Wood::PLY);
+        let spaced = new_document(3, 160, Style::Lace, false, Wood::PLY);
         assert!(matches!(
             spaced.project.piece.assembly,
             ll_model::project::Assembly::Spaced { .. }
@@ -4332,9 +3920,8 @@ mod tests {
             .with_size(Vec2::new(1600.0, 900.0))
             .build_eframe(|cc| {
                 let mut app = App::new(&cc.egui_ctx);
-                let doc = new_document(3, 160, Style::Lace, false, ll_gen::recipe::Wood::PLY);
-                app.start_with(&cc.egui_ctx, doc);
-                app.screen = Screen::Editor;
+                let doc = new_document(3, 160, Style::Lace, false, Wood::PLY);
+                app.enter(document::Opening::made(doc));
                 app.material = "walnut-3mm-20w".to_owned();
                 app.send_profiles();
                 app
@@ -4362,9 +3949,8 @@ mod tests {
             .with_size(Vec2::new(1600.0, 900.0))
             .build_eframe(|cc| {
                 let mut app = App::new(&cc.egui_ctx);
-                let doc = new_document(4, 200, Style::Lace, true, ll_gen::recipe::Wood::PLY);
-                app.start_with(&cc.egui_ctx, doc);
-                app.screen = Screen::Editor;
+                let doc = new_document(4, 200, Style::Lace, true, Wood::PLY);
+                app.enter(document::Opening::made(doc));
                 app
             });
         for _ in 0..3_000 {
@@ -4598,9 +4184,10 @@ mod tests {
         // The Piece section makes it again live at another layer count.
         {
             let app = h.state_mut();
-            let mut m = app.made.clone().expect("made from its recipe");
-            m.layers = 7;
-            app.rebuild(m);
+            let made = app.doc.project.recipe.as_deref();
+            let mut recipe = made.expect("made from its recipe").clone();
+            recipe.layers = 7;
+            app.rebuild(recipe);
         }
         shows(&mut h, "7 Front", "seven layers");
         h.get_by_label("Undo").click();
@@ -4619,12 +4206,7 @@ mod tests {
         // canvas on the sheets.
         h.get_by_label("Export").click();
         h.run_steps(3);
-        for name in [
-            "Export sheets",
-            "Save project",
-            "Mock-up picture",
-            "Laser software",
-        ] {
+        for name in ["Export sheets", "Save", "Mock-up picture", "Laser software"] {
             let _found = h.get_by_label(name);
         }
         assert!(h.query_by_label_contains("Errors 0").is_some());
@@ -4641,7 +4223,7 @@ mod tests {
         h.get_by_label("Export").click();
         h.run_steps(3);
         // Unsaved: Home asks first; Cancel stays.
-        assert!(h.query_by_label_contains("(unsaved)").is_some());
+        assert!(h.query_by_label("unsaved").is_some());
         h.get_by_label("Home").click();
         h.run_steps(5);
         h.get_by_label("Cancel").click();

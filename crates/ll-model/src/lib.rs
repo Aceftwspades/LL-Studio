@@ -16,5 +16,6 @@ pub mod led;
 pub mod offcut;
 pub mod profiles;
 pub mod project;
+pub mod recipe;
 pub mod rng;
 pub mod units;

@@ -10,6 +10,8 @@ pub mod bambu;
 #[cfg(feature = "depth")]
 pub mod depth;
 pub mod dirs;
+pub mod exports;
+pub mod names;
 pub mod offcuts;
 pub mod osm;
 pub mod photo;

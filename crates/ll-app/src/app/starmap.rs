@@ -2,6 +2,7 @@
 //! from the Bright Star Catalogue file, previewed and exported.
 
 use super::App;
+use super::document::{Want, browse_button, path_width};
 use super::inlay::{paint_doc, span_of};
 use crate::io;
 use eframe::egui;
@@ -15,7 +16,7 @@ type Made = Result<(ll_export::svg::write::Document, Vec<String>), String>;
 /// The window's settings.
 pub(super) struct StarState {
     pub(super) open: bool,
-    catalog: String,
+    pub(super) catalog: String,
     /// The parsed catalogue and the path it came from.
     stars: Option<(String, Result<Vec<Star>, String>)>,
     date: String,
@@ -145,6 +146,7 @@ impl App {
         }
         let mut open = true;
         let mut export = false;
+        let mut browse = false;
         egui::Window::new("Star map")
             .open(&mut open)
             .default_width(720.0)
@@ -161,7 +163,17 @@ impl App {
                                     .on_hover_text(hover);
                             });
                         };
-                        text(ui, "Catalogue", &mut s.catalog, "BSC5 `catalog` file", "The Yale Bright Star Catalogue's `catalog` file, from VizieR (V/50)");
+                        ui.horizontal(|ui| {
+                            let l = ui.label("Catalogue").id;
+                            ui.add(
+                                egui::TextEdit::singleline(&mut s.catalog)
+                                    .hint_text("BSC5 `catalog` file")
+                                    .desired_width(path_width(170.0)),
+                            )
+                            .labelled_by(l)
+                            .on_hover_text("The Yale Bright Star Catalogue's `catalog` file, from VizieR (V/50)");
+                            browse = browse_button(ui);
+                        });
                         text(ui, "Date", &mut s.date, "YYYY-MM-DD", "The local date");
                         text(ui, "Time", &mut s.time, "HH:MM", "The local time");
                         text(ui, "Time zone", &mut s.zone, "Europe/London", "The IANA name for the place: it knows its past clock changes");
@@ -183,7 +195,7 @@ impl App {
                         ui.add_space(6.0);
                         if ui
                             .add_enabled(matches!(s.made, Some((_, Ok(_)))), egui::Button::new("Export"))
-                            .on_hover_text("Write starmap.svg to the export folder")
+                            .on_hover_text("Write starmap.svg to a folder of its own in the LL Studio folder")
                             .clicked()
                         {
                             export = true;
@@ -210,20 +222,31 @@ impl App {
                 });
             });
         if export && let Some((_, Ok((doc, _)))) = &self.stars.made {
-            let mut msg = format!("Wrote starmap.svg to {}", self.export_dir);
+            // Named after its label, or its night.
+            let s = &self.stars;
+            let of = if s.label.trim().is_empty() {
+                format!("{} {}", s.date.trim(), s.time.trim())
+            } else {
+                s.label.trim().to_owned()
+            };
+            let mut out = io::export_for(&self.export_dir, &format!("Star map {of}"));
+            let mut failed = None;
             for (suffix, d) in ll_export::adapter::files(doc, self.software) {
                 let file = if suffix.is_empty() {
                     "starmap.svg".to_owned()
                 } else {
                     format!("starmap_{suffix}.svg")
                 };
-                if let Err(e) = io::write_sheet(&self.export_dir, &file, &d) {
-                    msg = e;
+                if let Err(e) = io::export_sheet(&mut out, &file, &d) {
+                    failed = Some(e);
                     break;
                 }
             }
-            self.stars.message = msg;
+            self.stars.message = failed.unwrap_or_else(|| io::finished(out, "Wrote starmap.svg"));
         }
         self.stars.open = open;
+        if browse {
+            self.want = Some(Want::Stars);
+        }
     }
 }

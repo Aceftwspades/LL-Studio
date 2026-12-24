@@ -1,4 +1,4 @@
-//! Preferences (UI_DESIGN §3.4 M2a shell): the export folder, the laser
+//! Preferences (UI_DESIGN §3.4 M2a shell): the LL Studio folder, the laser
 //! software, the cutting-time correction from a timed sheet, and the 3D
 //! printer with what its coupons measured (M4).
 
@@ -151,14 +151,15 @@ impl App {
             .show(ctx, |ui| {
                 ui.strong("Files");
                 ui.horizontal(|ui| {
-                    let l = ui.label("Export folder").id;
+                    let l = ui.label("LL Studio folder").id;
                     let r = ui
-                        .add(egui::TextEdit::singleline(&mut self.export_dir).desired_width(300.0))
-                        .labelled_by(l);
+                        .add(egui::TextEdit::singleline(&mut self.export_dir).desired_width(super::document::path_width(300.0)))
+                        .labelled_by(l)
+                        .on_hover_text("Your projects, and a folder for each piece's cut files");
                     if r.lost_focus() {
-                        self.shell.export_dir = Some(self.export_dir.clone());
-                        io::save_shell(&self.shell);
+                        self.set_folder(self.export_dir.clone());
                     }
+                    self.browse(ui, super::document::Want::Folder);
                 });
                 ui.horizontal(|ui| {
                     let l = ui.label("Laser software").id;

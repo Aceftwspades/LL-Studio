@@ -173,3 +173,12 @@ says why it matters and what to report. Remove an item once it's answered.
     stands on the front layers with the background set back, and
     whether any edge looks blocky (the mask is a quarter of the model's
     1024-pixel input; say if that shows at your size).
+28. **Saving, opening and leaving (M12 A).** On the next Mac build: make
+    two pieces of the same style and save both; check that both are on
+    Home. Open one, change it, and close the window with the red button:
+    it should ask. Change it again and quit with Cmd Q: the next start
+    should offer it. Try Open…, Save as… and a Browse… button (they use
+    the Mac's own dialogs, which couldn't be tried here), rename a piece
+    by clicking its name, and drop a project file on the window. Export
+    two pieces and check each has its own folder. Say if anything asked
+    when it shouldn't, or didn't when it should.

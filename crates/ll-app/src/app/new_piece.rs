@@ -5,20 +5,20 @@
 //! piece… and Ctrl N; dropping a photo or an SVG on the window opens it
 //! with that file filled in.
 
-use super::{App, Screen, Style};
-use crate::io;
+use super::document::{Want, path_width};
+use super::{App, Style};
 use eframe::egui;
 
 impl App {
     pub(super) fn new_piece_window(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::N)) {
-            self.new_open = true;
-        }
         if !self.new_open {
             return;
         }
         let mut open = true;
         let mut create = false;
+        // Enter creates, unless a question about the open piece is up (its
+        // answer is what Enter means then).
+        let asking = self.work.asking.is_some();
         egui::Window::new("New piece")
             .open(&mut open)
             .collapsible(false)
@@ -31,7 +31,7 @@ impl App {
                     .spacing([6.0, 4.0])
                     .show(ui, |ui| {
                         for (k, st) in Style::ALL.into_iter().enumerate() {
-                            ui.selectable_value(&mut self.new_style, st, st.word());
+                            ui.selectable_value(&mut self.new_style, st, st.name());
                             if k % 3 == 2 {
                                 ui.end_row();
                             }
@@ -49,7 +49,7 @@ impl App {
                         .button("Create")
                         .on_hover_text("Make the piece and open it (Enter)")
                         .clicked()
-                        || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        || (!asking && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     {
                         create = true;
                     }
@@ -59,15 +59,15 @@ impl App {
                     ui.label(&self.message);
                 }
             });
-        if create && self.load_new_svg() {
-            self.restart(ctx);
-            if self.made.is_some() {
-                self.claim_new(io::now_ms());
-                self.screen = Screen::Editor;
-                self.new_open = false;
-                self.message.clear();
-                return;
-            }
+        if create
+            && self.load_new_svg()
+            && let Some(piece) = self.new_piece()
+        {
+            // The window closes once the piece is open: an unsaved one asks
+            // first, and can be kept.
+            self.message.clear();
+            self.open_piece(piece);
+            return;
         }
         if !open {
             self.new_open = false;
@@ -105,21 +105,27 @@ impl App {
                 ui.end_row();
                 if self.new_shape_svg {
                     ui.label("SVG file");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.new_svg_path)
-                            .hint_text("path to an .svg, or drop one on the window")
-                            .desired_width(320.0),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.new_svg_path)
+                                .hint_text("path to an .svg, or drop one on the window")
+                                .desired_width(path_width(320.0)),
+                        );
+                        self.browse(ui, Want::Shape);
+                    });
                     ui.end_row();
                 }
                 if self.new_style == Style::Photo {
                     ui.label("Photo");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.new_photo_path)
-                            .hint_text("path to a .png or .jpg, or drop one on the window")
-                            .desired_width(320.0),
-                    )
-                    .on_hover_text("A photo's light and shade cut in layers: bright parts at the front, shadows deep. Strong, simple lighting cuts best; crop so the subject fills the circle");
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.new_photo_path)
+                                .hint_text("path to a .png or .jpg, or drop one on the window")
+                                .desired_width(path_width(320.0)),
+                        )
+                        .on_hover_text("A photo's light and shade cut in layers: bright parts at the front, shadows deep. Strong, simple lighting cuts best; crop so the subject fills the circle");
+                        self.browse(ui, Want::Photo);
+                    });
                     ui.end_row();
                     ui.label("");
                     ui.checkbox(&mut self.new_photo_depth, "Depth planes")

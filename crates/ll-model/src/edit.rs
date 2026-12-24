@@ -85,9 +85,15 @@ pub enum Edit {
     },
     /// Assembly.
     SetAssembly(Assembly),
-    /// Replace the whole piece (the app's live Piece section rebuilds it
-    /// from its recipe at a new size or layer count): one undo step.
-    SetPiece(Arc<Piece>),
+    /// Replace the whole piece and what it was made from (the app's live
+    /// Piece section makes it again at a new size or layer count): one undo
+    /// step, the recipe going back with the piece.
+    Remake {
+        /// The piece.
+        piece: Arc<Piece>,
+        /// The recipe that made it.
+        recipe: Arc<crate::recipe::Recipe>,
+    },
     /// Outline.
     SetOutline(Outline),
     /// Make options.
@@ -277,8 +283,9 @@ pub fn apply(p: &Arc<Project>, edit: &Edit) -> Result<Applied, EditError> {
             piece.layers.insert(i + 1, Arc::new(copy));
             Ok(())
         })?,
-        Edit::SetPiece(next) => Project {
-            piece: Arc::clone(next),
+        Edit::Remake { piece, recipe } => Project {
+            piece: Arc::clone(piece),
+            recipe: Some(Arc::clone(recipe)),
             ..(**p).clone()
         },
         Edit::MoveLayer { layer, index } => with_piece(p, |piece| {
@@ -385,6 +392,7 @@ pub(crate) mod tests {
                 locks: BTreeSet::new(),
                 next_id: 100,
             }),
+            recipe: None,
             setup: Arc::new(JobSetup {
                 machine: "a20".into(),
                 stock_by_layer: BTreeMap::new(),
@@ -516,15 +524,27 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn set_piece_replaces_the_piece_and_keeps_the_setup() {
+    fn remake_replaces_the_piece_and_its_recipe_and_keeps_the_setup() {
         let p = sample();
+        assert_eq!(p.recipe, None);
         let mut piece = (*p.piece).clone();
         piece.layers.truncate(2);
-        let q = changed(apply(&p, &Edit::SetPiece(Arc::new(piece))));
+        let q = changed(apply(&p, &remake(Arc::new(piece))));
         assert_eq!(q.piece.layers.len(), 2);
+        assert_eq!(q.recipe.as_ref().map(|r| r.layers), Some(2));
         assert!(Arc::ptr_eq(&p.setup, &q.setup));
-        let same = Edit::SetPiece(Arc::clone(&p.piece));
-        assert_eq!(apply(&p, &same).unwrap(), Applied::NoOp);
+        let same = remake(Arc::clone(&q.piece));
+        assert_eq!(apply(&q, &same).unwrap(), Applied::NoOp);
+    }
+
+    /// `piece`, made from a recipe of as many layers.
+    fn remake(piece: Arc<Piece>) -> Edit {
+        let layers = u32::try_from(piece.layers.len()).unwrap();
+        let size = Um::new_checked(200_000).unwrap();
+        Edit::Remake {
+            piece,
+            recipe: Arc::new(crate::recipe::Recipe::new("lace", layers, size)),
+        }
     }
 
     #[test]
@@ -539,7 +559,7 @@ pub(crate) mod tests {
         );
         l.bands[0] = Arc::new(b);
         piece.layers[1] = Arc::new(l);
-        let p = changed(apply(&p, &Edit::SetPiece(Arc::new(piece))));
+        let p = changed(apply(&p, &remake(Arc::new(piece))));
         let q = changed(apply(
             &p,
             &Edit::SetFamily {

@@ -3,6 +3,7 @@
 //! from the T8c ladder.
 
 use super::App;
+use super::document::{Want, browse_button, path_width};
 use crate::io;
 use eframe::egui;
 use egui::{Color32, Pos2, Stroke};
@@ -14,7 +15,7 @@ use ll_export::svg::write::Document;
 /// The window's settings, mm.
 pub(super) struct InlayState {
     pub(super) open: bool,
-    svg_path: String,
+    pub(super) svg_path: String,
     size: f64,
     round: bool,
     width: f64,
@@ -162,6 +163,7 @@ impl App {
         };
         let mut open = true;
         let mut export = false;
+        let mut browse = false;
         egui::Window::new("Inlay")
             .open(&mut open)
             .default_width(760.0)
@@ -175,9 +177,10 @@ impl App {
                             ui.add(
                                 egui::TextEdit::singleline(&mut s.svg_path)
                                     .hint_text("path to an SVG, or drop one here")
-                                    .desired_width(200.0),
+                                    .desired_width(path_width(200.0)),
                             )
                             .labelled_by(l);
+                            browse = browse_button(ui);
                         });
                         let num = |ui: &mut egui::Ui, label: &str, v: &mut f64, r: (f64, f64), speed: f64, hover: &str| {
                             ui.horizontal(|ui| {
@@ -222,7 +225,7 @@ impl App {
                         let ok = matches!(&s.made, Some((_, Ok(m))) if m.errors.is_empty());
                         if ui
                             .add_enabled(ok, egui::Button::new("Export"))
-                            .on_hover_text("Write the ground board, the insert sheet(s) and the backer to the export folder")
+                            .on_hover_text("Write the ground board, the insert sheet(s) and the backer to a folder of its own in the LL Studio folder")
                             .clicked()
                         {
                             export = true;
@@ -275,6 +278,9 @@ impl App {
             self.inlay.message = self.write_inlay(m, &ground, &insert);
         }
         self.inlay.open = open;
+        if browse {
+            self.want = Some(Want::Motif);
+        }
     }
 
     fn write_inlay(&self, m: &Inlay, ground: &str, insert: &str) -> String {
@@ -288,6 +294,9 @@ impl App {
                 d,
             ));
         }
+        // Named after the motif's file.
+        let motif = io::stem(std::path::Path::new(self.inlay.svg_path.trim()));
+        let mut out = io::export_for(&self.export_dir, &format!("Inlay {motif}"));
         let mut n = 0;
         for (name, doc) in files {
             let stem = name.strip_suffix(".svg").unwrap_or(&name).to_owned();
@@ -297,13 +306,13 @@ impl App {
                 } else {
                     format!("{stem}_{suffix}.svg")
                 };
-                if let Err(e) = io::write_sheet(&self.export_dir, &file, &d) {
+                if let Err(e) = io::export_sheet(&mut out, &file, &d) {
                     return e;
                 }
                 n += 1;
             }
         }
-        format!("Wrote {n} file(s) to {}", self.export_dir)
+        io::finished(out, &format!("Wrote {n} file(s)"))
     }
 }
 

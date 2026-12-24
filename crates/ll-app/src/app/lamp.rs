@@ -234,7 +234,7 @@ impl App {
                         ui.add_space(6.0);
                         if ui
                             .add_enabled(made.is_ok(), egui::Button::new("Export"))
-                            .on_hover_text("Write the panels, rings and the wrap preview to the export folder")
+                            .on_hover_text("Write the panels, rings and the wrap preview to a folder of its own in the LL Studio folder")
                             .clicked()
                         {
                             export = true;
@@ -284,6 +284,15 @@ impl App {
     /// Writes the cut files (as the laser software wants them) and the
     /// preview; returns what happened.
     fn write_lamp(&self, m: &Made) -> String {
+        // Named after its shape and size: another shade gets its own folder.
+        let s = &self.lamp;
+        let shape = match s.shape {
+            Shape::Cylinder => "round".to_owned(),
+            Shape::Frustum => format!("tapered to {}", s.top),
+            Shape::Prism => format!("{}-sided", s.sides),
+        };
+        let title = format!("Lamp shade {} × {} mm, {shape}", s.diameter, s.height);
+        let mut out = io::export_for(&self.export_dir, &title);
         let mut n = 0;
         for (name, doc) in &m.sheets {
             let stem = name.strip_suffix(".svg").unwrap_or(name).to_owned();
@@ -293,18 +302,18 @@ impl App {
                 } else {
                     format!("{stem}_{suffix}.svg")
                 };
-                if let Err(e) = io::write_sheet(&self.export_dir, &file, &d) {
+                if let Err(e) = io::export_sheet(&mut out, &file, &d) {
                     return e;
                 }
                 n += 1;
             }
         }
-        if let Err(e) = io::write_text(&self.export_dir, "lamp_wrap-preview.svg", &m.preview) {
+        if let Err(e) = out.write("lamp_wrap-preview.svg", m.preview.as_bytes()) {
             return e;
         }
-        format!(
-            "Wrote {n} cut file(s) and lamp_wrap-preview.svg (a preview, not a cut file) to {}",
-            self.export_dir
+        io::finished(
+            out,
+            &format!("Wrote {n} cut file(s) and lamp_wrap-preview.svg (a preview, not a cut file)"),
         )
     }
 }

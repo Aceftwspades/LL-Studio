@@ -102,7 +102,9 @@ impl App {
                                 matches!(s.made, Some((_, Ok(_)))),
                                 egui::Button::new("Export"),
                             )
-                            .on_hover_text("Write sign.svg to the export folder")
+                            .on_hover_text(
+                                "Write sign.svg to a folder of its own in the LL Studio folder",
+                            )
                             .clicked()
                         {
                             export = true;
@@ -127,19 +129,22 @@ impl App {
                 });
             });
         if export && let Some((_, Ok((doc, _)))) = &self.sign.made {
-            let mut msg = format!("Wrote sign.svg to {}", self.export_dir);
+            // Named after its words, so each sign keeps its own files.
+            let words: Vec<&str> = self.sign.text.split_whitespace().collect();
+            let mut out = io::export_for(&self.export_dir, &format!("Sign {}", words.join(" ")));
+            let mut failed = None;
             for (suffix, d) in ll_export::adapter::files(doc, self.software) {
                 let file = if suffix.is_empty() {
                     "sign.svg".to_owned()
                 } else {
                     format!("sign_{suffix}.svg")
                 };
-                if let Err(e) = io::write_sheet(&self.export_dir, &file, &d) {
-                    msg = e;
+                if let Err(e) = io::export_sheet(&mut out, &file, &d) {
+                    failed = Some(e);
                     break;
                 }
             }
-            self.sign.message = msg;
+            self.sign.message = failed.unwrap_or_else(|| io::finished(out, "Wrote sign.svg"));
         }
         self.sign.open = open;
     }

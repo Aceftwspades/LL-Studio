@@ -3,7 +3,8 @@
 //! map reaches and where its centre is, check the layers, and make the
 //! piece: it opens in the editor with LL Studio's frame.
 
-use super::{App, Screen};
+use super::App;
+use super::document::{Opening, Want, path_width};
 use crate::io;
 use eframe::egui;
 use ll_engine::byo::DrawnLayer;
@@ -150,8 +151,11 @@ impl App {
             .show(ctx, |ui| {
                 ui.label("A layered map of a place's roads. On openstreetmap.org, move to the place, click Export and save the .osm file; then type its path here or drop it on the window. The main roads stand proud at the front; lakes and rivers are cut through the back plate.");
                 let l = ui.label(".osm file").id;
-                ui.add(egui::TextEdit::singleline(&mut self.map.path).desired_width(f32::INFINITY))
-                    .labelled_by(l);
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.map.path).desired_width(path_width(500.0)))
+                        .labelled_by(l);
+                    self.browse(ui, Want::Map);
+                });
                 ui.horizontal(|ui| {
                     let r = ui.label("Radius (m, 0 = the whole area)").id;
                     ui.add(egui::DragValue::new(&mut self.map.radius).range(0.0..=50_000.0).speed(10.0))
@@ -205,11 +209,11 @@ impl App {
             });
         self.map.open = open;
         if create {
-            self.make_map(ctx);
+            self.make_map();
         }
     }
 
-    fn make_map(&mut self, ctx: &egui::Context) {
+    fn make_map(&mut self) {
         let Some((_, Ok((layers, notes, wet)))) = &self.map.made else {
             return;
         };
@@ -222,7 +226,6 @@ impl App {
         };
         match ll_engine::byo::piece(layers, assembly, opts) {
             Ok(mut b) => {
-                let n = b.piece.layers.len();
                 let notes = notes.join(". ");
                 let title = self.map.title.trim();
                 if !title.is_empty()
@@ -239,10 +242,7 @@ impl App {
                     format!("Street map: {title}")
                 };
                 let doc = super::document_of(b.piece, &name);
-                self.open_document(doc, ctx, n.saturating_sub(1));
-                self.screen = Screen::Editor;
-                self.map.open = false;
-                self.message = format!("Street map made. {notes}.");
+                self.open_piece(Opening::made(doc).saying(format!("Street map made. {notes}.")));
             }
             Err(e) => self.message = e,
         }

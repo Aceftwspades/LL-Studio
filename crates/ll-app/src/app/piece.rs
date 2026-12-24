@@ -1,17 +1,20 @@
 //! The Piece section (M11): the open piece's style, shape, size, layer
-//! count, assembly and light, changed live. A piece made from the New
-//! piece window is rebuilt from its recipe as you drag ([`Edit::SetPiece`],
-//! one undo step); what you chose in Make (frame, combs, LEDs, …) and
-//! the gap depths stay. A piece opened from a file, or made by one of
-//! Home's other windows, keeps its pattern: its assembly still changes
-//! here, and its layers in the Layers panel.
+//! count, assembly and light, changed live. A piece made from a style is
+//! rebuilt from its recipe as you drag ([`Edit::Remake`], one undo step),
+//! also after it's saved and opened again (the project keeps the recipe);
+//! what you chose in Make (frame, combs, LEDs, …) and the gap depths
+//! stay. A piece made by one of Home's other windows, or by an LL Studio
+//! that didn't keep the recipe, keeps its pattern: its assembly still
+//! changes here, and its layers in the Layers panel.
 
-use super::{App, Made, Style, build_piece};
+use super::{App, Style, um};
 use eframe::egui;
 use ll_engine::coordinator::Msg;
 use ll_engine::document::GestureId;
+use ll_gen::texture::Kind;
 use ll_model::edit::Edit;
 use ll_model::project::Assembly;
+use ll_model::recipe::{Fill, Recipe};
 use ll_model::units::Um;
 use std::sync::Arc;
 
@@ -32,6 +35,9 @@ impl App {
 
     /// Sends one edit, in the open gesture if there is one.
     pub(super) fn send_edit(&mut self, edit: Edit) {
+        if self.newer_only("change") {
+            return;
+        }
         self.seq += 1;
         self.engine.send(Msg::Edit {
             seq: self.seq,
@@ -40,11 +46,13 @@ impl App {
         });
     }
 
-    /// Makes the open piece again from `m`, keeping its Make options, gap
-    /// depths and assembly.
-    pub(super) fn rebuild(&mut self, m: Made) {
+    /// Makes the open piece again from `recipe`, keeping its Make options,
+    /// gap depths and assembly.
+    pub(super) fn rebuild(&mut self, recipe: Recipe) {
         let now = Arc::clone(&self.doc.project.piece);
-        let mut piece = build_piece(&m, self.wood());
+        let Some(mut piece) = ll_gen::style::make(&recipe, self.wood()) else {
+            return;
+        };
         let backlit = piece.make.backlit;
         piece.make = now.make.clone();
         piece.make.backlit = backlit;
@@ -69,18 +77,21 @@ impl App {
         };
         self.hidden.clear();
         self.solo = None;
-        let piece = Arc::new(piece);
-        // The undo history's pieces, with their recipes (the last 200).
-        if self.made_log.len() >= 200 {
-            self.made_log.remove(0);
-        }
-        self.made_log.push((Arc::clone(&piece), m.clone()));
-        self.made = Some(m);
-        self.send_edit(Edit::SetPiece(piece));
+        self.send_edit(Edit::Remake {
+            piece: Arc::new(piece),
+            recipe: Arc::new(recipe),
+        });
     }
 
     pub(super) fn piece_section(&mut self, ui: &mut egui::Ui) {
-        let mut next = self.made.clone();
+        // A style this version doesn't know keeps its pattern as it is.
+        let old = self
+            .doc
+            .project
+            .recipe
+            .clone()
+            .filter(|r| Style::from_id(&r.style).is_some());
+        let mut next = old.as_deref().cloned();
         egui::Grid::new("piece")
             .num_columns(2)
             .spacing([10.0, 6.0])
@@ -93,36 +104,40 @@ impl App {
         if let Some(m) = next.as_mut() {
             self.regions_rows(ui, m);
         } else {
-            ui.weak("Opened from a file or made in another window: its pattern stays as it is. Add, copy, remove and reorder its layers in Layers.");
+            ui.weak("This piece wasn't made from a style, so its pattern stays as it is. Add, copy, remove and reorder its layers in Layers.");
         }
         if let Some(m) = next
-            && self.made.as_ref().is_some_and(|old| changed(old, &m))
+            && old.as_deref() != Some(&m)
         {
             self.rebuild(m);
         }
     }
 
     /// The recipe's rows; changes go into `m`.
-    fn recipe_rows(&mut self, ui: &mut egui::Ui, m: &mut Made) {
+    fn recipe_rows(&mut self, ui: &mut egui::Ui, m: &mut Recipe) {
         const REBUILD: &str = "Makes the pattern again as you change it (one undo step: your own changes to the layers' patterns are undone with it, and come back with Undo)";
-        let ornament = m.style == Style::Ornament;
+        let mut style = Style::from_id(&m.style).unwrap_or(Style::Lace);
+        let ornament = style == Style::Ornament;
         if !ornament && m.photo.is_none() {
             ui.label("Style");
             egui::ComboBox::from_id_salt("piece_style")
-                .selected_text(m.style.word())
+                .selected_text(style.name())
                 .height(480.0)
                 .show_ui(ui, |ui| {
                     for st in Style::ALL {
                         if !matches!(st, Style::Ornament | Style::Photo) {
-                            ui.selectable_value(&mut m.style, st, st.word());
+                            ui.selectable_value(&mut style, st, st.name());
                         }
                     }
                 })
                 .response
                 .on_hover_text(REBUILD);
             ui.end_row();
+            if style.id() != m.style {
+                style.id().clone_into(&mut m.style);
+            }
         }
-        if m.silhouette.is_none() && m.photo.is_none() {
+        if m.shape.is_none() && m.photo.is_none() {
             ui.label("Shape");
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut m.rect, false, "Round");
@@ -132,17 +147,17 @@ impl App {
         }
         let range = if ornament { 50..=150 } else { 120..=290 };
         ui.label("Size");
+        let mut mm = m.size.get() / 1_000;
         let r = ui
-            .add(
-                egui::DragValue::new(&mut m.diameter)
-                    .range(range)
-                    .suffix(" mm"),
-            )
+            .add(egui::DragValue::new(&mut mm).range(range).suffix(" mm"))
             .on_hover_text(if m.rect {
                 "The height; the width is ¾ of it"
             } else {
                 "Across the piece"
             });
+        if mm != m.size.get() / 1_000 {
+            m.size = um(mm * 1_000);
+        }
         self.track_gesture(&r);
         ui.end_row();
         if !ornament {
@@ -163,16 +178,21 @@ impl App {
             });
             ui.end_row();
             ui.label("Back texture");
+            let now = m.texture.as_deref().and_then(Kind::parse);
+            let mut texture = now;
             egui::ComboBox::from_id_salt("piece_texture")
-                .selected_text(m.texture.map_or("none", ll_gen::texture::Kind::name))
+                .selected_text(texture.map_or("none", Kind::name))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut m.texture, None, "none");
-                    for k in ll_gen::texture::Kind::ALL {
-                        ui.selectable_value(&mut m.texture, Some(k), k.name());
+                    ui.selectable_value(&mut texture, None, "none");
+                    for k in Kind::ALL {
+                        ui.selectable_value(&mut texture, Some(k), k.name());
                     }
                 })
                 .response
                 .on_hover_text("Engrave the back layer where the layers in front let it show: stipple, halftone or hatch. Run the engrave layer before the cuts");
+            if texture != now {
+                m.texture = texture.map(|k| k.name().to_owned());
+            }
             ui.end_row();
         }
     }
@@ -226,58 +246,57 @@ impl App {
         });
         ui.end_row();
         if next != now {
-            if let Some(m) = self.made.as_mut() {
-                m.glued = next == Assembly::Glued;
-            }
             self.send_edit(Edit::SetAssembly(next));
         }
     }
 
     /// A silhouette's tagged regions (PLAN §8), each its own pattern on its
     /// own layer: a window in the layers in front, the base pattern behind.
-    fn regions_rows(&mut self, ui: &mut egui::Ui, m: &mut Made) {
-        let Some((_, regions, _)) = &m.silhouette else {
+    fn regions_rows(&mut self, ui: &mut egui::Ui, m: &mut Recipe) {
+        let Some(shape) = &m.shape else {
             return;
         };
-        let mut names: Vec<String> = regions.iter().map(|(n, _)| n.clone()).collect();
+        let mut names: Vec<String> = shape.regions.iter().map(|(n, _)| n.clone()).collect();
         names.dedup();
-        if names.is_empty() || m.style == Style::Ornament {
+        if names.is_empty() || m.style == Style::Ornament.id() {
             return;
         }
         ui.add_space(4.0);
         ui.label("Regions").on_hover_text(
             "Shapes in the SVG with an id: each can have its own pattern on one layer (a window on the layers in front, the base pattern behind). Later regions win where they overlap",
         );
-        let n = usize::try_from(m.layers).unwrap_or(5);
         for name in &names {
-            let at = m.fills.iter().position(|(r, _, _)| r == name);
-            let (mut fam, mut layer) =
-                at.map_or((String::new(), n), |k| (m.fills[k].1.clone(), m.fills[k].2));
+            let at = m.fills.iter().position(|f| f.region == *name);
+            let mut fill = at.map_or_else(
+                || Fill {
+                    region: name.clone(),
+                    family: String::new(),
+                    layer: m.layers,
+                },
+                |k| m.fills[k].clone(),
+            );
             ui.horizontal(|ui| {
                 ui.label(name);
+                let word = |f: &str| if f.is_empty() { "none" } else { f }.to_owned();
                 egui::ComboBox::from_id_salt(("region", name.as_str()))
-                    .selected_text(if fam.is_empty() { "none" } else { fam.as_str() })
+                    .selected_text(word(&fill.family))
                     .show_ui(ui, |ui| {
                         for f in REGION_FAMILIES {
-                            ui.selectable_value(
-                                &mut fam,
-                                f.to_owned(),
-                                if f.is_empty() { "none" } else { f },
-                            );
+                            ui.selectable_value(&mut fill.family, f.to_owned(), word(f));
                         }
                     });
                 ui.add(
-                    egui::DragValue::new(&mut layer)
-                        .range(1..=n)
+                    egui::DragValue::new(&mut fill.layer)
+                        .range(1..=m.layers)
                         .prefix("layer "),
                 );
             });
             match at {
-                Some(k) if fam.is_empty() => {
+                Some(k) if fill.family.is_empty() => {
                     m.fills.remove(k);
                 }
-                Some(k) => m.fills[k] = (name.clone(), fam, layer),
-                None if !fam.is_empty() => m.fills.push((name.clone(), fam, layer)),
+                Some(k) => m.fills[k] = fill,
+                None if !fill.family.is_empty() => m.fills.push(fill),
                 None => {}
             }
         }
@@ -302,15 +321,3 @@ const REGION_FAMILIES: [&str; 15] = [
     "flow",
     "solid",
 ];
-
-/// Whether the recipe changed in a way that makes the piece again.
-fn changed(a: &Made, b: &Made) -> bool {
-    a.style != b.style
-        || a.layers != b.layers
-        || a.diameter != b.diameter
-        || a.rect != b.rect
-        || a.backlit != b.backlit
-        || a.dots != b.dots
-        || a.texture != b.texture
-        || a.fills != b.fills
-}

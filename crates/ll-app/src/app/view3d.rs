@@ -209,7 +209,7 @@ impl App {
             }
             if ui
                 .button("Save picture")
-                .on_hover_text("A 2400 × 1800 px PNG of this view in the export folder")
+                .on_hover_text("A 2400 × 1800 px PNG of this view, in the piece's own folder")
                 .clicked()
             {
                 self.view3d.message = self.save_picture();
@@ -400,7 +400,7 @@ impl App {
 
     /// Renders this view at 2× of 2400 × 1800 with a 4096² shadow map, in
     /// tiles a modest GPU can hold, averages it down and writes a PNG into
-    /// the export folder.
+    /// the piece's own folder.
     pub(super) fn save_picture(&mut self) -> String {
         let Some(rs) = self.render_state.clone() else {
             return "Pictures need the wgpu renderer.".to_owned();
@@ -438,11 +438,12 @@ impl App {
         else {
             return "The picture couldn't be rendered.".to_owned();
         };
-        let name = format!(
-            "{}_mockup.png",
-            self.doc.project.name.replace([' ', '/', '\\'], "-")
-        );
-        match io::write_png(&self.export_dir, &name, &px, size) {
+        // Beside the piece's cut files. It isn't one of them: an export
+        // without a picture leaves it there.
+        let title = self.title();
+        let to = io::export_for(&self.export_dir, &title);
+        let name = format!("{} mock-up.png", ll_io::names::safe_name(&title));
+        match io::write_png(&to.dir().display().to_string(), &name, &px, size) {
             Ok(path) => format!("Saved {path}"),
             Err(e) => e,
         }

@@ -1,8 +1,9 @@
 //! Home (UI_DESIGN §3.5): New piece and Open, Your first cut, your projects
-//! (the `.llproj` files in the export folder, newest first), samples,
-//! pending test cuts and your setup.
+//! (the ones opened lately and the ones in the LL Studio folder, newest
+//! first), samples, pending test cuts and your setup.
 
-use super::{App, Screen, Style, new_document};
+use super::document::{Opening, age};
+use super::{App, Style, new_document};
 use crate::io;
 use eframe::egui;
 use ll_model::profiles::Calibration;
@@ -32,44 +33,12 @@ const SAMPLES: [(&str, Style, u32, i32, bool); 5] = [
 const FIRST_PIECE: (&str, Style, u32, i32, bool) =
     ("3-layer mandala, 160 mm", Style::Lace, 3, 160, false);
 
-fn age(min: u64) -> String {
-    match min {
-        0..=1 => "just now".to_owned(),
-        2..=59 => format!("{min} min ago"),
-        60..=1_439 => format!("{} h ago", min / 60),
-        _ => format!("{} days ago", min / 1_440),
-    }
-}
-
 impl App {
-    /// Opens a sample as an untitled copy.
-    fn open_sample(&mut self, ctx: &egui::Context, s: (&str, Style, u32, i32, bool)) {
+    /// Opens a sample: a copy to change, with nothing to save until it is.
+    fn open_sample(&mut self, s: (&str, Style, u32, i32, bool)) {
         let mut doc = new_document(s.2, s.3, s.1, s.4, self.wood());
-        let mut project = (*doc.project).clone();
-        project.name = s.0.to_owned();
-        doc.project = std::sync::Arc::new(project);
-        self.start_with(ctx, doc);
-        self.claim_new(io::now_ms());
-        self.screen = Screen::Editor;
-        self.message.clear();
-    }
-
-    fn open_path(&mut self, ctx: &egui::Context, path: &str) {
-        match io::open_project(path) {
-            Ok(loaded) => {
-                let read_only = loaded.readability == ll_model::format::Readability::NewerReadOnly;
-                self.start_with(ctx, loaded.document);
-                self.saved_rev = Some(self.rev);
-                self.claim_new(io::now_ms());
-                self.screen = Screen::Editor;
-                self.message = if read_only {
-                    "Opened a file from a newer LL Studio: look, but update to export.".to_owned()
-                } else {
-                    format!("Opened {path}")
-                };
-            }
-            Err(e) => self.message = e,
-        }
+        std::sync::Arc::make_mut(&mut doc.project).name = s.0.to_owned();
+        self.open_piece(Opening::sample(doc));
     }
 
     fn tested(&self) -> bool {
@@ -80,7 +49,6 @@ impl App {
     }
 
     pub(super) fn home(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
         ui.add_space(8.0);
         ui.heading("LL Studio");
         ui.add_space(8.0);
@@ -92,6 +60,14 @@ impl App {
             {
                 self.new_open = true;
             }
+            if ui
+                .button("Open…")
+                .on_hover_text("Open a project (.llproj); you can also drop one on the window")
+                .clicked()
+            {
+                self.open();
+            }
+            ui.separator();
             if ui
                 .button("Name sign…")
                 .on_hover_text("Words on a plate, stencil-cut or engraved, with hang holes")
@@ -148,17 +124,6 @@ impl App {
             {
                 self.tiles.open = true;
             }
-            let l = ui.label("Open").id;
-            ui.add(
-                egui::TextEdit::singleline(&mut self.open_text)
-                    .hint_text("path to a .llproj file")
-                    .desired_width(320.0),
-            )
-            .labelled_by(l);
-            if ui.button("Open").clicked() {
-                let p = self.open_text.trim().to_owned();
-                self.open_path_now(&ctx, &p);
-            }
         });
         ui.add_space(12.0);
 
@@ -197,12 +162,12 @@ impl App {
                     ui.separator();
                     ui.label("2 A one-sheet piece");
                     if ui.button(FIRST_PIECE.0).clicked() {
-                        self.open_sample(&ctx, FIRST_PIECE);
+                        self.open_sample(FIRST_PIECE);
                     }
                     ui.separator();
                     ui.label("3 The 7-layer mandala");
                     if ui.button("Open it").clicked() {
-                        self.open_sample(&ctx, SAMPLES[0]);
+                        self.open_sample(SAMPLES[0]);
                     }
                 });
             });
@@ -211,7 +176,7 @@ impl App {
 
         ui.columns(2, |cols| {
             cols[0].strong("YOUR PROJECTS");
-            let found = io::list_projects(&self.export_dir, 8);
+            let found = io::list_projects(&self.export_dir, &self.shell.recent, 8);
             if found.is_empty() {
                 cols[0].label("None yet: start from a sample.");
                 cols[0]
@@ -222,18 +187,18 @@ impl App {
                 let clicked = cols[0]
                     .horizontal(|ui| {
                         ui.button(format!("{} · {}", f.name, age(f.age_min)))
-                            .on_hover_text(&f.path)
+                            .on_hover_text(f.path.display().to_string())
                             .clicked()
                     })
                     .inner;
                 if clicked {
-                    self.open_path_now(&ctx, &f.path);
+                    self.open_file(&f.path);
                 }
             }
             cols[1].strong("SAMPLES");
             for s in SAMPLES {
                 if cols[1].horizontal(|ui| ui.button(s.0).clicked()).inner {
-                    self.open_sample(&ctx, s);
+                    self.open_sample(s);
                 }
             }
         });
@@ -297,13 +262,5 @@ impl App {
         });
         ui.add_space(8.0);
         ui.label(&self.message);
-    }
-
-    fn open_path_now(&mut self, ctx: &egui::Context, path: &str) {
-        if path.is_empty() {
-            self.message = "Type the path of a .llproj file first.".to_owned();
-        } else {
-            self.open_path(ctx, path);
-        }
     }
 }

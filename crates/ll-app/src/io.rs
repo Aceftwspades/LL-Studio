@@ -10,10 +10,13 @@ use ll_export::builtins::{Builtins, builtins};
 use ll_export::svg::lint::lint;
 use ll_export::svg::write::{Document as SvgDocument, write};
 use ll_io::atomic::write_atomic;
+use ll_io::exports::Export;
+use ll_io::names::{free_name, safe_name};
 use ll_io::user_profiles::load;
 use ll_model::project::Document;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The user profile folder (`ll_io::dirs`, as `ll-cli` has it).
 fn profile_dir() -> Option<PathBuf> {
@@ -30,8 +33,10 @@ pub(crate) fn profiles() -> Result<Builtins, String> {
     Ok(b)
 }
 
-/// The default export folder: `Documents/LL Studio` when there is a home
+/// The LL Studio folder (projects, and a folder for each piece's files)
+/// until another's chosen: `Documents/LL Studio` when there is a home
 /// folder, else the working folder.
+#[cfg(not(test))]
 pub(crate) fn default_export_dir() -> String {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
     home.map(|h| {
@@ -42,6 +47,18 @@ pub(crate) fn default_export_dir() -> String {
             .to_string()
     })
     .unwrap_or_else(|| ".".to_owned())
+}
+
+/// In tests, an empty folder of its own for every window, so saving,
+/// listing and exporting run for real and never touch the user's files.
+#[cfg(test)]
+pub(crate) fn default_export_dir() -> String {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("ll-studio-app-{}-{n}", pid()));
+    let _ignored = std::fs::remove_dir_all(&dir);
+    dir.display().to_string()
 }
 
 /// Saves a material (test-cut results) to the user profile folder; returns the path.
@@ -89,6 +106,50 @@ pub(crate) fn write_sheet(dir: &str, name: &str, doc: &SvgDocument) -> Result<St
     let path = PathBuf::from(dir).join(name);
     write_atomic(&path, svg.as_bytes()).map_err(|e| e.to_string())?;
     Ok(path.display().to_string())
+}
+
+/// Lints one sheet and writes it into a piece's export.
+pub(crate) fn export_sheet(out: &mut Export, name: &str, doc: &SvgDocument) -> Result<(), String> {
+    let svg = write(doc);
+    if let Some(p) = lint(&svg).first() {
+        return Err(format!("internal error, {name} not written: {p}"));
+    }
+    out.write(name, svg.as_bytes()).map(drop)
+}
+
+/// The export folder of the piece (or sign, lamp, …) called `title`: its
+/// own, inside the LL Studio folder `dir`.
+pub(crate) fn export_for(dir: &str, title: &str) -> Export {
+    Export::into_dir(Path::new(dir).join(safe_name(title)))
+}
+
+/// Ends the export of a sign, a lamp or another of Home's tools: `wrote`
+/// ("Wrote 3 files"), where to, and what was found there.
+pub(crate) fn finished(out: Export, wrote: &str) -> String {
+    let dir = out.dir().display().to_string();
+    match out.finish() {
+        Ok(r) => format!("{wrote} to {dir}.{}", export_words(&r)),
+        Err(e) => format!("{wrote} to {dir}. {e}."),
+    }
+}
+
+/// What an export found in its folder, in words to follow what it wrote
+/// ("" when there's nothing to say).
+pub(crate) fn export_words(r: &ll_io::exports::Report) -> String {
+    let mut s = String::new();
+    if !r.cleared.is_empty() {
+        s.push_str(&format!(
+            " {} file(s) left from the last export were cleared away.",
+            r.cleared.len()
+        ));
+    }
+    if !r.yours.is_empty() {
+        s.push_str(&format!(
+            " Files you had changed there are kept as {}.",
+            r.yours.join(", ")
+        ));
+    }
+    s
 }
 
 /// Writes a text file (the assembly sheet); returns the path written.
@@ -166,7 +227,6 @@ pub(crate) fn save_offcuts(
     }
 }
 
-/// Reads a file's bytes (audio to import).
 /// The filament `name` names: a built-in one, or else a colour from the
 /// installed Bambu Studio's catalogue (`PLA Basic Jade White`).
 pub(crate) fn pick_filament(name: &str) -> Result<ll_print::printer::Filament, String> {
@@ -186,6 +246,7 @@ pub(crate) fn pick_filament(name: &str) -> Result<ll_print::printer::Filament, S
         .ok_or_else(|| format!("Bambu's catalogue has no filament {:?}", name.trim()))
 }
 
+/// Reads a file's bytes (a photo or a recording to import).
 pub(crate) fn read_bytes(path: &str) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("couldn't read {path}: {e}"))
 }
@@ -195,25 +256,166 @@ pub(crate) fn read_text(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("couldn't read {path}: {e}"))
 }
 
-/// Saves the project file; returns the path written.
-pub(crate) fn save_project(dir: &str, doc: &Document) -> Result<String, String> {
-    let bytes = ll_io::project_file::to_bytes(doc, &BTreeMap::new()).map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("couldn't create {dir}: {e}"))?;
-    let safe: String = doc
-        .project
-        .name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == ' ' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let path = PathBuf::from(dir).join(format!("{}.llproj", safe.trim()));
-    write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
-    Ok(path.display().to_string())
+/// The project LL Studio was started with (`ll-studio lotus.llproj`, and
+/// how Windows opens one).
+pub(crate) fn asked_for() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    let p = PathBuf::from(std::env::args_os().nth(1)?);
+    // A full path, for the recent projects.
+    Some(std::path::absolute(&p).unwrap_or(p))
+}
+
+/// The project file extension.
+pub(crate) const PROJECT: &str = "llproj";
+
+/// Files imported into a project, carried with it.
+pub(crate) type Sources = BTreeMap<String, Vec<u8>>;
+
+/// A project file, and its contents as this window last read or wrote them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProjectFile {
+    /// Where it is.
+    pub(crate) path: PathBuf,
+    /// What it held.
+    pub(crate) bytes: Vec<u8>,
+}
+
+/// Why a project wasn't saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SaveError {
+    /// Another window or program changed the file since it was read.
+    Changed,
+    /// Anything else, in words.
+    Failed(String),
+}
+
+/// The name a project file goes by: the file's, without `.llproj`.
+pub(crate) fn stem(path: &Path) -> String {
+    path.file_stem().map_or_else(
+        || "Untitled".to_owned(),
+        |s| s.to_string_lossy().into_owned(),
+    )
+}
+
+/// `<dir>/<name>.llproj`, the name made safe for any system.
+pub(crate) fn project_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{}.{PROJECT}", safe_name(name)))
+}
+
+/// Makes a folder if it isn't there, so a dialog can start in it.
+pub(crate) fn make_folder(dir: &Path) {
+    let _ignored = std::fs::create_dir_all(dir);
+}
+
+/// Whether anything is at `path`.
+pub(crate) fn exists(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+/// When a file was last written, Unix ms (0 if that can't be told).
+pub(crate) fn modified_ms(path: &Path) -> u64 {
+    path.metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// `name`, or `name 2`, `name 3`, …: the first with no project and no
+/// export folder in `dir`, so a new piece never shares one with another.
+pub(crate) fn free_title(dir: &str, name: &str) -> String {
+    let dir = Path::new(dir);
+    free_name(name, &|n| {
+        exists(&project_path(dir, n)) || exists(&dir.join(safe_name(n)))
+    })
+}
+
+/// Saves a project to `path`, under the file's own name; returns what was
+/// written. With `last` (what the file held when this window last read or
+/// wrote it), a file changed since then isn't replaced.
+pub(crate) fn save_project(
+    path: &Path,
+    last: Option<&[u8]>,
+    doc: &Document,
+    sources: &Sources,
+) -> Result<Vec<u8>, SaveError> {
+    let name = stem(path);
+    let mut doc = doc.clone();
+    if doc.project.name != name {
+        Arc::make_mut(&mut doc.project).name = name;
+    }
+    let failed = |e: &dyn std::fmt::Display| SaveError::Failed(e.to_string());
+    let bytes = ll_io::project_file::to_bytes(&doc, sources).map_err(|e| failed(&e))?;
+    if let Some(last) = last
+        && std::fs::read(path).is_ok_and(|there| there != last)
+    {
+        return Err(SaveError::Changed);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| failed(&format!("couldn't create {}: {e}", dir.display())))?;
+    }
+    write_atomic(path, &bytes).map_err(|e| failed(&e))?;
+    Ok(bytes)
+}
+
+/// Renames a project's file, never over another one.
+pub(crate) fn rename_project(from: &Path, to: &Path) -> Result<(), String> {
+    // A new spelling of the same name ("lotus" to "Lotus") finds the file
+    // itself on most Macs and on Windows.
+    let same = matches!(
+        (from.canonicalize(), to.canonicalize()),
+        (Ok(a), Ok(b)) if a == b
+    );
+    if exists(to) && !same {
+        return Err(format!(
+            "There's already a project called {} there.",
+            stem(to)
+        ));
+    }
+    std::fs::rename(from, to).map_err(|e| format!("Couldn't rename it: {e}"))
+}
+
+/// Shows a file (or folder) in Finder, Explorer or the file manager.
+pub(crate) fn reveal(path: &Path) -> Result<(), String> {
+    use std::process::Command;
+    if cfg!(test) {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut c = Command::new("open");
+        c.arg("-R").arg(path);
+        c
+    };
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt as _;
+        let mut c = Command::new("explorer");
+        // Explorer reads its command line itself: only the path is quoted.
+        c.raw_arg(format!("/select,\"{}\"", path.display()));
+        c
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let mut command = {
+        let mut c = Command::new("xdg-open");
+        c.arg(if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        });
+        c
+    };
+    match command.spawn() {
+        Ok(mut child) => {
+            // It ends by itself; waiting tidies it up.
+            std::thread::spawn(move || child.wait());
+            Ok(())
+        }
+        Err(e) => Err(format!("Couldn't show {}: {e}", path.display())),
+    }
 }
 
 /// Unix time in ms (the shell owns the clock; the engine gets it as `Tick`).
@@ -265,9 +467,12 @@ pub(crate) struct ShellState {
     /// Test files saved but not yet entered: (material id, date saved).
     #[serde(default)]
     pub(crate) pending_tests: Vec<(String, String)>,
-    /// The export folder last used.
+    /// The LL Studio folder last used (projects and exports).
     #[serde(default)]
     pub(crate) export_dir: Option<String>,
+    /// Projects opened or saved, newest first.
+    #[serde(default)]
+    pub(crate) recent: Vec<String>,
     /// The material last chosen.
     #[serde(default)]
     pub(crate) material: Option<String>,
@@ -339,47 +544,63 @@ pub(crate) struct Found {
     /// File name without `.llproj`.
     pub(crate) name: String,
     /// Full path.
-    pub(crate) path: String,
+    pub(crate) path: PathBuf,
     /// Minutes since it was last saved.
     pub(crate) age_min: u64,
 }
 
-/// Project files in `dir`, newest first (at most `max`).
-pub(crate) fn list_projects(dir: &str, max: usize) -> Vec<Found> {
-    if cfg!(test) {
-        return Vec::new(); // tests never read the user's folders
-    }
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
+/// Project files in `dir` and the `recent` ones elsewhere, newest first (at
+/// most `max`).
+pub(crate) fn list_projects(dir: &str, recent: &[String], max: usize) -> Vec<Found> {
     let now = std::time::SystemTime::now();
-    let mut found: Vec<(std::time::SystemTime, Found)> = rd
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
         .filter_map(Result::ok)
-        .filter_map(|e| {
-            let path = e.path();
-            if path.extension().and_then(|x| x.to_str()) != Some("llproj") {
-                return None;
-            }
-            let modified = e.metadata().ok()?.modified().ok()?;
-            let age = now.duration_since(modified).map_or(0, |d| d.as_secs() / 60);
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case(PROJECT))
+        })
+        .collect();
+    for r in recent {
+        let r = PathBuf::from(r);
+        if !paths.contains(&r) {
+            paths.push(r);
+        }
+    }
+    let mut found: Vec<(std::time::SystemTime, Found)> = paths
+        .into_iter()
+        .filter_map(|path| {
+            let modified = path.metadata().ok()?.modified().ok()?;
+            let age_min = now.duration_since(modified).map_or(0, |d| d.as_secs() / 60);
             Some((
                 modified,
                 Found {
-                    name: path.file_stem()?.to_string_lossy().into_owned(),
-                    path: path.display().to_string(),
-                    age_min: age,
+                    name: stem(&path),
+                    path,
+                    age_min,
                 },
             ))
         })
         .collect();
-    found.sort_by_key(|f| std::cmp::Reverse(f.0));
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.path.cmp(&b.1.path)));
     found.into_iter().take(max).map(|(_, f)| f).collect()
 }
 
-/// Opens a project file.
-pub(crate) fn open_project(path: &str) -> Result<ll_io::project_file::Loaded, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("couldn't read {path}: {e}"))?;
-    ll_io::project_file::from_bytes(&bytes).map_err(|e| e.to_string())
+/// Opens a project file: the project, and the file as it was read.
+pub(crate) fn open_project(
+    path: &Path,
+) -> Result<(ll_io::project_file::Loaded, ProjectFile), String> {
+    let bytes =
+        std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+    let loaded = ll_io::project_file::from_bytes(&bytes)
+        .map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
+    let file = ProjectFile {
+        path: path.to_path_buf(),
+        bytes,
+    };
+    Ok((loaded, file))
 }
 
 /// Writes the mini test-cut file (and its key as a text file) into `dir`;
@@ -408,6 +629,20 @@ impl ShellState {
         })
     }
 
+    /// Puts `path` first in the recent projects.
+    pub(crate) fn remember(&mut self, path: &Path) {
+        let path = path.display().to_string();
+        self.recent.retain(|r| *r != path);
+        self.recent.insert(0, path);
+        self.recent.truncate(12);
+    }
+
+    /// Takes `path` out of the recent projects.
+    pub(crate) fn forget(&mut self, path: &Path) {
+        let path = path.display().to_string();
+        self.recent.retain(|r| *r != path);
+    }
+
     /// Records the laser software choice.
     pub(crate) fn set_laser_software(&mut self, sw: ll_model::profiles::LaserSoftware) {
         self.software = Some(sw);
@@ -426,6 +661,97 @@ mod tests {
             pick_filament(" Bambu PETG HF Black ").map(|f| f.name.to_string()),
             Ok("Bambu PETG HF Black".to_owned())
         );
+    }
+
+    fn doc(name: &str) -> Document {
+        let piece = ll_gen::recipe::ornament_piece(80_000, ll_gen::recipe::Wood::PLY);
+        crate::app::document_of(piece, name)
+    }
+
+    #[test]
+    fn a_project_is_saved_under_its_files_name() {
+        let dir = PathBuf::from(default_export_dir());
+        let path = project_path(&dir, "Street map: Gridton");
+        assert_eq!(stem(&path), "Street map - Gridton");
+        let bytes = save_project(&path, None, &doc("Something else"), &Sources::new()).unwrap();
+        let (loaded, file) = open_project(&path).unwrap();
+        assert_eq!(loaded.document.project.name, "Street map - Gridton");
+        assert_eq!(file.bytes, bytes);
+    }
+
+    #[test]
+    fn a_file_changed_by_something_else_isnt_replaced() {
+        let dir = PathBuf::from(default_export_dir());
+        let path = project_path(&dir, "A");
+        let none = Sources::new();
+        let first = save_project(&path, None, &doc("A"), &none).unwrap();
+        // Saving again over what was written is fine, and so is a file
+        // that's been deleted.
+        save_project(&path, Some(&first), &doc("A"), &none).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        save_project(&path, Some(&first), &doc("A"), &none).unwrap();
+        std::fs::write(&path, "someone else's").unwrap();
+        assert_eq!(
+            save_project(&path, Some(&first), &doc("A"), &none),
+            Err(SaveError::Changed)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"someone else's");
+    }
+
+    #[test]
+    fn renaming_never_replaces_another_project() {
+        let dir = PathBuf::from(default_export_dir());
+        let at = |n: &str| project_path(&dir, n);
+        let none = Sources::new();
+        save_project(&at("A"), None, &doc("A"), &none).unwrap();
+        save_project(&at("B"), None, &doc("B"), &none).unwrap();
+        let b = std::fs::read(at("B")).unwrap();
+        assert!(rename_project(&at("A"), &at("B")).is_err());
+        assert_eq!(std::fs::read(at("B")).unwrap(), b);
+        rename_project(&at("A"), &at("C")).unwrap();
+        assert!(!exists(&at("A")) && exists(&at("C")));
+        rename_project(&at("C"), &at("C")).unwrap();
+        assert!(exists(&at("C")));
+    }
+
+    #[test]
+    fn a_new_piece_gets_a_name_nothing_uses() {
+        let dir = default_export_dir();
+        let path = Path::new(&dir);
+        assert_eq!(free_title(&dir, "Untitled mandala"), "Untitled mandala");
+        save_project(
+            &project_path(path, "Untitled mandala"),
+            None,
+            &doc("A"),
+            &Sources::new(),
+        )
+        .unwrap();
+        // Exported and never saved: its folder counts too.
+        std::fs::create_dir_all(path.join("Untitled mandala 2")).unwrap();
+        assert_eq!(free_title(&dir, "Untitled mandala"), "Untitled mandala 3");
+    }
+
+    #[test]
+    fn recent_projects_elsewhere_are_listed_with_the_folders() {
+        let (dir, other) = (default_export_dir(), default_export_dir());
+        let none = Sources::new();
+        let here = project_path(Path::new(&dir), "Here");
+        let there = project_path(Path::new(&other), "There");
+        save_project(&here, None, &doc("A"), &none).unwrap();
+        save_project(&there, None, &doc("A"), &none).unwrap();
+        let mut shell = ShellState::default();
+        shell.remember(&here);
+        shell.remember(Path::new("/nowhere/Gone.llproj"));
+        shell.remember(&there);
+        shell.remember(&there);
+        assert_eq!(shell.recent.len(), 3);
+        let mut names: Vec<String> = list_projects(&dir, &shell.recent, 9)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Here", "There"], "each once, and none that's gone");
+        assert_eq!(list_projects(&dir, &shell.recent, 1).len(), 1);
     }
 
     #[test]

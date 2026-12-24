@@ -495,6 +495,11 @@ pub struct Project {
     pub name: String,
     /// The design.
     pub piece: Arc<Piece>,
+    /// What the design was made from, if from a style: it can be made again
+    /// from this at another size or layer count. Missing in older files and
+    /// not written when there's none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<Arc<crate::recipe::Recipe>>,
     /// Machine and stock.
     pub setup: Arc<JobSetup>,
 }

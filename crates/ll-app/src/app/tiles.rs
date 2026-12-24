@@ -223,9 +223,9 @@ impl App {
                         if ui
                             .add_enabled(ready, egui::Button::new("Export"))
                             .on_hover_text(if puzzle.is_some() {
-                                "Write the tile sheets, the tray and the solution card to the export folder"
+                                "Write the tile sheets, the tray and the solution card to a folder of its own in the LL Studio folder"
                             } else {
-                                "Write the panel and its back board to the export folder"
+                                "Write the panel and its back board to a folder of its own in the LL Studio folder"
                             })
                             .clicked()
                         {
@@ -262,18 +262,11 @@ impl App {
         if export {
             match puzzle {
                 Some(Ok(p)) => {
-                    self.tiles.message = self.write_tile_sheets(&p.sheets);
-                    if let Err(e) =
-                        io::write_text(&self.export_dir, "00_puzzle_solution_card.svg", &p.card)
-                    {
-                        self.tiles.message = e;
-                    } else {
-                        self.tiles.message.push_str(", and the solution card");
-                    }
+                    self.tiles.message = self.write_tile_sheets(&p.sheets, Some(&p.card));
                 }
                 None => {
                     if let Ok(m) = made {
-                        self.tiles.message = self.write_tile_sheets(&m.sheets);
+                        self.tiles.message = self.write_tile_sheets(&m.sheets, None);
                     }
                 }
                 Some(Err(_)) => {}
@@ -283,8 +276,24 @@ impl App {
         self.tiles.open = open;
     }
 
-    /// Writes the cut files as the laser software wants them.
-    fn write_tile_sheets(&self, sheets: &[(String, ll_export::svg::write::Document)]) -> String {
+    /// Writes the cut files as the laser software wants them, and a
+    /// puzzle's solution card.
+    fn write_tile_sheets(
+        &self,
+        sheets: &[(String, ll_export::svg::write::Document)],
+        card: Option<&str>,
+    ) -> String {
+        // Named after its tiling and size: another one gets its own folder.
+        let s = &self.tiles;
+        let what = if card.is_some() { "puzzle" } else { "panel" };
+        let tiling = match s.tiling {
+            Tiling::KitesDarts => "kites and darts",
+            Tiling::Rhombs => "rhombs",
+            Tiling::Hats => "hats",
+            Tiling::Spectres { .. } => "spectres",
+        };
+        let title = format!("Tile {what}, {tiling} {} mm", s.size);
+        let mut out = io::export_for(&self.export_dir, &title);
         let mut n = 0;
         for (name, doc) in sheets {
             let stem = name.strip_suffix(".svg").unwrap_or(name).to_owned();
@@ -294,13 +303,20 @@ impl App {
                 } else {
                     format!("{stem}_{suffix}.svg")
                 };
-                if let Err(e) = io::write_sheet(&self.export_dir, &file, &d) {
+                if let Err(e) = io::export_sheet(&mut out, &file, &d) {
                     return e;
                 }
                 n += 1;
             }
         }
-        format!("Wrote {n} cut file(s) to {}", self.export_dir)
+        let mut wrote = format!("Wrote {n} cut file(s)");
+        if let Some(card) = card {
+            if let Err(e) = out.write("00_puzzle_solution_card.svg", card.as_bytes()) {
+                return e;
+            }
+            wrote.push_str(" and the solution card");
+        }
+        io::finished(out, &wrote)
     }
 }
 

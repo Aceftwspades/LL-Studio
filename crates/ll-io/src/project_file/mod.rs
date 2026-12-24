@@ -271,6 +271,22 @@ mod tests {
         assert_eq!(loaded.readability, Readability::NewerReadOnly);
     }
 
+    // Fields added within a format (`recipe`) don't stop an older version
+    // opening the file.
+    #[test]
+    fn fields_it_doesnt_know_are_skipped() {
+        let more = SAMPLE.replacen(
+            "name: ",
+            "later: Some((style: \"lace\", list: [(1, 2)])), name: ",
+            1,
+        );
+        assert_ne!(more, SAMPLE);
+        let loaded = from_bytes(&zip_with(&[("project.ron", &more)])).unwrap();
+        let plain = from_bytes(&zip_with(&[("project.ron", SAMPLE)])).unwrap();
+        assert_eq!(loaded.document, plain.document);
+        assert_eq!(loaded.readability, Readability::Current);
+    }
+
     #[test]
     fn newer_format_that_doesnt_parse_says_update() {
         let newer =

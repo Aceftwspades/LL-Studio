@@ -7,7 +7,7 @@ Everything here is checked against the cut files the tools write. Values marked 
 ## 1. Before the first cut: the test cut (once per wood)
 
 1. **Write the test file.**
-   - App: on Home, Your first cut → 1 → **Save test file**. It lands in your export folder with a "what to measure" list next to it, and shows under Pending test cuts.
+   - App: on Home, Your first cut → 1 → **Save test file**. It lands in your LL Studio folder with a "what to measure" list next to it, and shows under Pending test cuts.
    - CLI: `ll-cli test-cut mini`.
 2. **Cut it twice in LightBurn:** piece A with the grain left ↔ right, piece B turned 90°. LightBurn settings are in §5.
 3. **Measure** (calipers if you have them; there is a no-calipers path for the kerf):
@@ -25,7 +25,11 @@ Everything here is checked against the cut files the tools write. Values marked 
 
 ### In the app
 
-- **Home**: **New piece…** (also Ctrl N, or Cmd N on a Mac, and the top bar's New piece…) opens a window with every style, the shape, size, layer count, assembly, backlit, dots and back texture; **Create** opens the piece. Or open a sample or one of your projects.
+- **Home**: **New piece…** (also Ctrl N, or Cmd N on a Mac, and the top bar's New piece…) opens a window with every style, the shape, size, layer count, assembly, backlit, dots and back texture; **Create** opens the piece. Or open a sample or one of your projects: Home lists the ones in your LL Studio folder and the ones you opened lately from elsewhere, and **Open…** (Ctrl O) finds any other. You can also drop a `.llproj` file on the window.
+- **Your piece and its file** (top bar): the piece's name, which you can click to change; **Save** (Ctrl S), greyed out when everything is saved; and the **Project** menu, with Open recent, **Save as…** (Ctrl Shift S), Rename…, Show in folder and Close (Ctrl W).
+  - The first time you save a piece, it asks for a name and a folder. After that Save writes to that file, wherever it is, and the piece is called what its file is called.
+  - Nothing is replaced without asking, and going Home, opening something else or closing the window asks first when there are changes to save.
+  - **If something goes wrong:** unsaved work is autosaved every minute, and offered the next time you start after a crash, a shutdown or Cmd Q. Work you turned down with **Don't save** is kept for 7 days under **Project → Recover discarded work…**.
 - **Styles**:
   - **Lace mandala**: a Flower of Life back, twisted web laces in front.
   - **Rosette**: banded rosettes; the motifs change from layer to layer.
@@ -47,13 +51,14 @@ Everything here is checked against the cut files the tools write. Values marked 
   - **Ornament**: one rosette layer, 50–150 mm. Set **Copies** under Export to cut a set; 16 × 70 mm fit a 12 in sheet.
 - **Shape** (New piece window): Round, Rectangle 3:4, or **From an SVG…**: type the path of an .svg, or drop the file on the window. The size is the shape's longer side, and the pattern is clipped to the shape inside a solid frame (18 mm on layered pieces, 6 mm on ornaments).
 - **Material first**: pick the wood before making the piece. On solid wood the walls are made thicker (below).
-- **Design · Make · Export** (top bar): what the left panel shows. **Design** has Piece and Wood; **Make** what's added to build it, in sections you can fold away (Marks and tabs, Frame and hanging, Holding the layers, Lights, Printed parts, Finish); **Export** the laser software, the folder, copies and names for a set, the extra files (LightBurn projects, G-code, a mock-up picture), **Export sheets** and **Save project**, and how long the cutting will take. Going to Export shows the Sheets view; coming back shows the Stack.
-- **Piece** (Design, at the top): the open piece's style, shape, size, layer count, backlit, dots, back texture and assembly, changed live: drag the size or the layer count and the piece is made again as you drag, and checked again. It's one undo step, and it keeps what you chose under Make and each gap's depth; your own changes to the layers' patterns are made again too (Undo brings them back). A piece opened from a file, or made in one of Home's other windows (sign, map, import…), keeps its pattern: change its assembly here and its layers in Layers.
+- **Design · Make · Export** (top bar): what the left panel shows. **Design** has Piece and Wood; **Make** what's added to build it, in sections you can fold away (Marks and tabs, Frame and hanging, Holding the layers, Lights, Printed parts, Finish); **Export** (Ctrl E) the laser software, copies and names for a set, the extra files (LightBurn projects, G-code, a mock-up picture), **Export sheets**, and how long the cutting will take. Going to Export shows the Sheets view; coming back shows the Stack.
+- **Piece** (Design, at the top): the open piece's style, shape, size, layer count, backlit, dots, back texture and assembly, changed live: drag the size or the layer count and the piece is made again as you drag, and checked again. It's one undo step, and it keeps what you chose under Make and each gap's depth; your own changes to the layers' patterns are made again too (Undo brings them back). It works the same on a project you reopen. A piece from your own drawing or a street map, and projects saved before this was kept, have only the assembly here: change their layers in Layers.
 - **Layers** (right): the stack, front at the top. Each row has an **eye** (hide that layer in the Stack, Exploded and 3D views; the cut files always have every layer), **S** (solo: show it alone) and a **lock** (Shuffle in the top bar leaves its pattern alone), its number, place and pattern, and a red or amber dot counting its errors and notes. Hover over a row and that layer lights up blue in the Stack view; click one in the Exploded view to select it. Under the list: **Duplicate** (a copy just in front), **Delete**, **Forward** and **Back** (move the selected layer).
 - **Inspector** (under the layers): the selected layer's **Pattern** (pick another, and its settings start from their defaults), **Re-roll** (a new draw with the same settings) and every setting. Rosette bands are one drop-down per band, with + and − to add or remove one: petals, zigzag, scallop and spokes, or the guilloché and spiral bands: **wave** (two strands crossing, a chain of eyes), **braid** (three strands), **loops** (a looping strand), **spiral** (arms turning one way), **lattice** (arms both ways, curved diamonds) and **lissajous** (a chain of figure-eights).
 - **Wood** (left): the material, a front layer in another wood, and the test-cut results form.
 - **Make**: layer numbers, micro-tabs and the stain plan; for glued pieces also registration pins, glue zones and map, and the outline fence.
-- **Views** (top bar): Stack (as seen from the front), Exploded (every layer side by side), Sheets (the sheets exactly as they'll be cut) and **3D**: the assembled piece at its true depth, in your wood and stain, with soft shadows on the wall behind. Drag to turn it, scroll to zoom; **Exploded** spreads the layers apart, solo and the eyes in Layers show one layer or hide some, **Cut away** slices it to show the stack in section, and **Save picture** writes a 2400 × 1800 PNG mock-up to the export folder. **D** switches to 3D and back. Tick **Mock-up picture** under Export to save the picture with every export. In Stack, Exploded and Sheets, **scroll** (or pinch) to zoom at the mouse, **drag** to move, and **double-click** (or Ctrl 0) to fit again.
+- **Views** (top bar): Stack (as seen from the front), Exploded (every layer side by side), Sheets (the sheets exactly as they'll be cut) and **3D**: the assembled piece at its true depth, in your wood and stain, with soft shadows on the wall behind. Drag to turn it, scroll to zoom; **Exploded** spreads the layers apart, solo and the eyes in Layers show one layer or hide some, **Cut away** slices it to show the stack in section, and **Save picture** writes a 2400 × 1800 PNG mock-up to the piece's folder. **D** switches to 3D and back. Tick **Mock-up picture** under Export to save the picture with every export. In Stack, Exploded and Sheets, **scroll** (or pinch) to zoom at the mouse, **drag** to move, and **double-click** (or Ctrl 0) to fit again.
+- **Where exports go:** each piece has a folder of its own, named after it, in your LL Studio folder (**Show** under Export opens it). Exporting again replaces the last export and clears away sheets it no longer needs. Files of your own in there are left alone, and a cut file you changed yourself is kept as `… (yours).svg`.
 - **Checks** (right, under the layers): every error and note in plain words; click one to go to its layer. The counts in the status bar take you there, and so does clicking a red or amber ring in the Stack view (it selects that layer); grey dots are info (cells left solid). Errors block export. Each note has an **Accept** box ("cut as is"), and there's an Accept all. The export waits until every note is accepted.
 - **Changed the wood after making the piece?** "Thicken walls to N mm for this wood" appears under the material when the walls are too thin for it.
 
@@ -246,7 +251,8 @@ With a 3D printer, `--printed-diffuser` (Make → Printed diffuser) prints the d
 
 | What | Where |
 |---|---|
-| Exports and projects | `Documents\LL Studio` (the app's Folder box; remembered) |
+| Projects | your LL Studio folder: `Documents\LL Studio` unless you choose another in Preferences |
+| Exports | a folder for each piece in the LL Studio folder |
 | Your profiles (tested materials) | `%APPDATA%\LL Studio\profiles` (or `LL_STUDIO_PROFILES`) |
 | Recovery and Home state | `%APPDATA%\LL Studio\recovery` and `shell.ron` beside it |
 

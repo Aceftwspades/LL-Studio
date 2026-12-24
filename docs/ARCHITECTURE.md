@@ -328,12 +328,18 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
 - **Atomic writes:**
   - temp file in the same directory, `fsync`, rename;
   - **Windows:** rename retries with backoff (5 tries, ≈ 2 s);
-  - on final failure, the temp file is kept and a toast says "Couldn't replace Lotus.llproj (file in use). Saved as Lotus.llproj.tmp-… [Show folder] [Retry]".
+  - on final failure a dialog says why and offers Save as; the piece stays open and unsaved.
+- **Never over someone else's work (built in M12 A, `ll-app/src/app/document.rs`):**
+  - The window keeps its project file's path and the bytes it last read or wrote (`io::ProjectFile`). Save compares them with the file and asks before replacing one that changed. A path that isn't the piece's own is never replaced without asking.
+  - What's unsaved is what differs from the last save: the root `Arc<Project>` isn't the one saved, or the acks aren't. Undo gives back the same `Arc`, so undoing to the saved state leaves nothing to save.
+  - Every way in hands an `Opening` to `open_piece`; every way out is a `Leave` through `leave_for`, which asks first and goes only once the save has been written.
+- **Exports (`ll_io::exports`):** each piece writes to a folder of its own. A list there (`.ll-studio-export`, RON) holds each file's blake3 hash, so exporting again replaces or clears only what LL Studio wrote and nobody changed; a changed file is kept as `NAME (yours).ext`. An export that fails part-way clears nothing.
+- **The recipe (`ll_model::recipe::Recipe`, `Project.recipe`):** the style and settings a piece was made from, in the project. `ll_gen::style::make` turns it into a `Piece` (one function for New piece, the live Piece section and the app's samples), and `Edit::Remake` changes both as one undo step.
 - **Recovery and multiple windows:**
   - Sidecars live in `<recovery dir>/<project id>/` with a **`lock` file** (pid + heartbeat refreshed on every `Tick`).
   - Recovery offers **only sidecars whose lock is stale** (heartbeat > 10 s old and pid not running). A second running window never sees the first one's live autosave as a crash.
-  - A clean exit removes the sidecar; discarded ones move to `discarded/` and are kept 7 days.
-  - Opening a project that another window holds shows "Lotus Mandala is open in another LL Studio window. [Switch to it] [Open read-only]".
+  - A clean exit removes the sidecar; discarded ones move to `discarded/` and are kept 7 days. Quitting with unsaved work (Cmd Q never asks) autosaves and drops only the lock, so the next start offers it at once.
+  - Opening a project that another window holds shows "Lotus Mandala is open in another LL Studio window. [Switch to it] [Open read-only]" (not built yet; until then the check for a changed file stops one window replacing the other's save).
   - Untitled projects get a project id on creation.
 
 ## 11. Slider drag: sequence

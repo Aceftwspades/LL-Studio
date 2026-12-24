@@ -3,7 +3,8 @@
 //! thumbnail strip (back first; move or flip them), and make the piece: it
 //! opens in the editor, cut as drawn.
 
-use super::{App, Screen};
+use super::App;
+use super::document::{Opening, Want, path_width};
 use crate::io;
 use eframe::egui;
 use ll_io::svg_layers::{Dpi, Layers};
@@ -140,8 +141,11 @@ impl App {
             .show(ctx, |ui| {
                 ui.label("A layered piece from your own drawing: an SVG's layers (Inkscape layers, or Illustrator's top-level groups), or one file per layer, back first. It's cut exactly as drawn; the checks say what's too thin or would fall out.");
                 let l = ui.label("SVG files, one per line (or drop them on the window)").id;
-                ui.add(egui::TextEdit::multiline(&mut self.import.paths).desired_rows(2).desired_width(f32::INFINITY))
-                    .labelled_by(l);
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::multiline(&mut self.import.paths).desired_rows(2).desired_width(path_width(540.0)))
+                        .labelled_by(l);
+                    self.browse(ui, Want::Drawing);
+                });
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.import.illustrator, "Illustrator file (72 px per inch)")
                         .on_hover_text("For a file whose size is in px or unitless: Illustrator's px are 1/72 in, Inkscape's 1/96");
@@ -218,13 +222,13 @@ impl App {
             });
         self.import.open = open;
         if create {
-            self.make_imported(ctx);
+            self.make_imported();
         }
     }
 
     /// Builds the piece from the read layers in the chosen order and opens
     /// it.
-    fn make_imported(&mut self, ctx: &egui::Context) {
+    fn make_imported(&mut self) {
         let Some((_, Ok(layers))) = &self.import.read else {
             return;
         };
@@ -252,19 +256,15 @@ impl App {
         };
         match ll_engine::byo::piece(&drawn, assembly, opts) {
             Ok(b) => {
-                let n = b.piece.layers.len();
                 let name = drawn.last().map_or_else(
                     || "Imported piece".to_owned(),
                     |(n, _)| format!("Imported: {n}"),
                 );
                 let doc = super::document_of(b.piece, &name);
-                self.open_document(doc, ctx, n.saturating_sub(1));
-                self.screen = Screen::Editor;
-                self.import.open = false;
-                self.message = format!(
+                self.open_piece(Opening::made(doc).saying(format!(
                     "{} Cut as drawn: the checks say what to fix in the drawing.",
                     b.notes.join(" ")
-                );
+                )));
             }
             Err(e) => self.message = e,
         }

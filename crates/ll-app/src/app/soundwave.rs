@@ -2,6 +2,7 @@
 //! a baseline or round a ring, previewed and exported.
 
 use super::App;
+use super::document::{Want, browse_button, path_width};
 use super::inlay::{paint_doc, span_of};
 use crate::io;
 use eframe::egui;
@@ -12,7 +13,7 @@ use ll_io::audio::Loudness;
 /// The window's settings, mm and s.
 pub(super) struct WaveState {
     pub(super) open: bool,
-    path: String,
+    pub(super) path: String,
     /// The decoded recording, and the path it came from.
     loaded: Option<(String, Result<Loudness, String>)>,
     from: f64,
@@ -130,6 +131,7 @@ impl App {
         };
         let mut open = true;
         let mut export = false;
+        let mut browse = false;
         egui::Window::new("Sound wave")
             .open(&mut open)
             .default_width(720.0)
@@ -143,9 +145,10 @@ impl App {
                             ui.add(
                                 egui::TextEdit::singleline(&mut s.path)
                                     .hint_text("M4A, Opus, MP3 or WAV, or drop one here")
-                                    .desired_width(180.0),
+                                    .desired_width(path_width(180.0)),
                             )
                             .labelled_by(l);
+                            browse = browse_button(ui);
                         });
                         let secs = |ui: &mut egui::Ui, label: &str, v: &mut f64| {
                             ui.horizontal(|ui| {
@@ -205,7 +208,7 @@ impl App {
                         ui.add_space(6.0);
                         if ui
                             .add_enabled(matches!(made, Some(Ok(_))), egui::Button::new("Export"))
-                            .on_hover_text("Write soundwave.svg to the export folder")
+                            .on_hover_text("Write soundwave.svg to a folder of its own in the LL Studio folder")
                             .clicked()
                         {
                             export = true;
@@ -239,24 +242,35 @@ impl App {
                 });
             });
         if export && let Some(Ok(p)) = &made {
+            // Named after the recording.
+            let from = io::stem(std::path::Path::new(self.wave.path.trim()));
+            let mut out = io::export_for(&self.export_dir, &format!("Sound wave {from}"));
             let mut n = 0;
-            self.wave.message = format!("Wrote soundwave.svg to {}", self.export_dir);
+            let mut failed = None;
             for (suffix, d) in ll_export::adapter::files(&p.doc, self.software) {
                 let file = if suffix.is_empty() {
                     "soundwave.svg".to_owned()
                 } else {
                     format!("soundwave_{suffix}.svg")
                 };
-                if let Err(e) = io::write_sheet(&self.export_dir, &file, &d) {
-                    self.wave.message = e;
+                if let Err(e) = io::export_sheet(&mut out, &file, &d) {
+                    failed = Some(e);
                     break;
                 }
                 n += 1;
             }
-            if n > 1 {
-                self.wave.message = format!("Wrote {n} files to {}", self.export_dir);
-            }
+            self.wave.message = failed.unwrap_or_else(|| {
+                let what = if n > 1 {
+                    format!("Wrote {n} files")
+                } else {
+                    "Wrote soundwave.svg".to_owned()
+                };
+                io::finished(out, &what)
+            });
         }
         self.wave.open = open;
+        if browse {
+            self.want = Some(Want::Sound);
+        }
     }
 }

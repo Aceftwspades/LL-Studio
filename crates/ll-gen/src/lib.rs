@@ -45,6 +45,7 @@ pub mod soundwave;
 pub mod spectre;
 pub mod stack;
 pub mod starmap;
+pub mod style;
 pub mod text;
 pub mod texture;
 pub mod tidy;

@@ -7,8 +7,11 @@
 //!
 //! **Only stale sidecars are offered for recovery:** heartbeat older than 10 s
 //! **and** the pid not running. A second live window never mistakes the first
-//! one's autosave for a crash. A clean exit removes the folder; a discarded
-//! recovery moves to `<root>/discarded/` and is pruned after 7 days.
+//! one's autosave for a crash. Closing a piece with nothing unsaved removes
+//! the folder; quitting with unsaved work only lets go of the lock
+//! ([`Recovery::leave`]), so the next start offers it. A discarded recovery,
+//! or a piece closed with "Don't save", moves to `<root>/discarded/` and can
+//! be brought back for 7 days ([`Recovery::discarded`]).
 //!
 //! The shell supplies the clock (`now_ms`, Unix milliseconds) and the "is this
 //! pid running" check, so this module stays testable and never reads a clock.
@@ -85,10 +88,11 @@ pub struct Meta {
     pub saved_ms: u64,
 }
 
-/// A crashed session that can be recovered.
+/// Work that can be recovered: a crashed session's, or discarded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recoverable {
-    /// The project id.
+    /// The project id (its folder's name under `discarded/`, for work from
+    /// [`Recovery::discarded`]).
     pub id: String,
     /// Dialog details.
     pub meta: Meta,
@@ -113,6 +117,10 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> RecoveryError + '_ {
         path: path.to_owned(),
         source,
     }
+}
+
+fn newest_first(found: &mut [Recoverable]) {
+    found.sort_by(|a, b| b.meta.saved_ms.cmp(&a.meta.saved_ms).then(a.id.cmp(&b.id)));
 }
 
 fn ron_text<T: Serialize>(v: &T) -> Result<String, RecoveryError> {
@@ -213,6 +221,30 @@ impl Recovery {
         Ok(())
     }
 
+    /// The project was saved: its autosave is out of date, and goes. The
+    /// lock stays.
+    pub fn saved(&self, held: &Held) -> Result<(), RecoveryError> {
+        let dir = self.dir(&held.id);
+        for f in [SIDECAR, META] {
+            let path = dir.join(f);
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&path)(e)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Quitting with unsaved work, just autosaved: lets go of the lock and
+    /// leaves the sidecar, so the next start offers it at once.
+    pub fn leave(&self, held: &Held) -> Result<(), RecoveryError> {
+        let path = self.dir(&held.id).join(LOCK);
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io(&path)(e)),
+            _ => Ok(()),
+        }
+    }
+
     /// A clean close: removes the sidecar and the lock.
     pub fn release(&self, held: &Held) -> Result<(), RecoveryError> {
         let dir = self.dir(&held.id);
@@ -239,24 +271,61 @@ impl Recovery {
                 if !Self::stale(lock.as_ref(), now_ms, running) || !dir.join(SIDECAR).is_file() {
                     return None;
                 }
-                let meta = read_ron(&dir.join(META)).unwrap_or(Meta {
-                    name: "Untitled".to_owned(),
-                    path: None,
-                    saved_ms: 0,
-                });
-                Some(Recoverable { id, meta })
+                Some(Recoverable {
+                    id,
+                    meta: Self::meta(&dir),
+                })
             })
             .collect();
-        out.sort_by(|a, b| b.meta.saved_ms.cmp(&a.meta.saved_ms).then(a.id.cmp(&b.id)));
+        newest_first(&mut out);
         out
+    }
+
+    fn meta(dir: &Path) -> Meta {
+        read_ron(&dir.join(META)).unwrap_or(Meta {
+            name: "Untitled".to_owned(),
+            path: None,
+            saved_ms: 0,
+        })
     }
 
     /// Loads a recoverable sidecar (then [`Recovery::claim`] it to keep working).
     pub fn restore(&self, id: &str) -> Result<Loaded, RecoveryError> {
         check_id(id)?;
-        let path = self.dir(id).join(SIDECAR);
+        Self::load(&self.dir(id))
+    }
+
+    fn load(dir: &Path) -> Result<Loaded, RecoveryError> {
+        let path = dir.join(SIDECAR);
         let bytes = std::fs::read(&path).map_err(io(&path))?;
         Ok(from_bytes(&bytes)?)
+    }
+
+    /// The work discarded in the last 7 days, newest first.
+    pub fn discarded(&self) -> Vec<Recoverable> {
+        let Ok(entries) = std::fs::read_dir(self.root.join(DISCARDED)) else {
+            return Vec::new();
+        };
+        let mut out: Vec<Recoverable> = entries
+            .filter_map(Result::ok)
+            .filter(|e| e.path().join(SIDECAR).is_file())
+            .map(|e| Recoverable {
+                id: e.file_name().to_string_lossy().into_owned(),
+                meta: Self::meta(&e.path()),
+            })
+            .collect();
+        newest_first(&mut out);
+        out
+    }
+
+    /// Loads discarded work, as [`Recovery::discarded`] lists it. The copy
+    /// stays for the rest of its 7 days.
+    pub fn restore_discarded(&self, id: &str) -> Result<Loaded, RecoveryError> {
+        let safe = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        if !safe {
+            return Err(RecoveryError::BadId(id.to_owned()));
+        }
+        Self::load(&self.root.join(DISCARDED).join(id))
     }
 
     /// "Discard": moves the folder to `discarded/` (kept 7 days).
@@ -269,8 +338,24 @@ impl Recovery {
         std::fs::rename(&from, &to).map_err(io(&from))
     }
 
-    /// Removes discarded recoveries older than 7 days.
+    /// Removes discarded recoveries older than 7 days, and the empty
+    /// folders (a stale lock and nothing to recover) crashed sessions leave.
     pub fn prune(&self, now_ms: u64) -> Result<usize, RecoveryError> {
+        for e in std::fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let dir = e.path();
+            let id = e.file_name().to_string_lossy().into_owned();
+            let lock: Option<LockInfo> = read_ron(&dir.join(LOCK));
+            let old =
+                lock.is_some_and(|l| now_ms.saturating_sub(l.heartbeat_ms) > KEEP_DISCARDED_MS);
+            // Only a folder this made: named as one, and holding a lock.
+            if check_id(&id).is_ok() && old && !dir.join(SIDECAR).exists() {
+                std::fs::remove_dir_all(&dir).map_err(io(&dir))?;
+            }
+        }
         let bin = self.root.join(DISCARDED);
         let Ok(entries) = std::fs::read_dir(&bin) else {
             return Ok(0);
@@ -368,6 +453,55 @@ mod tests {
     }
 
     #[test]
+    fn saving_makes_the_autosave_out_of_date() {
+        let r = root("saved");
+        let held = r.claim("p5", 100, 1_000, DEAD).unwrap();
+        r.saved(&held).unwrap();
+        r.autosave(&held, &doc("A"), &BTreeMap::new(), None, 1_000)
+            .unwrap();
+        r.saved(&held).unwrap();
+        assert!(r.scan(60_000, DEAD).is_empty(), "nothing to recover");
+        // Later changes are autosaved again.
+        r.autosave(&held, &doc("A"), &BTreeMap::new(), None, 2_000)
+            .unwrap();
+        assert_eq!(r.scan(60_000, DEAD).len(), 1);
+    }
+
+    #[test]
+    fn work_left_unsaved_is_offered_at_once() {
+        let r = root("leave");
+        let held = r.claim("p6", 100, 1_000, ALIVE).unwrap();
+        r.autosave(&held, &doc("Lotus"), &BTreeMap::new(), None, 1_000)
+            .unwrap();
+        r.leave(&held).unwrap();
+        let found = r.scan(1_001, ALIVE);
+        assert_eq!(found.len(), 1, "no waiting for the lock to go stale");
+        assert_eq!(r.restore("p6").unwrap().document, doc("Lotus"));
+        r.leave(&held).unwrap();
+    }
+
+    #[test]
+    fn discarded_work_comes_back() {
+        let r = root("back");
+        for (id, name, at) in [("p7", "Old", 1_000), ("p8", "New", 2_000)] {
+            let held = r.claim(id, 100, at, DEAD).unwrap();
+            r.autosave(&held, &doc(name), &BTreeMap::new(), None, at)
+                .unwrap();
+            r.discard(id, at).unwrap();
+        }
+        let found = r.discarded();
+        let names: Vec<&str> = found.iter().map(|f| f.meta.name.as_str()).collect();
+        assert_eq!(names, ["New", "Old"]);
+        let back = r.restore_discarded(&found[1].id).unwrap();
+        assert_eq!(back.document, doc("Old"));
+        assert_eq!(r.discarded().len(), 2, "the copy stays its 7 days");
+        assert!(matches!(
+            r.restore_discarded("../p7"),
+            Err(RecoveryError::BadId(_))
+        ));
+    }
+
+    #[test]
     fn discarded_recoveries_are_kept_seven_days() {
         let r = root("discard");
         let held = r.claim("p4", 100, 1_000, DEAD).unwrap();
@@ -377,6 +511,12 @@ mod tests {
         assert!(r.scan(60_000, DEAD).is_empty(), "discarded isn't offered");
         assert_eq!(r.prune(50_000 + KEEP_DISCARDED_MS).unwrap(), 0);
         assert_eq!(r.prune(50_001 + KEEP_DISCARDED_MS).unwrap(), 1);
+        // A crashed session with nothing autosaved leaves only its lock.
+        r.claim("empty", 1, 1_000, DEAD).unwrap();
+        r.claim("fresh", 1, 2_000 + KEEP_DISCARDED_MS, DEAD)
+            .unwrap();
+        r.prune(2_000 + KEEP_DISCARDED_MS).unwrap();
+        assert!(!r.dir("empty").exists() && r.dir("fresh").exists());
     }
 
     #[test]
