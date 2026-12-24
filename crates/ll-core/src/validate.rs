@@ -8,7 +8,8 @@
 //!
 //! Regions smaller than half of (w/2)² are ignored, so the ordinary rounding of
 //! convex corners isn't reported. Sharp spikes are large enough to report, and
-//! they are fragile, so that is intended.
+//! they are fragile, so that is intended. A region's hairs don't count, nor do
+//! they make one of the regions they join ([`regions`]).
 
 use crate::flatten::area2;
 use crate::geom::Point;
@@ -40,19 +41,38 @@ fn centre(shape: &Shape) -> Point {
     Point::new(mid(x0, x1), mid(y0, y1))
 }
 
-fn regions(shapes: &[Shape], min_area: i64, code: IssueCode) -> Vec<Finding> {
-    let mut out: Vec<Finding> = shapes
-        .iter()
-        .map(|s| (s, s.iter().map(|c| area2(c)).sum::<i64>() / 2))
-        .filter(|(_, a)| *a >= min_area)
-        .map(|(s, area)| Finding {
-            code,
-            at: centre(s),
-            area,
-        })
-        .collect();
+/// The regions in `shapes` of at least `min_area` µm².
+///
+/// An offset moves an outline by a µm or two ([`crate::ops::tidied`]), so
+/// growing and shrinking back leaves hairs that thin along it, and they string
+/// together what's too small to report: the rounded corners all along the
+/// passages of a maze were one narrow gap, in the middle of a wide one. So a
+/// region that's large enough is measured again without whatever is thinner
+/// than `tol` (10 µm at least), a tenth of what a laser burns away.
+fn regions(
+    shapes: &[Shape],
+    min_area: i64,
+    tol: i32,
+    code: IssueCode,
+) -> Result<Vec<Finding>, OpError> {
+    let large = |s: &Shape| {
+        let area = s.iter().map(|c| area2(c)).sum::<i64>() / 2;
+        (area >= min_area).then_some(area)
+    };
+    let hair = (tol / 2).max(5);
+    let mut out = Vec::new();
+    for s in shapes.iter().filter(|s| large(s).is_some()) {
+        let bare = offset(&offset(std::slice::from_ref(s), -hair, tol)?, hair, tol)?;
+        out.extend(bare.iter().filter_map(|s| {
+            Some(Finding {
+                code,
+                at: centre(s),
+                area: large(s)?,
+            })
+        }));
+    }
     out.sort_by_key(|f| (f.at.y, f.at.x));
-    out
+    Ok(out)
 }
 
 /// Hard: the material must be exactly one shape.
@@ -82,11 +102,12 @@ pub fn min_width(material: &[Shape], w: i32, tol: i32) -> Result<Vec<Finding>, O
     let half = w / 2;
     let opened = offset(&offset(material, -half, tol)?, half, tol)?;
     let thin = boolean(material, &opened, Bool::Difference)?;
-    Ok(regions(
+    regions(
         &thin,
         i64::from(half) * i64::from(half) / 2,
+        tol,
         IssueCode::ThinWall,
-    ))
+    )
 }
 
 /// Advisory: walls thinner than the grain-aware minimum (PLAN §6.3 neck
@@ -144,11 +165,12 @@ pub fn min_gap(material: &[Shape], g: i32, tol: i32) -> Result<Vec<Finding>, OpE
     let half = g / 2;
     let closed = offset(&offset(material, half, tol)?, -half, tol)?;
     let narrow = boolean(&closed, material, Bool::Difference)?;
-    Ok(regions(
+    regions(
         &narrow,
         i64::from(half) * i64::from(half) / 2,
+        tol,
         IssueCode::NarrowGap,
-    ))
+    )
 }
 
 /// tan 30°, the design viewing angle (PLAN §6.4), in parts per million.
@@ -429,6 +451,62 @@ mod tests {
             Point::new(x + w, y + h),
             Point::new(x, y + h),
         ]]
+    }
+
+    /// 20 squares `side` µm wide in a row, 4 mm apart, joined by a hair 3 µm
+    /// wide.
+    fn beads(side: i32) -> Vec<Shape> {
+        let mut parts: Vec<Shape> = (0..20).map(|k| rect(k * 4_000, 0, side, side)).collect();
+        parts.push(rect(0, 100, 76_000, 3));
+        boolean(&parts, &[], Bool::Union).unwrap()
+    }
+
+    #[test]
+    fn hairs_dont_make_one_finding_of_what_is_too_small() {
+        // Each is 0.16 mm², all of them 3.4 mm² in one piece.
+        let small = beads(400);
+        assert_eq!(small.len(), 1);
+        assert!(total_area2(&small) / 2 > 3_000_000);
+        let found = |s: &[Shape]| regions(s, 781_250, 10, IssueCode::NarrowGap).unwrap();
+        assert!(found(&small).is_empty(), "{:?}", found(&small));
+        // Large enough by themselves: one each, where it is, not one in the
+        // middle of them all.
+        let large = found(&beads(1_000));
+        assert_eq!(large.len(), 20, "{large:?}");
+        for (k, f) in (0..).zip(&large) {
+            assert!((f.at.x - (k * 4_000 + 500)).abs() <= 2 && (f.at.y - 500).abs() <= 2);
+            assert!((f.area - 1_000_000).abs() < 10_000, "{f:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_wall_or_slit_is_found_however_thin() {
+        // Two 60 mm holes with 0.05 mm of wood between them, in a 200 mm
+        // board; and the same the other way round.
+        let board = [rect(0, 0, 200_000, 200_000)];
+        let holes = [
+            rect(40_000, 40_000, 60_000, 60_000),
+            rect(100_050, 40_000, 60_000, 60_000),
+        ];
+        let wall = boolean(&board, &holes, Bool::Difference).unwrap();
+        let at = Point::new(100_025, 70_000);
+        let one = |f: &[Finding]| {
+            assert_eq!(f.len(), 1, "{f:?}");
+            assert!(
+                (f[0].at.x - at.x).abs() <= 10 && (f[0].at.y - at.y).abs() <= 1_000,
+                "{f:?}"
+            );
+        };
+        one(&min_width(&wall, 2_000, 10).unwrap());
+        assert!(min_gap(&wall, 2_500, 10).unwrap().is_empty());
+        let slit = boolean(
+            &board,
+            &[rect(100_000, 40_000, 50, 60_000)],
+            Bool::Difference,
+        )
+        .unwrap();
+        one(&min_gap(&slit, 2_500, 10).unwrap());
+        assert!(min_width(&slit, 2_000, 10).unwrap().is_empty());
     }
 
     #[test]

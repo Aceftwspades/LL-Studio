@@ -437,6 +437,14 @@ fn quick_set_is_clean() {
     run(&["walnut-3mm-20w"], &[120_000], &[3]);
 }
 
+/// Every size of maze: its passages are full of small rounded corners, which
+/// the check on narrow gaps once took for one gap at one size only (230 mm).
+#[test]
+fn mazes_of_every_size_are_clean() {
+    let sizes: Vec<i32> = (120..=290).step_by(10).map(|d| d * 1_000).collect();
+    run_styles(&["ply-3mm-20w"], &["maze"], &sizes, &[2]);
+}
+
 fn full(material: &str) {
     full_styles(material, &STYLES);
 }
