@@ -162,6 +162,8 @@ pub struct DoyleSpec {
     pub hub: i32,
     /// Wall between tangent holes.
     pub wall: i32,
+    /// Each hole's size, thousandths of what its circle leaves it.
+    pub open_milli: u32,
     /// Smallest hole worth cutting, across.
     pub min_hole: i32,
     /// Hang hole diameter (0 = none), centred in the rim at the top.
@@ -181,6 +183,7 @@ impl DoyleSpec {
             centre_hole: 0,
             hub: 6_000,
             wall: 2_500,
+            open_milli: 1_000,
             min_hole: 3_500,
             hang_hole: 4_000,
         }
@@ -221,14 +224,15 @@ pub fn circles(spec: &DoyleSpec) -> Option<Vec<(f64, f64, f64)>> {
     Some(out)
 }
 
-/// The holes: each circle less half a wall (and 2 µm), the centre hole and
-/// the hang hole; none if the spiral has no solution.
+/// The holes: each circle less half a wall (and 2 µm), or as much of that as
+/// [`DoyleSpec::open_milli`] says, the centre hole and the hang hole; none if
+/// the spiral has no solution.
 pub fn doyle(spec: &DoyleSpec) -> Option<Vec<Contour>> {
     let half = f64::from(spec.wall) / 2.0 + 2.0;
     let mut out: Vec<Contour> = circles(spec)?
         .into_iter()
         .filter_map(|(x, y, r)| {
-            let d = round(2.0 * (r - half));
+            let d = round(2.0 * (r - half) * f64::from(spec.open_milli) / 1_000.0);
             (d >= spec.min_hole).then(|| circle(round(x), round(y), d, false))
         })
         .collect();

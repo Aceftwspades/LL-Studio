@@ -41,7 +41,8 @@ pub(crate) struct Options {
     pub(crate) guilloche: bool,
     /// `--style apollonian`: circle packings, a gasket at the back.
     pub(crate) apollonian: bool,
-    /// `--style doyle`: Doyle spirals round growing windows.
+    /// `--style doyle`: one Doyle spiral on every layer, its circles stepping
+    /// down into bowls.
     pub(crate) doyle: bool,
     /// `--style bokeh`: dot fields, fine at the back, large at the front.
     pub(crate) bokeh: bool,
@@ -50,7 +51,8 @@ pub(crate) struct Options {
     pub(crate) kumiko: Option<ll_gen::kumiko::Pattern>,
     /// `--style moire` (`--moire FORM`): gratings offset layer to layer.
     pub(crate) moire: Option<ll_gen::moire::Form>,
-    /// `--style fractal` (`--fractal KIND`): a level deeper per layer back.
+    /// `--style fractal` (`--fractal KIND`): the finest level in front, each
+    /// layer behind it coarser.
     pub(crate) fractal: Option<ll_gen::fractal::Kind>,
     /// `--style opart`: two complementary bulged checkerboards.
     pub(crate) opart: bool,
@@ -491,7 +493,11 @@ pub(crate) fn piece(o: &Options) -> Piece {
     } else if o.maze {
         ll_gen::recipe::maze_piece(o.layers, d, gap, wood)
     } else if o.landscape {
-        let (w, h) = o.rect.map_or((o.diameter, 0), |(w, h, _)| (w, h));
+        let (w, h) = match (&o.silhouette, o.rect) {
+            (Some((_, w, h, _)), _) => (*w, *h),
+            (None, Some((w, h, _))) => (w, h),
+            (None, None) => (o.diameter, 0),
+        };
         ll_gen::recipe::landscape_piece(
             o.layers,
             w,
@@ -573,6 +579,7 @@ pub(crate) fn piece(o: &Options) -> Piece {
             regions: std::sync::Arc::new(o.regions.clone()),
         };
         ll_gen::recipe::without_hang_holes(&mut p);
+        ll_gen::recipe::fit_sun(&mut p);
     }
     // Bring-your-own layers: the drawing's outline and layers, as drawn.
     if let Some((layers, _)) = &o.import
@@ -5270,10 +5277,10 @@ mod tests {
     }
 
     #[test]
-    fn a_fractal_piece_zooms_a_level_per_layer() {
-        for kind in [
-            ll_gen::fractal::Kind::Carpet,
-            ll_gen::fractal::Kind::Triangle,
+    fn a_fractal_piece_is_finest_in_front() {
+        for (kind, deep) in [
+            (ll_gen::fractal::Kind::Carpet, 3),
+            (ll_gen::fractal::Kind::Triangle, 4),
         ] {
             let o = Options {
                 layers: 3,
@@ -5295,7 +5302,9 @@ mod tests {
                     }
                 })
                 .collect();
-            assert_eq!(depths, vec![3, 2, 1], "back to front");
+            // The back is plain; only its hang hole goes through.
+            assert_eq!(p.layers[0].bands[0].family, "solid");
+            assert_eq!(depths, vec![0, 1, deep], "back to front");
             let out = run(&o).unwrap();
             assert!(
                 out.report.iter().all(|l| l.starts_with("info")),

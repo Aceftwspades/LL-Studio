@@ -21,6 +21,13 @@
 //!   if every wall round it is a wall thick.
 //! - **Birds** ([`birds`]): a flock of gulls cut through the sky backdrop,
 //!   flying away from the sun.
+//! - **Drawn shapes:** in a heart or a star the window is the shape inside
+//!   its frame. Heights are shares of the window's *area* there, not of its
+//!   height, so as much sky stands over the hills in a shape that comes to a
+//!   point at the top as in one that comes to a point at the bottom, and
+//!   places across are measured along the shape's widest stretch at that
+//!   height. The skyline follows the shape's top and bottom edges as it
+//!   does a circle's.
 //! - **Cut clean:** the skyline keeps a gap and a wall inside the window's
 //!   top and bottom, so ridges meet the frame only at the sides. Sky
 //!   narrower than the minimum gap is filled and land thinner than the
@@ -36,6 +43,7 @@
 
 use crate::family::Grain;
 use crate::web::HOLE_MIN;
+use ll_core::flatten::area2;
 use ll_core::geom::Point;
 use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
 use ll_core::validate::{connectivity, min_width_grain};
@@ -78,9 +86,331 @@ pub struct Spec {
     pub cabin: i32,
 }
 
-/// The window inside `outline`'s rim, flattened within `tol`; `None` for
-/// a silhouette (landscapes take a circle or a rectangle).
-fn window(outline: &Outline, rim: i32, tol: i32) -> Option<Vec<Point>> {
+/// What a scene is drawn in: the window inside the frame.
+struct Window {
+    /// The window; a drawn shape's frame can part it into several.
+    shapes: Vec<Shape>,
+    /// Its bounds, µm.
+    x0: i32,
+    x1: i32,
+    y0: i32,
+    y1: i32,
+    /// The whole of a drawn shape; `None` for a circle or a rectangle.
+    drawn: Option<Vec<Shape>>,
+}
+
+impl Window {
+    fn new(shapes: Vec<Shape>, drawn: Option<Vec<Shape>>) -> Option<Self> {
+        let mut points = shapes.iter().flatten().flatten();
+        let p = points.next()?;
+        let (mut x0, mut x1, mut y0, mut y1) = (p.x, p.x, p.y, p.y);
+        for p in points {
+            (x0, x1) = (x0.min(p.x), x1.max(p.x));
+            (y0, y1) = (y0.min(p.y), y1.max(p.y));
+        }
+        Some(Self {
+            shapes,
+            x0,
+            x1,
+            y0,
+            y1,
+            drawn,
+        })
+    }
+
+    /// The window's width and height, µm.
+    fn size(&self) -> (f64, f64) {
+        (f64::from(self.x1 - self.x0), f64::from(self.y1 - self.y0))
+    }
+
+    /// Its edges, each from a point to the next.
+    fn edges(&self) -> impl Iterator<Item = (Point, Point)> + '_ {
+        self.shapes
+            .iter()
+            .flatten()
+            .flat_map(|r| (0..r.len()).map(move |k| (r[k], r[(k + 1) % r.len()])))
+    }
+
+    /// Where the vertical line at `x` crosses the window: its top and
+    /// bottom, µm (y down); `None` outside it.
+    fn span(&self, x: f64) -> Option<(f64, f64)> {
+        let mut ys: Option<(f64, f64)> = None;
+        for (a, b) in self.edges() {
+            let (ax, bx) = (f64::from(a.x), f64::from(b.x));
+            if (ax <= x && x <= bx) || (bx <= x && x <= ax) {
+                let y = if (bx - ax).abs() < 1e-9 {
+                    f64::from(a.y.min(b.y))
+                } else {
+                    f64::from(a.y) + (x - ax) / (bx - ax) * f64::from(b.y - a.y)
+                };
+                ys = Some(ys.map_or((y, y), |(t, u)| (t.min(y), u.max(y))));
+            }
+        }
+        ys
+    }
+
+    /// The stretches of the horizontal line at `y` inside the window, µm
+    /// (left, right).
+    fn chords(&self, y: f64) -> Vec<(f64, f64)> {
+        let mut xs: Vec<f64> = self
+            .edges()
+            .filter(|(a, b)| (f64::from(a.y) <= y) != (f64::from(b.y) <= y))
+            .map(|(a, b)| {
+                let t = (y - f64::from(a.y)) / f64::from(b.y - a.y);
+                f64::from(a.x) + t * f64::from(b.x - a.x)
+            })
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        xs.chunks_exact(2).map(|c| (c[0], c[1])).collect()
+    }
+
+    /// The height `share` ‰ of the way down, µm: of a drawn window's area,
+    /// of any other's height.
+    fn level(&self, share: i32) -> f64 {
+        let (_, h) = self.size();
+        let share = f64::from(share) / 1_000.0;
+        let y0 = f64::from(self.y0);
+        if self.drawn.is_none() {
+            return y0 + h * share;
+        }
+        let steps = 400;
+        let step = h / f64::from(steps);
+        let width = |k: i32| -> f64 {
+            let y = y0 + (f64::from(k) + 0.5) * step;
+            self.chords(y).iter().map(|(l, r)| r - l).sum()
+        };
+        let widths: Vec<f64> = (0..steps).map(width).collect();
+        let mut left = share * widths.iter().sum::<f64>();
+        let mut y = y0;
+        for w in widths {
+            if left <= w {
+                return y + step * if w > 0.0 { left / w } else { 0.0 };
+            }
+            left -= w;
+            y += step;
+        }
+        y
+    }
+
+    /// The place `across` and `down` ‰ of the window (see [`Self::level`]).
+    fn place(&self, across: i32, down: i32) -> (f64, f64) {
+        let y = self.level(down);
+        (self.across(across, y), y)
+    }
+
+    /// The place `share` ‰ of the way across at height `y`: along a drawn
+    /// window's widest stretch there, else across the whole window.
+    fn across(&self, share: i32, y: f64) -> f64 {
+        let widest = self
+            .chords(y)
+            .into_iter()
+            .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+            .filter(|_| self.drawn.is_some());
+        let (l, r) = widest.unwrap_or((f64::from(self.x0), f64::from(self.x1)));
+        l + (r - l) * f64::from(share) / 1_000.0
+    }
+
+    /// Whether `(x, y)` is in the window.
+    fn contains(&self, x: f64, y: f64) -> bool {
+        self.chords(y).iter().any(|(l, r)| *l <= x && x <= *r)
+    }
+
+    /// Whether the box from `(l, t)` to `(r, b)` lies in the window.
+    fn holds(&self, (l, t, r, b): (f64, f64, f64, f64)) -> bool {
+        #[expect(clippy::cast_possible_truncation, reason = "µm")]
+        let pt = |x: f64, y: f64| Point::new(x.round() as i32, y.round() as i32);
+        let area = vec![vec![pt(l, t), pt(r, t), pt(r, b), pt(l, b)]];
+        boolean(&[area], &self.shapes, Bool::Difference).is_ok_and(|out| out.is_empty())
+    }
+
+    /// The point nearest `(x, y)` that's `clear` µm or more from the
+    /// window's edge, if any is.
+    fn nearest_clear(&self, x: f64, y: f64, clear: i32, tol: i32) -> Option<(f64, f64)> {
+        let room = Self::new(offset(&self.shapes, -clear, tol).ok()?, None)?;
+        if room.contains(x, y) {
+            return Some((x, y));
+        }
+        let mut best: Option<(f64, (f64, f64))> = None;
+        for (a, b) in room.edges() {
+            let (ax, ay) = (f64::from(a.x), f64::from(a.y));
+            let (dx, dy) = (f64::from(b.x) - ax, f64::from(b.y) - ay);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 0.0 {
+                (((x - ax) * dx + (y - ay) * dy) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let q = (ax + t * dx, ay + t * dy);
+            let d2 = (q.0 - x) * (q.0 - x) + (q.1 - y) * (q.1 - y);
+            if best.is_none_or(|(d, _)| d2 < d) {
+                best = Some((d2, q));
+            }
+        }
+        best.map(|(_, q)| q)
+    }
+}
+
+/// The line of a layer's hills across a drawn window, at even steps.
+struct Line {
+    x0: f64,
+    step: f64,
+    /// Its height at each step, µm.
+    ys: Vec<f64>,
+    /// Whether it runs free of the window's edge there.
+    free: Vec<bool>,
+    /// How high something on it may reach there.
+    ceilings: Vec<f64>,
+}
+
+impl Line {
+    /// `hills` (a height for each x, µm) across `win`. Where it comes nearer
+    /// the window's edge than `keep`:
+    ///
+    /// - at the window's sides, and wherever a wide stretch goes past the
+    ///   edge, the hills run on into the frame, and past the place where
+    ///   they meet it the layer is all land (or, below the window, all sky);
+    /// - else it keeps `keep` clear of the edge: a summit just under the
+    ///   frame would leave a neck of wood too thin to cut.
+    fn new(win: &Window, hills: &dyn Fn(f64) -> f64, keep: i32, tol: i32) -> Result<Self, OpError> {
+        let clear = Window::new(offset(&win.shapes, -keep, tol)?, None);
+        let keep = f64::from(keep);
+        let (x0, x1) = (f64::from(win.x0), f64::from(win.x1));
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a window's width in steps"
+        )]
+        let n = ((x1 - x0) / LINE_STEP).ceil().max(2.0) as u32;
+        let step = (x1 - x0) / f64::from(n);
+        /// Which edge the line is too near.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Near {
+            Neither,
+            Top,
+            Bottom,
+        }
+        struct At {
+            y: f64,
+            near: Near,
+            /// It's past that edge.
+            past: bool,
+            /// The nearest height that's clear of it.
+            clear: f64,
+            ceiling: f64,
+        }
+        let mut line: Vec<At> = (0..=n)
+            .map(|i| {
+                let x = (x0 + step * f64::from(i)).clamp(x0 + 1.0, x1 - 1.0);
+                let y = hills(x);
+                let (top, bottom) = win.span(x).unwrap_or((y, y));
+                let middle = f64::midpoint(top, bottom);
+                let (t, b) = clear
+                    .as_ref()
+                    .and_then(|c| c.span(x))
+                    .unwrap_or((middle, middle));
+                let near = if y >= t && y <= b {
+                    Near::Neither
+                } else if y < middle {
+                    Near::Top
+                } else {
+                    Near::Bottom
+                };
+                At {
+                    y,
+                    near,
+                    past: y < top || y > bottom,
+                    clear: y.clamp(t, b),
+                    ceiling: t,
+                }
+            })
+            .collect();
+        let free = line.iter().map(|a| a.near == Near::Neither).collect();
+        let last = line.len() - 1;
+        let mut i = 0;
+        while i <= last {
+            let near = line[i].near;
+            let run = line[i..].iter().take_while(|a| a.near == near).count();
+            let j = i + run - 1;
+            if near != Near::Neither {
+                let past: Vec<usize> = (i..=j).filter(|&k| line[k].past).collect();
+                #[expect(clippy::cast_precision_loss, reason = "a few hundred steps")]
+                let wide = run as f64 * step >= 4.0 * keep;
+                if i == 0 || j == last || (wide && !past.is_empty()) {
+                    if let (Some(&a), Some(&b)) = (past.first(), past.last()) {
+                        // The steps where it meets the edge keep its slope.
+                        let from = if i == 0 { 0 } else { a + 1 };
+                        let to = if j == last { last + 1 } else { b };
+                        let y = if near == Near::Top {
+                            f64::from(win.y0) - keep
+                        } else {
+                            f64::from(win.y1) + keep
+                        };
+                        for at in line.iter_mut().take(to).skip(from) {
+                            at.y = y;
+                        }
+                    }
+                } else {
+                    for at in &mut line[i..=j] {
+                        at.y = at.clear;
+                    }
+                }
+            }
+            i = j + 1;
+        }
+        Ok(Self {
+            x0,
+            step,
+            free,
+            ceilings: line.iter().map(|a| a.ceiling).collect(),
+            ys: line.into_iter().map(|a| a.y).collect(),
+        })
+    }
+
+    /// The step at or before `x`, and how far on from it `x` is (0 to 1).
+    fn step_at(&self, x: f64) -> (usize, f64) {
+        let t = ((x - self.x0) / self.step).clamp(0.0, self.last());
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a step along the line"
+        )]
+        let i = (libm::floor(t) as usize).min(self.ys.len().saturating_sub(2));
+        #[expect(clippy::cast_precision_loss, reason = "a few hundred steps")]
+        let on = t - i as f64;
+        (i, on)
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "a few hundred steps")]
+    fn last(&self) -> f64 {
+        self.ys.len().saturating_sub(1) as f64
+    }
+
+    /// Its height at `x`.
+    fn at(&self, x: f64) -> f64 {
+        let (i, t) = self.step_at(x);
+        self.ys[i] * (1.0 - t) + self.ys[i + 1] * t
+    }
+
+    /// Whether it runs free of the window's edge from `a` to `b`.
+    fn free(&self, a: f64, b: f64) -> bool {
+        a >= self.x0
+            && b <= self.x0 + self.step * self.last()
+            && self.free[self.step_at(a).0..=self.step_at(b).0 + 1]
+                .iter()
+                .all(|f| *f)
+    }
+
+    /// How high something on it at `x` may reach.
+    fn ceiling(&self, x: f64) -> f64 {
+        self.ceilings[self.step_at(x).0]
+    }
+}
+
+/// The steps of a drawn window's [`Line`], µm: as fine as a round window's.
+const LINE_STEP: f64 = 1_500.0;
+
+/// The window inside `outline`'s rim, flattened within `tol`.
+fn window(outline: &Outline, rim: i32, tol: i32) -> Option<Window> {
     let arc_steps = |r: i32, turn: f64| -> u32 {
         if r <= 0 {
             return 1;
@@ -104,14 +434,13 @@ fn window(outline: &Outline, rim: i32, tol: i32) -> Option<Vec<Point>> {
                 return None;
             }
             let n = arc_steps(r, core::f64::consts::TAU).max(16);
-            Some(
-                (0..n)
-                    .map(|i| {
-                        let a = core::f64::consts::TAU * f64::from(i) / f64::from(n);
-                        pt(f64::from(r) * libm::cos(a), f64::from(r) * libm::sin(a))
-                    })
-                    .collect(),
-            )
+            let ring = (0..n)
+                .map(|i| {
+                    let a = core::f64::consts::TAU * f64::from(i) / f64::from(n);
+                    pt(f64::from(r) * libm::cos(a), f64::from(r) * libm::sin(a))
+                })
+                .collect();
+            Window::new(vec![vec![ring]], None)
         }
         Outline::RoundedRect { w, h, r } => {
             let (hw, hh) = (w.get() / 2 - rim, h.get() / 2 - rim);
@@ -137,16 +466,43 @@ fn window(outline: &Outline, rim: i32, tol: i32) -> Option<Vec<Point>> {
                 }
             }
             out.dedup();
-            Some(out)
+            Window::new(vec![vec![out]], None)
         }
-        Outline::Silhouette { .. } => None,
+        Outline::Silhouette { frame, points, .. } => {
+            let mut ring: Vec<Point> = points.iter().map(|&(x, y)| Point::new(x, y)).collect();
+            if area2(&ring) < 0 {
+                ring.reverse();
+            }
+            let body = vec![vec![ring]];
+            // A hair inside the edge its layer is clipped to, so what's cut
+            // here is cut as it is.
+            let open = offset(&body, -(rim.max(frame.get()) + 4 * tol), tol).ok()?;
+            Window::new(open, Some(body))
+        }
+    }
+}
+
+/// A sun (or moon) in the sky.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sun {
+    /// Its centre.
+    pub at: Point,
+    /// Its radius, µm.
+    pub r: i32,
+}
+
+impl Sun {
+    /// The round hole it is.
+    #[must_use]
+    pub fn disc(&self) -> ll_core::geom::Contour {
+        crate::lace::circle(self.at.x, self.at.y, 2 * self.r, false)
     }
 }
 
 /// A sun (or moon) for the backdrop: a round aperture `r` µm across its
 /// radius, centred `x`‰ of the window's width from its left and `y`‰ of
-/// its height from its top, kept a `wall` inside the window; `None` if it
-/// doesn't fit or the outline is a silhouette. Behind the ridges it sets:
+/// its height from its top, or as near to that as it fits a `wall` inside
+/// the window; `None` if it doesn't fit anywhere. Behind the ridges it sets:
 /// lit from behind, it glows; unlit, it reads as a moon.
 #[must_use]
 pub fn sun(
@@ -157,40 +513,22 @@ pub fn sun(
     r: i32,
     wall: i32,
     tol: i32,
-) -> Option<ll_core::geom::Contour> {
+) -> Option<Sun> {
+    if r <= 0 {
+        return None;
+    }
     let win = window(outline, rim, tol)?;
-    let (x0, x1) = win
-        .iter()
-        .fold((i32::MAX, i32::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
-    let (y0, y1) = win
-        .iter()
-        .fold((i32::MAX, i32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
-    let w = i64::from(x1 - x0);
-    let h = i64::from(y1 - y0);
-    let cx = x0 + i32::try_from(w * i64::from(x) / 1_000).ok()?;
-    let cy = y0 + i32::try_from(h * i64::from(y) / 1_000).ok()?;
-    // Inside the window, a wall clear of its edge, all round.
-    let clear = r + wall;
-    let (top, bottom) = span(&win, f64::from(cx))?;
-    let fits = r > 0
-        && cx - clear >= x0
-        && cx + clear <= x1
-        && f64::from(cy - clear) >= top
-        && f64::from(cy + clear) <= bottom
-        && [(cx - clear, cy), (cx + clear, cy)]
-            .iter()
-            .all(|&(px, py)| {
-                span(&win, f64::from(px))
-                    .is_some_and(|(t, b)| f64::from(py) >= t && f64::from(py) <= b)
-            });
-    fits.then(|| crate::lace::circle(cx, cy, 2 * r, false))
+    let (cx, cy) = win.place(x, y);
+    let (cx, cy) = win.nearest_clear(cx, cy, r + wall, tol)?;
+    #[expect(clippy::cast_possible_truncation, reason = "µm")]
+    let at = Point::new(cx.floor() as i32, cy.floor() as i32);
+    Some(Sun { at, r })
 }
 
 /// A flock of `count` birds for the backdrop (v2.1 §8.1's bird flock on
 /// a designed line): gulls cut through the sky, dark against it unlit,
 /// glowing when lit from behind. They fly in a line rising away from the
-/// sun (`sun`: its centre ‰ of the window and radius µm, or `None`), on
-/// the far side of the window from it, the nearest `size` µm across and
+/// `sun`, on the far side of the window from it, the nearest `size` µm across and
 /// each further one smaller. Each gull's wings are 1.3 gaps thick and the
 /// hole is opened by half a gap, so nothing in it is narrower than the
 /// wood allows; birds that don't fit a wall clear of the sun and the
@@ -205,7 +543,7 @@ pub fn sun(
 pub fn birds(
     outline: &Outline,
     rim: i32,
-    sun: Option<(i32, i32, i32)>,
+    sun: Option<Sun>,
     count: u32,
     size: i32,
     min_gap: i32,
@@ -219,16 +557,15 @@ pub fn birds(
     if count == 0 || size <= 0 {
         return Ok(Vec::new());
     }
-    let (x0, x1) = win
-        .iter()
-        .fold((i32::MAX, i32::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
-    let (y0, y1) = win
-        .iter()
-        .fold((i32::MAX, i32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
-    let (w, h) = (f64::from(x1 - x0), f64::from(y1 - y0));
+    let (x0, x1, y0) = (win.x0, win.x1, win.y0);
+    let (w, h) = win.size();
     let mut rng = Rng::new(seed ^ 0x6269_7264);
-    let (sx, sy, sr) = sun.map_or((0.5, 0.33, 0.0), |(x, y, r)| {
-        (f64::from(x) / 1_000.0, f64::from(y) / 1_000.0, f64::from(r))
+    let (sx, sy, sr) = sun.map_or((0.5, 0.33, 0.0), |s| {
+        (
+            f64::from(s.at.x - x0) / w,
+            f64::from(s.at.y - y0) / h,
+            f64::from(s.r),
+        )
     });
     // The far side from the sun, a little above it; rising away from it.
     let side = if sx < 0.5 { 1.0 } else { -1.0 };
@@ -238,6 +575,8 @@ pub fn birds(
     let sun_c = (f64::from(x0) + sx * w, f64::from(y0) + sy * h);
     #[expect(clippy::cast_possible_truncation, reason = "µm")]
     let pt = |x: f64, y: f64| Point::new(x.round() as i32, y.round() as i32);
+    // They keep to the sky: above the farthest hills, nearly.
+    let horizon = win.level(450);
     let mut chevrons: Vec<Shape> = Vec::new();
     let (mut x, mut y) = (f64::from(x0) + start.0 * w, f64::from(y0) + start.1 * h);
     // Each bird further off is smaller.
@@ -249,11 +588,15 @@ pub fn birds(
         // Clear of the window's edge and the sun by a wall, or left out.
         let clear = f64::from(wall) + half + t;
         let off_sun = libm::hypot(x - sun_c.0, y - sun_c.1) >= sr + clear;
-        let inside = span(&win, x - clear).is_some_and(|(top, _)| y - clear >= top)
-            && span(&win, x + clear).is_some_and(|(top, _)| y - clear >= top)
-            && x - clear >= f64::from(x0)
-            && x + clear <= f64::from(x1)
-            && y + clear <= f64::from(y0) + 0.45 * h;
+        let inside = if win.drawn.is_some() {
+            win.holds((x - clear, y - clear, x + clear, y + clear)) && y + clear <= horizon
+        } else {
+            win.span(x - clear).is_some_and(|(top, _)| y - clear >= top)
+                && win.span(x + clear).is_some_and(|(top, _)| y - clear >= top)
+                && x - clear >= f64::from(x0)
+                && x + clear <= f64::from(x1)
+                && y + clear <= horizon
+        };
         if off_sun && inside && sc > 2.2 * t {
             // A gull (y down): wing tips dipping, shoulders raised, the
             // body the low point between; a band `t` wide round that line.
@@ -330,26 +673,8 @@ fn stroke(line: &[P2], hw: f64) -> Vec<P2> {
 
 /// A point, f64 µm.
 type P2 = (f64, f64);
-
-/// Where the vertical line at `x` crosses the window `win`: its top and
-/// bottom, µm (y down); `None` outside it.
-fn span(win: &[Point], x: f64) -> Option<(f64, f64)> {
-    let n = win.len();
-    let mut ys: Option<(f64, f64)> = None;
-    for k in 0..n {
-        let (a, b) = (win[k], win[(k + 1) % n]);
-        let (ax, bx) = (f64::from(a.x), f64::from(b.x));
-        if (ax <= x && x <= bx) || (bx <= x && x <= ax) {
-            let y = if (bx - ax).abs() < 1e-9 {
-                f64::from(a.y.min(b.y))
-            } else {
-                f64::from(a.y) + (x - ax) / (bx - ax) * f64::from(b.y - a.y)
-            };
-            ys = Some(ys.map_or((y, y), |(t, u)| (t.min(y), u.max(y))));
-        }
-    }
-    ys
-}
+/// The wood round a sky: the land with the frame it runs on into.
+type WoodRound<'a> = Box<dyn Fn(&[Shape]) -> Result<Vec<Shape>, OpError> + 'a>;
 
 /// Fractal value noise in [0, 1] at `t` (in hills), `octaves` deep, from
 /// `lattice` (a value per integer point per octave).
@@ -489,13 +814,15 @@ fn cabin(
 /// The trees `spec` asks for on its ridge: `trees` groups of 1, 3 or 5
 /// pines (odd groupings), placed by dart throwing (Poisson-disc) along the
 /// window `x0`..`x0 + w`, clear of the focal dip and of each other, each
-/// standing on `skyline` and no taller than its `ceiling` allows.
+/// standing on `skyline` and no taller than its `ceiling` allows, where
+/// there's `ground` for one.
 fn trees(
     spec: &Spec,
     x0: i32,
     w: f64,
     skyline: &dyn Fn(f64) -> f64,
     ceiling: &dyn Fn(f64) -> Option<f64>,
+    ground: &dyn Fn(f64) -> bool,
 ) -> Vec<(f64, Shape)> {
     if spec.trees == 0 || spec.tree <= 0 {
         return Vec::new();
@@ -509,7 +836,10 @@ fn trees(
         for _ in 0..40 {
             let u = rng.range_f64(0.08, 0.92);
             let x = f64::from(x0) + u * w;
-            if (u - focal).abs() < 0.2 || centres.iter().any(|c| (c - x).abs() < 3.0 * width) {
+            if (u - focal).abs() < 0.2
+                || centres.iter().any(|c| (c - x).abs() < 3.0 * width)
+                || !ground(x)
+            {
                 continue;
             }
             centres.push(x);
@@ -530,7 +860,7 @@ fn trees(
                 h = h.min(base - top);
             }
             // A tree under 8 walls tall is mostly its rounded point: left off.
-            if h > 8.0 * f64::from(spec.wall) {
+            if h > 8.0 * f64::from(spec.wall) && ground(x) {
                 out.push((x, pine(x, base, h)));
             }
         }
@@ -543,8 +873,7 @@ fn trees(
 /// flattened within `tol`.
 ///
 /// # Errors
-/// A silhouette outline, a rim that leaves no window, or a geometry
-/// failure.
+/// A rim that leaves no window, or a geometry failure.
 pub fn sky(
     outline: &Outline,
     spec: &Spec,
@@ -552,17 +881,11 @@ pub fn sky(
     grain: &Grain,
     tol: i32,
 ) -> Result<Vec<Shape>, String> {
-    let win = window(outline, spec.rim, tol).ok_or_else(|| {
-        "landscapes need a round or rectangular outline with room inside its rim".to_owned()
-    })?;
+    let win = window(outline, spec.rim, tol)
+        .ok_or_else(|| "a landscape needs room inside its rim".to_owned())?;
     let geometry = |e: OpError| e.to_string();
-    let (x0, x1) = win
-        .iter()
-        .fold((i32::MAX, i32::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
-    let (y0, y1) = win
-        .iter()
-        .fold((i32::MAX, i32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
-    let (w, h) = (f64::from(x1 - x0), f64::from(y1 - y0));
+    let (x0, x1, y0) = (win.x0, win.x1, win.y0);
+    let (w, _) = win.size();
     // The noise: a lattice per octave, enough points to cross the window.
     let hills = f64::from(spec.hills.max(100)) / 1_000.0;
     let mut rng = Rng::new(spec.seed);
@@ -578,9 +901,10 @@ pub fn sky(
             (0..n).map(|_| rng.f64()).collect()
         })
         .collect();
-    let base = f64::from(y0) + h * f64::from(spec.horizon) / 1_000.0;
+    let base = win.level(spec.horizon);
     let amp = f64::from(spec.amp);
-    let focal = f64::from(spec.focal) / 1_000.0;
+    let focal_x = win.across(spec.focal, base);
+    let focal = (focal_x - f64::from(x0)) / w;
     let lean = f64::from(spec.lean) / 1_000.0;
     let y_at = |u: f64| {
         // u: 0 at the window's left, 1 at its right.
@@ -621,39 +945,88 @@ pub fn sky(
     // narrow sky between would leave a thin neck of wood) and no valley
     // reaches it below: ridges meet the frame only at the sides, square on.
     let keep = f64::from(min_gap + spec.wall);
-    let room = |x: f64| span(&win, x.clamp(f64::from(x0) + 1.0, f64::from(x1) - 1.0));
+    let room = |x: f64| win.span(x.clamp(f64::from(x0) + 1.0, f64::from(x1) - 1.0));
+    let hills_at = |x: f64| y_at((x - f64::from(x0)) / w);
+    let step_x = |i: f64| f64::from(x0) - margin + (w + 2.0 * margin) * i / f64::from(n);
+    // A drawn window's edge goes up and down: the hills run into it or keep
+    // clear of it ([`Line`]).
+    let line = if win.drawn.is_some() {
+        let facets = |x: f64| {
+            let t = (x - step_x(0.0)) / (step_x(1.0) - step_x(0.0));
+            let i = libm::floor(t);
+            let on = t - i;
+            hills_at(step_x(i)) * (1.0 - on) + hills_at(step_x(i + 1.0)) * on
+        };
+        let natural: &dyn Fn(f64) -> f64 = if spec.faceted { &facets } else { &hills_at };
+        let line = Line::new(&win, natural, min_gap + spec.wall, tol).map_err(geometry)?;
+        Some(line)
+    } else {
+        None
+    };
     let skyline = |x: f64| {
-        let y = y_at((x - f64::from(x0)) / w);
+        if let Some(l) = &line {
+            return l.at(x);
+        }
+        let y = hills_at(x);
         match room(x) {
             Some((top, bottom)) if bottom - top > 2.0 * keep => y.clamp(top + keep, bottom - keep),
-            Some((top, bottom)) => (top + bottom) / 2.0,
+            Some((top, bottom)) => f64::midpoint(top, bottom),
             None => y,
         }
     };
+    let xs: Vec<f64> = match &line {
+        Some(l) => {
+            let at = |i: usize| l.x0 + l.step * f64::from(u32::try_from(i).unwrap_or(0));
+            let ends = [f64::from(x0) - margin, f64::from(x1) + margin];
+            let steps = (0..l.ys.len()).map(at);
+            ends[..1]
+                .iter()
+                .copied()
+                .chain(steps)
+                .chain(ends[1..].iter().copied())
+                .collect()
+        }
+        None => (0..=n).map(|i| step_x(f64::from(i))).collect(),
+    };
     #[expect(clippy::cast_possible_truncation, reason = "µm")]
-    let mut ring: Vec<Point> = (0..=n)
-        .map(|i| {
-            let x = f64::from(x0) - margin + (w + 2.0 * margin) * f64::from(i) / f64::from(n);
-            Point::new(x.round() as i32, skyline(x).round() as i32)
-        })
+    let mut ring: Vec<Point> = xs
+        .into_iter()
+        .map(|x| Point::new(x.round() as i32, skyline(x).round() as i32))
         .collect();
     let top = y0 - 2 * min_gap - 1_000;
     ring.push(Point::new(x1 + 1_000, top));
     ring.push(Point::new(x0 - 1_000, top));
-    let win_shape: Vec<Shape> = vec![vec![win.clone()]];
+    let win_shape: &[Shape] = &win.shapes;
     // The land runs on into the frame: opened with a ring of frame round
     // the window, so where a ridge meets the frame isn't a corner to round
-    // (rounding it would open a sliver of sky against the frame).
+    // (rounding it would open a sliver of sky against the frame). A drawn
+    // shape has the whole of its frame, which joins its windows if it has
+    // several, less the points too thin to cut, as its layer is made.
     let ring_out = 2 * (spec.wall + min_gap);
-    let frame_ring = boolean(
-        &offset(&win_shape, ring_out, tol).map_err(geometry)?,
-        &win_shape,
-        Bool::Difference,
-    )
-    .map_err(geometry)?;
+    let wood_round: WoodRound<'_> = match &win.drawn {
+        Some(body) => {
+            let (close, open) = (min_gap / 2 + 2 * tol, grain.min_width / 2 + 2 * tol);
+            let step = |s: &[Shape], by: i32| offset(s, by, tol).map_err(geometry);
+            let closed = step(&step(body, close)?, -close)?;
+            let whole = step(&step(&closed, -open)?, open)?;
+            Box::new(move |sky| boolean(&whole, sky, Bool::Difference))
+        }
+        None => {
+            let ring = boolean(
+                &offset(win_shape, ring_out, tol).map_err(geometry)?,
+                win_shape,
+                Bool::Difference,
+            )
+            .map_err(geometry)?;
+            Box::new(move |sky| {
+                let land = boolean(win_shape, sky, Bool::Difference)?;
+                boolean(&land, &ring, Bool::Union)
+            })
+        }
+    };
     // Near the window's edge, land joins the frame: whatever thin bit is
     // left there is the frame's.
-    let bare = boolean(&win_shape, &[vec![ring]], Bool::Intersect).map_err(geometry)?;
+    let bare = boolean(win_shape, &[vec![ring]], Bool::Intersect).map_err(geometry)?;
     // The tidy-up below cuts the sky as the checks want it; trees stand on
     // the ridge, their wood out of the sky.
     let cut = |trees: &[Shape]| -> Result<Vec<Shape>, String> {
@@ -673,16 +1046,11 @@ pub fn sky(
         let open_sky = |s: &[Shape]| -> Result<Vec<Shape>, String> {
             offset(&offset(s, -half_gap, tol).map_err(geometry)?, half_gap, tol).map_err(geometry)
         };
-        let inner = offset(&win_shape, -(min_gap / 4).max(4 * tol), tol).map_err(geometry)?;
-        let mut land = boolean(&win_shape, &raw, Bool::Difference).map_err(geometry)?;
+        let inner = offset(win_shape, -(min_gap / 4).max(4 * tol), tol).map_err(geometry)?;
+        let mut land = boolean(win_shape, &raw, Bool::Difference).map_err(geometry)?;
         for _ in 0..4 {
-            let sky = open_sky(&boolean(&win_shape, &land, Bool::Difference).map_err(geometry)?)?;
-            let with_frame = boolean(
-                &boolean(&win_shape, &sky, Bool::Difference).map_err(geometry)?,
-                &frame_ring,
-                Bool::Union,
-            )
-            .map_err(geometry)?;
+            let sky = open_sky(&boolean(win_shape, &land, Bool::Difference).map_err(geometry)?)?;
+            let with_frame = wood_round(&sky).map_err(geometry)?;
             // Only what the opening takes away comes off the land, and only
             // away from the window's edge: the edge comes back from the offsets
             // a little off, and those hairlines aren't wood to cut.
@@ -698,7 +1066,7 @@ pub fn sky(
             )
             .map_err(geometry)?;
             let next = boolean(
-                &boolean(&win_shape, &sky, Bool::Difference).map_err(geometry)?,
+                &boolean(win_shape, &sky, Bool::Difference).map_err(geometry)?,
                 &thin,
                 Bool::Difference,
             )
@@ -711,18 +1079,32 @@ pub fn sky(
                 break;
             }
         }
-        let mut sky = boolean(&win_shape, &land, Bool::Difference).map_err(geometry)?;
+        let mut sky = boolean(win_shape, &land, Bool::Difference).map_err(geometry)?;
         // A ridge's sky is one piece, along the window's top (the skyline
         // keeps clear of it): any other piece is a pocket closed in by wood,
         // as between the tiers of trees standing close in a group, with only
-        // thin webs between pockets. They're filled.
+        // thin webs between pockets. They're filled. A drawn window has more
+        // tops than one (a heart's two lobes): what's right under any of them
+        // is sky.
         #[expect(clippy::cast_possible_truncation, reason = "µm")]
-        let band: Vec<Shape> = vec![vec![vec![
-            Point::new(x0 - 1_000, y0 - 1_000),
-            Point::new(x1 + 1_000, y0 - 1_000),
-            Point::new(x1 + 1_000, y0 + (keep / 2.0) as i32),
-            Point::new(x0 - 1_000, y0 + (keep / 2.0) as i32),
-        ]]];
+        let under = (keep / 2.0) as i32;
+        let band: Vec<Shape> = if win.drawn.is_some() {
+            let lower: Vec<Shape> = win_shape
+                .iter()
+                .map(|s| {
+                    let down = |p: &Point| Point::new(p.x, p.y + under);
+                    s.iter().map(|r| r.iter().map(down).collect()).collect()
+                })
+                .collect();
+            boolean(win_shape, &lower, Bool::Difference).map_err(geometry)?
+        } else {
+            vec![vec![vec![
+                Point::new(x0 - 1_000, y0 - 1_000),
+                Point::new(x1 + 1_000, y0 - 1_000),
+                Point::new(x1 + 1_000, y0 + under),
+                Point::new(x0 - 1_000, y0 + under),
+            ]]]
+        };
         let mut open_air = Vec::new();
         for piece in &sky {
             if !boolean(std::slice::from_ref(piece), &band, Bool::Intersect)
@@ -744,12 +1126,7 @@ pub fn sky(
         // Wood not joined to the rest (a ridge's tip cut off at a thin neck)
         // would fall out: it goes to the sky. Joined as the checks see it:
         // the land and a ring of frame, every piece but the largest loose.
-        let wood = boolean(
-            &boolean(&win_shape, &sky, Bool::Difference).map_err(geometry)?,
-            &frame_ring,
-            Bool::Union,
-        )
-        .map_err(geometry)?;
+        let wood = wood_round(&sky).map_err(geometry)?;
         let sky = if wood.len() > 1 {
             let mut pieces: Vec<(i64, Shape)> = wood
                 .into_iter()
@@ -772,25 +1149,43 @@ pub fn sky(
     // the grain-aware width, on the land with a ring of frame), the trees
     // nearest each finding dropped, at most three times; then the ridge
     // goes bare, as it always cuts clean.
-    let mut kept = trees(spec, x0, w, &skyline, &|x| room(x).map(|(t, _)| t + keep));
+    // In a drawn shape there's ground only where the hills run free of the
+    // shape's edge: a tree beyond would grow out of the frame's flank.
+    let half_tree = 0.3 * f64::from(spec.tree);
+    let ground = |x: f64| {
+        line.as_ref()
+            .is_none_or(|l| l.free(x - half_tree, x + half_tree))
+    };
+    let ceiling = |x: f64| match &line {
+        Some(l) => Some(l.ceiling(x)),
+        None => room(x).map(|(t, _)| t + keep),
+    };
+    let mut kept = trees(spec, x0, w, &skyline, &ceiling, &ground);
     // The cabin at the focal point, and its window (cut once the land is
     // settled, if it lies wholly in wood with a wall all round).
     let mut window: Option<Shape> = None;
     let mut cabin_x = None;
-    if spec.cabin > 0 {
-        let x = f64::from(x0) + f64::from(spec.focal) / 1_000.0 * w;
-        if let Some((c, win)) = cabin(
-            x,
-            skyline(x),
-            f64::from(spec.cabin),
-            min_gap,
-            spec.wall,
-            room(x).map(|(t, _)| t + keep),
-        ) {
-            kept.push((x, c));
-            window = win;
-            cabin_x = Some(x);
-        }
+    let cw = f64::from(spec.cabin);
+    // In a drawn shape, the place nearest the focal point with room for all
+    // of it, a gap clear of the edge.
+    let site = |x: f64| {
+        let base = skyline(x);
+        let (half, up) = (0.6 * cw + f64::from(min_gap), cw + keep);
+        ground(x) && win.holds((x - half, base - up, x + half, base))
+    };
+    let x = if win.drawn.is_none() || site(focal_x) {
+        Some(focal_x)
+    } else {
+        (1..=200)
+            .flat_map(|k| [-1.0, 1.0].map(|side| focal_x + side * f64::from(k) * w / 200.0))
+            .find(|&x| site(x))
+    };
+    if let Some(x) = x.filter(|_| spec.cabin > 0)
+        && let Some((c, win)) = cabin(x, skyline(x), cw, min_gap, spec.wall, ceiling(x))
+    {
+        kept.push((x, c));
+        window = win;
+        cabin_x = Some(x);
     }
     let with_window = |sky: Vec<Shape>, kept: &[(f64, Shape)]| -> Result<Vec<Shape>, String> {
         let (Some(win), Some(cx)) = (&window, cabin_x) else {
@@ -813,6 +1208,11 @@ pub fn sky(
         }
     };
     let reach = f64::from(spec.tree.max(spec.cabin)) * 0.6;
+    let near = if win.drawn.is_some() {
+        Window::new(offset(win_shape, ring_out, tol).map_err(geometry)?, None)
+    } else {
+        None
+    };
     for attempt in 0..4 {
         if attempt == 3 {
             kept.clear();
@@ -822,18 +1222,17 @@ pub fn sky(
         if kept.is_empty() {
             return Ok(sky);
         }
-        let wood = boolean(
-            &boolean(&win_shape, &sky, Bool::Difference).map_err(geometry)?,
-            &frame_ring,
-            Bool::Union,
-        )
-        .map_err(geometry)?;
+        let wood = wood_round(&sky).map_err(geometry)?;
         let mut found = connectivity(&wood);
         found.extend(
             min_width_grain(&wood, grain.min_width, grain.milli, grain.along_x, tol)
                 .map_err(geometry)?,
         );
         found.extend(ll_core::validate::min_gap(&wood, min_gap, tol).map_err(geometry)?);
+        // The shape's own points and notches are none of the scene's.
+        if let Some(near) = &near {
+            found.retain(|f| near.contains(f64::from(f.at.x), f64::from(f.at.y)));
+        }
         if found.is_empty() {
             return Ok(sky);
         }
@@ -955,19 +1354,65 @@ mod tests {
         assert_ne!(super::plan(6, 144_000, 18_000, 2_500, false, 8), plan);
     }
 
-    #[test]
-    fn a_silhouette_is_refused() {
-        let s = Outline::Silhouette {
-            w: um(10_000),
-            h: um(10_000),
-            frame: um(0),
-            points: std::sync::Arc::new(vec![(0, 0), (10_000, 0), (0, 10_000)]),
+    /// A triangle 200 × 180 mm, point up or down, in an 18 mm frame.
+    fn triangle(up: bool) -> Outline {
+        let y = if up { 90_000 } else { -90_000 };
+        Outline::Silhouette {
+            w: um(200_000),
+            h: um(180_000),
+            frame: um(18_000),
+            points: std::sync::Arc::new(vec![(0, -y), (100_000, y), (-100_000, y)]),
             regions: std::sync::Arc::new(Vec::new()),
+        }
+    }
+
+    #[test]
+    fn a_drawn_shapes_hills_stand_at_shares_of_its_area() {
+        let share = |outline: &Outline, i: usize| {
+            let whole = window(outline, 18_000, 20).unwrap_or_else(|| unreachable!("room"));
+            let spec = plan(6, 144_000, 18_000, 2_500, false, 7)[i]
+                .unwrap_or_else(|| unreachable!("a ridge"));
+            let cut =
+                sky(outline, &spec, 2_500, &Grain::PLY, 20).unwrap_or_else(|e| unreachable!("{e}"));
+            // Inside the window it was drawn for.
+            let out = boolean(&cut, &whole.shapes, Bool::Difference).unwrap_or_default();
+            assert!(total_area2(&out) < 2 * 1_000_000, "{out:?}");
+            total_area2(&cut) * 100 / total_area2(&whole.shapes)
         };
-        let p = plan(3, 100_000, 10_000, 2_500, true, 1);
+        for i in 1..6 {
+            let (up, down) = (share(&triangle(true), i), share(&triangle(false), i));
+            // About 2/5 of it sky over the farthest hills, 4/5 over the
+            // nearest, whichever way it points.
+            let want = 38 + 42 * (i64::try_from(i).unwrap_or(0) - 1) / 4;
+            assert!((want - 20..=want + 14).contains(&up), "{i}: {up}% ({want})");
+            assert!(
+                (want - 20..=want + 14).contains(&down),
+                "{i}: {down}% ({want})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sun_that_doesnt_fit_moves_to_where_it_does() {
+        let s = triangle(true);
+        // A third across and down is about the triangle's edge.
+        let sun = sun(&s, 18_000, 0, 330, 12_000, 2_500, 20).unwrap_or_else(|| unreachable!());
+        let win = window(&s, 18_000, 20).unwrap_or_else(|| unreachable!("room"));
+        let disc = vec![vec![ll_core::flatten::flatten(&sun.disc(), 20)]];
+        let near = offset(&disc, 2_400, 20).unwrap_or_default();
         assert!(
-            p[1].as_ref()
-                .is_some_and(|s0| sky(&s, s0, 2_500, &Grain::PLY, 20).is_err())
+            boolean(&near, &win.shapes, Bool::Difference).is_ok_and(|out| out.is_empty()),
+            "{sun:?}"
         );
+        // One wider than the window has nowhere to go.
+        assert_eq!(super::sun(&s, 18_000, 500, 500, 60_000, 2_500, 20), None);
+        // In a round piece it stays where it's asked to be.
+        let round = Outline::Circle {
+            diameter: um(200_000),
+        };
+        let at = super::sun(&round, 18_000, 333, 330, 14_760, 2_500, 20)
+            .unwrap_or_else(|| unreachable!())
+            .at;
+        assert!(at.dist2(Point::new(-27_388, -27_880)) < 40 * 40, "{at:?}");
     }
 }

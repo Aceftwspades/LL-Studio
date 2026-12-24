@@ -136,13 +136,14 @@ USAGE:
                                         lattice bands;
                                         apollonian: a circle-packing gasket at the back, packings
                                         round growing windows in front;
-                                        doyle: Doyle spirals, a different one per layer, round
-                                        growing windows;
+                                        doyle: one Doyle spiral on every layer, its circles
+                                        smaller on each layer back: bowls stepping down;
                                         bokeh: dot fields, fine at the back, large at the front;
                                         opart: two checkerboards swollen by a bulge, the front
                                         opening the even squares and the back the odd (2 layers);
-                                        fractal: a Sierpinski carpet or triangle, a level deeper on
-                                        each layer back (as deep as the wood allows), a zoom;
+                                        fractal: a Sierpinski carpet or triangle, as fine as the wood
+                                        allows in front and coarser on each layer back, so the
+                                        larger a hole, the deeper it goes;
                                         julia: a tunnel down onto a Julia set, each window a level
                                         of its escape-time potential, the back cutting the set's
                                         own components (--julia C: a preset, as for the ornament,

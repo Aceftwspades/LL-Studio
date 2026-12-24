@@ -8,6 +8,10 @@
 //!   (Kruskal), so each loose piece is tied in by the shortest bars that do
 //!   it. A span never passes through a third piece: its two spans to that
 //!   piece would both be shorter, so they'd have joined the three first.
+//! - **Ties:** where several spans are as short as each other (to 50 µm: a
+//!   six-fold design has six), the highest is taken, never whichever came
+//!   out a µm shorter: so each layer's bars line up with the next one's, and
+//!   what a bar holds hangs from it.
 //! - **Hidden spans** ([`bridge_holes`] with a cover, PLAN §4: "preferring
 //!   spans hidden by layer i+1"): where the layer in front covers this one,
 //!   a bar behind its wood doesn't show. Each pair's span is then the one
@@ -109,26 +113,58 @@ fn box_gap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> f64 {
     libm::hypot(dx, dy)
 }
 
-/// The shortest span between two pieces' boundaries.
+/// Spans no longer than this past the shortest are as good as it, µm.
+const TIE: f64 = 50.0;
+
+/// How far down a span is, for choosing between spans as good as each
+/// other: the higher goes first, and of two as high the left one (the scale
+/// leans a little, so mirror images never tie).
+fn low(s: &Span) -> f64 {
+    (s.a.1 + s.b.1) + (s.a.0 + s.b.0) / 8.0
+}
+
+/// Puts what's sorted by `cost` in order of choice: the cheapest first, and
+/// of those within [`TIE`] of it the highest.
+fn highest_first<T>(sorted: &mut [T], cost: impl Fn(&T) -> f64, span: impl Fn(&T) -> &Span) {
+    let mut rest = sorted;
+    while let Some(first) = rest.first() {
+        let most = cost(first) + TIE;
+        let same = rest.partition_point(|c| cost(c) <= most);
+        let (ties, after) = rest.split_at_mut(same.max(1));
+        ties.sort_by(|x, y| low(span(x)).total_cmp(&low(span(y))));
+        rest = after;
+    }
+}
+
+/// The shortest span between two pieces' boundaries; of several, the
+/// highest.
 fn span(a: &[Seg], b: &[Seg]) -> Span {
-    let mut best = Span {
-        a: (0.0, 0.0),
-        b: (0.0, 0.0),
-        len: f64::MAX,
-    };
+    let mut least = f64::MAX;
+    let mut found: Vec<Span> = Vec::new();
     for &s in a {
         let bs = bbox(&[s]);
         for &t in b {
-            if box_gap(bs, bbox(&[t])) >= best.len {
+            if box_gap(bs, bbox(&[t])) > least + TIE {
                 continue;
             }
-            let (d, p, q) = closest(s, t);
-            if d < best.len {
-                best = Span { a: p, b: q, len: d };
+            let (len, a, b) = closest(s, t);
+            if len < least {
+                least = len;
+                found.retain(|s| s.len <= least + TIE);
+            }
+            if len <= least + TIE {
+                found.push(Span { a, b, len });
             }
         }
     }
-    best
+    found
+        .into_iter()
+        .min_by(|x, y| low(x).total_cmp(&low(y)))
+        .unwrap_or(Span {
+            a: (0.0, 0.0),
+            b: (0.0, 0.0),
+            len: f64::MAX,
+        })
 }
 
 fn find(parent: &mut [usize], mut i: usize) -> usize {
@@ -161,6 +197,7 @@ pub fn spans(material: &[Shape], reach: f64) -> Vec<Span> {
         }
     }
     candidates.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+    highest_first(&mut candidates, |c| c.0, |c| &c.3);
     let mut parent: Vec<usize> = (0..segs.len()).collect();
     let mut out = Vec::new();
     for (_, i, j, s) in candidates {
@@ -378,19 +415,23 @@ fn spans_judged(material: &[Shape], reach: f64, wall: f64, judge: &Judge) -> Vec
             // The shortest is always a choice (it can't pass through a
             // third piece that matters: the tree takes shorter spans first).
             let (c0, h0) = judge.cost(&short).unwrap_or((short.len, false));
-            let mut best = (c0, short, h0);
             let limit = 2.0 * short.len + wall;
+            let mut choices = vec![(c0, short, h0)];
             for c in candidates(&segs[i], &segs[j], limit, 2.0 * judge.cover.cell) {
-                if let Some((k, h)) = judge.cost(&c)
-                    && k < best.0 - 1.0
-                {
-                    best = (k, c, h);
-                }
+                choices.extend(judge.cost(&c).map(|(k, h)| (k, c, h)));
             }
+            // Costs are counted in steps of a cell: closer ones are the same.
+            let least = choices.iter().fold(f64::MAX, |l, c| l.min(c.0));
+            let most = least + TIE.max(judge.cover.cell);
+            let as_good = choices.into_iter().filter(|c| c.0 <= most);
+            let Some(best) = as_good.min_by(|x, y| low(&x.1).total_cmp(&low(&y.1))) else {
+                continue;
+            };
             found.push((best.0, i, j, best.1, best.2));
         }
     }
     found.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+    highest_first(&mut found, |f| f.0, |f| &f.3);
     let mut parent: Vec<usize> = (0..segs.len()).collect();
     let mut out = Vec::new();
     for (_, i, j, s, h) in found {
@@ -578,15 +619,18 @@ pub fn cut_back_thin(
 /// point of wood between two holes that meet at a notch (two grown shapes
 /// overlapping) is rounded to about half a wall, as the opening of the wood
 /// rounds it. Run after [`cut_back_thin`], which leaves no wood under
-/// `wall` − 4·`tol` but at such points: grown by the radius, holes that far
-/// apart still miss each other by 4·`tol`, so they never merge (a closing
-/// any closer could join two across a wall at the offset's precision and
-/// leave a sliver through it). Specks under `wall`² inside a hole are
-/// dropped, and so are pieces under `hole_min` µm²: the offsets can return
-/// a sliver of a few µm² where there's no hole at all.
+/// `wall` − 4·`tol` but at such points and in spots too small to count:
+/// grown by the radius, holes that far apart still miss each other by
+/// 4·`tol`. Across a spot too small to count they'd be joined by a neck, as
+/// narrow as may be: there they're cut back instead ([`cut_holes`], opened
+/// again by `rc`), so the wood between them is a wall thick. Specks under
+/// `wall`² inside a hole are dropped, and so are pieces under `hole_min`
+/// µm²: the offsets can return a sliver of a few µm² where there's no hole
+/// at all.
 pub fn round_points(
     holes: &[Shape],
     wall: i32,
+    rc: i32,
     hole_min: i64,
     tol: i32,
 ) -> Result<Vec<Shape>, OpError> {
@@ -594,9 +638,20 @@ pub fn round_points(
     if r <= 0 || holes.is_empty() {
         return Ok(holes.to_vec());
     }
+    let mut holes = holes.to_vec();
+    let mut closed = offset(&offset(&holes, r, tol)?, -r, tol)?;
+    for _ in 0..ROUNDS {
+        let necks = necks(&holes, &closed, rc, tol)?;
+        if necks.is_empty() {
+            break;
+        }
+        let grown = offset(&necks, wall / 2, tol)?;
+        holes = cut_holes(&holes, &grown, wall, rc, hole_min, tol)?;
+        closed = offset(&offset(&holes, r, tol)?, -r, tol)?;
+    }
     let speck = i64::from(wall) * i64::from(wall);
     let mut out = Vec::new();
-    for mut h in offset(&offset(holes, r, tol)?, -r, tol)? {
+    for mut h in closed {
         if h.is_empty() || total_area2(std::slice::from_ref(&h)) / 2 < hole_min {
             continue;
         }
@@ -608,14 +663,25 @@ pub fn round_points(
     Ok(out)
 }
 
+/// Where closing `holes` (to `closed`) joined two of them, or two ends of
+/// one, by a neck under 2·`rc` wide: the wood it took there.
+fn necks(holes: &[Shape], closed: &[Shape], rc: i32, tol: i32) -> Result<Vec<Shape>, OpError> {
+    // Anything less is what flattening leaves along an edge.
+    let least = i64::from(rc) * i64::from(rc) / 32;
+    let opened = offset(&offset(closed, -rc, tol)?, rc, tol)?;
+    let narrow = boolean(closed, &opened, Bool::Difference)?;
+    let mut taken = boolean(&narrow, holes, Bool::Difference)?;
+    taken.retain(|s| total_area2(std::slice::from_ref(s)) / 2 >= least);
+    Ok(taken)
+}
+
 /// `holes` in `sheet` tied into one piece and finished, as the field
 /// styles cut them: bridged ([`bridge_holes`]), wood left thinner than a
 /// wall round the bars cut back ([`cut_back_thin`]), and the points where
-/// holes meet rounded ([`round_points`]). Rounding can part the sheet
-/// where wood hangs on by a pinch at such a point (two holes all but
-/// touching, a pinch too small for [`cut_back_thin`] to take): the
-/// island it leaves is bridged in turn and the whole rounded again, up
-/// to [`ROUNDS`] times, since the bars are a wall wide and rounding
+/// holes meet rounded ([`round_points`], which makes a wall of the wood that
+/// hangs on by a pinch at such a point). Should rounding part the sheet all
+/// the same, the island it leaves is bridged in turn and the whole rounded
+/// again, up to [`ROUNDS`] times: the bars are a wall wide, and rounding
 /// never cuts one.
 #[expect(
     clippy::too_many_arguments,
@@ -642,7 +708,7 @@ pub fn bridge_and_round(
         } else {
             cut_back_thin(sheet, &bridged.holes, wall, rc, hole_min, tol)?
         };
-        holes = round_points(&cut, wall, hole_min, tol)?;
+        holes = round_points(&cut, wall, rc, hole_min, tol)?;
         if round + 1 == ROUNDS || boolean(sheet, &holes, Bool::Difference)?.len() <= 1 {
             break;
         }
@@ -650,7 +716,8 @@ pub fn bridge_and_round(
     Ok(holes)
 }
 
-/// How many times [`bridge_and_round`] bridges what rounding parts.
+/// How many times [`bridge_and_round`] bridges what rounding parts, and
+/// [`round_points`] cuts back holes that would join.
 pub const ROUNDS: usize = 3;
 
 #[cfg(test)]
@@ -722,6 +789,63 @@ mod tests {
     }
 
     #[test]
+    fn rounding_never_joins_two_holes_by_a_neck() {
+        // Two round holes 20 mm across, less than a wall apart. Closed as
+        // they are, those up to 2.29 mm apart would be joined by a neck, the
+        // farther the narrower; those farther yet stay as they were.
+        let at = |x: i32| {
+            let mut d = disc(10_000, 180);
+            d[0].iter_mut().for_each(|p| p.x += x);
+            d
+        };
+        let sheet = vec![square(-50_000, -50_000, 100_000)];
+        let (wall, rc, min, tol) = (2_500, 1_270, 6_000_000, 10);
+        for (apart, joined) in [(2_000, true), (2_200, true), (2_280, true), (2_300, false)] {
+            let holes = vec![at(0), at(20_000 + apart)];
+            let r = (wall - 8 * tol) / 2;
+            let closed = offset(&offset(&holes, r, tol).unwrap(), -r, tol).unwrap();
+            assert_eq!(closed.len(), if joined { 1 } else { 2 }, "{apart} apart");
+            let round = round_points(&holes, wall, rc, min, tol).unwrap();
+            assert_eq!(round.len(), 2, "{apart} apart, and joined");
+            let m = boolean(&sheet, &round, Bool::Difference).unwrap();
+            assert!(min_gap(&m, 2_500, tol).unwrap().is_empty(), "{apart} apart");
+            // A wall between those that would have been joined.
+            let between = span(&edges(&round[0]), &edges(&round[1])).len;
+            let least = if joined { 2_400.0 } else { 2_290.0 };
+            assert!(between >= least, "{apart} apart, {between} left");
+        }
+    }
+
+    #[test]
+    fn of_equally_short_bars_the_highest_is_taken() {
+        // An island in a square hole, 5 mm from every side of it but for a
+        // few µm: whichever side is nearest, it hangs from the top.
+        let sheet = vec![square(-50_000, -50_000, 100_000)];
+        for (dx, dy) in [(0, 0), (0, 8), (8, 0), (-8, 3), (3, -8)] {
+            let mut island = square(-15_000 + dx, -15_000 + dy, 30_000).remove(0);
+            island.reverse();
+            let hole = vec![square(-20_000, -20_000, 40_000).remove(0), island];
+            let front = [square(-50_000, -50_000, 100_000)];
+            for cover in [None, Some((&front[..], 1_000))] {
+                let b = bridge_holes(
+                    &sheet,
+                    std::slice::from_ref(&hole),
+                    2_500,
+                    1_300,
+                    1_000_000,
+                    100_000.0,
+                    cover,
+                    10,
+                )
+                .unwrap();
+                assert_eq!(b.bars.len(), 1);
+                let y = b.bars[0][0].iter().map(|p| p.y).max().unwrap();
+                assert!(y < -13_000, "island off by ({dx}, {dy}): a bar at {y}");
+            }
+        }
+    }
+
+    #[test]
     fn a_point_of_wood_between_two_overlapping_holes_is_rounded() {
         // Two overlapping squares, turned 45°: the hole has two notches,
         // and the wood comes to a right-angled point in each.
@@ -740,7 +864,7 @@ mod tests {
                 h[0].reverse();
             }
         }
-        let round = round_points(&holes, 2_500, 6_000_000, 10).unwrap();
+        let round = round_points(&holes, 2_500, 1_270, 6_000_000, 10).unwrap();
         let m = boolean(&sheet, &round, Bool::Difference).unwrap();
         // The grain check (1.5 × a 2.2 mm wall along x) no longer flags the
         // points.
@@ -757,12 +881,12 @@ mod tests {
     }
 
     #[test]
-    fn an_island_held_by_pinches_is_bridged_when_rounding_parts_it() {
+    fn an_island_held_by_pinches_is_held_by_walls_once_its_rounded() {
         // Two holes, each a bar with a spike reaching across at top and
-        // bottom: the wood between the bars is held only where the
-        // spikes' blunt ends (half a millimetre) nearly meet, 1 mm apart. Too small a pinch for
-        // the thin-wood pass, so the sheet looks whole, but rounding the
-        // points closes it.
+        // bottom: the wood between the bars is held only where the spikes'
+        // blunt ends (half a millimetre) nearly meet, 1 mm apart. Too small
+        // a pinch for the thin-wood pass, so the sheet looks whole, but
+        // rounding the points closes it.
         let sheet = vec![square(-50_000, -50_000, 100_000)];
         let side = |s: i32| -> Shape {
             let p = |x: i32, y: i32| Point::new(s * x, y);
@@ -789,13 +913,15 @@ mod tests {
         let (wall, rc, min, tol) = (2_500, 1_300, 6_000_000, 10);
         let holes = cut_back_thin(&sheet, &holes, wall, rc, min, tol).unwrap();
         assert_eq!(boolean(&sheet, &holes, Bool::Difference).unwrap().len(), 1);
-        // Bridged then rounded once, as before: the island falls out.
+        // It's whole, so it gets no bars; closed as it is, the island would
+        // fall out.
         let once = bridge_holes(&sheet, &holes, wall, rc, min, 1e9, None, tol).unwrap();
         assert!(once.bars.is_empty());
-        let once = round_points(&once.holes, wall, min, tol).unwrap();
-        assert_eq!(boolean(&sheet, &once, Bool::Difference).unwrap().len(), 2);
-        // Bridged again after rounding: one sheet, no thin wood, no narrow
-        // gap.
+        let r = (wall - 8 * tol) / 2;
+        let closed = offset(&offset(&holes, r, tol).unwrap(), -r, tol).unwrap();
+        assert_eq!(boolean(&sheet, &closed, Bool::Difference).unwrap().len(), 2);
+        // The spikes cut back where they'd meet: one sheet, no thin wood, no
+        // narrow gap.
         let done = bridge_and_round(&sheet, &holes, wall, rc, min, 1e9, None, tol).unwrap();
         let m = boolean(&sheet, &done, Bool::Difference).unwrap();
         assert!(connectivity(&m).is_empty(), "{} pieces", m.len());

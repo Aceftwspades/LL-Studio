@@ -16,6 +16,7 @@ use i_overlay::mesh::int::arc::ArcOptions;
 use i_overlay::mesh::int::outline::offset::IntOutlineOffset;
 use i_overlay::mesh::int::style::{IntLineJoin, IntOutlineStyle};
 use i_overlay::mesh::math::MathMode;
+use i_overlay::string::clip::{ClipRule, IntClip};
 
 /// One outer contour and its holes.
 pub type Shape = Vec<Polyline>;
@@ -78,8 +79,137 @@ pub fn arc_step(r: i64, tol: i64) -> Angle {
     Angle::from_bits(half.bits().saturating_mul(2))
 }
 
+/// How far an outline may move when it's tidied ([`tidied`]), µm: a fifth of
+/// the tolerance `tol` its curves are drawn to, and at least about what
+/// rounding its points to whole µm moves it.
+fn slack(tol: i32) -> f64 {
+    f64::from(tol / 5).max(2.0)
+}
+
+/// `shapes` with what an operation leaves on their outlines taken off, none
+/// of it moving them more than a fifth of `tol` (2 µm at least):
+///
+/// - **points that hardly bend the outline.** An offset puts a short side of
+///   its own at every corner, however little it turns, and offsetting back
+///   leaves the two ends of it a µm or so apart. So every opening or closing
+///   of a curve would double its points, and the next would take four times
+///   as long.
+/// - **hairs**, where the outline goes out and comes straight back: what's
+///   left where two edges all but coincide, each rounded to whole µm, or of
+///   the spokes [`offset`] draws. Nothing's there, but a laser would burn
+///   the line, twice.
+///
+/// Every point of the result is a point of `shapes`. A ring that's all hair
+/// goes.
+pub fn tidied(shapes: Vec<Shape>, tol: i32) -> Vec<Shape> {
+    let slack = slack(tol);
+    let tidy = |s: Shape| -> Shape {
+        let mut rings = s.into_iter().map(|r| unbent(shaved(r, slack), slack));
+        let Some(outer) = rings.next().filter(|r| r.len() > 2) else {
+            return Shape::new();
+        };
+        core::iter::once(outer)
+            .chain(rings.filter(|r| r.len() > 2))
+            .collect()
+    };
+    let all = shapes.into_iter().map(tidy);
+    all.filter(|s| !s.is_empty()).collect()
+}
+
+/// `ring` without its hairs (see [`tidied`]): the tips where it turns back
+/// along itself, within `slack`.
+fn shaved(ring: Polyline, slack: f64) -> Polyline {
+    // The tip of one: the nearer of its neighbours lies on the way to the
+    // other.
+    let tip = |a: Point, b: Point, c: Point| {
+        let (ax, ay) = (f64::from(a.x - b.x), f64::from(a.y - b.y));
+        let (cx, cy) = (f64::from(c.x - b.x), f64::from(c.y - b.y));
+        if ax * cx + ay * cy <= 0.0 {
+            return false;
+        }
+        let long = (ax * ax + ay * ay).max(cx * cx + cy * cy);
+        let across = ax * cy - ay * cx;
+        across * across <= slack * slack * long
+    };
+    let mut out: Polyline = Vec::with_capacity(ring.len());
+    for p in ring {
+        while let [.., a, b] = out[..]
+            && (b == p || tip(a, b, p))
+        {
+            out.pop();
+        }
+        if out.last() != Some(&p) {
+            out.push(p);
+        }
+    }
+    // Round the place it starts and ends.
+    let mut first = 0;
+    while let [a, b, .., y, z] = out[first..] {
+        if z == a || tip(y, z, a) {
+            out.pop();
+        } else if tip(z, a, b) {
+            first += 1;
+        } else {
+            break;
+        }
+    }
+    out.drain(..first);
+    out
+}
+
+/// `ring` without the points that hardly bend it (see [`tidied`]): each one
+/// left out is within about `slack` of the side that takes its place.
+fn unbent(ring: Polyline, slack: f64) -> Polyline {
+    let n = ring.len();
+    // A corner of its hull is always kept: start there.
+    let Some(start) = (0..n).min_by_key(|&k| (ring[k].x, ring[k].y)) else {
+        return ring;
+    };
+    let at = |k: usize| ring[(start + k) % n];
+    let cross = |a: (f64, f64), b: (f64, f64)| a.0 * b.1 - a.1 * b.0;
+    let mut out = vec![at(0)];
+    let mut from = at(0);
+    // The directions from there that pass within `slack` of every point
+    // since, and how far the farthest of those is.
+    let mut between: Option<((f64, f64), (f64, f64))> = None;
+    let mut far = 0.0_f64;
+    let mut k = 1;
+    while k <= n {
+        let p = at(k);
+        let v = (f64::from(p.x - from.x), f64::from(p.y - from.y));
+        let d = (v.0 * v.0 + v.1 * v.1).sqrt();
+        let passes = between.is_none_or(|(lo, hi)| cross(lo, v) >= 0.0 && cross(v, hi) >= 0.0);
+        if !passes || d < far - slack {
+            // The point before ends this side, and starts the next.
+            from = at(k - 1);
+            out.push(from);
+            (between, far) = (None, 0.0);
+            continue;
+        }
+        if d > slack {
+            let sin = slack / d;
+            let cos = (1.0 - sin * sin).sqrt();
+            let lo = (v.0 * cos + v.1 * sin, v.1 * cos - v.0 * sin);
+            let hi = (v.0 * cos - v.1 * sin, v.1 * cos + v.0 * sin);
+            between = Some(match between {
+                None => (lo, hi),
+                Some((l, h)) => (
+                    if cross(l, lo) > 0.0 { lo } else { l },
+                    if cross(hi, h) > 0.0 { hi } else { h },
+                ),
+            });
+            far = far.max(d);
+        }
+        k += 1;
+    }
+    // Too thin for sides of its own: as it was.
+    if out.len() < 3 { ring } else { out }
+}
+
 /// Offsets shapes by `delta` µm (positive grows material, negative shrinks it)
 /// with round joins flattened to `tol` µm. Shrinking can split or remove shapes.
+///
+/// The outline is [`tidied`] before and after.
 ///
 /// i_overlay moves each side out along its own normal, rounded to whole µm,
 /// and at a corner it takes for an inner one (where the offset folds back
@@ -96,6 +226,7 @@ pub fn offset(shapes: &[Shape], delta: i32, tol: i32) -> Result<Vec<Shape>, OpEr
     if delta == 0 {
         return Ok(shapes.to_vec());
     }
+    let shapes = &tidied(shapes.to_vec(), tol);
     let style = IntOutlineStyle::new(delta)
         .math(MathMode::Integer)
         .line_join(IntLineJoin::Round(ArcOptions {
@@ -120,7 +251,7 @@ pub fn offset(shapes: &[Shape], delta: i32, tol: i32) -> Result<Vec<Shape>, OpEr
         }
         out = drop_strays(shapes, delta, tol, out);
     }
-    Ok(out)
+    Ok(tidied(out, tol))
 }
 
 /// `res`, an offset of `shapes` by `delta`, less the rings no true offset
@@ -238,6 +369,24 @@ pub fn even_odd(rings: &[Vec<Point>]) -> Result<Vec<Shape>, OpError> {
     )))
 }
 
+/// The parts of the open `lines` inside `area`, each a line of its own; what
+/// runs along the edge of `area` is left out. A closed line is clipped as an
+/// open one that ends where it begins.
+pub fn clip_lines(lines: &[Polyline], area: &[Shape]) -> Result<Vec<Polyline>, OpError> {
+    check_range(area, 0)?;
+    check_range(&[lines.to_vec()], 0)?;
+    let area: Vec<Vec<IntPoint<i32>>> = area.iter().flat_map(|s| to_int(s)).collect();
+    let rule = ClipRule {
+        invert: false,
+        boundary_included: false,
+    };
+    let clipped = area.clip_paths(&to_int(lines), FillRule::NonZero, rule);
+    Ok(clipped
+        .into_iter()
+        .map(|l| l.into_iter().map(|p| Point::new(p.x, p.y)).collect())
+        .collect())
+}
+
 /// Total twice-area of shapes (outer positive, holes negative), exact.
 pub fn total_area2(shapes: &[Shape]) -> i64 {
     shapes.iter().flatten().map(|c| area2(c)).sum()
@@ -246,6 +395,181 @@ pub fn total_area2(shapes: &[Shape]) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Seven petals reaching `r` from the middle, in 900 sides.
+    fn petals(r: f64) -> Polyline {
+        (0..900)
+            .map(|k| {
+                let a = f64::from(k) * core::f64::consts::TAU / 900.0;
+                let far = r * (0.8 + 0.2 * libm::cos(7.0 * a));
+                #[expect(clippy::cast_possible_truncation, reason = "test points")]
+                let p = Point::new(
+                    libm::round(far * libm::cos(a)) as i32,
+                    libm::round(far * libm::sin(a)) as i32,
+                );
+                p
+            })
+            .collect()
+    }
+
+    fn points(s: &[Shape]) -> usize {
+        s.iter().flatten().map(Vec::len).sum()
+    }
+
+    #[test]
+    fn opening_and_closing_dont_multiply_the_points() {
+        let was = vec![vec![petals(100_000.0)]];
+        let mut s = was.clone();
+        for r in [1_250, 1_230, 1_210, 1_270] {
+            s = offset(&offset(&s, -r, 10).unwrap(), r, 10).unwrap();
+            s = offset(&offset(&s, r, 10).unwrap(), -r, 10).unwrap();
+        }
+        assert!(
+            points(&s) <= points(&was) * 5 / 4,
+            "{} from {}",
+            points(&s),
+            points(&was)
+        );
+        // Eight openings and closings, and still where it was.
+        let off = |a: &[Shape], b: &[Shape]| {
+            let d = boolean(a, b, Bool::Difference).unwrap();
+            offset(&d, -8, 1).unwrap().is_empty()
+        };
+        assert!(off(&s, &was) && off(&was, &s));
+    }
+
+    #[test]
+    fn tidying_keeps_every_corner_and_leaves_out_only_what_doesnt_show() {
+        let ring = petals(60_000.0);
+        // Its own points, and the same with one in the middle of every side,
+        // a µm off it.
+        let mut more = Vec::new();
+        for k in 0..ring.len() {
+            let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+            more.push(a);
+            more.push(Point::new(
+                i32::midpoint(a.x, b.x) + 1,
+                i32::midpoint(a.y, b.y),
+            ));
+        }
+        let got = tidied(vec![vec![more.clone()]], 10);
+        assert!(points(&got) <= ring.len() + 2, "{}", points(&got));
+        // A subset of the points, in their order, and none left out more
+        // than about 2 µm from the side that takes its place.
+        let kept = &got[0][0];
+        let place: Vec<usize> = kept
+            .iter()
+            .map(|p| more.iter().position(|q| q == p).unwrap())
+            .collect();
+        assert!(place.is_sorted() || place.windows(2).filter(|w| w[0] > w[1]).count() == 1);
+        for p in &more {
+            let near = (0..kept.len())
+                .map(|k| dist2_to_side(*p, kept[k], kept[(k + 1) % kept.len()]))
+                .fold(f64::MAX, f64::min);
+            assert!(near <= 2.9 * 2.9, "{p:?} is {near} µm² off");
+        }
+        // A rectangle's corners all stay, whatever its size.
+        for s in [40, 4_000, 400_000] {
+            let sq = vec![vec![vec![
+                Point::new(0, 0),
+                Point::new(s, 0),
+                Point::new(s, s),
+                Point::new(0, s),
+            ]]];
+            assert_eq!(tidied(sq.clone(), 10), sq);
+        }
+    }
+
+    #[test]
+    fn hairs_are_shaved_off() {
+        let sq = |c: i32| {
+            vec![
+                Point::new(-c, -c),
+                Point::new(c, -c),
+                Point::new(c, c),
+                Point::new(-c, c),
+            ]
+        };
+        let clean = vec![vec![sq(20_000)]];
+        // One out of its top, back a µm beside where it went; one along its
+        // right side, over and back; one at its first corner.
+        let hairy = vec![vec![vec![
+            Point::new(-20_000, -26_000),
+            Point::new(-20_000, -20_000),
+            Point::new(5_000, -20_000),
+            Point::new(5_300, -23_000),
+            Point::new(5_600, -26_000),
+            Point::new(5_301, -23_000),
+            Point::new(5_001, -20_000),
+            Point::new(20_000, -20_000),
+            Point::new(20_000, 9_000),
+            Point::new(20_001, 3_000),
+            Point::new(20_000, 20_000),
+            Point::new(-20_000, 20_000),
+        ]]];
+        let mut got = tidied(hairy.clone(), 10);
+        got[0][0].sort_by_key(|p| (p.x, p.y));
+        let mut want = clean.clone();
+        want[0][0].sort_by_key(|p| (p.x, p.y));
+        assert_eq!(got, want);
+        // So one doesn't become a finger when the wood's grown.
+        let area = |s: &[Shape]| total_area2(&offset(s, 1_000, 10).unwrap());
+        assert_eq!(area(&hairy), area(&clean));
+        // A ring that's nothing but hair goes, and its shape with it.
+        let line = vec![Point::new(0, 0), Point::new(9_000, 0), Point::new(4_000, 1)];
+        assert!(tidied(vec![vec![line.clone()]], 10).is_empty());
+        let holed = vec![vec![sq(20_000), line]];
+        assert_eq!(tidied(holed, 10).concat().len(), 1);
+    }
+
+    #[test]
+    fn lines_are_cut_off_where_they_leave_the_area() {
+        // A 100 square with a 20 square hole in its middle.
+        let sq = |c: i32, cw: bool| {
+            let mut r = vec![
+                Point::new(-c, -c),
+                Point::new(c, -c),
+                Point::new(c, c),
+                Point::new(-c, c),
+            ];
+            if !cw {
+                r.reverse();
+            }
+            r
+        };
+        let area = vec![vec![sq(50, true), sq(10, false)]];
+        let ends = |l: &Polyline| {
+            let (a, b) = (l[0], l[l.len() - 1]);
+            if (a.x, a.y) < (b.x, b.y) {
+                (a, b)
+            } else {
+                (b, a)
+            }
+        };
+        // Straight across: two pieces, the hole between them.
+        let across = vec![Point::new(-80, 0), Point::new(80, 0)];
+        let mut got = clip_lines(&[across], &area).unwrap();
+        got.sort_by_key(|l| ends(l).0.x);
+        let got: Vec<(Point, Point)> = got.iter().map(ends).collect();
+        assert_eq!(
+            got,
+            vec![
+                (Point::new(-50, 0), Point::new(-10, 0)),
+                (Point::new(10, 0), Point::new(50, 0)),
+            ]
+        );
+        // Wholly inside: one piece, its corner kept. Wholly outside: none.
+        let bent = vec![
+            Point::new(-40, -40),
+            Point::new(40, -40),
+            Point::new(40, 40),
+        ];
+        let got = clip_lines(std::slice::from_ref(&bent), &area).unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(got[0].contains(&bent[1]) && got[0].len() == 3, "{got:?}");
+        let away = vec![Point::new(60, -40), Point::new(60, 40)];
+        assert!(clip_lines(&[away], &area).unwrap().is_empty());
+    }
 
     #[test]
     fn even_odd_makes_holes_of_nested_rings_whatever_their_winding() {

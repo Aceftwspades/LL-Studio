@@ -308,16 +308,62 @@ pub fn holes_and_settings(
     (drawn, seen.into_inner())
 }
 
+/// The families whose hang hole is made here, after they've drawn what's
+/// inside their rim. None unless it's asked for, as every other family makes
+/// one unless it's told not to: pieces saved before these had one keep their
+/// cut.
+pub const HUNG_HERE: [&str; 16] = [
+    "photo",
+    "topo",
+    "kolam",
+    "regionfill",
+    "isohedral",
+    "growth",
+    "hyperbolic",
+    "deco",
+    "tracery",
+    "knot",
+    "lsystem",
+    "reaction",
+    "multigrid",
+    "maze",
+    "landscape",
+    "flow",
+];
+
 fn holes_read(
     band: &Band,
     outline: &Outline,
     ctx: &Ctx<'_>,
     seen: Option<&core::cell::RefCell<Vec<Setting>>>,
 ) -> Result<BandHoles, FamilyError> {
+    let p = Params(&band.params, seen);
+    let mut out = drawn(band, outline, ctx, &p)?;
+    if HUNG_HERE.contains(&band.family.as_str()) {
+        // A landscape fills a rectangle to its top; the rest draw in its
+        // pattern circle.
+        let d = if band.family == "landscape" {
+            outline.size().1
+        } else {
+            outline.pattern_diameter()
+        };
+        let rim = p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?;
+        let hole = p.len("hang_hole", 0, (0, rim))?;
+        out.contours.extend(crate::julia::hang(d, rim, hole));
+    }
+    Ok(out)
+}
+
+/// What `band`'s family draws, reading its settings from `p`.
+fn drawn(
+    band: &Band,
+    outline: &Outline,
+    ctx: &Ctx<'_>,
+    p: &Params<'_>,
+) -> Result<BandHoles, FamilyError> {
     // Families draw in the outline's pattern circle (a rounded rectangle's
     // inscribed circle; its corners stay solid frame).
     let d = outline.pattern_diameter();
-    let p = Params(&band.params, seen);
     let any = (0, d);
     match band.family.as_str() {
         "lace" => {
@@ -630,6 +676,7 @@ fn holes_read(
                 wall: p.len("wall", base.wall, (500, 20_000))?,
                 min_hole: p.len("min_hole", base.min_hole, (1_000, d / 4))?,
                 corner: p.len("corner", base.corner, (0, 20_000))?,
+                inset: p.len("inset", base.inset, (0, 20_000))?,
                 turn_mdeg: p.int("turn", 0, (-360_000, 360_000))?,
                 hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
             };
@@ -1000,6 +1047,7 @@ fn holes_read(
                 centre_hole: p.len("centre_hole", 0, any)?,
                 hub: p.len("hub", base.hub, (0, d / 2))?,
                 wall: p.len("wall", base.wall, (500, 20_000))?,
+                open_milli: p.count("open", base.open_milli, (100, 1_000))?,
                 min_hole: p
                     .len("min_hole", base.min_hole, (1_000, d / 4))?
                     .max(ctx.min_gap)
@@ -1629,20 +1677,16 @@ fn holes_read(
                     p.int("sun_x", 500, (0, 1_000))?,
                     p.int("sun_y", 300, (0, 1_000))?,
                 );
-                let mut out = BandHoles::default();
-                if r > 0 {
-                    let disc = crate::landscape::sun(outline, rim, sun_x, sun_y, r, wall, ctx.tol)
-                        .ok_or_else(|| {
-                            FamilyError::Geometry(
-                                "the sun doesn't fit in the window there".to_owned(),
-                            )
-                        })?;
-                    out.contours.push(disc);
+                let sun = crate::landscape::sun(outline, rim, sun_x, sun_y, r, wall, ctx.tol);
+                if r > 0 && sun.is_none() {
+                    return Err(bad("sun", "is too big for the window"));
                 }
+                let mut out = BandHoles::default();
+                out.contours.extend(sun.map(|s| s.disc()));
                 out.shapes = crate::landscape::birds(
                     outline,
                     rim,
-                    (r > 0).then_some((sun_x, sun_y, r)),
+                    sun,
                     p.count("birds", 0, (0, 9))?,
                     p.len("bird", h / 16, (0, h / 4))?,
                     ctx.min_gap,

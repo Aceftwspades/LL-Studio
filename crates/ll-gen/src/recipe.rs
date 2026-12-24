@@ -632,26 +632,59 @@ pub fn moire_mandala(
         .collect()
 }
 
+/// A plain layer, whole but for its hang hole: what the others are seen
+/// against.
+fn plain(id: u32) -> Arc<Band> {
+    let params = vec![("rim", len(MANDALA_RIM)), ("hang_hole", len(HANG_HOLE))];
+    band(id, "solid", params)
+}
+
+/// How much smaller a fractal's holes are on each layer back, all round, µm:
+/// a ledge to every layer.
+const FRACTAL_STEP: i32 = 1_500;
+
 /// A **fractal** piece (PLAN §4, M3a): the same Sierpinski carpet or
-/// triangle on every layer, one level deeper toward the back, so the front
-/// is the first level's one big hole and you look through it, and each
-/// layer's, into finer and finer levels behind: a zoom.
+/// triangle on every layer over a plain back, the front as fine as the wood
+/// allows and each layer behind it coarser. So the front's smallest holes are
+/// one layer deep, the next larger ones two, and the one in the middle goes
+/// all the way down, every hole a little smaller on each layer back: steps
+/// you look down into.
 pub fn fractal_mandala(
     layers: u32,
+    diameter: i32,
     wood: Wood,
     first_id: u32,
     kind: crate::fractal::Kind,
 ) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 6);
+    // How many levels there's room for.
+    let finest = crate::fractal::FractalSpec {
+        diameter,
+        rim: MANDALA_RIM,
+        kind,
+        wall: wood.wall,
+        ..crate::fractal::FractalSpec::carpet_260()
+    }
+    .depth_used(wood.min_gap)
+    .max(1);
     (0..n)
         .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
+            if i == 0 {
+                return (LayerRole::Back, vec![plain(first_id)]);
+            }
+            let role = if i + 1 == n {
                 LayerRole::Front
             } else {
                 LayerRole::Body
             };
+            // One level just over the back, all of them in front.
+            let t = if n > 2 {
+                f64::from(i - 1) / f64::from(n - 2)
+            } else {
+                1.0
+            };
+            let depth = 1 + round(t * f64::from(finest - 1));
+            let back = i32::try_from(n - 1 - i).unwrap_or(0);
             (
                 role,
                 vec![band(
@@ -659,12 +692,11 @@ pub fn fractal_mandala(
                     "fractal",
                     vec![
                         ("kind", ParamValue::Text(kind.name().to_owned())),
-                        // The front one level; one more per layer back
-                        // (the family stops where features get too small).
-                        ("depth", ParamValue::Int(i64::from(n - i))),
+                        ("depth", ParamValue::Int(i64::from(depth))),
+                        ("inset", len(back * FRACTAL_STEP)),
                         ("rim", len(MANDALA_RIM)),
                         ("wall", len(wood.wall)),
-                        ("hang_hole", len(4_000)),
+                        ("hang_hole", len(HANG_HOLE)),
                     ],
                 )],
             )
@@ -712,7 +744,11 @@ pub fn fractal_piece(
     wood: Wood,
     kind: crate::fractal::Kind,
 ) -> Piece {
-    piece_from(fractal_mandala(layers, wood, 100, kind), diameter, gap)
+    piece_from(
+        fractal_mandala(layers, diameter, wood, 100, kind),
+        diameter,
+        gap,
+    )
 }
 
 /// A moiré stack as a whole piece (spacer gap `gap` µm).
@@ -737,42 +773,51 @@ pub fn kumiko_piece(
     piece_from(kumiko_mandala(layers, wood, 100, pattern), diameter, gap)
 }
 
-/// A **Doyle** mandala (PLAN §4 circle packings, M3a): a Doyle spiral on
-/// every layer, a different pair of arm counts each, round windows that
-/// grow toward the front (the back whole, to the smallest hole), each
-/// turned 9° on from the layer behind.
-pub fn doyle_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+/// How far a Doyle spiral turns from the front layer to the one over the
+/// back, millidegrees: each bowl leans a little, the way the spiral winds.
+/// Past 3.5° in all, the smallest bowls' steps would go under the ones above
+/// them (a step is 0.6·(r − half a wall) in all, the lean the bowl's
+/// distance from the middle times the angle, and r is 0.17 of that).
+const DOYLE_LEAN: u32 = 3_000;
+
+/// The bowl in a Doyle spiral's middle, across, µm: it fits inside the
+/// smallest circles worth cutting, whatever the piece's size.
+const DOYLE_EYE: i32 = 20_000;
+
+/// A **Doyle** mandala (PLAN §4 circle packings, M3a): the same Doyle spiral
+/// (8 arms one way, 13 the other) on every layer over a plain back, its
+/// circles smaller on each layer back, so every one is a stepped bowl,
+/// growing outward from the middle.
+pub fn doyle_mandala(layers: u32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
-    let inner = diameter / 2 - MANDALA_RIM;
-    let arms = [(8, 13), (6, 9), (5, 8), (8, 8), (7, 11)];
     (0..n)
         .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
+            if i == 0 {
+                return (LayerRole::Back, vec![plain(first_id)]);
+            }
+            let role = if i + 1 == n {
                 LayerRole::Front
             } else {
                 LayerRole::Body
             };
-            let (p, q) = arms[usize::try_from(i).unwrap_or(0) % arms.len()];
-            let mut params = vec![
-                ("p", ParamValue::Int(p)),
-                ("q", ParamValue::Int(q)),
-                ("turn", ParamValue::Int(i64::from(i) * 9_000)),
+            // Whole in front, 2/5 of that by the back: even steps.
+            let back = n - 1 - i;
+            let open = 1_000 - 600 * back / (n - 1);
+            let eye = i64::from(DOYLE_EYE) * i64::from(open) / 1_000;
+            let params = vec![
+                ("p", ParamValue::Int(8)),
+                ("q", ParamValue::Int(13)),
+                ("open", ParamValue::Int(i64::from(open))),
+                (
+                    "turn",
+                    ParamValue::Int(i64::from(DOYLE_LEAN * back / (n - 1))),
+                ),
+                ("centre_hole", len(i32::try_from(eye).unwrap_or(0))),
+                ("hub", len(3_500)),
                 ("rim", len(MANDALA_RIM)),
                 ("wall", len(wood.wall)),
-                ("hang_hole", len(4_000)),
+                ("hang_hole", len(HANG_HOLE)),
             ];
-            if i > 0 {
-                let t = if n > 2 {
-                    f64::from(i - 1) / f64::from(n - 2)
-                } else {
-                    1.0
-                };
-                let window = round(f64::from(inner) * (0.2 + 0.5 * t));
-                params.push(("centre_hole", len(2 * window)));
-                params.push(("hub", len(HUB_RING)));
-            }
             (role, vec![band(first_id + i, "doyle", params)])
         })
         .collect()
@@ -1066,7 +1111,7 @@ pub fn bokeh_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
 
 /// A Doyle mandala as a whole piece (spacer gap `gap` µm).
 pub fn doyle_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(doyle_mandala(layers, diameter, wood, 100), diameter, gap)
+    piece_from(doyle_mandala(layers, wood, 100), diameter, gap)
 }
 
 /// An Apollonian mandala as a whole piece (spacer gap `gap` µm).
@@ -1165,6 +1210,22 @@ pub fn ornament_piece(diameter: i32, wood: Wood) -> Piece {
     p
 }
 
+/// A hang hole's size, µm.
+const HANG_HOLE: i32 = 4_000;
+
+/// Gives every layer whose pattern has no hang hole of its own
+/// ([`crate::family::HUNG_HERE`]) one at the top of its rim.
+fn with_hang_holes(piece: &mut Piece) {
+    for layer in &mut piece.layers {
+        if let Some(b) = Arc::make_mut(layer).bands.first_mut()
+            && crate::family::HUNG_HERE.contains(&b.family.as_str())
+        {
+            let key = ParamKey("hang_hole".into());
+            Arc::make_mut(b).params.insert(key, len(HANG_HOLE));
+        }
+    }
+}
+
 /// Turns off every band's own hang hole (a rectangular outline gets one at
 /// the middle of its top edge instead).
 pub fn without_hang_holes(piece: &mut Piece) {
@@ -1178,6 +1239,37 @@ pub fn without_hang_holes(piece: &mut Piece) {
         *layer = Arc::new(l);
     }
 }
+
+/// Makes a landscape's sun as much smaller as its drawn shape needs, or
+/// leaves it out where the shape has no room for one 8 mm across.
+pub fn fit_sun(piece: &mut Piece) {
+    let key = |k: &str| ParamKey(k.into());
+    let outline = piece.outline.clone();
+    let of = |b: &Band, k: &str| match b.params.get(&key(k)) {
+        Some(ParamValue::Len(v)) => v.get(),
+        Some(ParamValue::Int(v)) => i32::try_from(*v).unwrap_or(0),
+        _ => 0,
+    };
+    for layer in &mut piece.layers {
+        for b in &mut Arc::make_mut(layer).bands {
+            let r = of(b, "sun");
+            if b.family != "landscape" || r <= 0 {
+                continue;
+            }
+            let (rim, x, y, wall) = (of(b, "rim"), of(b, "sun_x"), of(b, "sun_y"), of(b, "wall"));
+            let fits =
+                |r: &i32| crate::landscape::sun(&outline, rim, x, y, *r, wall, FIT_TOL).is_some();
+            let r = core::iter::successors(Some(r), |r| Some(r * 9 / 10))
+                .take_while(|r| *r >= 4_000)
+                .find(fits)
+                .unwrap_or(0);
+            Arc::make_mut(b).params.insert(key("sun"), len(r));
+        }
+    }
+}
+
+/// How finely a drawn shape is measured for its sun, µm.
+const FIT_TOL: i32 = 20;
 
 /// The aligned through-hole motif (PLAN §5.0, backlit): a `dots` band on
 /// every layer, a ring of round holes in the rim at the same places, so
@@ -2001,13 +2093,14 @@ pub fn landscape_piece(layers: u32, w: i32, h: i32, gap: i32, wood: Wood, scene:
             h: um(h),
             r: um(6_000),
         };
+        without_hang_holes(&mut p);
     }
     p
 }
 
 fn piece_from(plan: Vec<LayerPlan>, diameter: i32, gap: i32) -> Piece {
     let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
-    Piece {
+    let mut piece = Piece {
         form: Form::ShadowBox,
         assembly: Assembly::Spaced { gap: um(gap) },
         gaps: Vec::new(),
@@ -2028,7 +2121,9 @@ fn piece_from(plan: Vec<LayerPlan>, diameter: i32, gap: i32) -> Piece {
         make: MakeOptions::default(),
         locks: std::collections::BTreeSet::new(),
         next_id: 200,
-    }
+    };
+    with_hang_holes(&mut piece);
+    piece
 }
 
 #[cfg(test)]

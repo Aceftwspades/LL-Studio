@@ -447,9 +447,12 @@ pub fn layers(
         }
         // A gap still narrower than the wood allows (two road ends a hair
         // apart) is filled: a disc of wood joining them, closed in so it
-        // meets the roads smoothly. Checked as the validator will.
+        // meets the roads smoothly. Checked as the validator will, but a
+        // little more strictly, so that nothing on the edge passes here and
+        // not there.
         for _ in 0..3 {
-            let narrow = ll_core::validate::min_gap(&cur, map.min_gap, 10).map_err(geometry)?;
+            let narrow =
+                ll_core::validate::min_gap(&cur, map.min_gap + 40, 10).map_err(geometry)?;
             if narrow.is_empty() {
                 break;
             }

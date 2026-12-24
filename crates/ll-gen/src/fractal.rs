@@ -65,6 +65,9 @@ pub struct FractalSpec {
     pub min_hole: i32,
     /// Hole corner radius.
     pub corner: i32,
+    /// How much smaller each hole is cut, all round; one left under
+    /// `min_hole` stays solid.
+    pub inset: i32,
     /// Rotation, millidegrees.
     pub turn_mdeg: i32,
     /// Hang hole diameter (0 = none), centred in the rim at the top.
@@ -82,6 +85,7 @@ impl FractalSpec {
             wall: 2_500,
             min_hole: 3_000,
             corner: 1_000,
+            inset: 0,
             turn_mdeg: 0,
             hang_hole: 4_000,
         }
@@ -182,9 +186,21 @@ fn raw_holes(spec: &FractalSpec, depth: u32) -> Vec<Vec<(f64, f64)>> {
     out
 }
 
+/// The radius of the circle inside regular polygon `h`: twice its area over
+/// the length round it.
+fn inradius(h: &[(f64, f64)]) -> f64 {
+    let (mut a2, mut round) = (0.0, 0.0);
+    for k in 0..h.len() {
+        let (p, q) = (h[k], h[(k + 1) % h.len()]);
+        a2 += p.0 * q.1 - q.0 * p.1;
+        round += libm::hypot(q.0 - p.0, q.1 - p.1);
+    }
+    if round > 0.0 { a2.abs() / round } else { 0.0 }
+}
+
 /// The holes: each fractal hole (a carpet's square as it is, a triangle's
-/// inset half a wall) with rounded corners, the hang hole, and the depth
-/// used.
+/// inset half a wall, both by [`FractalSpec::inset`]) with rounded corners,
+/// the hang hole, and the depth used.
 pub fn fractal(
     spec: &FractalSpec,
     min_gap: i32,
@@ -192,12 +208,18 @@ pub fn fractal(
 ) -> (Vec<Contour>, Vec<ll_core::ops::Shape>, u32) {
     let depth = spec.depth_used(min_gap);
     let rc = spec.corner.max(min_gap / 2 + 2 * tol);
-    let inset = match spec.kind {
-        Kind::Carpet => 0,
-        Kind::Triangle => spec.wall / 2,
-    };
+    let inset = spec.inset
+        + match spec.kind {
+            Kind::Carpet => 0,
+            Kind::Triangle => spec.wall / 2,
+        };
     let mut shapes = Vec::new();
     for h in raw_holes(spec, depth) {
+        if spec.inset > 0
+            && 2.0 * (inradius(&h) - f64::from(inset)) < f64::from(spec.min_hole.max(min_gap))
+        {
+            continue;
+        }
         let mut pts: Vec<Point> = h
             .iter()
             .map(|p| Point::new(round(p.0), round(p.1)))

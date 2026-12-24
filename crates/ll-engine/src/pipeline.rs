@@ -17,10 +17,11 @@
 
 use crate::cache::Cache;
 use crate::key::{Lod, StageInputs, StageKey, stage_key};
+use crate::places::{hang_hole, places};
 use ll_core::compose::cut_holes;
 use ll_core::flatten::{area2, flatten};
 use ll_core::geom::{Contour, Point};
-use ll_core::ops::{Bool, OpError, Shape, boolean, offset};
+use ll_core::ops::{Bool, OpError, Shape, boolean, clip_lines, offset, tidied};
 use ll_core::validate::{
     Finding, connectivity, erode_for_view, glue_coverage, glue_zone, min_gap, min_width_grain,
     outside,
@@ -626,10 +627,13 @@ enum Fill {
 }
 
 /// One band of a silhouette layer: what it fills, and where (`None`: the
-/// base pattern, everywhere this layer's tagged regions aren't).
+/// base pattern, everywhere this layer's tagged regions aren't), with the
+/// lines and areas it marks on the wood there.
 struct BandFill {
     region: Option<String>,
     fill: Fill,
+    score: Vec<Contour>,
+    engrave: Vec<Shape>,
 }
 
 /// Clips `holes` to `area`. Holes inside it stay as they are. A hole its
@@ -752,7 +756,8 @@ fn has_own_walls(one: &[Shape], grown: &[Shape], wall: i32, t: i32) -> Result<bo
 
 /// Compose for a silhouette (PLAN §8): each band's holes (drawn in a circle
 /// covering the shape) clipped to its area inside the frame, and a hang
-/// hole at the top of the shape inside the frame.
+/// hole at the top of the shape inside the frame. The lines a band scores
+/// and the areas it engraves are clipped the same.
 ///
 /// - **Base bands** (no region) fill the frame's inside, except the regions
 ///   this layer's other bands are tagged with (grown by half a wall).
@@ -773,6 +778,7 @@ fn compose_silhouette(
     o: &Outline,
     lod: Lod,
     setup: ResolvedSetup,
+    cover: Option<&[Shape]>,
 ) -> Result<LayerGeom, EvalError> {
     let t = tol(lod);
     let g = setup.min_gap;
@@ -791,10 +797,10 @@ fn compose_silhouette(
         open,
     )?;
     let wall = ll_gen::recipe::Wood::of(setup.min_width, g, setup.grain_milli).wall;
-    // Hang hole: a wall inside the top of the shape (deeper if the frame
-    // allows), with the pattern kept a wall away from it.
-    let hang = silhouette_inset(o, (frame / 2).max(RECT_HANG_HOLE / 2 + wall))
-        .and_then(|r| extreme(&r, (0, -1)));
+    // Hang hole: a wall inside the top of the shape, above its middle
+    // (deeper if the frame allows), with the pattern kept a wall away from
+    // it.
+    let hang = hang_hole(o, (frame / 2).max(RECT_HANG_HOLE / 2 + wall));
     let ring_of = |c: &Contour| {
         let mut p = flatten(c, t);
         if area2(&p) < 0 {
@@ -855,18 +861,22 @@ fn compose_silhouette(
     let mut merged: Vec<BandFill> = Vec::new();
     for b in bands {
         if let Fill::Lace(h) = &b.fill
-            && let Some(Fill::Lace(into)) = merged
+            && let Some(m) = merged
                 .iter_mut()
                 .find(|m| m.region == b.region && matches!(m.fill, Fill::Lace(_)))
-                .map(|m| &mut m.fill)
+            && let Fill::Lace(into) = &mut m.fill
         {
             into.extend(h.iter().cloned());
+            m.score.extend(b.score);
+            m.engrave.extend(b.engrave);
             continue;
         }
         merged.push(b);
     }
     let rmin = g / 2 + 2 * t;
     let mut opened: Vec<Shape> = Vec::new();
+    let mut lines: Vec<Vec<Point>> = Vec::new();
+    let mut engrave: Vec<Shape> = Vec::new();
     // Overlapping regions: a later one wins over an earlier (an eye over a
     // head), so a region's area leaves out the later ones, grown by half a
     // wall. Windows don't leave out later windows: nested windows open as
@@ -895,6 +905,16 @@ fn compose_silhouette(
         if area.is_empty() {
             continue;
         }
+        if !b.score.is_empty() {
+            let drawn: Vec<Vec<Point>> = b.score.iter().map(|c| polyline(c, t)).collect();
+            lines.extend(clip_lines(&drawn, &area)?);
+        }
+        // A texture covers the frame too, as on a round piece's rim.
+        engrave.extend(if b.region.is_some() {
+            boolean(&b.engrave, &area, Bool::Intersect)?
+        } else {
+            b.engrave
+        });
         match b.fill {
             Fill::Lace(holes) => {
                 let (h, sol) = clip_to(&holes, &area, wall, setup, t)?;
@@ -914,13 +934,75 @@ fn compose_silhouette(
             Bool::Difference,
         )?;
     }
+    // Only on wood that's left; what's too short to see goes.
+    let score = clip_lines(&lines, &material)?
+        .iter()
+        .filter(|l| length(l) >= SCORE_LEAST)
+        .filter_map(|l| open_contour(l))
+        .collect();
     Ok(LayerGeom {
+        engrave: engraved(engrave, &material, cover, t)?,
         material,
         filled: solid,
         failures,
-        score: Vec::new(),
-        engrave: Vec::new(),
+        score,
         read: Vec::new(),
+    })
+}
+
+/// The shortest scored line kept where a drawn shape cuts a pattern's lines
+/// off, µm.
+const SCORE_LEAST: f64 = 1_000.0;
+
+/// `c` as points, a closed one ending where it begins.
+fn polyline(c: &Contour, t: i32) -> Vec<Point> {
+    let mut line = flatten(c, t);
+    if c.closed
+        && let Some(&first) = line.first()
+    {
+        line.push(first);
+    }
+    line
+}
+
+/// How long the line through `points` is, µm.
+fn length(points: &[Point]) -> f64 {
+    points
+        .windows(2)
+        .map(|w| libm::hypot(f64::from(w[1].x - w[0].x), f64::from(w[1].y - w[0].y)))
+        .sum()
+}
+
+/// The open line through `points`.
+fn open_contour(points: &[Point]) -> Option<Contour> {
+    let (&start, rest) = points.split_first()?;
+    Some(Contour {
+        start,
+        segs: rest
+            .iter()
+            .map(|&to| ll_core::geom::Seg::Line { to })
+            .collect(),
+        closed: false,
+    })
+}
+
+/// The part of `engrave` that's on the wood only, 0.5 mm clear of every cut
+/// edge (a burn at the edge chars it), and not where the layer in front
+/// (`cover`) hides it.
+fn engraved(
+    engrave: Vec<Shape>,
+    material: &[Shape],
+    cover: Option<&[Shape]>,
+    t: i32,
+) -> Result<Vec<Shape>, EvalError> {
+    if engrave.is_empty() {
+        return Ok(engrave);
+    }
+    let inset = offset(material, -ENGRAVE_CLEAR, t)?;
+    let on_wood = boolean(&engrave, &inset, Bool::Intersect)?;
+    Ok(match cover {
+        Some(front) => boolean(&on_wood, front, Bool::Difference)?,
+        None => on_wood,
     })
 }
 
@@ -1042,11 +1124,13 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
                 Some(ll_model::project::ParamValue::Text(r)) => Some(r.clone()),
                 _ => None,
             };
+            let (mut score, mut engrave) = (Vec::new(), Vec::new());
             let fill = match b.family.as_str() {
                 "window" => Fill::Window,
                 "solid" => Fill::Solid,
                 _ => match draw(b) {
                     Ok(h) => {
+                        (score, engrave) = (h.score, h.engrave);
                         let mut shapes = h.shapes;
                         for c in &h.contours {
                             let mut p = flatten(c, t);
@@ -1068,7 +1152,12 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
                 failures.push("a window band needs a region".to_owned());
                 continue;
             }
-            fills.push(BandFill { region, fill });
+            fills.push(BandFill {
+                region,
+                fill,
+                score,
+                engrave,
+            });
         }
         let mut layer = compose_silhouette(
             &outline,
@@ -1079,6 +1168,7 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
             &i.outline,
             lod,
             setup,
+            ctx.cover,
         )?;
         layer.read = read;
         return Ok(layer);
@@ -1110,21 +1200,12 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
         c.material = boolean(&c.material, &shapes, Bool::Difference)?;
     }
     c.filled.extend(solid);
-    if !engrave.is_empty() {
-        // On the wood only, 0.5 mm clear of every cut edge (a burn at the
-        // edge chars it), and not where the layer in front hides it.
-        let inset = offset(&c.material, -ENGRAVE_CLEAR, tol(lod))?;
-        engrave = boolean(&engrave, &inset, Bool::Intersect)?;
-        if let Some(front) = ctx.cover {
-            engrave = boolean(&engrave, front, Bool::Difference)?;
-        }
-    }
     Ok(LayerGeom {
+        engrave: engraved(engrave, &c.material, ctx.cover, tol(lod))?,
         material: c.material,
         filled: c.filled,
         failures,
         score,
-        engrave,
         read,
     })
 }
@@ -1289,14 +1370,7 @@ pub const PIN_HOLE: i32 = 3_100;
 /// PLAN §6.5), clear of the hang hole at the top and the label at the bottom.
 pub fn pin_centres(outline: &Outline) -> Vec<Point> {
     if matches!(outline, Outline::Silhouette { .. }) {
-        // Inside the frame, toward 0° and 150° (lower left).
-        let Some(ring) = silhouette_inset(outline, SPACER.1) else {
-            return Vec::new();
-        };
-        return [(1_000, 0), (-866, 500)]
-            .into_iter()
-            .filter_map(|d| extreme(&ring, d))
-            .collect();
+        return places(outline).pins;
     }
     // In the pattern circle's rim (inside a rectangle's frame too).
     let r = f64::from(outline.pattern_diameter() / 2 - SPACER.1);
@@ -1336,7 +1410,7 @@ pub(crate) fn disc(c: Point, r: i32) -> Contour {
 /// and between the spacers, inset like the spacers.
 pub fn label_centre(outline: &Outline) -> Option<Point> {
     if matches!(outline, Outline::Silhouette { .. }) {
-        return silhouette_inset(outline, SPACER.1).and_then(|r| extreme(&r, (0, 1)));
+        return places(outline).label;
     }
     Some(Point::new(0, outline.size().1 / 2 - SPACER.1))
 }
@@ -1351,14 +1425,7 @@ impl StageInputs for ConstructIn {
 pub fn spacer_centres(outline: &Outline) -> Vec<Point> {
     let inset = SPACER.1;
     if matches!(outline, Outline::Silhouette { .. }) {
-        // The inset shape's extreme points toward the four diagonals.
-        let Some(ring) = silhouette_inset(outline, inset) else {
-            return Vec::new();
-        };
-        return [(1, -1), (1, 1), (-1, 1), (-1, -1)]
-            .into_iter()
-            .filter_map(|d| extreme(&ring, d))
-            .collect();
+        return places(outline).spacers;
     }
     let (x, y) = match *outline {
         Outline::Circle { diameter } => {
@@ -1775,7 +1842,11 @@ fn s_profiles(i: &ProfilesIn, _: Lod) -> Result<Output, EvalError> {
     Ok(Output::Setup(resolve_profiles(i)))
 }
 fn s_compose(i: &ComposeIn, lod: Lod) -> Result<Output, EvalError> {
-    compose(i, lod).map(Output::Layer)
+    let mut layer = compose(i, lod)?;
+    // A window's edge and the hills on it, say, all but coincide: no hair
+    // between them reaches the laser.
+    layer.material = tidied(layer.material, tol(lod));
+    Ok(Output::Layer(layer))
 }
 fn s_erode(i: &ErodeIn, lod: Lod) -> Result<Output, EvalError> {
     erode(i, lod).map(Output::Cover)

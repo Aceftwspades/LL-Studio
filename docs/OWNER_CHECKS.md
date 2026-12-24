@@ -188,3 +188,12 @@ says why it matters and what to report. Remove an item once it's answered.
     by clicking its name, and drop a project file on the window. Export
     two pieces and check each has its own folder. Say if anything asked
     when it shouldn't, or didn't when it should.
+29. **A piece in a shape of your own, and the new steps.** Make a small
+    piece (150 mm, 3 or 4 layers) in a shape that isn't the same left
+    and right: an animal, a letter, a leaf. Hang it on one nail by its
+    hang hole and say whether it hangs level, and whether the spacers
+    stay hidden from the front. Then cut a Doyle spirals or a Fractal
+    piece (120 to 150 mm, 4 layers): say whether the steps down into the
+    holes show well at arm's length, whether the smallest holes come out
+    clean, and whether the laser runs its curves more smoothly than in
+    files from an earlier build (they have far fewer points).

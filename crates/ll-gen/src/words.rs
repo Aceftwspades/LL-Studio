@@ -297,6 +297,11 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
         ("doyle", "p") => w("Arms", "Turning one way", Count),
         ("doyle", "q") => w("Crossing arms", "Turning the other way", Count),
         ("doyle", "scale") => w("Scale", "Grows or shrinks the whole spiral", Percent),
+        ("doyle", "open") => w(
+            "Opening",
+            "Each hole's size. Smaller on the layers behind makes stepped bowls",
+            Percent,
+        ),
 
         ("dotfield", "dot") => w("Middle dots", "Across", Length),
         ("dotfield", "dot_edge") => w("Edge dots", "Across", Length),
@@ -317,6 +322,11 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
 
         ("fractal", "kind") => w("Fractal", "", Name),
         ("fractal", "depth") => w("Detail", "Fewer steps where they'd be too small", Count),
+        ("fractal", "inset") => w(
+            "Step in",
+            "How much smaller each hole is, all round. More on the layers behind makes steps",
+            Length,
+        ),
 
         ("julia", "c") => w("Set", "One by name, or x,y", Name),
         ("julia", "form") => w("Cut as", "", Name),

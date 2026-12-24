@@ -283,10 +283,10 @@ fn scaled(r: &Recipe, size: i32) -> Option<Scaled> {
     Some((all(&s.points), k(s.w.get()), k(s.h.get()), regions))
 }
 
-/// A style's piece: `layers` layers in a circle `d` µm across (`size` the
-/// whole piece's, which a landscape fills); `None` for a photo, which
-/// needs its picture.
-fn styled(style: Style, layers: u32, d: i32, size: i32, rect: bool, wood: Wood) -> Option<Piece> {
+/// A style's piece: `layers` layers in a circle `d` µm across; a landscape
+/// fills the whole piece, `scene` µm wide and high (round when the height is
+/// 0). `None` for a photo, which needs its picture.
+fn styled(style: Style, layers: u32, d: i32, scene: (i32, i32), wood: Wood) -> Option<Piece> {
     let gap = GAP;
     Some(match style {
         Style::Vortex => recipe::vortex_piece(layers, d, gap, wood),
@@ -331,7 +331,7 @@ fn styled(style: Style, layers: u32, d: i32, size: i32, rect: bool, wood: Wood) 
         Style::Topo => recipe::topo_piece(layers, d, gap, wood),
         Style::Lsystem => recipe::lsystem_piece(layers, d, gap, wood, crate::lsystem::Preset::Tree),
         Style::Landscape => {
-            let (w, h) = if rect { (d, size) } else { (size, 0) };
+            let (w, h) = scene;
             recipe::landscape_piece(layers, w, h, gap, wood, recipe::Scene::default())
         }
         Style::Photo => return None,
@@ -367,7 +367,12 @@ pub fn make(r: &Recipe, wood: Wood) -> Option<Piece> {
         let photo = crate::topo::Heights::decode(r.photo.as_deref()?)?;
         recipe::photo_piece(r.layers, size, GAP, wood, &photo)
     } else {
-        let mut piece = styled(style, r.layers, d, size, r.rect, wood)?;
+        let scene = match &shape {
+            Some((_, w, h, _)) => (*w, *h),
+            None if r.rect => (d, size),
+            None => (size, 0),
+        };
+        let mut piece = styled(style, r.layers, d, scene, wood)?;
         if let Some((points, w, h, regions)) = shape {
             // The frame hides the spacers on a layered piece (the
             // mandalas' rim).
@@ -384,6 +389,7 @@ pub fn make(r: &Recipe, wood: Wood) -> Option<Piece> {
                 regions: Arc::new(regions),
             };
             recipe::without_hang_holes(&mut piece);
+            recipe::fit_sun(&mut piece);
         } else if r.rect {
             piece.outline = Outline::RoundedRect {
                 w: um(d),
