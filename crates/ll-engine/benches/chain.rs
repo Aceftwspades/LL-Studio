@@ -91,7 +91,7 @@ fn chain(c: &mut Criterion) {
     g.bench_function("cold_full", |b| {
         b.iter(|| {
             Evaluator::new(1 << 30)
-                .evaluate(black_box(&stack(30_000)), &p, Lod::Full)
+                .evaluate(black_box(&stack(30_000)), p, Lod::Full)
                 .map(|e| e.issues.len())
         });
     });
@@ -100,13 +100,13 @@ fn chain(c: &mut Criterion) {
         ("front_edit_full", Lod::Full),
     ] {
         let mut ev = Evaluator::new(1 << 30).with_meshes();
-        let _ = ev.evaluate(&stack(30_000), &p, lod);
+        let _ = ev.evaluate(&stack(30_000), p, lod);
         let mut twist = 30_000;
         g.bench_function(name, |b| {
             b.iter(|| {
                 // A new twist each time: always a cache miss for the front layer.
                 twist += 37;
-                ev.evaluate(black_box(&stack(twist)), &p, lod)
+                ev.evaluate(black_box(&stack(twist)), p, lod)
                     .map(|e| e.computed.len())
             });
         });
@@ -129,7 +129,7 @@ fn escape_time(c: &mut Criterion) {
     g.bench_function("julia_tunnel_cold_full", |b| {
         b.iter(|| {
             Evaluator::new(1 << 30)
-                .evaluate(black_box(&piece), &p, Lod::Full)
+                .evaluate(black_box(&piece), p, Lod::Full)
                 .map(|e| e.issues.len())
         });
     });
@@ -138,7 +138,7 @@ fn escape_time(c: &mut Criterion) {
     g.bench_function("chladni_stack_cold_full", |b| {
         b.iter(|| {
             Evaluator::new(1 << 30)
-                .evaluate(black_box(&chladni), &p, Lod::Full)
+                .evaluate(black_box(&chladni), p, Lod::Full)
                 .map(|e| e.issues.len())
         });
     });
@@ -189,10 +189,12 @@ fn warm_coordinator() -> Coordinator {
             machine: "atomstack-a20-pro".into(),
             stock_by_layer: std::collections::BTreeMap::new(),
             laser_software: LaserSoftware::LightBurn,
+            wood: None,
+            stain: None,
         }),
     };
     let mut coord = Coordinator::new(Document::new(project));
-    let first = coord.handle_guarded(Msg::SetProfiles(profiles()));
+    let first = coord.handle_guarded(Msg::SetProfiles(profiles().into()));
     drop(drain(&mut coord, first));
     coord
 }

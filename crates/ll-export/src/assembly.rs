@@ -8,8 +8,8 @@
 
 use crate::svg::write::{d_attr, mm};
 use ll_core::geom::Contour;
-use ll_model::profiles::{LaserSoftware, LaserSource};
-use ll_model::words::count;
+use ll_model::profiles::{Calibration, LaserSoftware, LaserSource, MaterialProfile};
+use ll_model::words::{all_of, count, without_thickness};
 use std::fmt::Write as _;
 
 /// One layer's glue-dot map: where glue goes on its top face before the next
@@ -46,6 +46,52 @@ pub struct StackLayer {
     pub role: String,
     /// The pattern, in words.
     pub pattern: String,
+    /// Which of the sheet's woods it's cut from.
+    pub wood: usize,
+}
+
+/// A wood the piece is cut from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wood {
+    /// Its name.
+    pub name: String,
+    /// Whether its values come from a test cut.
+    pub calibrated: bool,
+    /// Its dust is a known sensitiser.
+    pub sensitiser: bool,
+    /// Solid wood (boards move with the season: acclimate them).
+    pub solid: bool,
+    /// Each operation's settings for it ([`Cutter::settings`]; the SVG
+    /// carries no speeds: this is how they reach the program).
+    pub settings: Vec<String>,
+}
+
+impl Wood {
+    /// `m`, as `cutter` cuts it.
+    #[must_use]
+    pub fn of(m: &MaterialProfile, cutter: &Cutter) -> Self {
+        let calibrated = matches!(m.calibration, Calibration::Tested(_));
+        Self {
+            name: m.name.clone(),
+            calibrated,
+            sensitiser: m.sensitiser,
+            solid: m.grain_factor_milli > 1_000,
+            settings: cutter.settings(m.speed_um_s, m.passes, calibrated),
+        }
+    }
+}
+
+/// What to set for `woods`: first the operations they're all set alike for,
+/// said once, then by each one's name those it has settings of its own for.
+/// (For one wood that's all of them, and nothing after.)
+#[must_use]
+pub fn settings(woods: &[Wood]) -> (&[String], Vec<(&str, &[String])>) {
+    let first: &[String] = woods.first().map_or(&[], |w| &w.settings);
+    let alike = |k: &usize| woods.iter().all(|w| w.settings.get(*k) == first.get(*k));
+    let n = (0..first.len()).take_while(alike).count();
+    let own = woods.iter().filter(|w| w.settings.len() > n);
+    let own = own.map(|w| (w.name.as_str(), &w.settings[n..]));
+    (&first[..n], own.collect())
 }
 
 /// Everything the assembly sheet shows.
@@ -55,12 +101,8 @@ pub struct Sheet {
     pub title: String,
     /// Size and assembly, e.g. "260 mm, 7 layers, spaced 6 mm".
     pub summary: String,
-    /// Material name.
-    pub material: String,
-    /// Whether the material's values come from a test cut.
-    pub calibrated: bool,
-    /// The material's dust is a known sensitiser.
-    pub sensitiser: bool,
+    /// What it's cut from: the piece's own wood, then any other a layer has.
+    pub woods: Vec<Wood>,
     /// Cut files in cut order.
     pub files: Vec<CutFile>,
     /// Estimated total cutting time, in words (empty: not shown).
@@ -75,15 +117,10 @@ pub struct Sheet {
     pub finish: Vec<String>,
     /// Spaced (seal both faces of each layer) rather than glued.
     pub spaced: bool,
-    /// Each operation's settings from the material ([`Cutter::settings`];
-    /// the SVG carries no speeds: this is how they reach the program).
-    pub settings: Vec<String>,
     /// Materials and parts (empty: not shown).
     pub bom: Vec<crate::bom::Line>,
     /// The stack seen from the side (None: not drawn).
     pub side: Option<Side>,
-    /// Cut from solid wood (boards move with the season: acclimate them).
-    pub solid_wood: bool,
     /// What cuts them: its light, its program and its air.
     pub cutter: Cutter,
     /// App version.
@@ -367,26 +404,35 @@ code{{font-family:ui-monospace,Consolas,monospace;font-size:13px}} footer{{color
 </style></head><body>\n",
         t = esc(&s.title)
     );
+    let known = |w: &Wood| {
+        let state = if w.calibrated {
+            "calibrated"
+        } else {
+            "estimated values: do a test cut to firm them up"
+        };
+        format!("{} ({state})", esc(&w.name))
+    };
     let _ = writeln!(
         o,
-        "<h1>{}</h1>\n<p class=\"sub\">{} · {}{}</p>",
+        "<h1>{}</h1>\n<p class=\"sub\">{} · {}</p>",
         esc(&s.title),
         esc(&s.summary),
-        esc(&s.material),
-        if s.calibrated {
-            " (calibrated)"
-        } else {
-            " (estimated values: do a test cut to firm them up)"
-        }
+        s.woods.iter().map(known).collect::<Vec<_>>().join(", ")
     );
 
     o.push_str("<h2>Before you cut</h2>\n");
-    if s.sensitiser {
+    let bad: Vec<String> = s
+        .woods
+        .iter()
+        .filter(|w| w.sensitiser)
+        .map(|w| esc(without_thickness(&w.name)))
+        .collect();
+    if !bad.is_empty() {
         let _ = writeln!(
             o,
             "<div class=\"warn\"><strong>{} dust and smoke can cause allergic reactions.</strong> \
 Vent the laser outdoors or use an enclosure with an exhaust.</div>",
-            esc(&s.material)
+            all_of(&bad)
         );
     }
     let _ = writeln!(
@@ -432,16 +478,26 @@ score, holes, outlines last. The steps below say how to import the files.</div>"
         o.push_str("</table>\n");
     }
 
-    if !s.settings.is_empty() {
+    let several = s.woods.len() > 1;
+    if s.woods.iter().any(|w| !w.settings.is_empty()) {
         let _ = writeln!(
             o,
-            "<h2>Settings in {}</h2>\n<ul>",
+            "<h2>Settings in {}</h2>",
             crate::adapter::name(s.cutter.software)
         );
-        for l in &s.settings {
-            let _ = writeln!(o, "<li>{}</li>", esc(l));
+        let list = |o: &mut String, lines: &[String]| {
+            if !lines.is_empty() {
+                let lines: Vec<String> = lines.iter().map(|l| esc(l)).collect();
+                let _ = writeln!(o, "<ul>\n<li>{}</li>\n</ul>", lines.join("</li>\n<li>"));
+            }
+        };
+        let (alike, own) = settings(&s.woods);
+        list(&mut o, alike);
+        // (The file names say which sheets are of another wood.)
+        for (wood, lines) in own {
+            let _ = writeln!(o, "<p><strong>For {}</strong></p>", esc(wood));
+            list(&mut o, lines);
         }
-        o.push_str("</ul>\n");
     }
 
     o.push_str("<h2>Cut, in this order</h2>\n<table><tr><th>#</th><th>File</th><th>On the sheet</th><th>Time</th></tr>\n");
@@ -471,11 +527,17 @@ score, holes, outlines last. The steps below say how to import the files.</div>"
     o.push_str("<p>The front layer comes first: it is the most detailed, so a failed cut wastes only one sheet.</p>\n");
 
     if !s.layers.is_empty() {
-        o.push_str("<h2>Stack, back to front</h2>\n<table><tr><th>Layer</th><th></th><th>Pattern</th></tr>\n");
+        let head = if several { "<th>Wood</th>" } else { "" };
+        let _ = writeln!(
+            o,
+            "<h2>Stack, back to front</h2>\n<table><tr><th>Layer</th><th></th><th>Pattern</th>{head}</tr>"
+        );
         for l in &s.layers {
+            let wood = s.woods.get(l.wood).filter(|_| several);
+            let wood = wood.map_or_else(String::new, |w| format!("<td>{}</td>", esc(&w.name)));
             let _ = writeln!(
                 o,
-                "<tr><td>{}</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td>{}</td><td>{}</td><td>{}</td>{wood}</tr>",
                 l.number,
                 esc(&l.role),
                 esc(&l.pattern)
@@ -490,7 +552,7 @@ score, holes, outlines last. The steps below say how to import the files.</div>"
         o.push_str("\n<p>Front at the top. Spacer stacks (dashed) hold the gaps; the depth is to scale.</p>\n");
     }
 
-    if s.solid_wood {
+    if s.woods.iter().any(|w| w.solid) {
         o.push_str("<div class=\"note\"><strong>Solid wood moves with the season.</strong> Let the boards acclimate at least 7 days in the room the piece will hang in, cut all the layers in one session, and glue up the same day, so they move together.</div>\n");
     }
     if !s.glue_maps.is_empty() {
@@ -573,13 +635,31 @@ mod tests {
         air: true,
     };
 
+    fn walnut() -> Wood {
+        Wood {
+            name: "Walnut 3 mm".into(),
+            calibrated: false,
+            sensitiser: true,
+            solid: true,
+            settings: A20.settings(4_000, 2, false),
+        }
+    }
+
+    fn ply() -> Wood {
+        Wood {
+            name: "Ply 3 mm".into(),
+            calibrated: true,
+            sensitiser: false,
+            solid: false,
+            settings: A20.settings(8_000, 1, true),
+        }
+    }
+
     fn sheet() -> Sheet {
         Sheet {
             title: "Mandala <test>".into(),
             summary: "260 mm, 7 layers, spaced 6 mm".into(),
-            material: "Walnut 3 mm".into(),
-            calibrated: false,
-            sensitiser: true,
+            woods: vec![walnut()],
             files: vec![CutFile {
                 name: "01_mandala_L7of7-FRONT.svg".into(),
                 contents: "L7of7-FRONT".into(),
@@ -590,12 +670,12 @@ mod tests {
                 number: 1,
                 role: "Back".into(),
                 pattern: "flower".into(),
+                wood: 0,
             }],
             steps: vec!["1. Glue the spacers.".into()],
             glue_maps: Vec::new(),
             finish: vec!["100%".into()],
             spaced: true,
-            settings: A20.settings(4_000, 2, false),
             bom: vec![crate::bom::Line::new(
                 crate::bom::Fab::Buy,
                 "3 mm dowel",
@@ -610,7 +690,6 @@ mod tests {
                 gaps: Vec::new(),
                 diffuser: Some(18_000),
             }),
-            solid_wood: true,
             app_version: "0.0.0".into(),
             engine: "abcd1234".into(),
         }
@@ -625,10 +704,7 @@ mod tests {
             "no scripts or links"
         );
         assert!(h.contains("Mandala &lt;test&gt;"), "escaped");
-        assert!(
-            h.contains("Walnut 3 mm dust and smoke"),
-            "sensitiser warning"
-        );
+        assert!(h.contains("Walnut dust and smoke"), "sensitiser warning");
         assert!(h.contains("OD5+"), "safety on every job");
         assert!(h.contains("01_mandala_L7of7-FRONT.svg"));
         assert!(
@@ -650,12 +726,52 @@ mod tests {
         assert!(h.contains(">39 mm</text>"), "the depth");
         assert!(h.contains(">diffuser</text>") && h.contains(">front 3</text>"));
         assert!(h.contains("acclimate at least 7 days"));
-        let ply = html(&Sheet {
+        let flat = html(&Sheet {
             side: None,
-            solid_wood: false,
+            woods: vec![ply()],
             ..sheet()
         });
-        assert!(!ply.contains("From the side") && !ply.contains("acclimate"));
+        assert!(!flat.contains("From the side") && !flat.contains("acclimate"));
+    }
+
+    /// Each wood has settings of its own: a walnut front cut as fast as the
+    /// ply behind it doesn't come free.
+    #[test]
+    fn every_wood_of_a_piece_has_its_settings_and_its_warnings() {
+        let one = html(&sheet());
+        assert!(one.contains("Walnut 3 mm (estimated values: do a test cut to firm them up)</p>"));
+        assert!(!one.contains("<th>Wood</th>") && !one.contains("For Walnut"));
+        let front = StackLayer {
+            number: 2,
+            role: "Front".into(),
+            pattern: "rosette".into(),
+            wood: 1,
+        };
+        let two = html(&Sheet {
+            woods: vec![ply(), walnut()],
+            layers: vec![sheet().layers[0].clone(), front],
+            ..sheet()
+        });
+        assert!(two.contains(
+            "Ply 3 mm (calibrated), Walnut 3 mm (estimated values: do a test cut to firm them up)</p>"
+        ));
+        let at = |what: &str| {
+            let found = two.find(what);
+            assert!(found.is_some(), "no {what}");
+            found
+        };
+        // What's alike for both is there once, before either.
+        assert_eq!(two.matches("00 Engrave").count(), 1);
+        assert_eq!(two.matches("01 Score").count(), 1);
+        assert!(at("01 Score") < at("For Ply 3 mm"));
+        assert!(at("For Ply 3 mm") < at("Holes (red): 8 mm/s × 1 pass"));
+        assert!(at("Holes (red): 8 mm/s × 1 pass") < at("For Walnut 3 mm"));
+        assert!(at("For Walnut 3 mm") < at("Holes (red): 4 mm/s × 2 passes"));
+        assert!(two.contains("<td>1</td><td>Back</td><td>flower</td><td>Ply 3 mm</td>"));
+        assert!(two.contains("<td>2</td><td>Front</td><td>rosette</td><td>Walnut 3 mm</td>"));
+        // Only the walnut's dust, and only its boards.
+        assert!(two.contains("<strong>Walnut dust and smoke"));
+        assert!(two.contains("acclimate at least 7 days"));
     }
 
     #[test]
@@ -691,7 +807,10 @@ mod tests {
         assert!(k40.eyes().contains("10,600 nm") && !k40.eyes().contains("445"));
         let h = html(&Sheet {
             cutter: k40,
-            settings: k40.settings(10_000, 1, false),
+            woods: vec![Wood {
+                settings: k40.settings(10_000, 1, false),
+                ..walnut()
+            }],
             ..sheet()
         });
         assert!(h.contains("10,600 nm") && !h.contains("445–455"));
@@ -787,8 +906,7 @@ mod tests {
     #[test]
     fn calm_materials_get_no_dust_warning() {
         let h = html(&Sheet {
-            sensitiser: false,
-            calibrated: true,
+            woods: vec![ply()],
             ..sheet()
         });
         assert!(!h.contains("allergic"));

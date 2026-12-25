@@ -17,6 +17,7 @@ use ll_core::geom::Point;
 use ll_core::ops::{Bool, boolean, clip_lines, total_area2};
 use ll_engine::key::Lod;
 use ll_engine::pipeline::{Evaluation, Evaluator, ProfilesIn};
+use ll_engine::stock::{Board, Stock, walls};
 use ll_gen::choice::{self, Leap};
 use ll_gen::recipe::Wood;
 use ll_gen::style::Style;
@@ -81,6 +82,8 @@ fn project(piece: Piece) -> Arc<Project> {
             machine: ll_export::builtins::DEFAULT_MACHINE.into(),
             stock_by_layer: BTreeMap::new(),
             laser_software: LaserSoftware::LightBurn,
+            wood: None,
+            stain: None,
         }),
     })
 }
@@ -115,7 +118,7 @@ fn evaluated_on(material: &str, piece: &Piece) -> Evaluation {
     let b = ll_export::builtins::builtins().expect("built-in profiles");
     let wood = b.material(material).expect("a built-in wood");
     Evaluator::new(1 << 28)
-        .evaluate(piece, &ProfilesIn::new(wood, 3_000), Lod::Full)
+        .evaluate(piece, ProfilesIn::new(wood, 3_000), Lod::Full)
         .expect("evaluates")
 }
 
@@ -369,6 +372,42 @@ fn every_style_fits_the_smallest_rectangle() {
         let piece = ll_gen::style::make(&r, wood).expect("every style is made at every size");
         let what = format!("{material} {}", style.id());
         faults(&what, &evaluated_on(material, &piece))
+    });
+}
+
+/// A front in walnut and a back in oak, on ply: each layer is made for its
+/// own wood and checked for it, and they still go together.
+#[test]
+fn every_style_works_in_three_woods() {
+    let styles: Vec<Style> = Style::ALL.into_iter().collect();
+    none_wrong(2, &styles, |style| {
+        let b = ll_export::builtins::builtins().expect("built-in profiles");
+        let wood = |id: &str| b.material(id).expect("a built-in wood");
+        let (ply, walnut) = (wood("ply-3mm-20w"), wood("walnut-3mm-20w"));
+        let mut r = recipe("round", style.id(), 4.min(*style.layers().end()));
+        if *style == Style::Photo {
+            r.photo = Some(ll_gen::photo::sample_portrait().encode().into());
+        }
+        let board = Board {
+            thickness: 3_000,
+            along_x: true,
+        };
+        let asks = board.of(ply);
+        let make = |wood| ll_gen::style::make(&r, wood);
+        let piece = make(walls(&asks)).expect("every style is made");
+        let front = piece.layers.len() - 1;
+        let stock = Stock::new(
+            ply,
+            (0..=front).map(|i| match i {
+                0 => Some(wood("oak-3mm-20w")),
+                _ => (i == front).then_some(walnut),
+            }),
+        );
+        let piece = stock.made(asks, piece, style.in_step(), make);
+        let e = Evaluator::new(1 << 28)
+            .evaluate(&piece, stock.profiles(asks, &piece), Lod::Full)
+            .expect("evaluates");
+        faults(&format!("oak, ply and walnut {}", style.id()), &e)
     });
 }
 

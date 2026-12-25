@@ -912,7 +912,7 @@ mod tests {
     fn the_stack_exports_and_lints() {
         let p = stack_piece(6_000);
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let sheet = export(&p, &e, &BTreeSet::new()).unwrap().unwrap();
         assert_eq!(
@@ -931,7 +931,7 @@ mod tests {
             p.assembly = Assembly::Glued;
             p.make.glue_map = glue_map;
             let e = Evaluator::new(64 << 20)
-                .evaluate(&p, &profiles(), Lod::Full)
+                .evaluate(&p, profiles(), Lod::Full)
                 .unwrap();
             assert!(e.layers[0].glue.is_some() && e.layers[1].glue.is_none());
             let acks = e.issues.iter().map(|i| i.id).collect();
@@ -952,7 +952,7 @@ mod tests {
         let mut p = stack_piece(6_000);
         p.assembly = Assembly::Glued;
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let maps = glue_maps(&p, &e);
         assert_eq!(maps.len(), 1, "the back layer only");
@@ -969,7 +969,7 @@ mod tests {
     fn the_stack_sheet_bytes_are_pinned() {
         let p = stack_piece(6_000);
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let sheet = export(&p, &e, &BTreeSet::new()).unwrap().unwrap();
         let svg = write(&sheet.doc);
@@ -1013,7 +1013,7 @@ mod tests {
     fn coarse_evaluations_never_export() {
         let p = stack_piece(6_000);
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Coarse)
+            .evaluate(&p, profiles(), Lod::Coarse)
             .unwrap();
         assert_eq!(
             export(&p, &e, &BTreeSet::new()).unwrap().unwrap_err(),
@@ -1025,7 +1025,7 @@ mod tests {
     fn notes_block_until_each_is_acknowledged() {
         let p = stack_piece(24_000);
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let mut acks: BTreeSet<IssueId> = BTreeSet::new();
         assert_eq!(
@@ -2610,8 +2610,8 @@ pub fn export_sheets_with(
 
 /// [`export_sheets_with`] for a piece cut from more than one wood: each
 /// layer is cut with its own wood's kerf, on that wood's sheets
-/// ([`plan_sheets_woods`]). Evaluate the piece with the strictest rules of
-/// the woods used, so every layer is checked for its own wood or harder.
+/// ([`plan_sheets_woods`]). Evaluate the piece with each layer's own rules
+/// ([`crate::stock::Stock::profiles`]).
 pub fn export_sheets_woods(
     piece: &Piece,
     eval: &Evaluation,
@@ -2980,7 +2980,7 @@ mod nested_tests {
         let mut p = stack_piece(6_000);
         p.make.tabs = true;
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let sheets = export_sheets(&p, &e, &BTreeSet::new(), (140_000, 140_000))
             .unwrap()
@@ -3019,7 +3019,7 @@ mod nested_tests {
     fn hold_down_marks_sit_in_the_waste_corners() {
         let p = stack_piece(6_000);
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let sheets = export_sheets(&p, &e, &BTreeSet::new(), (304_800, 304_800))
             .unwrap()
@@ -3053,7 +3053,7 @@ mod nested_tests {
         p.assembly = Assembly::Glued;
         p.make.fence = true;
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let acks = e.issues.iter().map(|i| i.id).collect();
         let sheets = export_sheets(&p, &e, &acks, (304_800, 304_800))
@@ -3094,7 +3094,7 @@ mod nested_tests {
         let stock = (304_800, 304_800);
         assert!(crate::frame_print::screwed_back(&p, stock, 3_000));
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
         let sheets = export_sheets(&p, &e, &acks, stock).unwrap().unwrap();
@@ -3163,7 +3163,7 @@ mod nested_tests {
         p.make.frame_back = true;
         let stock = (304_800, 304_800);
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
         let sheets = export_sheets(&p, &e, &acks, stock).unwrap().unwrap();
@@ -3253,7 +3253,7 @@ mod nested_tests {
             None
         );
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
         let sheets = export_sheets(&p, &e, &acks, stock).unwrap().unwrap();
@@ -3298,7 +3298,7 @@ mod nested_tests {
     fn a_front_in_another_wood_gets_its_own_sheets_and_kerf() {
         let p = stack_piece(6_000);
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
         let stock = (304_800, 304_800);
@@ -3384,7 +3384,7 @@ mod nested_tests {
     fn the_bom_counts_what_was_nested_and_what_to_buy() {
         let p = stack_piece(6_000);
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
         let stock = (304_800, 304_800);
@@ -3413,7 +3413,7 @@ mod nested_tests {
         g.assembly = Assembly::Glued;
         g.make.fence = true;
         let e = Evaluator::new(64 << 20)
-            .evaluate(&g, &profiles(), Lod::Full)
+            .evaluate(&g, profiles(), Lod::Full)
             .unwrap();
         let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
         let sheets = export_sheets(&g, &e, &acks, stock).unwrap().unwrap();
@@ -3432,7 +3432,7 @@ mod nested_tests {
     fn offcuts_take_the_small_parts_only_when_that_saves_a_sheet() {
         let p = stack_piece(6_000);
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
         let spacers = |v: &[NestedSheet]| {
@@ -3543,7 +3543,7 @@ mod nested_tests {
         let stock = (100_000 + 2 * MARGIN + 4_000, 120_000 + 2 * MARGIN + 4_000);
         assert!(corner_locators(&p, stock));
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let acks: BTreeSet<_> = e.issues.iter().map(|i| i.id).collect();
         let sheets = export_sheets(&p, &e, &acks, stock).unwrap().unwrap();
@@ -3686,7 +3686,7 @@ mod nested_tests {
         assert!(!fenced(&p, stock));
         let k = fence_segments(&p, stock).unwrap();
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let acks = e.issues.iter().map(|i| i.id).collect();
         let sheets = export_sheets(&p, &e, &acks, stock).unwrap().unwrap();
@@ -3725,7 +3725,7 @@ mod nested_tests {
     fn the_stack_nests_front_first_with_spacers_after() {
         let p = stack_piece(6_000);
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         // A sheet that takes one 120 mm layer at a time.
         let sheets = export_sheets(&p, &e, &BTreeSet::new(), (140_000, 140_000))
@@ -3748,7 +3748,7 @@ mod nested_tests {
     fn a_piece_bigger_than_the_stock_is_refused() {
         let p = stack_piece(6_000);
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         assert!(matches!(
             export_sheets(&p, &e, &BTreeSet::new(), (100_000, 100_000)).unwrap(),

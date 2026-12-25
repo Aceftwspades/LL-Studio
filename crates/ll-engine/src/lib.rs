@@ -34,6 +34,7 @@ pub mod sign;
 pub mod soundwave;
 pub mod stages;
 pub mod starmap;
+pub mod stock;
 pub mod streetmap;
 pub mod tiles;
 pub mod wled;

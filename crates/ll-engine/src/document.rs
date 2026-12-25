@@ -295,6 +295,7 @@ mod tests {
                 piece: Arc::new(ll_gen::style::make(&recipe, Wood::PLY).unwrap()),
                 recipe: Arc::new(recipe),
                 name: None,
+                stain: None,
                 keep: Keep::YOURS,
             }
         };
@@ -408,7 +409,11 @@ mod tests {
         assert_eq!(of(&t), [first, second]);
         // An earlier one comes back as a step of its own.
         let design = t.document().history.entries[0].design();
-        let back = Change::Draw(Edit::Restore { design, name: None });
+        let back = Change::Draw(Edit::Restore {
+            design,
+            name: None,
+            stain: None,
+        });
         assert!(matches!(t.change(&back), EditOutcome::Applied(_)));
         assert_eq!((seed(&t), t.depth()), (first, (2, 0)));
         assert_eq!(t.change(&back), EditOutcome::NoOp, "it's there now");

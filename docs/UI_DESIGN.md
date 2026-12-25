@@ -142,7 +142,7 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 | **Tile set** (M3a) | Tiles: "Penrose kite & dart ▾ · Edge 40 mm · Count 40 (≈ 25 kites + 15 darts; the tiling sets the ratio)" · Use: **Wall art** (shared cut edges ☑, back board) / Puzzle (spares, tray, solution card) · Markings | Pieces (shape, count, spares) | Set · Sheets ("Arranging pieces… 62%") |
 
 - **Assembly** is chosen in New piece for forms that have one (Shadow box), and is editable in Piece type & assembly. Its details (spacers, frame, jig, LEDs, printed parts) live in **Make**.
-- **Changing laser or wood mid-project** re-runs the checks and shows a summary toast ("Kerf changed: 3 notes resolved, 1 new"). It never silently alters the geometry.
+- **Changing laser or wood mid-project** re-runs the checks. It never silently alters the geometry: where walls are too thin for the new wood, a button offers to thicken them. (*Not built:* a summary of what it did to the notes, "Kerf changed: 3 notes resolved, 1 new".)
 
 ### 3.4 Per-milestone UI scope
 **Rule:** families appear in Family ▾ by their own `since`. Everything listed below declares `since`; nothing from a later row is visible.
@@ -245,8 +245,10 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 - The write-back emits `Intent::SaveTestResults`.
 ### 3.7 Job setup
 No popover: each setting is where its choice is made.
-- **Design → Wood and finish** (`app/wood.rs`): the wood (one for all layers), a front layer in another wood, the measured thickness, "Grain runs ↔ / ↕" (solid wood), the sheet you have (12 × 12 in, others that fit your laser's bed, or your own size; "Turn the sheet"), the stain plan, and the test-cut results form.
-- **Preferences → Laser**: the laser, its program and its air assist. Choosing a laser keeps your wood if there's a profile for it on that laser, and takes the nearest one otherwise.
+- **What's the piece's own** is saved with it and undone like any other change: its wood, the layers in another, and the stain plan (`app/stock.rs`, `ll_engine::stock`). **The laser and the board** (thickness, grain, sheet size) are the workshop's: the same for every piece.
+- **Design → Wood and finish** (`app/wood.rs`): the piece's wood, with a line for each layer in another; the measured thickness, "Grain runs ↔ / ↕" (solid wood), the sheet you have (12 × 12 in, others that fit your laser's bed, or your own size; "Turn the sheet"), the stain plan, and the test-cut results form.
+- **Inspector → Wood**: the piece's, or one of the layer's own; the arrow beside it goes back to the piece's. The layer's row names it, without its thickness. **New piece → Wood**: what it'll be made for and cut from.
+- **Preferences → Laser**: the laser, its program and its air assist. Choosing a laser keeps your wood if there's a profile for it on that laser, and takes the nearest one otherwise. The open piece goes by that laser's settings for its own woods. One it has none for is named in Wood and finish, with what the piece is worked out for instead and a button that settles for it; the project isn't changed until that's pressed.
 - **A sheet larger than the laser's bed is said at the setting**, with a button for one that fits ("Turn the sheet", "Use 400 × 400 mm sheets"). A piece too large for the sheet is said in the Sheets view and in Cut it.
 - *Not built:* "Warnings off · [Turn on]" for untested woods, the calibration state beside each wood.
 ### 3.8 Checks
@@ -338,7 +340,7 @@ Every control emits `Edit::SetMake` (ARCHITECTURE §3).
   - **Also write:** LightBurn project, G-code, mock-up picture;
   - **Export sheets**, and under it **The steps at the laser** (Cut it).
 - **After an export:** a short report, one line each: how many sheets and how long they take, "Cut them in the order of their numbers", the assembly sheet's name, printed parts, the picture; a notice with **Show** opens the folder.
-- **Cut it** (a view on the canvas toolbar, `app/cut_it.rs`): before you start; then each sheet with its wood, how it lies, its file, and speed × passes per LightBurn layer. **Estimated values show "~".** The SVG carries no speeds, so this is how the right settings reach LightBurn.
+- **Cut it** (a view on the canvas toolbar, `app/cut_it.rs`): before you start; then the laser program's settings, what's alike for every wood once and each wood's own speed × passes after it; then each sheet with its wood, how it lies and its file. **Estimated values show "~".** The SVG carries no speeds, so this is how the right settings reach LightBurn.
 - **Safety step 0:** always shown; the glasses are for this laser's own light, and it lists the sensitiser woods actually in the job.
 - **K40 Whisperer selected:** "K40 Whisperer orders cuts itself: heat spreading and extra release passes are lost."
 - **File names** follow the PLAN §7.2 pattern, numbered in cut order, in a folder per piece (`ll_io::exports`).
@@ -530,10 +532,10 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
 - **Spacing:** 4 / 8 / 12 / 16 / 24; controls 26 pt high; radius 6, windows 10; 1 pt borders.
 - **Interface size:** 80–200 % in eight steps (Preferences, the palette, Ctrl Alt + / − / 0).
 - **Canvas** (`ll_render::flat`, `app/canvas.rs`):
-  - every layer in **its own wood**: its colour, grain running as it lies on the sheet, edges browned by the laser, and its stain when there's a plan
+  - every layer in **its own wood**: its colour, grain running as it lies on the sheet, edges browned by the laser, and its stain when there's a plan. 3D has the same colours where the light falls (`ll_render::look` undoes what its light and tone map would do to them)
   - **soft shadows** from each layer on the ones behind, wider the deeper they fall, and each layer a little darker than the one before it, so a stack in one wood still reads as a stack
   - a backlit piece glows from behind
-  - Sheets: the sheet's outline and number, each part in place, the cut lines crisp at any zoom
+  - Sheets: each sheet in the wood it's cut from, its number and what's on it underneath, each part in place, the cut lines crisp at any zoom
   - without wgpu, egui draws the same shapes flat
 - **Motion:** 100–150 ms `animate_bool`; a **Reduced motion** preference, defaulting from Windows `SPI_GETCLIENTAREAANIMATION` (windows crate) [V].
 
@@ -598,7 +600,7 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
 
 ## 10. Implementation notes (egui 0.37)
 - **Structure (as built):**
-  - `ll-app/src/app.rs`: the app's state and its frame; `app/`: a file per part of the screen: `home`, `first_run`, `new_piece` with `gallery`, `preview` and `cost`, `pictures` (the small ones), `bars` (top and status bar), `piece`, `wood`, `make`, `export`, `layers` (list and inspector), `checks`, `canvas` and `front` (a piece from the front, for it, New piece and the small pictures), `view3d`, `cut_it`, `rail` (narrow windows), `window`, `notices`, `palette`, `prefs`, `tools` with a file per tool, `import`, `map`, `subject`, `document` (files, prompts, shortcuts)
+  - `ll-app/src/app.rs`: the app's state and its frame; `app/`: a file per part of the screen: `home`, `first_run`, `new_piece` with `gallery`, `preview` and `cost`, `pictures` (the small ones), `bars` (top and status bar), `piece`, `wood`, `make`, `export`, `layers` (list and inspector), `checks`, `canvas` and `front` (a piece from the front, for it, New piece and the small pictures), `view3d`, `stock` (what the piece is cut from), `cut_it`, `rail` (narrow windows), `window`, `notices`, `palette`, `prefs`, `tools` with a file per tool, `import`, `map`, `subject`, `document` (files, prompts, shortcuts)
   - plus `theme.rs`, `icon.rs`, `controls.rs`; the words for every pattern's settings are in `ll_gen::words`, beside the patterns
 - **Pattern:**
   - panels read the immutable **ViewModel** (ARCHITECTURE §12) and return **`Vec<Edit>` / `Vec<Intent>`**
@@ -651,7 +653,8 @@ Every interactive control reads a ViewModel or ShellState field and emits an Edi
 | Issue drawer | [Cut as is] / [Undo check] | `issues`, `document.acks` | `Intent::Ack`, `Intent::Unack` |
 | Canvas toolbar | mode / fit / zoom | UI-local view state | `Intent::ViewChange` (no model change) |
 | Status bar | laser / board chips, [Cancel] | `estimates`, `jobs` | opens Job setup, `Intent::Cancel(scope)` |
-| Job setup | laser ▾, wood per layer ▾, board thickness, grain, [Turn on] warnings | `document.project.setup`, `calibration` | `Edit::{SetMachine, SetStock, SetGrainAxis}`, shell `SaveProfile` (measured thickness), `Intent::SetWarningSkip` |
+| Design · Wood and finish; Inspector | the piece's wood ▾, a layer's own ▾, stain ▾ | `document.project.setup` | `Edit::{SetWood, SetStock, SetStain}`; the engine is told what each layer's wood asks for (`Msg::SetProfiles`) |
+| Job setup | laser ▾, board thickness, grain, sheet, [Turn on] warnings | shell settings, `calibration` | shell (the laser through its wood's profile), `Intent::SetWarningSkip` |
 | Make | assembly, spacers, pins, fence, labels, tabs, glue | `piece.make`, `sheets` | `Edit::SetAssembly`, `Edit::SetMake` |
 | Export | laser software ▾, [Test cut …], [Use estimates], ☐ don't ask, groups, folder, [Export] | `export_plan`, `calibration` | `Edit::SetLaserSoftware`, `Intent::StartTestCut`, `Intent::SetWarningSkip`, `Intent::Export(ExportOptions)` |
 | Recovery | Restore / Open save / Discard / Start without restoring | `ShellState.recovery` | shell `Restore`, `OpenSaved`, `Discard`, `SkipRecovery` |

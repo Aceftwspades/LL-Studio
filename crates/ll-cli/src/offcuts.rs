@@ -32,7 +32,6 @@ pub(crate) fn after_run(
     used_from: &[Offcut],
     sheets: &[SheetFile],
     dir_written: &str,
-    material: &str,
     thickness: i32,
 ) -> Vec<String> {
     let Some(dir) = crate::out::profile_dir() else {
@@ -46,18 +45,13 @@ pub(crate) fn after_run(
         .iter()
         .map(|s| ll_io::offcuts::Written {
             path: format!("{dir_written}/{}", s.name),
+            material: s.material.clone(),
             size: (s.doc.width_um, s.doc.height_um),
             offcut: s.offcut.and_then(|i| used_from.get(i)).cloned(),
             free: s.free.clone(),
         })
         .collect();
-    let (used, added) = ll_io::offcuts::update(
-        &mut all,
-        &written,
-        &crate::out::today(),
-        material,
-        thickness,
-    );
+    let (used, added) = ll_io::offcuts::update(&mut all, &written, &crate::out::today(), thickness);
     if let Err(e) = ll_io::offcuts::save(&dir, &all) {
         return vec![format!("offcuts not saved: {e}")];
     }

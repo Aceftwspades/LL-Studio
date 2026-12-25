@@ -6,7 +6,7 @@
 
 use super::notices::Do;
 use super::pattern::shown;
-use super::{App, keys, place_word};
+use super::{App, keys, place_word, wood};
 use crate::controls::{BESIDE, Controls, IconButton, Tone, hover, known_by, number};
 use crate::icon::Icon;
 use crate::theme::{self, colors};
@@ -25,7 +25,7 @@ use ll_model::ids::{ElementPath, LayerId, PathSeg};
 use ll_model::issue::Severity;
 use ll_model::project::{Band, Layer, LockTarget, ParamKey, ParamValue};
 use ll_model::units::Um;
-use ll_model::words::count;
+use ll_model::words::{count, without_thickness};
 use std::sync::Arc;
 
 /// The most layers a piece can have.
@@ -261,10 +261,17 @@ impl App {
         let size = vec2(ui.available_width(), ROW);
         let (rect, row) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let name = format!("{} {}", i + 1, place_word(i, n));
-        let pattern = pattern_words(layer);
+        let mut pattern = pattern_words(layer);
+        // (Its wood's name in full, for who points at it or has it read out.)
+        let mut whole = pattern.clone();
+        if let Some(wood) = self.doc.project.setup.stock_by_layer.get(&layer.id) {
+            let wood = self.wood_name(wood);
+            pattern.push_str(&format!(" · {}", without_thickness(&wood)));
+            whole.push_str(&format!(", {wood}"));
+        }
         let chosen = self.selected == i;
         row.widget_info(|| {
-            let words = format!("{name}, {pattern}");
+            let words = format!("{name}, {whole}");
             WidgetInfo::selected(Role::Button, ui.is_enabled(), chosen, words)
         });
         if row.clicked() || row.drag_started() {
@@ -353,7 +360,7 @@ impl App {
         p.galley(pos2(left, y + 9.0 - galley.size().y / 2.0), galley, faint);
         // Galleys keep the colour they were laid out in unless it's left to
         // the painter, as here.
-        let mut about = format!("{name}: {pattern}");
+        let mut about = format!("{name}: {whole}");
         if !found.is_empty() {
             about.push_str(&format!("\n{} (see Checks below)", found.join(", ")));
         }
@@ -485,11 +492,15 @@ impl App {
     /// The selected layer's patterns and their settings.
     fn inspector(&mut self, ui: &mut Ui, i: usize, n: usize, layer: &Arc<Layer>) {
         let changed = self.doc.project.since_made(layer) == Since::Changed;
-        let part = changed.then_some(Part::Layer);
+        let back = changed.then_some(Edit::PutBack {
+            layer: layer.id,
+            part: Part::Layer,
+        });
         let what = format!("layer {}", i + 1);
-        self.with_way_back(ui, (layer.id, "layer"), (part, &what), |_, ui| {
+        self.with_way_back(ui, (layer.id, "layer"), (back, &what), |_, ui| {
             ui.heading(format!("Layer {} · {}", i + 1, place_word(i, n)));
         });
+        self.layer_wood(ui, n, layer.id);
         if layer.bands.is_empty() {
             ui.weak("No pattern: the piece's whole shape, uncut.");
             return;
@@ -499,6 +510,50 @@ impl App {
         }
         for band in &layer.bands {
             self.band_rows(ui, layer.id, band);
+        }
+    }
+
+    /// The wood the layer is cut from: the piece's, or one of its own.
+    fn layer_wood(&mut self, ui: &mut Ui, n: usize, layer: LayerId) {
+        const PIECES: &str = "The piece's wood";
+        const ABOUT: &str = "The wood of this layer alone, say a walnut front on ply. It's checked for what that wood can hold, and gets a sheet of its own, cut with that wood's kerf, speed and passes";
+        let own = self.doc.project.setup.stock_by_layer.get(&layer).cloned();
+        if n < 2 && own.is_none() {
+            return;
+        }
+        let pieces = self.stock().map(|s| s.own().id.clone());
+        // The piece's by name only where it was chosen by name.
+        let woods: Vec<(String, String, String)> = self
+            .woods_here()
+            .filter(|m| pieces.as_ref() != Some(&m.id) || own.as_ref() == Some(&m.id))
+            .map(|m| (m.id.clone(), m.name.clone(), wood::state_words(m)))
+            .collect();
+        let back = own
+            .is_some()
+            .then_some(Edit::SetStock { layer, stock: None });
+        let to = self.with_way_back(ui, (layer, "wood"), (back, "its wood"), |app, ui| {
+            let mut to = None;
+            ui.row("Wood", |ui, id| {
+                let name = own.as_ref().map(|w| app.wood_name(w));
+                let name = name.unwrap_or_else(|| PIECES.to_owned());
+                let combo = ComboBox::from_id_salt("layer_wood").selected_text(name);
+                let r = ui.pick(combo, |ui| {
+                    if ui.selectable_label(own.is_none(), PIECES).clicked() {
+                        to = Some(None);
+                    }
+                    for (wood, name, state) in &woods {
+                        let r = ui.selectable_label(own.as_ref() == Some(wood), name);
+                        if r.on_hover_text(state).clicked() {
+                            to = Some(Some(wood.clone()));
+                        }
+                    }
+                });
+                r.response.labelled_by(id).on_hover_text(ABOUT);
+            });
+            to
+        });
+        if let Some(stock) = to.filter(|t| *t != own) {
+            self.send_edit(Edit::SetStock { layer, stock });
         }
     }
 
@@ -554,7 +609,8 @@ impl App {
         });
         ui.add_space(2.0);
         let known = (layer, (band.id.get(), "its pattern".to_owned()));
-        self.with_way_back(ui, known, (part, "its pattern"), |app, ui| {
+        let back = part.map(|part| Edit::PutBack { layer, part });
+        self.with_way_back(ui, known, (back, "its pattern"), |app, ui| {
             if offered {
                 ui.row("Pattern", |ui, id| {
                     if by_chance(family) {
@@ -585,9 +641,12 @@ impl App {
             let yours = made
                 .as_ref()
                 .is_some_and(|w| w.params.get(&key) != band.params.get(&key));
-            let part = yours.then(|| Part::Setting(band.id, key.clone()));
+            let back = yours.then(|| Edit::PutBack {
+                layer,
+                part: Part::Setting(band.id, key.clone()),
+            });
             let known = (layer, (band.id.get(), key.0.clone()));
-            let to = self.with_way_back(ui, known, (part, words.name), |app, ui| {
+            let to = self.with_way_back(ui, known, (back, words.name), |app, ui| {
                 app.setting_row(ui, family, &key, &value, range, &words)
             });
             if let Some(v) = to {
@@ -601,14 +660,15 @@ impl App {
         }
     }
 
-    /// Lays `add` out, and at its right end, where `part` of the layer was
-    /// changed by hand, a button that puts it back as the recipe made it.
-    /// `what` names it; `known` tells it from everything else in the layer.
+    /// Lays `add` out, and at its right end, for what was changed by hand, a
+    /// button for the way `back`: as the recipe made it, or the piece's own
+    /// wood. `what` names it; `known` tells it from everything else in the
+    /// layer.
     fn with_way_back<R>(
         &mut self,
         ui: &mut Ui,
         (layer, known): (LayerId, impl std::hash::Hash + std::fmt::Debug),
-        (part, what): (Option<Part>, &str),
+        (back, what): (Option<Edit>, &str),
         add: impl FnOnce(&mut Self, &mut Ui) -> R,
     ) -> R {
         let side = BESIDE + 8.0;
@@ -619,7 +679,7 @@ impl App {
             let id = ui.scope_id().with("way back");
             let held = ui.input(|i| i.pointer.any_down());
             let before = ui.data(|d| d.get_temp::<bool>(id));
-            let room = before.filter(|_| held).unwrap_or(part.is_some());
+            let room = before.filter(|_| held).unwrap_or(back.is_some());
             ui.data_mut(|d| d.insert_temp(id, room));
             let got = ui.scope(|ui| {
                 if room {
@@ -628,7 +688,7 @@ impl App {
                 }
                 add(self, ui)
             });
-            if let Some(part) = part.filter(|_| room) {
+            if let Some(back) = back.filter(|_| room) {
                 let tall = ui.spacing().interact_size.y;
                 let line = got.response.rect;
                 // A row's label and box are at the top of what may be more.
@@ -638,10 +698,14 @@ impl App {
                 let b = IconButton::new(Icon::ARROW_COUNTER_CLOCKWISE, &name)
                     .small()
                     .color(colors(ui).accent[0]);
-                let about = "Changed by you. Click to put it back as the recipe made it";
+                let about = if matches!(back, Edit::SetStock { .. }) {
+                    "A wood of its own. Click to cut it from the piece's again"
+                } else {
+                    "Changed by you. Click to put it back as the recipe made it"
+                };
                 let mut end = ui.new_child(UiBuilder::new().id_salt("button").max_rect(at));
                 if end.add(b).on_hover_text(about).clicked() {
-                    self.send_edit(Edit::PutBack { layer, part });
+                    self.send_edit(back);
                 }
             }
             got.inner

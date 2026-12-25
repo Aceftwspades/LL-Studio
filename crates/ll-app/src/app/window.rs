@@ -241,7 +241,10 @@ impl App {
             Window::Import => "Import layers".to_owned(),
             Window::Preferences => "Preferences".to_owned(),
             Window::Keys => "Keyboard shortcuts".to_owned(),
-            Window::Results => format!("Test-cut results · {}", self.wood_name()),
+            Window::Results => {
+                let wood = self.results.as_ref().map(|(id, _)| self.wood_name(id));
+                format!("Test-cut results · {}", wood.unwrap_or_default())
+            }
         }
     }
 
@@ -395,7 +398,7 @@ mod tests {
     fn open(h: &mut Screen, w: Window) {
         let app = h.state_mut();
         match w {
-            Window::Results => app.enter_results(),
+            Window::Results => app.enter_results(app.material.clone()),
             Window::Subject => {
                 app.new.photo = "/nowhere/photo.png".to_owned();
                 app.pick_subject();

@@ -41,7 +41,8 @@ Status: v3, 2026-11-21, frozen after round 17. Round 16 added the "UI word" colu
 | **fit ladder** | Fit ladder | inlay test cut: insert/pocket pairs at stepped gaps |
 | **registration pins** | registration pins | dowel holes in hidden areas that line up layers |
 | **H_i** | hidden area | part of layer i covered by the layers in front, eroded for viewing angle in spaced mode |
-| **JobSetup** | Job setup | the laser, wood per layer and board for this project |
+| **JobSetup** | — | what a project is cut from: the laser, the piece's wood, the layers in another, and the stain plan |
+| **Stock** (`ll_engine::stock`) | wood | the same with the laser's settings for each: what the checks, the files, the times and the pictures go by |
 | **FirstCutProgress** | Your first cut | the guided first-run sequence: test cut → ornament → mandala |
 | **ShellState** | — | app state outside a project: Home, recents, preferences, recovery |
 | **form** | **piece type** (used in UI: "Piece type & assembly") | shadow box, ornament, lamp shade, inlay, tile set |

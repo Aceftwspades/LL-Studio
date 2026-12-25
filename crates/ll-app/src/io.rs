@@ -12,7 +12,7 @@ use ll_export::svg::write::{Document as SvgDocument, write};
 use ll_io::atomic::write_atomic;
 use ll_io::exports::Export;
 use ll_io::names::{free_name, safe_name};
-use ll_io::user_profiles::load;
+use ll_io::user_profiles::{Problem, load};
 use ll_model::project::Document;
 use ll_model::words::count;
 use std::collections::BTreeMap;
@@ -39,14 +39,23 @@ pub(crate) fn picture_shelf() -> Option<ll_io::shelf::Shelf> {
     Some(ll_io::shelf::Shelf::new(dir, CAP))
 }
 
-/// Built-in profiles with the user's on top.
-pub(crate) fn profiles() -> Result<Builtins, String> {
+/// Built-in profiles with the user's on top; and the user's that can't be
+/// used, with why, a line each.
+pub(crate) fn profiles() -> Result<(Builtins, Vec<String>), String> {
+    profiles_with(profile_dir().filter(|_| !cfg!(test)).as_deref())
+}
+
+/// [`profiles`], the user's being those in `dir`.
+fn profiles_with(dir: Option<&Path>) -> Result<(Builtins, Vec<String>), String> {
     let mut b = builtins().map_err(|e| e.to_string())?;
-    if let Some(d) = profile_dir().filter(|_| !cfg!(test)) {
-        let u = load(&d);
+    let mut skipped = Vec::new();
+    if let Some(d) = dir {
+        let u = load(d);
         b.overlay(&u.machines, &u.materials, &u.stocks);
+        let line = |p: &Problem| format!("{}: {}", p.path.display(), p.why);
+        skipped = u.problems.iter().map(line).collect();
     }
-    Ok(b)
+    Ok((b, skipped))
 }
 
 /// The LL Studio folder (projects, and a folder for each piece's files)
@@ -214,18 +223,14 @@ pub(crate) fn offcuts_for(material: &str, thickness: i32) -> Vec<ll_model::offcu
 
 /// Records what the sheets just written leave and use (never in tests):
 /// (offcuts used, offcuts added).
-pub(crate) fn save_offcuts(
-    written: &[ll_io::offcuts::Written],
-    material: &str,
-    thickness: i32,
-) -> (usize, usize) {
+pub(crate) fn save_offcuts(written: &[ll_io::offcuts::Written], thickness: i32) -> (usize, usize) {
     let Some(dir) = profile_dir().filter(|_| !cfg!(test)) else {
         return (0, 0);
     };
     let Ok(mut all) = ll_io::offcuts::load(&dir) else {
         return (0, 0);
     };
-    let r = ll_io::offcuts::update(&mut all, written, &today(), material, thickness);
+    let r = ll_io::offcuts::update(&mut all, written, &today(), thickness);
     match ll_io::offcuts::save(&dir, &all) {
         Ok(()) => r,
         Err(_) => (0, 0),
@@ -706,6 +711,26 @@ mod tests {
     fn doc(name: &str) -> Document {
         let piece = ll_gen::recipe::ornament_piece(80_000, ll_gen::recipe::Wood::PLY);
         crate::app::document_of(piece, name)
+    }
+
+    /// Settings you measured that can't be read are said, not left out
+    /// without a word.
+    #[test]
+    fn a_profile_that_cant_be_read_is_named() {
+        let dir = PathBuf::from(default_export_dir());
+        let (all, none) = profiles_with(Some(&dir)).unwrap();
+        assert!(none.is_empty(), "{none:?}");
+        let mut m = all.material("ply-3mm-20w").unwrap().clone();
+        m.min_width = ll_model::units::Um::new_checked(2_300).unwrap();
+        let good = ll_io::user_profiles::save(&dir, &m).unwrap();
+        let bad = good.with_file_name("walnut-3mm-20w.ron");
+        std::fs::write(&bad, "(name: \"Walnut").unwrap();
+        let (all, skipped) = profiles_with(Some(&dir)).unwrap();
+        let mine = all.material("ply-3mm-20w").unwrap();
+        assert_eq!(mine.min_width.get(), 2_300);
+        assert!(all.material("walnut-3mm-20w").is_some(), "the built-in one");
+        assert_eq!(skipped.len(), 1, "{skipped:?}");
+        assert!(skipped[0].starts_with(&bad.display().to_string()));
     }
 
     #[test]

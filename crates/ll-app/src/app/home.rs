@@ -296,13 +296,12 @@ impl Step<'_> {
 impl App {
     /// Opens a sample: a copy to change, with nothing to save until it is.
     fn open_sample(&mut self, s: Sample) {
-        self.open_piece(Opening::sample(s.make(self.wood())));
+        self.open_piece(Opening::sample(s.make(self.usual_walls())));
     }
 
-    /// The day the wood in use was tested with the test cut.
+    /// The day the usual wood was tested with the test cut.
     fn tested(&self) -> Option<String> {
-        let b = self.profiles.as_ref()?;
-        match &b.material(&self.material)?.calibration {
+        match &self.usual()?.calibration {
             Calibration::Tested(day) => Some(day.clone()),
             Calibration::Estimated => None,
         }
@@ -388,11 +387,7 @@ impl App {
         let laser = self
             .laser()
             .map_or("No laser profile".to_owned(), |m| m.name.clone());
-        let wood = self
-            .profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material))
-            .map_or(String::new(), |m| m.name.clone());
+        let wood = self.wood_name(&self.material);
         let known = match self.tested() {
             Some(day) => format!("tested {day}"),
             None => "estimated".to_owned(),
@@ -524,7 +519,7 @@ impl App {
                 io::save_shell(&self.shell);
             }
             Some(Go::Save) => self.save_test_file(),
-            Some(Go::Enter) => self.enter_results(),
+            Some(Go::Enter) => self.enter_results(self.material.clone()),
             Some(Go::Open(s)) => self.open_sample(s),
             None => {}
         }
@@ -534,7 +529,7 @@ impl App {
     pub(super) fn save_test_file(&mut self) {
         match io::write_test_cut(&self.export_dir) {
             Ok(path) => {
-                let entry = (self.material.clone(), io::today());
+                let entry = (self.wood_at_hand(), io::today());
                 if !self.shell.pending_tests.contains(&entry) {
                     self.shell.pending_tests.push(entry);
                     io::save_shell(&self.shell);
@@ -558,11 +553,7 @@ impl App {
             if first && *id == self.material {
                 continue;
             }
-            let name = self
-                .profiles
-                .as_ref()
-                .and_then(|b| b.material(id))
-                .map_or(id.clone(), |m| m.name.clone());
+            let name = self.wood_name(id);
             ui.add_space(if enter.is_none() { 12.0 } else { 6.0 });
             ui.horizontal(|ui| {
                 ui.notice(Tone::Info, format!("{name}: test cut saved {day}"));
@@ -580,9 +571,7 @@ impl App {
             io::save_shell(&self.shell);
         }
         if let Some(id) = enter {
-            self.material = id;
-            self.send_profiles();
-            self.enter_results();
+            self.enter_results(id);
         }
     }
 

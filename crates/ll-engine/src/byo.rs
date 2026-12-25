@@ -251,7 +251,7 @@ mod tests {
         );
         assert_eq!(b.piece.outline.size(), (120_000, 120_000));
         let e = Evaluator::new(1 << 28)
-            .evaluate(&b.piece, &profiles(), Lod::Full)
+            .evaluate(&b.piece, profiles(), Lod::Full)
             .unwrap_or_else(|e| unreachable!("{e:?}"));
         let area =
             |i: usize| ll_core::ops::total_area2(&e.layers[i].written.written().material) / 2;
@@ -282,7 +282,7 @@ mod tests {
         .unwrap_or_else(|e| unreachable!("{e}"));
         assert!(b.notes[0].contains("18 mm"), "{:?}", b.notes);
         let e = Evaluator::new(1 << 28)
-            .evaluate(&b.piece, &profiles(), Lod::Full)
+            .evaluate(&b.piece, profiles(), Lod::Full)
             .unwrap_or_else(|e| unreachable!("{e:?}"));
         let area =
             |i: usize| ll_core::ops::total_area2(&e.layers[i].written.written().material) / 2;
@@ -317,7 +317,7 @@ mod tests {
             )
             .unwrap_or_else(|e| unreachable!("{e}"));
             let e = Evaluator::new(1 << 28)
-                .evaluate(&b.piece, &profiles(), Lod::Full)
+                .evaluate(&b.piece, profiles(), Lod::Full)
                 .unwrap_or_else(|e| unreachable!("{e:?}"));
             let m = e.layers[0].written.written().material.clone();
             (m.len(), ll_core::ops::total_area2(&m) / 2_000_000)
@@ -348,7 +348,7 @@ mod tests {
         );
         let hidden = |p: &Piece| -> Vec<usize> {
             let e = Evaluator::new(1 << 28)
-                .evaluate(p, &profiles(), Lod::Full)
+                .evaluate(p, profiles(), Lod::Full)
                 .unwrap_or_else(|e| unreachable!("{e:?}"));
             e.issues
                 .iter()

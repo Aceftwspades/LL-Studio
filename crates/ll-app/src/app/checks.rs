@@ -233,7 +233,10 @@ impl App {
             }
         }
         let one = found.places.len() == 1;
-        let words = match (found.code, self.limits()) {
+        // What the wood the layer is cut from asks for.
+        let layer = self.doc.project.piece.layers.get(found.layer);
+        let limits = self.limits().zip(layer).map(|(l, layer)| *l.of(layer.id));
+        let words = match (found.code, limits) {
             (IssueCode::ThinWall, Some(p)) => {
                 let walls = if one { "A wall" } else { "Walls" };
                 let least = mm(p.min_width);

@@ -13,7 +13,8 @@ use ll_engine::coordinator::{Msg, Update};
 use ll_engine::document::{GestureId, Timeline};
 use ll_engine::export::{NestedSheet, PartKind};
 use ll_engine::key::Lod;
-use ll_engine::pipeline::{Evaluation, ProfilesIn};
+use ll_engine::pipeline::{Evaluation, Profiles};
+use ll_engine::stock::Stock;
 use ll_export::builtins::Builtins;
 use ll_gen::recipe::Wood;
 use ll_gen::style::Style;
@@ -65,6 +66,7 @@ mod rail;
 mod sign;
 mod soundwave;
 mod starmap;
+mod stock;
 mod subject;
 #[cfg(test)]
 mod testing;
@@ -115,11 +117,11 @@ enum Screen {
     Tool(tools::Tool),
 }
 
-/// The wood new pieces are for until another's chosen.
+/// The wood new pieces are cut from until another's chosen.
 const DEFAULT_MATERIAL: &str = "ply-3mm-20w";
 
-/// The stain plan a style is made for, unless there's one already: a
-/// landscape's sky is light and it darkens toward the front.
+/// The stain plan that comes with a style: a landscape's sky is light and it
+/// darkens toward the front.
 fn stain_for(style: Style) -> Option<&'static str> {
     (style == Style::Landscape).then_some("ombre")
 }
@@ -165,6 +167,8 @@ pub(super) fn document_of(piece: ll_model::project::Piece, name: &str) -> Docume
             machine: ll_export::builtins::DEFAULT_MACHINE.to_owned(),
             stock_by_layer: BTreeMap::new(),
             laser_software: LaserSoftware::LightBurn,
+            wood: None,
+            stain: None,
         }),
     })
 }
@@ -195,7 +199,12 @@ pub(crate) struct App {
     /// How many times they've been read: what's worked out from them is
     /// worked out again.
     profiles_number: u64,
+    /// The usual wood: the one chosen last, which new pieces and the tools
+    /// start from. The laser is the one it's for (stock.rs has what the open
+    /// piece is cut from).
     material: String,
+    /// What the engine was last told to check the layers for.
+    told: Option<Profiles>,
     /// The newest document: the engine's last answer, with every change made
     /// here since on top (piece.rs). The next change builds on it.
     now: Timeline,
@@ -230,8 +239,6 @@ pub(crate) struct App {
     view3d: view3d::View3D,
     /// The 2D views' picture.
     canvas: canvas::Canvas,
-    /// The front layer is cut from this material (another wood), if set.
-    front_wood: Option<String>,
     selected: usize,
     seq: u64,
     gesture: Option<GestureId>,
@@ -274,12 +281,10 @@ pub(crate) struct App {
     offers_wait: bool,
     /// Crashed sessions found at startup (the recovery dialog, §4.9).
     offers: Vec<Recoverable>,
-    /// The open test-cut results form, if any.
-    results: Option<crate::results_form::ResultsForm>,
+    /// The open test-cut results form, if any, and the wood it's about.
+    results: Option<(String, crate::results_form::ResultsForm)>,
     screen: Screen,
     shell: io::ShellState,
-    /// Stain plan preset for the assembly sheet (`tunnel`, `ombre`, `alternate`).
-    finish: Option<&'static str>,
     /// The printed parts' filament as typed (Make), and what came of it.
     print_filament: Option<String>,
     print_filament_result: String,
@@ -387,13 +392,6 @@ impl App {
         let doc = new_document(5, 260, Style::Lace, false, Wood::PLY);
         let engine = Engine::start(doc.clone(), ctx);
         let engine_rev = engine.rev();
-        let mut notices = notices::Notices::default();
-        let profiles = io::profiles()
-            .map_err(|e| {
-                let words = format!("The machine and wood profiles couldn't load: {e}");
-                notices.add(controls::Tone::Error, words, None);
-            })
-            .ok();
         let shell = io::load_shell();
         theme::install(ctx);
         theme::set_theme(ctx, shell.theme.as_deref().unwrap_or_default());
@@ -401,12 +399,13 @@ impl App {
         let software = shell.laser_software();
         let mut app = Self {
             engine,
-            profiles,
+            profiles: None,
             profiles_number: 0,
             material: shell
                 .material
                 .clone()
                 .unwrap_or_else(|| DEFAULT_MATERIAL.to_owned()),
+            told: None,
             now: Timeline::at(doc.clone(), engine_rev),
             doc: Arc::new(doc),
             rev: engine_rev,
@@ -422,7 +421,6 @@ impl App {
             render_state: None,
             view3d: view3d::View3D::default(),
             canvas: canvas::Canvas::default(),
-            front_wood: None,
             selected: 4,
             seq: 0,
             gesture: None,
@@ -441,7 +439,7 @@ impl App {
                 .export_dir
                 .clone()
                 .unwrap_or_else(io::default_export_dir),
-            notices,
+            notices: notices::Notices::default(),
             exported: Vec::new(),
             recovery: io::recovery_root().map(Recovery::new),
             held: None,
@@ -454,7 +452,6 @@ impl App {
             results: None,
             screen: Screen::Home,
             shell,
-            finish: None,
             print_filament: None,
             print_filament_result: String::new(),
             view: View::Stack,
@@ -497,6 +494,7 @@ impl App {
             zoom: 1.0,
             pan: Vec2::ZERO,
         };
+        app.load_profiles();
         let now = io::now_ms();
         if let Some(r) = &app.recovery {
             // Discarded work is kept 7 days.
@@ -506,7 +504,7 @@ impl App {
         if let Some(p) = io::asked_for() {
             app.open_file(&p);
         }
-        app.send_profiles();
+        app.tell_the_engine();
         // First launch: the setup questions (never in tests: no shell file).
         if !app.shell.first_run_done && io::recovery_root().is_some() {
             app.first_run_step = 1;
@@ -571,28 +569,34 @@ impl App {
             .request_repaint_after(std::time::Duration::from_secs(1));
     }
 
-    /// Opens the test-cut results form for the current wood.
-    fn enter_results(&mut self) {
-        self.results = Some(crate::results_form::ResultsForm::new(io::today()));
+    /// Opens the test-cut results form for the wood called `id`.
+    fn enter_results(&mut self, id: String) {
+        let known = self
+            .profiles
+            .as_ref()
+            .is_some_and(|b| b.material(&id).is_some());
+        if !known {
+            self.fail(format!("There are no settings for {id} any more."));
+            return;
+        }
+        let form = crate::results_form::ResultsForm::new(io::today());
+        self.results = Some((id, form));
         self.open_window(window::Window::Results);
     }
 
     fn results_body(&mut self, ui: &mut egui::Ui) {
-        let m = self
-            .profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material));
-        if let (Some(form), Some(m)) = (&mut self.results, m) {
+        if let (Some((id, form)), Some(all)) = (&mut self.results, &self.profiles)
+            && let Some(m) = all.material(id)
+        {
             form.body(ui, m);
         }
     }
 
     fn results_foot(&mut self, ui: &mut egui::Ui) {
-        let m = self
-            .profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material));
-        let (Some(form), Some(m)) = (&self.results, m) else {
+        let (Some((id, form)), Some(all)) = (&self.results, &self.profiles) else {
+            return;
+        };
+        let Some(m) = all.material(id) else {
             return;
         };
         let to = form.preview(m);
@@ -618,18 +622,30 @@ impl App {
                 );
                 self.shell.pending_tests.retain(|(m, _)| *m != p.id);
                 io::save_shell(&self.shell);
-                self.reload_profiles();
-                self.send_profiles();
+                self.load_profiles();
             }
             Err(e) => self.fail(format!("Couldn't save the results: {e}")),
         }
     }
 
-    /// Reads the profiles again, after one of them was saved.
-    fn reload_profiles(&mut self) {
+    /// Reads the profiles, at the start and after one of them was saved.
+    fn load_profiles(&mut self) {
         match io::profiles() {
-            Ok(b) => self.profiles = Some(b),
-            Err(e) => self.fail(format!("The profiles couldn't reload: {e}")),
+            Ok((all, skipped)) => {
+                // What was measured would be missing from the files.
+                for why in skipped {
+                    self.fail(format!("Some of your settings aren't in use: {why}"));
+                }
+                if all.material(&self.material).is_none() {
+                    let gone = std::mem::replace(&mut self.material, DEFAULT_MATERIAL.to_owned());
+                    let now = all.material(DEFAULT_MATERIAL).map_or("", |m| &m.name);
+                    self.tell(format!(
+                        "There are no settings for {gone} any more: new pieces start in {now}."
+                    ));
+                }
+                self.profiles = Some(all);
+            }
+            Err(e) => self.fail(format!("The laser and wood settings couldn't load: {e}")),
         }
         self.profiles_number += 1;
     }
@@ -642,113 +658,6 @@ impl App {
     /// The size of the sheets it's cut from as they lie on the bed, µm.
     fn sheet(&self) -> (i32, i32) {
         self.shell.sheet_um.unwrap_or(STOCK)
-    }
-
-    /// The wood's width rule (minimum width and grain), as [`Self::wood`].
-    fn grain(&self) -> ll_gen::family::Grain {
-        self.profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material))
-            .map_or(ll_gen::family::Grain::PLY, |m| {
-                let mut p = ProfilesIn::new(m, self.thickness());
-                if let Some(f) = self.front_material() {
-                    p = p.strictest(&ProfilesIn::new(&f, self.thickness()));
-                }
-                ll_gen::family::Grain {
-                    min_width: p.min_width,
-                    milli: p.grain_milli,
-                    along_x: p.grain_along_x,
-                }
-            })
-    }
-
-    /// What the current material asks of a new design (walls, gaps).
-    fn wood(&self) -> Wood {
-        self.limits().map_or(Wood::PLY, |p| {
-            Wood::of(p.min_width, p.min_gap, p.grain_milli)
-        })
-    }
-
-    /// What the layers are checked for: the wood's limits, or the stricter
-    /// of two woods'.
-    fn limits(&self) -> Option<ProfilesIn> {
-        let m = self.profiles.as_ref()?.material(&self.material)?;
-        let mut own = ProfilesIn::new(m, self.thickness());
-        own.grain_along_x = !self.shell.grain_y;
-        Some(match self.front_material() {
-            Some(f) => own.strictest(&ProfilesIn::new(&f, self.thickness())),
-            None => own,
-        })
-    }
-
-    /// The front layer's own material, when it's another wood.
-    fn front_material(&self) -> Option<ll_model::profiles::MaterialProfile> {
-        let id = self.front_wood.as_ref().filter(|f| **f != self.material)?;
-        self.profiles.as_ref()?.material(id).cloned()
-    }
-
-    /// The woods for export: the front layer in its own wood, if set.
-    fn woods(&self) -> ll_engine::export::Woods {
-        self.woods_for(self.doc.project.piece.layers.len())
-    }
-
-    /// [`Self::woods`] for a piece of `n` layers.
-    fn woods_for(&self, n: usize) -> ll_engine::export::Woods {
-        let Some(f) = self.front_material() else {
-            return ll_engine::export::Woods::default();
-        };
-        let mut of_layer = vec![0; n];
-        if let Some(last) = of_layer.last_mut() {
-            *last = 1;
-        }
-        let own = self
-            .profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material))
-            .map(|m| ProfilesIn::new(m, self.thickness()).kerf());
-        ll_engine::export::Woods {
-            of_layer,
-            kerf: vec![
-                own.unwrap_or(ll_engine::pipeline::Kerf::uniform(0)),
-                ProfilesIn::new(&f, self.thickness()).kerf(),
-            ],
-        }
-    }
-
-    /// The cut-time model for the current material and laser.
-    fn time_model(&self) -> (ll_export::time::CutSettings, ll_export::time::Motion) {
-        let b = self.profiles.as_ref();
-        let m = b.and_then(|b| b.material(&self.material));
-        let motion = m
-            .and_then(|m| b.and_then(|b| b.machine(&m.machine)))
-            .map_or_else(
-                || ll_export::time::Motion::for_controller(ll_model::profiles::Controller::Grbl),
-                ll_export::time::Motion::for_machine,
-            );
-        (
-            m.map_or(
-                ll_export::time::CutSettings {
-                    speed_um_s: 8_000,
-                    passes: 2,
-                },
-                ll_export::time::CutSettings::of,
-            ),
-            motion,
-        )
-    }
-
-    fn send_profiles(&mut self) {
-        match self.limits() {
-            Some(p) => {
-                self.engine.send(Msg::SetProfiles(p));
-                // What was found for the last wood is to be found again.
-                if let Some((_, lod, _)) = &mut self.eval {
-                    *lod = Lod::Coarse;
-                }
-                self.through = None;
-            }
-            None => self.fail(format!("There's no wood called {}.", self.material)),
-        }
     }
 
     /// Files dropped on the window: a project opens; anything else goes to
@@ -810,6 +719,7 @@ impl App {
     }
 
     fn poll(&mut self) {
+        self.tell_the_engine();
         let mut checked = false;
         for u in self.engine.poll() {
             match u {
@@ -824,6 +734,7 @@ impl App {
                     lod,
                     evaluation,
                 } => {
+                    let lod = self.counts_as(lod, &evaluation);
                     // Keep the newest (rev, lod); Full beats Coarse at equal rev.
                     let newer = self
                         .eval
@@ -1018,8 +929,21 @@ impl App {
         (format!("{:02}_mandala_{what}.svg", k + 1), contents)
     }
 
+    /// The same for a sheet of `stock`, which is named for its wood when
+    /// that isn't the piece's own; and which of them it is.
+    fn sheet_of(&self, stock: &Stock, k: usize, parts: &[PartKind]) -> (String, String, usize) {
+        let (mut name, mut contents) = self.sheet_name(k, parts);
+        let wood = stock.of_sheet(parts);
+        if let Some(m) = stock.other(wood) {
+            let stem = name.strip_suffix(".svg").unwrap_or(&name);
+            name = format!("{stem}_{}.svg", m.id);
+            contents.push_str(&format!(", in {}", m.name));
+        }
+        (name, contents, wood)
+    }
+
     /// Asks the engine for the sheets: copies for a one-layer piece, the
-    /// saved offcuts of this material offered to spacers and fence arcs.
+    /// saved offcuts of its own wood offered to spacers and fence arcs.
     fn export_sheets(&mut self) {
         if self.newer_only("export") {
             return;
@@ -1028,6 +952,11 @@ impl App {
             self.fail(format!("Not exported. {}", off.words));
             return;
         }
+        self.tell_the_engine();
+        let Some(stock) = self.newest_stock() else {
+            self.fail("Not exported: there are no wood settings.");
+            return;
+        };
         self.use_measured_fits();
         let copies = if self.doc.project.piece.layers.len() == 1 {
             match self.names() {
@@ -1041,13 +970,13 @@ impl App {
         } else {
             1
         };
-        self.export_offcuts = io::offcuts_for(&self.material, self.thickness());
+        self.export_offcuts = io::offcuts_for(&stock.own().id, self.thickness());
         self.work.exporting = Some(Arc::new(self.now.document().clone()));
         self.engine.send(Msg::ExportSheets {
             stock: self.sheet(),
             copies,
             offcuts: self.export_offcuts.clone(),
-            woods: self.woods(),
+            woods: stock.for_export(),
         });
     }
 
@@ -1093,6 +1022,7 @@ impl App {
         glue_maps: Vec<ll_export::assembly::GlueMap>,
         steps: Vec<String>,
     ) -> Result<Vec<String>, String> {
+        let stock = self.stock().ok_or("There are no wood settings.")?;
         // Named copies: each name engraved along its ornament's rim.
         let named;
         let sheets = match self.names() {
@@ -1129,18 +1059,14 @@ impl App {
         };
         let mut written = 0;
         let mut files = Vec::new();
-        let (cut, motion) = self.time_model();
+        let motion = self.motion();
         let mut estimates = Vec::new();
         let mut kept = Vec::new();
         for (k, s) in sheets.iter().enumerate() {
-            let (mut name, mut contents) = self.sheet_name(k, &s.parts);
-            if s.wood > 0
-                && let Some(f) = self.front_material()
-            {
-                let stem = name.strip_suffix(".svg").unwrap_or(&name).to_owned();
-                name = format!("{stem}_{}.svg", f.id);
-                contents.push_str(&format!(" (in {})", f.name));
-            }
+            let (mut name, mut contents, wood) = self.sheet_of(&stock, k, &s.parts);
+            // Each wood is cut at its own speed, in passes of its own.
+            let wood = &stock.woods()[wood];
+            let cut = ll_export::time::CutSettings::of(wood);
             let offcut = s.offcut.and_then(|i| self.export_offcuts.get(i)).cloned();
             if let Some(off) = &offcut {
                 name = format!("{:02}_mandala_in-offcut.svg", k + 1);
@@ -1151,6 +1077,7 @@ impl App {
             }
             kept.push(ll_io::offcuts::Written {
                 path: out.dir().join(&name).display().to_string(),
+                material: wood.id.clone(),
                 size: (s.doc.width_um, s.doc.height_um),
                 offcut,
                 free: s.free.clone(),
@@ -1193,15 +1120,6 @@ impl App {
             .map(|f| (f.name.clone(), f.contents.clone(), f.time.clone()))
             .collect();
         self.last_total = total.clone();
-        let mut wood_names = vec![
-            self.profiles
-                .as_ref()
-                .and_then(|b| b.material(&self.material))
-                .map_or_else(|| self.material.clone(), |m| m.name.clone()),
-        ];
-        if let Some(f) = self.front_material() {
-            wood_names.push(f.name);
-        }
         let prices =
             ll_print::estimate::parse_prices(&self.shell.filament_prices).unwrap_or_default();
         let bom = ll_engine::export::bom_priced(
@@ -1209,10 +1127,10 @@ impl App {
             sheets,
             self.sheet(),
             self.thickness(),
-            &wood_names,
+            &stock.names(),
             &prices,
         );
-        let html = self.assembly_sheet(files, glue_maps, all, total.clone(), bom);
+        let html = self.assembly_sheet(&stock, files, glue_maps, all, total.clone(), bom);
         let mut said = vec![format!(
             "{}, {total} to cut in all (an estimate until a sheet is timed).",
             count(written, "sheet")
@@ -1235,7 +1153,7 @@ impl App {
         said.push(self.write_frame(out));
         said.push(self.write_light_board(out));
         said.push(self.write_wled(out));
-        let (used, added) = io::save_offcuts(&kept, &self.material, self.thickness());
+        let (used, added) = io::save_offcuts(&kept, self.thickness());
         said.push(match (used, added) {
             (0, 0) => String::new(),
             (0, a) => format!(
@@ -1333,13 +1251,10 @@ impl App {
         let Some(m) = ll_engine::backlight::of(piece) else {
             return String::new();
         };
-        let kerf = self
-            .profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material))
-            .map_or(ll_engine::pipeline::Kerf::uniform(0), |p| {
-                ProfilesIn::new(p, self.thickness()).kerf()
-            });
+        let Some(stock) = self.stock() else {
+            return String::new();
+        };
+        let kerf = self.board().of(stock.own()).kerf();
         let board = match ll_engine::backlight::board(piece, &m, kerf)
             .and_then(|doc| io::export_sheet(out, "light_board.svg", &doc))
         {
@@ -1533,6 +1448,7 @@ impl App {
 
     fn assembly_sheet(
         &self,
+        stock: &Stock,
         files: Vec<ll_export::assembly::CutFile>,
         glue_maps: Vec<ll_export::assembly::GlueMap>,
         steps: Vec<String>,
@@ -1540,10 +1456,7 @@ impl App {
         bom: Vec<ll_export::bom::Line>,
     ) -> String {
         let piece = &self.doc.project.piece;
-        let m = self
-            .profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material));
+        let cutter = self.cutter();
         let size = match &piece.outline {
             Outline::Circle { diameter } => format!("{} mm round", diameter.get() / 1_000),
             Outline::RoundedRect { w, h, .. } => {
@@ -1565,16 +1478,10 @@ impl App {
             summary: format!("{size}, {n} layers, {gap}"),
             bom,
             side: ll_engine::export::side(piece, self.thickness()),
-            solid_wood: m.is_some_and(|m| m.grain_factor_milli > 1_000)
-                || self
-                    .front_material()
-                    .is_some_and(|f| f.grain_factor_milli > 1_000),
-            cutter: self.cutter(),
-            material: m.map_or(self.material.clone(), |m| m.name.clone()),
-            calibrated: m.is_some_and(|m| {
-                matches!(m.calibration, ll_model::profiles::Calibration::Tested(_))
-            }),
-            sensitiser: m.is_some_and(|m| m.sensitiser),
+            cutter,
+            woods: (stock.woods().iter())
+                .map(|m| ll_export::assembly::Wood::of(m, &cutter))
+                .collect(),
             files,
             total_time,
             layers: piece
@@ -1590,21 +1497,15 @@ impl App {
                         .map(|b| b.family.clone())
                         .collect::<Vec<_>>()
                         .join(", "),
+                    wood: stock.of_layer().get(i).copied().unwrap_or(0),
                 })
                 .collect(),
             steps,
             glue_maps,
-            finish: self
-                .finish
+            finish: stock
+                .stain()
                 .and_then(|f| ll_export::assembly::finish_plan(f, n))
                 .unwrap_or_default(),
-            settings: m.map_or_else(Vec::new, |m| {
-                self.cutter().settings(
-                    m.speed_um_s,
-                    m.passes,
-                    matches!(m.calibration, ll_model::profiles::Calibration::Tested(_)),
-                )
-            }),
             spaced: matches!(piece.assembly, ll_model::project::Assembly::Spaced { .. }),
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             engine: ll_engine::fingerprint::fingerprint_hex8(),
@@ -1821,7 +1722,7 @@ mod tests {
             let e = ll_engine::pipeline::Evaluator::new(1 << 30)
                 .evaluate(
                     piece,
-                    &ll_engine::pipeline::ProfilesIn::new(m, 3_000),
+                    ll_engine::pipeline::ProfilesIn::new(m, 3_000),
                     ll_engine::key::Lod::Full,
                 )
                 .unwrap();
@@ -1852,7 +1753,7 @@ mod tests {
             let e = ll_engine::pipeline::Evaluator::new(1 << 30)
                 .evaluate(
                     p,
-                    &ll_engine::pipeline::ProfilesIn::new(m, 3_000),
+                    ll_engine::pipeline::ProfilesIn::new(m, 3_000),
                     ll_engine::key::Lod::Full,
                 )
                 .unwrap();
@@ -1893,7 +1794,7 @@ mod tests {
 
     #[test]
     fn the_results_form_previews_through_the_shared_mapping() {
-        let b = io::profiles().unwrap();
+        let (b, _) = io::profiles().unwrap();
         let ply = b.material("ply-3mm-20w").unwrap();
         let mut f = crate::results_form::ResultsForm::new("2026-12-03".into());
         f.set("holes_x_hole_top", "10.25");
@@ -1911,8 +1812,8 @@ mod tests {
                 let mut app = App::new(&cc.egui_ctx);
                 let doc = new_document(3, 160, Style::Lace, false, Wood::PLY);
                 app.enter(document::Opening::made(doc));
-                app.material = "walnut-3mm-20w".to_owned();
-                app.send_profiles();
+                let walnut = "walnut-3mm-20w".to_owned();
+                app.send_edit(ll_model::edit::Edit::SetWood(walnut));
                 app
             });
         h.run_steps(3);

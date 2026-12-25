@@ -626,7 +626,7 @@ mod tests {
         )
         .unwrap_or_else(|e| unreachable!("{e}"));
         let e = Evaluator::new(1 << 29)
-            .evaluate(&b.piece, &profiles(), Lod::Full)
+            .evaluate(&b.piece, profiles(), Lod::Full)
             .unwrap_or_else(|e| unreachable!("{e:?}"));
         let bad: Vec<_> = e
             .issues

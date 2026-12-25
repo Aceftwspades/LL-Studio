@@ -7,8 +7,10 @@ use crate::controls::{Controls, Tone};
 use crate::theme::{self, colors};
 use eframe::egui;
 use ll_engine::export::PartKind;
-use ll_model::profiles::{Calibration, LaserSoftware};
+use ll_export::assembly::{Wood, settings};
+use ll_model::profiles::LaserSoftware;
 use ll_model::project::Outline;
+use ll_model::words::{all_of, without_thickness};
 
 /// The widest a line of the guide gets: longer ones are hard to follow.
 const WIDTH: f32 = 720.0;
@@ -73,14 +75,10 @@ impl App {
         };
         let piece = &self.doc.project.piece;
         let sheets = plan.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
-        let m = self
-            .profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material))
-            .cloned();
-        let wood = m
-            .as_ref()
-            .map_or_else(|| self.material.clone(), |m| m.name.clone());
+        let Some(stock) = self.stock() else {
+            return;
+        };
+        let several = stock.woods().len() > 1;
         let cutter = self.cutter();
         step(ui, 1, "Before you start", |ui| {
             let air = match self.shell.air_assist.as_deref() {
@@ -98,28 +96,36 @@ impl App {
             if cutter.has_kerf_offset() {
                 lines.push(format!("{software}'s kerf offset at 0 on every layer"));
             }
-            if m.as_ref().is_some_and(|m| m.sensitiser) {
+            let sensitisers = stock.woods().iter().filter(|m| m.sensitiser);
+            let names: Vec<&str> = sensitisers.map(|m| without_thickness(&m.name)).collect();
+            if !names.is_empty() {
+                let names = all_of(&names);
                 lines.push(format!(
-                    "{wood} dust and smoke can cause allergic reactions"
+                    "{names} dust and smoke can cause allergic reactions"
                 ));
             }
             for l in lines {
                 ui.label(format!("• {l}"));
             }
         });
-        step(ui, 2, &format!("In {software}, once"), |ui| {
+        let once = if several { " for each wood" } else { "" };
+        step(ui, 2, &format!("In {software}, once{once}"), |ui| {
             ui.label(match self.software {
                 LaserSoftware::LightBurn => "Optimize cut path off (the file order is the cut order); layer 00 on Fill. Then set each layer:",
                 LaserSoftware::Xcs | LaserSoftware::LaserGrbl => "Give each operation's file these settings (by its colour: 00 engrave, 01 score, 02 holes, 03 outlines):",
                 LaserSoftware::Glowforge => "Set the steps in this order, one per colour:",
                 LaserSoftware::K40Whisperer => "Run its three colours in this order. The power is the dial on the laser:",
             });
-            if let Some(m) = &m {
-                for l in cutter.settings(
-                    m.speed_um_s,
-                    m.passes,
-                    matches!(m.calibration, Calibration::Tested(_)),
-                ) {
+            let woods = stock.woods().iter().map(|m| Wood::of(m, &cutter));
+            let woods: Vec<Wood> = woods.collect();
+            let (alike, own) = settings(&woods);
+            for l in alike {
+                ui.label(format!("• {l}"));
+            }
+            for (wood, lines) in own {
+                ui.add_space(4.0);
+                ui.label(theme::strong(format!("For {wood}")));
+                for l in lines {
                     ui.label(format!("• {l}"));
                 }
             }
@@ -130,17 +136,8 @@ impl App {
                 .filter(|p| p.sheet == k)
                 .map(|p| p.kind)
                 .collect();
-            let (mut name, mut contents) = self.sheet_name(k, &parts);
-            let mut sheet_wood = wood.clone();
-            // The front in its own wood: its sheet is named for it.
-            if let Some(f) = self.front_material()
-                && parts.contains(&PartKind::Layer(piece.layers.len() - 1))
-            {
-                let stem = name.strip_suffix(".svg").unwrap_or(&name).to_owned();
-                name = format!("{stem}_{}.svg", f.id);
-                contents.push_str(&format!(" (in {})", f.name));
-                sheet_wood = f.name;
-            }
+            let (name, contents, wood) = self.sheet_of(&stock, k, &parts);
+            let wood = &stock.woods()[wood].name;
             let time = self
                 .last_export
                 .iter()
@@ -158,9 +155,14 @@ impl App {
             } else {
                 format!("Open {name}")
             };
+            let with = if several {
+                format!(" with the settings for {wood}")
+            } else {
+                String::new()
+            };
             step(ui, k + 3, &format!("Sheet {}: {contents}", k + 1), |ui| {
-                ui.label(format!("Load a {sheet} sheet of {sheet_wood}, {hold}."));
-                ui.label(format!("{open}, then Start.{time}"));
+                ui.label(format!("Load a {sheet} sheet of {wood}, {hold}."));
+                ui.label(format!("{open}{with}, then Start.{time}"));
             });
         }
         ui.add_space(14.0);

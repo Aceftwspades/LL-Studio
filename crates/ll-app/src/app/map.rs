@@ -104,7 +104,7 @@ impl App {
             let ew = (d - b) / 2.0 * 111_320.0 * libm::cos(centre.0.to_radians());
             ns.min(ew).max(50.0)
         };
-        let wood = self.wood();
+        let wood = self.usual_walls();
         let map = Map {
             w: diameter,
             h: 0,
@@ -114,7 +114,7 @@ impl App {
             layers: self.map.layers.clamp(2, 4),
             wall: wood.wall,
             min_gap: wood.min_gap,
-            grain: self.grain(),
+            grain: self.usual_grain(),
         };
         let roads: Vec<(Rank, Vec<(f64, f64)>)> = data
             .roads
@@ -186,13 +186,15 @@ impl App {
         let diameter = self.new.mm.clamp(120, 290) * 1_000;
         let m = &self.map;
         let key = format!(
-            "{}|{:?}|{}|{}|{}|{}",
+            "{}|{:?}|{}|{}|{}|{}|{:?}|{}",
             m.path.trim(),
             m.part.then_some(m.radius),
             m.centre.trim(),
             m.layers,
             diameter,
-            self.material
+            self.material,
+            self.board(),
+            self.profiles_number
         );
         if m.made.as_ref().is_none_or(|(k, _)| *k != key) {
             let made = self.make_map_layers(diameter);

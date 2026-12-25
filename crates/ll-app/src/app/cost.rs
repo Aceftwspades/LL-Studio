@@ -3,7 +3,7 @@
 //! own, as soon as the whole of a piece is.
 
 use eframe::egui;
-use ll_engine::export::{NestBlocked, Woods, export_copies, export_sheets_woods};
+use ll_engine::export::{NestBlocked, NestedSheet, Woods, export_copies, export_sheets_woods};
 use ll_engine::pipeline::Evaluation;
 use ll_export::time::{CutSettings, Estimate, Motion, estimate, sum};
 use ll_model::profiles::LaserSoftware;
@@ -19,7 +19,8 @@ pub(super) struct Job {
     pub(super) copies: usize,
     pub(super) woods: Woods,
     pub(super) software: LaserSoftware,
-    pub(super) cut: CutSettings,
+    /// How fast each of the woods is cut, and how often.
+    pub(super) cuts: Vec<CutSettings>,
     pub(super) motion: Motion,
 }
 
@@ -61,13 +62,13 @@ pub(super) fn work_out(piece: &Piece, e: &Evaluation, job: &Job) -> Takes {
         Ok(Err(NestBlocked::TooBig(_))) => return Takes::TooBig,
         Ok(Err(_)) | Err(_) => return Takes::Unknown,
     };
-    let times: Vec<Estimate> = sheets
-        .iter()
-        .map(|s| {
-            let doc = ll_export::adapter::adapt(&s.doc, job.software);
-            estimate(&doc, job.cut, &job.motion)
-        })
-        .collect();
+    let time = |s: &NestedSheet| {
+        let doc = ll_export::adapter::adapt(&s.doc, job.software);
+        Some(estimate(&doc, *job.cuts.get(s.wood)?, &job.motion))
+    };
+    let Some(times) = sheets.iter().map(time).collect::<Option<Vec<Estimate>>>() else {
+        return Takes::Unknown;
+    };
     Takes::Cut(Cost {
         sheets: sheets.len(),
         time: sum(&times),

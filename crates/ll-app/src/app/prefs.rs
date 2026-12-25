@@ -412,7 +412,7 @@ impl App {
         let mut m = machine.clone();
         m.time_factor_milli = f;
         io::save_machine(&m).map_err(|e| format!("Couldn't save: {e}"))?;
-        self.reload_profiles();
+        self.load_profiles();
         self.prefs.estimated.clear();
         self.prefs.actual.clear();
         Ok(format!(

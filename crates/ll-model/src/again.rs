@@ -14,7 +14,9 @@
 //! - locks stay on what they lock.
 //!
 //! What isn't the pattern's (the assembly, the gaps, all of Make) stays as it
-//! is.
+//! is. A layer's own wood stays in its place: a front in walnut is still in
+//! walnut when there are more layers behind it, and in another style too
+//! ([`Project::stock_for`]).
 
 use crate::edit::{SHARED, locked_bands};
 use crate::history::Design;
@@ -110,6 +112,48 @@ impl Project {
             Some(_) => Since::Changed,
         }
     }
+
+    /// The layers that would have a wood of their own if `next` took this
+    /// piece's place, and which. In the same stack each layer keeps its own;
+    /// in another, what's in its place has it.
+    #[must_use]
+    pub fn stock_for(&self, next: &Piece) -> BTreeMap<LayerId, String> {
+        let own = &self.setup.stock_by_layer;
+        let ids = |p: &Piece| -> BTreeSet<LayerId> { p.layers.iter().map(|l| l.id).collect() };
+        if own.is_empty() || ids(&self.piece) == ids(next) {
+            return own.clone();
+        }
+        let now = self.piece.layers.iter().enumerate();
+        now.filter_map(|(k, l)| {
+            let wood = own.get(&l.id)?;
+            let to = place(k, &self.piece, next)?;
+            Some((next.layers.get(to)?.id, wood.clone()))
+        })
+        .collect()
+    }
+}
+
+/// Where the layer at `k` in `from` is in `to`. The back and the front stay
+/// the back and the front, and the rest spreads out between them; in fewer
+/// layers, only the nearest to each place stay.
+fn place(k: usize, from: &Piece, to: &Piece) -> Option<usize> {
+    let (n, m) = (from.layers.len(), to.layers.len());
+    if n == m {
+        return Some(k);
+    }
+    if from.make.backlit != to.make.backlit {
+        // A diffuser takes the back layer's place, or makes room for it.
+        return (k + m).checked_sub(n);
+    }
+    let at = |k: usize, n: usize, m: usize| {
+        if n < 2 {
+            m - 1
+        } else {
+            (2 * k * (m - 1) + (n - 1)) / (2 * (n - 1))
+        }
+    };
+    let there = at(k, n, m);
+    (at(there, m, n) == k).then_some(there)
 }
 
 /// `p`'s piece made again: `fresh`, as its recipe makes it now, with what
@@ -267,27 +311,9 @@ impl<'a> Carry<'a> {
         }
     }
 
-    /// Where layer `k` as it was made is in the piece made now. The back and
-    /// the front stay the back and the front, and the rest spreads out
-    /// between them; in fewer layers, only the nearest to each place stay.
+    /// Where layer `k` as it was made is in the piece made now.
     fn place(&self, k: usize) -> Option<usize> {
-        let (n, m) = (self.made.layers.len(), self.fresh.layers.len());
-        if n == m {
-            return Some(k);
-        }
-        if self.made.make.backlit != self.fresh.make.backlit {
-            // A diffuser takes the back layer's place, or makes room for it.
-            return (k + m).checked_sub(n);
-        }
-        let at = |k: usize, n: usize, m: usize| {
-            if n < 2 {
-                m - 1
-            } else {
-                (2 * k * (m - 1) + (n - 1)) / (2 * (n - 1))
-            }
-        };
-        let to = at(k, n, m);
-        (at(to, m, n) == k).then_some(to)
+        place(k, self.made, self.fresh)
     }
 
     /// The layers as the recipe has them, each with your changes to the one
@@ -573,8 +599,23 @@ mod tests {
             piece: Arc::new(fresh),
             recipe: recipe(u32::try_from(n).unwrap(), d),
             name: None,
+            stain: None,
             keep,
         }
+    }
+
+    /// Layer `layer` cut from `wood`.
+    fn stock(layer: u32, wood: &str) -> Edit {
+        Edit::SetStock {
+            layer: LayerId::new(layer),
+            stock: Some(wood.into()),
+        }
+    }
+
+    /// The layers with a wood of their own, by their ids.
+    fn woods(p: &Project) -> Vec<(u32, &str)> {
+        let all = p.setup.stock_by_layer.iter();
+        all.map(|(l, w)| (l.get(), w.as_str())).collect()
     }
 
     fn set(layer: u32, k: &str, value: ParamValue) -> Edit {
@@ -793,6 +834,7 @@ mod tests {
         let back = Edit::Restore {
             design: design.clone(),
             name: None,
+            stain: None,
         };
         let q = after(&p, [back.clone()]);
         assert!(q.design().same(&design));
@@ -822,11 +864,95 @@ mod tests {
                 Edit::Restore {
                     design,
                     name: Some("Lace".into()),
+                    stain: Some("ombre".into()),
                 },
             ],
         );
         assert_eq!(gone.piece.locks.len(), 1);
         assert_eq!(gone.name, "Lace");
+        assert_eq!(gone.setup.stain.as_deref(), Some("ombre"));
+    }
+
+    #[test]
+    fn a_layers_own_wood_stays_in_its_place() {
+        let anew = Keep {
+            stack: false,
+            ..Keep::YOURS
+        };
+        let p = after(
+            &new(5, 200_000),
+            [
+                stock(5, "walnut"),
+                stock(3, "oak"),
+                Edit::SetWood("ply".into()),
+            ],
+        );
+        // The front is the front of more layers, and the middle the middle.
+        let q = after(&p, [remake(style(7, 200_000, 0), anew)]);
+        assert_eq!(woods(&q), [(4, "oak"), (7, "walnut")]);
+        assert_eq!(q.setup.wood.as_deref(), Some("ply"));
+        // Of fewer, there may be no middle.
+        let r = after(&p, [remake(style(2, 200_000, 0), anew)]);
+        assert_eq!(woods(&r), [(2, "walnut")]);
+        let one = after(&p, [remake(style(1, 200_000, 0), anew)]);
+        assert_eq!(woods(&one), [(1, "walnut")]);
+        // In the middle of a drag that began at five it's all still there.
+        let back = apply_since(&p, &r, &remake(style(5, 200_000, 0), anew));
+        let Ok(Applied::Changed(back)) = back else {
+            panic!("{back:?}");
+        };
+        assert_eq!(woods(&back), woods(&p));
+        // Another size, another draw or another style changes none of it.
+        for (fresh, keep) in [
+            (style(5, 260_000, 0), Keep::YOURS),
+            (style(5, 200_000, 3), Keep::shuffled(4)),
+            (style(5, 200_000, 1), Keep::NOTHING),
+        ] {
+            let q = after(&p, [remake(fresh, keep)]);
+            assert!(Arc::ptr_eq(&q.setup, &p.setup));
+        }
+        // A diffuser in the back layer's place moves none of the others.
+        let mut lit = style(5, 200_000, 0);
+        lit.layers.remove(0);
+        lit.make.backlit = true;
+        let q = after(&p, [stock(1, "cherry"), remake(lit, Keep::YOURS)]);
+        assert_eq!(woods(&q), [(3, "oak"), (5, "walnut")]);
+        let r = after(&q, [remake(style(5, 200_000, 0), Keep::YOURS)]);
+        assert_eq!(woods(&r), [(3, "oak"), (5, "walnut")]);
+    }
+
+    /// Going back to an earlier design changes the pattern alone: the front
+    /// has the wood it has now.
+    #[test]
+    fn an_earlier_design_is_cut_from_the_woods_there_are_now() {
+        let first = new(5, 200_000);
+        let front = LayerId::new(5);
+        let moved = Edit::MoveLayer {
+            layer: front,
+            index: 0,
+        };
+        let restore = |p: &Project, of: &Project| Edit::Restore {
+            design: of.design(),
+            name: None,
+            stain: p.setup.stain.clone(),
+        };
+        // In the same layers each has its own, wherever it was then.
+        let p = after(&first, [stock(5, "walnut"), moved]);
+        assert_eq!(p.piece.layers[0].id, front);
+        let q = after(&p, [restore(&p, &first)]);
+        assert_eq!(q.piece.layers[4].id, front);
+        assert_eq!(woods(&q), [(5, "walnut")]);
+        // In others, what's in its place has it.
+        let anew = Keep {
+            stack: false,
+            ..Keep::YOURS
+        };
+        let p = after(
+            &first,
+            [remake(style(8, 200_000, 0), anew), stock(8, "walnut")],
+        );
+        let q = after(&p, [restore(&p, &first)]);
+        assert_eq!(woods(&q), [(5, "walnut")]);
     }
 
     #[test]

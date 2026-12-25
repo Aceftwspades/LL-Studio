@@ -20,7 +20,7 @@ use super::notices::Do;
 use super::preview::Worked;
 use super::tools::Tool;
 use super::window::{Window, choice, dialog, dialog_that_stays, list};
-use super::{App, Screen, Style, View, Workspace};
+use super::{App, Screen, Style, View, Workspace, stock};
 use crate::controls::{Controls, Primary, Tone, keys_of};
 use crate::dialogs::{self, Ask};
 use crate::engine::Engine;
@@ -399,6 +399,12 @@ impl App {
                 Arc::make_mut(&mut o.doc.project).name = name;
             }
         }
+        // A piece that's new, or from before this was kept, doesn't say what
+        // it's cut from: that's the usual wood.
+        let usual = self.usual();
+        if let Some(setup) = usual.and_then(|m| stock::set_up(&o.doc.project, m)) {
+            Arc::make_mut(&mut o.doc.project).setup = Arc::new(setup);
+        }
         self.eval = None;
         if let Some(Worked { mut engine, look }) = o.worked {
             self.rev = engine.settle(o.doc.clone());
@@ -451,10 +457,9 @@ impl App {
         if let Some(words) = o.message {
             self.tell(words);
         }
-        // A look that came along was worked out for this very wood.
-        let look = self.eval.take();
-        self.send_profiles();
-        self.eval = look;
+        // (Every engine starts out knowing no wood at all.)
+        self.told = None;
+        self.tell_the_engine();
         // A piece that's nowhere but here is autosaved from the start.
         self.autosave(&Arc::clone(&self.doc));
     }
@@ -1518,8 +1523,8 @@ mod tests {
         // So is another wood, whose walls have to be thicker than these.
         assert!(h.query_by_label("Checked").is_some());
         h.state_mut().last_export.clear();
-        h.state_mut().material = "walnut-3mm-20w".to_owned();
-        h.state_mut().send_profiles();
+        let wood = |id: &str| Edit::SetWood(id.to_owned());
+        h.state_mut().send_edit(wood("walnut-3mm-20w"));
         h.state_mut().export_sheets();
         h.step();
         assert!(h.query_by_label("Checked").is_none());
@@ -1529,8 +1534,7 @@ mod tests {
         });
         assert!(h.query_by_label("Checked").is_some());
         assert!(h.state().last_export.is_empty());
-        h.state_mut().material = crate::app::DEFAULT_MATERIAL.to_owned();
-        h.state_mut().send_profiles();
+        h.state_mut().send_edit(wood(crate::app::DEFAULT_MATERIAL));
         // One that comes after it calls it off, and says so.
         h.state_mut().send_edit(Edit::Shuffle { salt: 78 });
         h.state_mut().export_sheets();

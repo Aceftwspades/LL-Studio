@@ -322,9 +322,9 @@ USAGE:
                                         a window on the layers in front and the base pattern
                                         behind; FAMILY solid leaves it whole (an eye)
                                         --layer-material N=ID (N a layer number, 1 = back, or
-                                        `front`) cuts that layer from another wood, on its own
-                                        sheets with that wood's kerf; every layer is checked
-                                        with the strictest rules of the woods used
+                                        `front`) cuts that layer from another wood: drawn and
+                                        checked for what that wood can hold, on its own sheets
+                                        with that wood's kerf, speed and passes
     ll-cli inlay --svg FILE [--size MM] [--board WxH [--corner MM] | --board-round MM]
                  [--ground ID] [--insert ID] [--gap MM] [--backer] [--thickness MM]
                  [--insert-thickness MM] [--insert-sheet WxH] [--out-dir DIR]
@@ -1145,11 +1145,6 @@ fn run(args: &[String]) -> ExitCode {
                         if outcome.sheets.is_empty() {
                             return ExitCode::FAILURE;
                         }
-                        let cut = opts
-                            .rules
-                            .material()
-                            .ok()
-                            .map(|m| ll_export::time::CutSettings::of(&m));
                         let mut seeded = false;
                         for sheet in &outcome.sheets {
                             let path = format!("{dir}/{}", sheet.name);
@@ -1158,8 +1153,8 @@ fn run(args: &[String]) -> ExitCode {
                                 return code;
                             }
                             // The sheet as GRBL G-code too.
-                            if let (Some(s_max), Some(cut)) = (opts.gcode, cut) {
-                                let text = ll_export::gcode::write(&sheet.doc, cut, s_max);
+                            if let Some(s_max) = opts.gcode {
+                                let text = ll_export::gcode::write(&sheet.doc, sheet.cut, s_max);
                                 let p =
                                     format!("{}.gcode", path.strip_suffix(".svg").unwrap_or(&path));
                                 match out::write_file(&p, &text) {
@@ -1174,9 +1169,10 @@ fn run(args: &[String]) -> ExitCode {
                                 seeded = true;
                             }
                             // The sheet as a LightBurn project too.
-                            if let (Some(template), Some(cut)) = (&opts.lbrn2, cut) {
+                            if let Some(template) = &opts.lbrn2 {
+                                let template = template.as_deref();
                                 let (text, seeds) =
-                                    ll_export::lbrn2::write(&sheet.doc, cut, template.as_deref());
+                                    ll_export::lbrn2::write(&sheet.doc, sheet.cut, template);
                                 seeded |= seeds;
                                 let p =
                                     format!("{}.lbrn2", path.strip_suffix(".svg").unwrap_or(&path));
@@ -1194,7 +1190,7 @@ fn run(args: &[String]) -> ExitCode {
                         }
                         if seeded {
                             out::line(
-                                "note: the .lbrn2 and .gcode settings are seeds (the material's speed and passes, powers 100 % cut, 15 % score, 20 % engrave): check them before cutting, run a .gcode once at power 0 first, or for LightBurn save your own settings as a template and pass it to --lbrn2.",
+                                "note: the .lbrn2 and .gcode settings are seeds (the speed and passes of the wood each sheet is, powers 100 % cut, 15 % score, 20 % engrave): check them before cutting, run a .gcode once at power 0 first, or for LightBurn save your own settings as a template and pass it to --lbrn2.",
                             );
                         }
                         out::line(&format!("Cutting time in all: {}.", outcome.total_time));
@@ -1203,7 +1199,6 @@ fn run(args: &[String]) -> ExitCode {
                                 &opts.offcuts,
                                 &outcome.sheets,
                                 &dir,
-                                &opts.rules.material,
                                 opts.thickness,
                             ) {
                                 out::line(&l);

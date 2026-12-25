@@ -34,7 +34,7 @@ use ll_model::ids::{ElementPath, LayerId, PathSeg, StageId};
 use ll_model::issue::{IssueCode, IssueId, Subject};
 use ll_model::profiles::{AxisKerf, MaterialProfile};
 use ll_model::project::{Assembly, Band, Outline, Piece};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -192,6 +192,44 @@ impl Canon for ProfilesIn {
 
 impl StageInputs for ProfilesIn {
     const STAGE: StageId = StageId::ResolveProfiles;
+}
+
+/// What each layer of a piece is worked out for: what the wood it's cut
+/// from asks for. For a piece of one wood that's its [`ProfilesIn`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Profiles {
+    /// The piece's own wood's; the kerf and the thickness are always these.
+    pub own: ProfilesIn,
+    /// Those of the layers that are cut from another.
+    pub of_layer: BTreeMap<LayerId, ProfilesIn>,
+}
+
+impl Profiles {
+    /// What `layer` is worked out for.
+    pub fn of(&self, layer: LayerId) -> &ProfilesIn {
+        self.of_layer.get(&layer).unwrap_or(&self.own)
+    }
+}
+
+impl From<ProfilesIn> for Profiles {
+    fn from(own: ProfilesIn) -> Self {
+        Self {
+            own,
+            of_layer: BTreeMap::new(),
+        }
+    }
+}
+
+impl From<&ProfilesIn> for Profiles {
+    fn from(own: &ProfilesIn) -> Self {
+        (*own).into()
+    }
+}
+
+impl From<&Self> for Profiles {
+    fn from(all: &Self) -> Self {
+        all.clone()
+    }
 }
 
 fn mean_kerf(k: &AxisKerf) -> i32 {
@@ -1776,6 +1814,8 @@ pub struct LayerIssue {
 pub struct LayerResult {
     /// The layer.
     pub id: LayerId,
+    /// S1 of the wood it's cut from: what it was worked out for.
+    pub setup: ResolvedSetup,
     /// S3 (composition; holes left solid and band failures).
     pub geom: Up,
     /// S7 (written geometry).
@@ -1792,7 +1832,7 @@ pub struct LayerResult {
 pub struct Evaluation {
     /// The LOD it was evaluated at.
     pub lod: Lod,
-    /// S1.
+    /// S1 of the piece's own wood.
     pub setup: ResolvedSetup,
     /// Layers, back (0) to front.
     pub layers: Vec<LayerResult>,
@@ -1809,6 +1849,13 @@ impl Evaluation {
     /// The complete Full-LOD issue set is in (an export precondition).
     pub fn complete(&self) -> bool {
         self.lod == Lod::Full
+    }
+
+    /// Whether it was worked out for `profiles`: these woods, this thick.
+    pub fn is_for(&self, profiles: &Profiles) -> bool {
+        let mut layers = self.layers.iter();
+        self.setup == resolve_profiles(&profiles.own)
+            && layers.all(|l| l.setup == resolve_profiles(profiles.of(l.id)))
     }
 }
 
@@ -2030,7 +2077,7 @@ impl Evaluator {
     pub fn step(
         &mut self,
         piece: &Piece,
-        profiles: &ProfilesIn,
+        profiles: &Profiles,
         lod: Lod,
         in_flight: &BTreeSet<StageKey>,
     ) -> Result<Step, EvalError> {
@@ -2056,16 +2103,28 @@ impl Evaluator {
     fn walk(
         &mut self,
         piece: &Piece,
-        profiles: &ProfilesIn,
+        profiles: &Profiles,
         lod: Lod,
         w: &mut Walk<'_>,
     ) -> Result<Step, EvalError> {
         let n = piece.layers.len();
         self.unmade = n;
-        let Some(setup) = self.need(w, Scope::Piece, *profiles, s_profiles)? else {
+        let own = self.need(w, Scope::Piece, profiles.own, s_profiles)?;
+        // Each layer goes by its own wood's: mostly the piece's.
+        let mut setups = Vec::with_capacity(n);
+        for (i, layer) in piece.layers.iter().enumerate() {
+            let its = *profiles.of(layer.id);
+            setups.push(if its == profiles.own {
+                own.clone()
+            } else {
+                self.need(w, Scope::Layer(i), its, s_profiles)?
+            });
+        }
+        let setups: Option<Vec<Up>> = setups.into_iter().collect();
+        let (Some(own), Some(setups)) = (own, setups) else {
             return Ok(Step::Pending(std::mem::take(&mut w.jobs)));
         };
-        let s = setup.setup();
+        let s = own.setup();
 
         // Front to back too: a layer that bridges loose pieces reads the
         // layer in front's S3, so it waits for it.
@@ -2080,7 +2139,7 @@ impl Evaluator {
                 None
             };
             let input = ComposeIn {
-                setup: setup.clone(),
+                setup: setups[i].clone(),
                 outline: piece.outline.clone(),
                 bands: layer.bands.clone(),
                 front,
@@ -2144,7 +2203,7 @@ impl Evaluator {
                 if let Some(wr) = written[i].clone() {
                     let input = ValidateLayerIn {
                         written: wr,
-                        setup: setup.clone(),
+                        setup: setups[i].clone(),
                         islands: islands(piece, i),
                     };
                     validated[i] = self.need(w, Scope::Layer(i), input, s_validate_layer)?;
@@ -2245,6 +2304,7 @@ impl Evaluator {
             }
             layers.push(LayerResult {
                 id: layer.id,
+                setup: setups[index].setup(),
                 geom,
                 written: wr,
                 mesh: meshes[index].clone(),
@@ -2268,16 +2328,18 @@ impl Evaluator {
 
     /// Evaluates `piece` at `lod` on this thread, running every job inline
     /// (the CLI; tests). The coordinator uses [`Evaluator::step`] instead.
+    /// `profiles`: one wood's ([`ProfilesIn`]) or each layer's ([`Profiles`]).
     pub fn evaluate(
         &mut self,
         piece: &Piece,
-        profiles: &ProfilesIn,
+        profiles: impl Into<Profiles>,
         lod: Lod,
     ) -> Result<Evaluation, EvalError> {
         self.computed.clear();
         let none = BTreeSet::new();
+        let profiles = profiles.into();
         loop {
-            match self.step(piece, profiles, lod, &none)? {
+            match self.step(piece, &profiles, lod, &none)? {
                 Step::Ready(e) => return Ok(e),
                 Step::Pending(jobs) => {
                     for job in jobs {
@@ -2425,14 +2487,14 @@ pub(crate) mod tests {
         let mut ev = Evaluator::new(64 << 20);
         let p = stack_piece(6_000);
         let none = BTreeSet::new();
-        let Step::Pending(jobs) = ev.step(&p, &profiles(), Lod::Full, &none).unwrap() else {
+        let Step::Pending(jobs) = ev.step(&p, &profiles().into(), Lod::Full, &none).unwrap() else {
             panic!("nothing is cached")
         };
         assert_eq!(jobs.len(), 1, "profiles first");
         for j in jobs {
             ev.complete(j.run()).unwrap();
         }
-        let Step::Pending(jobs) = ev.step(&p, &profiles(), Lod::Full, &none).unwrap() else {
+        let Step::Pending(jobs) = ev.step(&p, &profiles().into(), Lod::Full, &none).unwrap() else {
             panic!("compose is next")
         };
         let stages: Vec<StageId> = jobs.iter().map(|j| j.stage).collect();
@@ -2442,7 +2504,8 @@ pub(crate) mod tests {
         assert_eq!(stages, vec![compose, compose, construct, construct]);
         // In flight: not handed out again.
         let flying: BTreeSet<StageKey> = jobs.iter().map(|j| j.key).collect();
-        let Step::Pending(again) = ev.step(&p, &profiles(), Lod::Full, &flying).unwrap() else {
+        let Step::Pending(again) = ev.step(&p, &profiles().into(), Lod::Full, &flying).unwrap()
+        else {
             panic!("still waiting")
         };
         assert!(again.is_empty(), "{again:?}");
@@ -2467,12 +2530,12 @@ pub(crate) mod tests {
     fn meshes_cover_each_layer_exactly_when_asked_for() {
         let p = stack_piece(6_000);
         let plain = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         assert!(plain.layers.iter().all(|l| l.mesh.is_none()));
         let e = Evaluator::new(64 << 20)
             .with_meshes()
-            .evaluate(&p, &profiles(), Lod::Coarse)
+            .evaluate(&p, profiles(), Lod::Coarse)
             .unwrap();
         for l in &e.layers {
             let mesh = l.mesh.as_ref().unwrap().mesh();
@@ -2495,7 +2558,7 @@ pub(crate) mod tests {
             ll_gen::texture::Tone::Flat,
         );
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let back = e.layers[0].written.written();
         let a = ll_core::ops::total_area2(&back.engrave);
@@ -2513,7 +2576,7 @@ pub(crate) mod tests {
             assert!(l.written.written().engrave.is_empty());
         }
         let without = Evaluator::new(64 << 20)
-            .evaluate(&plain, &profiles(), Lod::Full)
+            .evaluate(&plain, profiles(), Lod::Full)
             .unwrap();
         assert_eq!(without.layers[0].written.written().material, back.material);
     }
@@ -2567,7 +2630,7 @@ pub(crate) mod tests {
     fn the_test_stack_evaluates_clean() {
         let mut ev = Evaluator::new(64 << 20);
         let e = ev
-            .evaluate(&stack_piece(6_000), &profiles(), Lod::Full)
+            .evaluate(&stack_piece(6_000), profiles(), Lod::Full)
             .unwrap();
         assert!(e.issues.is_empty(), "{:?}", e.issues);
         assert_eq!(e.layers.len(), 2);
@@ -2586,9 +2649,9 @@ pub(crate) mod tests {
     fn a_second_evaluation_is_served_from_the_cache() {
         let mut ev = Evaluator::new(64 << 20);
         let p = stack_piece(6_000);
-        let first = ev.evaluate(&p, &profiles(), Lod::Full).unwrap();
+        let first = ev.evaluate(&p, profiles(), Lod::Full).unwrap();
         assert!(first.computed.len() >= 9, "{:?}", first.computed);
-        let again = ev.evaluate(&p, &profiles(), Lod::Full).unwrap();
+        let again = ev.evaluate(&p, profiles(), Lod::Full).unwrap();
         assert!(again.computed.is_empty(), "{:?}", again.computed);
     }
 
@@ -2596,13 +2659,13 @@ pub(crate) mod tests {
     fn editing_the_front_checks_the_back_again_but_doesnt_make_it_again() {
         let mut ev = Evaluator::new(64 << 20);
         let p = stack_piece(6_000);
-        ev.evaluate(&p, &profiles(), Lod::Full).unwrap();
+        ev.evaluate(&p, profiles(), Lod::Full).unwrap();
         let mut edited = p.clone();
         edited.layers[1] = Arc::new(Layer {
             bands: vec![band(11, "frame", &[("band", 18_000)])],
             ..(*p.layers[1]).clone()
         });
-        let e = ev.evaluate(&edited, &profiles(), Lod::Full).unwrap();
+        let e = ev.evaluate(&edited, profiles(), Lod::Full).unwrap();
         let count = |s| e.computed.iter().filter(|&&c| c == s).count();
         assert_eq!(count(StageId::Compose), 1, "only the front recomposes");
         assert_eq!(count(StageId::Finalize), 1, "and only it is written anew");
@@ -2616,7 +2679,7 @@ pub(crate) mod tests {
     fn a_deep_gap_reports_visible_spacers_with_stable_ids() {
         let mut ev = Evaluator::new(64 << 20);
         let e = ev
-            .evaluate(&stack_piece(24_000), &profiles(), Lod::Full)
+            .evaluate(&stack_piece(24_000), profiles(), Lod::Full)
             .unwrap();
         let shows: Vec<_> = e
             .issues
@@ -2626,7 +2689,7 @@ pub(crate) mod tests {
         assert_eq!(shows.len(), 5, "4 spacers and the label");
         assert!(shows.iter().all(|i| i.index == 0));
         let again = Evaluator::new(64 << 20)
-            .evaluate(&stack_piece(24_000), &profiles(), Lod::Full)
+            .evaluate(&stack_piece(24_000), profiles(), Lod::Full)
             .unwrap();
         assert_eq!(
             e.issues.iter().map(|i| i.id).collect::<Vec<_>>(),
@@ -2669,7 +2732,7 @@ pub(crate) mod tests {
         use ll_model::project::{ParamKey, ParamValue};
         let back_key = |p: &Piece| {
             let e = Evaluator::new(256 << 20)
-                .evaluate(p, &profiles(), Lod::Coarse)
+                .evaluate(p, profiles(), Lod::Coarse)
                 .unwrap();
             e.keys
                 .iter()
@@ -2706,7 +2769,7 @@ pub(crate) mod tests {
             p.assembly = Assembly::Glued;
             p.make.pins = pins;
             let e = Evaluator::new(64 << 20)
-                .evaluate(&p, &profiles(), Lod::Full)
+                .evaluate(&p, profiles(), Lod::Full)
                 .unwrap();
             let count = |i: usize| -> usize {
                 e.layers[i]
@@ -2744,7 +2807,7 @@ pub(crate) mod tests {
             }),
         );
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let wood = |i: usize| &e.layers[i].written.written().material;
         let mut next: Option<Up> = None;
@@ -2792,11 +2855,11 @@ pub(crate) mod tests {
     fn coarse_lod_skips_full_validation_and_uses_its_own_keys() {
         let mut ev = Evaluator::new(64 << 20);
         let p = stack_piece(6_000);
-        let coarse = ev.evaluate(&p, &profiles(), Lod::Coarse).unwrap();
+        let coarse = ev.evaluate(&p, profiles(), Lod::Coarse).unwrap();
         assert!(!coarse.complete());
         let checks = [StageId::Cover, StageId::Reveal, StageId::ValidateLayer];
         assert!(!checks.iter().any(|c| coarse.computed.contains(c)));
-        let full = ev.evaluate(&p, &profiles(), Lod::Full).unwrap();
+        let full = ev.evaluate(&p, profiles(), Lod::Full).unwrap();
         assert!(
             full.computed.contains(&StageId::Compose),
             "coarse results aren't reused"
@@ -2811,7 +2874,7 @@ pub(crate) mod tests {
             ..(*p.layers[1]).clone()
         });
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         assert!(
             e.issues
@@ -2835,7 +2898,7 @@ mod key_completeness {
     type Keys = BTreeMap<(StageId, Scope), StageKey>;
     type Ref = (StageId, Scope);
 
-    fn keys(piece: &Piece, p: &ProfilesIn) -> Keys {
+    fn keys(piece: &Piece, p: impl Into<Profiles>) -> Keys {
         let e = Evaluator::new(64 << 20)
             .with_meshes()
             .evaluate(piece, p, Lod::Full)
@@ -2893,7 +2956,7 @@ mod key_completeness {
     fn every_field_changes_exactly_the_stages_that_read_it() {
         let base_piece = stack_piece(6_000);
         let base_profiles = profiles();
-        let base = keys(&base_piece, &base_profiles);
+        let base = keys(&base_piece, base_profiles);
         // Sanity: every stage instance is there, and no two share a key.
         // Profiles, the stages of each layer, and whether what's on the back
         // is out of sight.
@@ -3003,7 +3066,7 @@ mod key_completeness {
         for (name, mutate, expected) in cases {
             let (mut pc, mut p) = (base_piece.clone(), base_profiles);
             mutate(&mut pc, &mut p);
-            let after = keys(&pc, &p);
+            let after = keys(&pc, p);
             let changed: BTreeSet<_> = base
                 .iter()
                 .filter(|(k, v)| after.get(*k) != Some(*v))
@@ -3012,5 +3075,51 @@ mod key_completeness {
             let expected: BTreeSet<_> = expected.into_iter().collect();
             assert_eq!(changed, expected, "{name}");
         }
+    }
+
+    /// A layer in another wood is worked out and checked as in a piece all
+    /// of that wood, and leaves the others as they are.
+    #[test]
+    fn a_layer_goes_by_the_rules_of_its_own_wood() {
+        let piece = stack_piece(6_000);
+        let ply = profiles();
+        let walnut = ProfilesIn {
+            min_width: 2_200,
+            grain_milli: 1_500,
+            ..ply
+        };
+        let mixed = Profiles {
+            own: ply,
+            of_layer: [(piece.layers[FRONT].id, walnut)].into(),
+        };
+        let mut all = keys(&piece, &mixed);
+        assert_eq!(
+            all.remove(&(StageId::ResolveProfiles, Scope::Layer(FRONT))),
+            keys(&piece, walnut).remove(&(StageId::ResolveProfiles, Scope::Piece))
+        );
+        let (one, other) = (keys(&piece, ply), keys(&piece, walnut));
+        assert_eq!(all.len(), one.len());
+        // Whether what's on the back shows through the front is the business
+        // of both.
+        let through = [StageId::Cover, StageId::Reveal];
+        for (at, key) in all {
+            let (stage, scope) = at;
+            let same_as = match scope {
+                Scope::Layer(BACK) if through.contains(&stage) => {
+                    assert!(one[&at] != key && other[&at] != key, "{at:?}");
+                    continue;
+                }
+                Scope::Layer(FRONT) => &other,
+                _ => &one,
+            };
+            assert_eq!(same_as[&at], key, "{at:?}");
+        }
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&piece, &mixed, Lod::Coarse)
+            .unwrap();
+        assert!(e.is_for(&mixed));
+        assert!(!e.is_for(&ply.into()) && !e.is_for(&walnut.into()));
+        assert_eq!(e.layers[FRONT].setup.min_width, 2_200);
+        assert_eq!(e.layers[BACK].setup, e.setup);
     }
 }

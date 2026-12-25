@@ -219,8 +219,9 @@ pub(super) const COMMANDS: [(Cmd, &str, &str); 45] = [
 ];
 
 /// The commands to be had on `screen` that match `q`: every word of it in
-/// the name or the hint. Those with a word of their name starting so go
-/// first.
+/// the name or the hint. First the one that's called just that ("sheets"
+/// shows the sheets, and doesn't export them), then those with a word of
+/// their name starting so.
 fn find(q: &str, screen: Screen) -> Vec<(Cmd, &'static str, &'static str)> {
     let q = q.trim().to_lowercase();
     let words: Vec<&str> = q.split_whitespace().collect();
@@ -232,7 +233,15 @@ fn find(q: &str, screen: Screen) -> Vec<(Cmd, &'static str, &'static str)> {
             let (name, hint) = (c.1.to_lowercase(), c.2.to_lowercase());
             let starts = |w: &&str| name.split(' ').any(|n| n.starts_with(w));
             let all = words.iter().all(|w| name.contains(w) || hint.contains(w));
-            all.then(|| (!words.iter().all(starts), c))
+            let called = name.split_once(": ").map_or(&*name, |(_, own)| own);
+            let rank = if called == q {
+                0
+            } else if words.iter().all(starts) {
+                1
+            } else {
+                2
+            };
+            all.then_some((rank, c))
         })
         .collect();
     found.sort_by_key(|f| f.0);
@@ -266,7 +275,7 @@ impl App {
             Cmd::ZoomIn => self.zoom_by(1.25),
             Cmd::ZoomOut => self.zoom_by(0.8),
             Cmd::Fit => self.zoom_fit(),
-            Cmd::Results => self.enter_results(),
+            Cmd::Results => self.enter_results(self.wood_at_hand()),
             Cmd::Panels => self.toggle_panels(),
             Cmd::Keys => self.open_window(Window::Keys),
             Cmd::Preferences => self.open_window(Window::Preferences),
@@ -447,6 +456,8 @@ mod tests {
         let cut: Vec<Cmd> = find("cut", on).iter().map(|c| c.0).collect();
         assert!(cut.contains(&Cmd::CutIt) && cut.contains(&Cmd::Results));
         assert_eq!(find("view sheets", on)[0].0, Cmd::Sheets);
+        assert_eq!(find("sheets", on)[0].0, Cmd::Sheets);
+        assert_eq!(find("Cut it", on)[0].0, Cmd::CutIt);
         // What it's called before what's said about it.
         assert_eq!(find("export", on)[0].0, Cmd::Export);
         assert_eq!(find("home", on)[0].0, Cmd::Home);

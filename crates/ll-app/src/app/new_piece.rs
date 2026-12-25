@@ -8,7 +8,7 @@ use super::pictures::{self, Of};
 use super::preview::Preview;
 use super::tools::file_row;
 use super::wood::sheet_words;
-use super::{App, Style, cost, made_document, scrolled, stain_for, um};
+use super::{App, Style, cost, made_document, scrolled, stain_for, stock, um};
 use crate::controls::{Controls, Primary, Tone, amount, floating, tally};
 use crate::theme::{self, colors};
 use crate::{dialogs, io};
@@ -351,9 +351,8 @@ impl App {
         let ground = colors(ui).canvas;
         ui.painter().rect_filled(rect, 0.0, ground);
         let ctx = ui.ctx().clone();
-        let (wood, limits) = (self.wood(), self.limits());
+        let (wood, limits) = (self.usual_walls(), self.usual_limits());
         let style = self.new.style;
-        let stain = self.finish.or(stain_for(style));
         let asking = self.work.asking.is_some();
         let preview = self.preview.get_or_insert_with(|| Preview::new(&ctx));
         // (Not while there's a question over it: the answer may put it away.)
@@ -363,7 +362,8 @@ impl App {
         let n = preview
             .piece()
             .map_or(0, |p| p.0.project.piece.layers.len());
-        let tones = self.tones_with(n, stain);
+        let stock = self.usual_stock(n, stain_for(style));
+        let tones = stock.map_or_else(Vec::new, |s| stock::tones(&s));
         let (thickness, along_x) = (self.thickness(), !self.shell.grain_y);
         let missing = match &self.preview {
             Some(p) => {
@@ -408,15 +408,14 @@ impl App {
         let about = RichText::new(style.about()).color(c.secondary);
         ui.add(Label::new(about).wrap());
         let sheet = self.sheet();
-        let (cut, motion) = self.time_model();
-        let job = |n: usize| cost::Job {
+        let job = self.usual_stock(0, None).map(|s| cost::Job {
             stock: sheet,
             copies: 1,
-            woods: self.woods_for(n),
+            woods: s.for_export(),
             software: self.software,
-            cut,
-            motion,
-        };
+            cuts: s.cuts(),
+            motion: self.motion(),
+        });
         let known = self.preview.as_ref().filter(|p| p.is_of(style));
         let Some((doc, whole)) = known.and_then(Preview::piece) else {
             // As much room as it will take.
@@ -424,7 +423,7 @@ impl App {
             return;
         };
         let piece = Arc::clone(&doc.project.piece);
-        let whole = whole.map(|e| (Arc::clone(e), job(piece.layers.len())));
+        let whole = whole.map(Arc::clone).zip(job);
         let mut words = pictures::in_a_few_words(&piece);
         let mut too_big = false;
         if let Some(p) = &mut self.preview {
@@ -510,6 +509,7 @@ impl App {
         if range.start() < range.end() && tally(ui, ("Layers", "Of wood"), &mut n, range) {
             self.new.layers = n;
         }
+        self.wood_row(ui);
         if !self.new.single() {
             self.new_options(ui);
         }
@@ -627,7 +627,6 @@ impl App {
         // The window closes once the piece is open: an unsaved one asks
         // first, and can be kept.
         if let Some((doc, worked)) = p.take() {
-            self.finish = self.finish.or_else(|| stain_for(self.new.style));
             self.open_piece(Opening::made(doc).worked_out(worked));
         }
     }
@@ -635,6 +634,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::super::testing;
     use super::super::window::Window;
     use super::*;
     use egui::Role;
@@ -727,6 +727,25 @@ mod tests {
         assert_eq!(now.layers.len(), e.layers.len());
         let mut layers = now.layers.iter().zip(&e.layers);
         assert!(layers.all(|(a, b)| Arc::ptr_eq(&a.geom.value, &b.geom.value)));
+    }
+
+    /// While it waits to hear whether the open piece is to be saved, nothing
+    /// is being worked out, and nothing says so.
+    #[test]
+    fn nothing_spins_behind_the_question() {
+        let mut h = testing::window();
+        testing::new_piece(&mut h, "Mine");
+        h.state_mut().open_window(Window::NewPiece);
+        h.run_steps(3);
+        until(&mut h, "the whole piece", |h| {
+            h.state().preview.as_ref().is_some_and(Preview::settled)
+        });
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert!(h.query_by_label("Don't save").is_some());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        h.run_steps(3);
+        assert!(!h.state().preview.as_ref().unwrap().working());
     }
 
     /// Every control is whole in the smallest window, side to side.

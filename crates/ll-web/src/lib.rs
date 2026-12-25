@@ -122,7 +122,7 @@ pub fn make(style: usize, layers: u32, diameter_mm: i32, wood: &str) -> Result<M
         w,
     );
     let eval = Evaluator::new(256 << 20)
-        .evaluate(&piece, &ProfilesIn::new(m, THICKNESS), Lod::Full)
+        .evaluate(&piece, ProfilesIn::new(m, THICKNESS), Lod::Full)
         .map_err(|e| e.to_string())?;
     let notes = eval
         .issues

@@ -163,7 +163,11 @@ impl Preview {
         if self.profiles != profiles {
             self.profiles = profiles;
             if let (Some(e), Some(p)) = (&self.engine, profiles) {
-                e.send(Msg::SetProfiles(p));
+                e.send(Msg::SetProfiles(p.into()));
+            }
+            // What there is was worked out for another wood.
+            if let Some(s) = &mut self.shown {
+                s.lod = Lod::Coarse;
             }
         }
         let back: Vec<Made> = self.made.try_iter().collect();
@@ -206,7 +210,7 @@ impl Preview {
         } else {
             let e = Engine::start((*doc).clone(), ctx);
             if let Some(p) = self.profiles {
-                e.send(Msg::SetProfiles(p));
+                e.send(Msg::SetProfiles(p.into()));
             }
             let rev = e.rev();
             self.engine = Some(e);
@@ -232,6 +236,8 @@ impl Preview {
                     lod,
                     evaluation,
                 } => {
+                    let own = self.profiles.is_some_and(|p| evaluation.is_for(&p.into()));
+                    let lod = if own { lod } else { Lod::Coarse };
                     let newer = |s: &Shown| (rev, lod) >= (s.rev, s.lod);
                     let Some(doc) = self.given.get(&rev) else {
                         continue;
@@ -274,10 +280,12 @@ impl Preview {
         made.is_some_and(|r| r.style == style.id())
     }
 
-    /// Whether it's been at it for long enough to say so.
+    /// Whether it's been at it for long enough to say so. (Once its piece is
+    /// taken to be opened, nothing's asked of it.)
     pub(super) fn working(&self) -> bool {
         let for_ms = io::now_ms().saturating_sub(self.at);
-        self.problem.is_none() && for_ms > PATIENCE && !self.settled()
+        let busy = self.asked.is_some() && !self.settled();
+        self.problem.is_none() && for_ms > PATIENCE && busy
     }
 
     /// Create: the piece is to be opened as soon as it's made.
@@ -379,6 +387,7 @@ impl Preview {
             items: front.items(piece.make.backlit, at, |_| true),
             scale,
             pitch: front::pitch(piece, thickness, scale),
+            small: true,
         };
         let whose = Whose::Made(s.number);
         gpu.show(ui, rs, (whose, &meshes), picture, grain_along_x);

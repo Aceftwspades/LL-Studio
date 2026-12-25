@@ -27,7 +27,7 @@
 use crate::document::{Change, EditAck, EditOutcome, GestureId, Timeline};
 use crate::export::{Blocked, NestBlocked, NestedSheet, export};
 use crate::key::{Lod, StageKey};
-use crate::pipeline::{Done, EvalError, Evaluation, Evaluator, Job, ProfilesIn, Step};
+use crate::pipeline::{Done, EvalError, Evaluation, Evaluator, Job, Profiles, Step};
 use ll_export::svg::write::Document as SvgDocument;
 use ll_model::ids::ModelRev;
 use ll_model::project::{Document, Piece};
@@ -75,9 +75,9 @@ pub enum Msg {
         /// Milliseconds on the shell's monotonic clock.
         now_ms: u64,
     },
-    /// The resolved profile inputs for the current job setup (the shell loads
-    /// profiles; the engine has no filesystem).
-    SetProfiles(ProfilesIn),
+    /// What the layers are to be worked out for: what the woods they're cut
+    /// from ask (the shell loads the profiles; the engine has no filesystem).
+    SetProfiles(Profiles),
     /// A worker finished a stage job.
     Done(Done),
     /// Export the current rev (the shell lints and writes the bytes).
@@ -191,7 +191,7 @@ pub struct Coordinator {
     panics: VecDeque<u64>,
     safe_mode: bool,
     evaluator: Evaluator,
-    profiles: Option<ProfilesIn>,
+    profiles: Option<Profiles>,
     /// In-flight keys and their cancel flags.
     in_flight: BTreeMap<StageKey, Arc<AtomicBool>>,
     jobs: Vec<Job>,
@@ -260,7 +260,7 @@ impl Coordinator {
 
     /// Takes the evaluation as far as it goes without waiting.
     fn advance(&mut self) -> Vec<Update> {
-        let (Some(profiles), Some(mut d)) = (self.profiles, self.doing.take()) else {
+        let (Some(profiles), Some(mut d)) = (self.profiles.clone(), self.doing.take()) else {
             return Vec::new();
         };
         let flying: BTreeSet<StageKey> = self.in_flight.keys().copied().collect();
@@ -393,9 +393,10 @@ impl Coordinator {
             Msg::SetProfiles(p) => {
                 // What was worked out for the last wood has its limits and
                 // its kerf: nothing to export as this one's.
-                if self.profiles.replace(p) != Some(p) {
+                if self.profiles.as_ref() != Some(&p) {
                     self.latest = None;
                 }
+                self.profiles = Some(p);
                 self.looked = None;
                 self.schedule()
             }
@@ -598,7 +599,6 @@ mod tests {
     use ll_model::ids::{BandId, LayerId};
     use ll_model::issue::IssueId;
     use ll_model::project::{ParamKey, ParamValue};
-    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn doc() -> Document {
@@ -870,7 +870,7 @@ mod tests {
 
     use crate::export::Blocked;
     use crate::pipeline::tests::{profiles, stack_piece};
-    use ll_model::project::{JobSetup, Project};
+    use ll_model::project::Project;
     use ll_model::units::Um;
 
     fn stack_doc(gap: i32) -> Document {
@@ -881,11 +881,7 @@ mod tests {
             piece: Arc::new(stack_piece(gap)),
             recipe: None,
             made: None,
-            setup: Arc::new(JobSetup {
-                machine: "a20".into(),
-                stock_by_layer: BTreeMap::new(),
-                laser_software: d.project.setup.laser_software,
-            }),
+            setup: Arc::clone(&d.project.setup),
         };
         d.project = Arc::new(project);
         d
@@ -935,7 +931,7 @@ mod tests {
     /// A coordinator that has shown all of its document.
     fn settled() -> Coordinator {
         let mut c = Coordinator::new(stack_doc(6_000));
-        let first = c.handle_guarded(Msg::SetProfiles(profiles()));
+        let first = c.handle_guarded(Msg::SetProfiles(profiles().into()));
         drain(&mut c, first);
         c
     }
@@ -958,7 +954,7 @@ mod tests {
     #[test]
     fn a_piece_is_looked_at_before_it_is_checked() {
         let mut c = Coordinator::new(stack_doc(6_000));
-        let out = c.handle_guarded(Msg::SetProfiles(profiles()));
+        let out = c.handle_guarded(Msg::SetProfiles(profiles().into()));
         assert!(out.is_empty(), "nothing is cached yet: {out:?}");
         assert!(c.in_flight() > 0);
         let out = drain(&mut c, out);
@@ -1047,7 +1043,7 @@ mod tests {
         let (tx_out, _rx_out) = std::sync::mpsc::channel();
         let (tx_job, rx_job) = std::sync::mpsc::channel::<Job>();
         let notifier = Count(Arc::new(AtomicUsize::new(0)));
-        tx_in.send(Msg::SetProfiles(profiles())).unwrap();
+        tx_in.send(Msg::SetProfiles(profiles().into())).unwrap();
         tx_in.send(Msg::Shutdown).unwrap();
         let spawn = move |job| tx_job.send(job).unwrap();
         run(
@@ -1068,7 +1064,7 @@ mod tests {
     fn drags_evaluate_coarse_and_gesture_end_evaluates_full() {
         let mut c = Coordinator::new(stack_doc(6_000));
         {
-            let first = c.handle_guarded(Msg::SetProfiles(profiles()));
+            let first = c.handle_guarded(Msg::SetProfiles(profiles().into()));
             drain(&mut c, first)
         };
         let g = GestureId(7);
@@ -1087,7 +1083,7 @@ mod tests {
     fn results_for_an_old_rev_are_cached_but_not_published() {
         let mut c = Coordinator::new(stack_doc(6_000));
         {
-            let first = c.handle_guarded(Msg::SetProfiles(profiles()));
+            let first = c.handle_guarded(Msg::SetProfiles(profiles().into()));
             drain(&mut c, first)
         };
         c.handle_guarded(band_width(1, 17, None));
@@ -1110,7 +1106,7 @@ mod tests {
     #[test]
     fn a_newer_edit_cancels_jobs_it_no_longer_needs() {
         let mut c = Coordinator::new(stack_doc(6_000));
-        let first = c.handle_guarded(Msg::SetProfiles(profiles()));
+        let first = c.handle_guarded(Msg::SetProfiles(profiles().into()));
         drain(&mut c, first);
         c.handle_guarded(band_width(1, 17, None));
         let old = c.take_jobs();
@@ -1133,7 +1129,7 @@ mod tests {
     #[test]
     fn work_still_demanded_is_not_cancelled() {
         let mut c = Coordinator::new(stack_doc(6_000));
-        c.handle_guarded(Msg::SetProfiles(profiles()));
+        c.handle_guarded(Msg::SetProfiles(profiles().into()));
         let jobs = c.take_jobs();
         // Ack changes nothing geometric; re-scheduling keeps the same demand.
         c.handle_guarded(ack(1, IssueId([2; 32])));
@@ -1145,7 +1141,7 @@ mod tests {
     #[test]
     fn an_export_waits_for_the_new_wood() {
         let mut c = Coordinator::new(stack_doc(6_000));
-        let first = c.handle_guarded(Msg::SetProfiles(profiles()));
+        let first = c.handle_guarded(Msg::SetProfiles(profiles().into()));
         drain(&mut c, first);
         let sheets = |c: &mut Coordinator| {
             let mut out = c.handle_guarded(Msg::ExportSheets {
@@ -1165,7 +1161,7 @@ mod tests {
         for k in [&mut wider.inner.x, &mut wider.inner.y] {
             k.bottom = Um::new_checked(i64::from(k.bottom.get()) + 80).unwrap();
         }
-        let more = c.handle_guarded(Msg::SetProfiles(wider));
+        let more = c.handle_guarded(Msg::SetProfiles(wider.into()));
         assert!(matches!(sheets(&mut c), Err(w) if w == [Blocked::NotFull]));
         drain(&mut c, more);
         assert!(sheets(&mut c).unwrap() != before);
@@ -1179,7 +1175,7 @@ mod tests {
             [Update::ExportBlocked(why)] if why == &vec![Blocked::NotFull]
         ));
         let out = {
-            let first = c.handle_guarded(Msg::SetProfiles(profiles()));
+            let first = c.handle_guarded(Msg::SetProfiles(profiles().into()));
             drain(&mut c, first)
         };
         let (_, _, e) = evaluations(&out).pop().unwrap();
@@ -1200,7 +1196,7 @@ mod tests {
     fn a_coordinator_panic_clears_the_cache_and_scheduling_recovers() {
         let mut c = Coordinator::new(stack_doc(6_000));
         {
-            let first = c.handle_guarded(Msg::SetProfiles(profiles()));
+            let first = c.handle_guarded(Msg::SetProfiles(profiles().into()));
             drain(&mut c, first)
         };
         quiet_panics(|| {
@@ -1237,7 +1233,7 @@ mod tests {
                 &spawn,
             );
         });
-        tx_in.send(Msg::SetProfiles(profiles())).unwrap();
+        tx_in.send(Msg::SetProfiles(profiles().into())).unwrap();
         let deadline = std::time::Duration::from_secs(60);
         let got = loop {
             match rx_out.recv_timeout(deadline).unwrap() {

@@ -21,6 +21,7 @@ mod bulb;
 mod field;
 pub mod flat;
 mod glow;
+mod look;
 mod math;
 mod shaders;
 pub mod srgb;
@@ -28,6 +29,7 @@ pub mod srgb;
 pub use bulb::Bulb;
 pub use glow::{LED_POWER, LED_WARM, Led, Plane};
 
+use std::collections::BTreeMap;
 use wgpu::util::DeviceExt as _;
 
 /// The output texture's format: what egui shows (it wants `Rgba8Unorm`
@@ -227,7 +229,10 @@ const VERTEX_STRIDE: u64 = 9 * 4;
 pub const TILE: u32 = 2_048;
 /// Two matrices and ten vectors (`shaders::COMMON`'s `U`).
 const UNIFORM_BYTES: u64 = (2 * 16 + 10 * 4) * 4;
-const INSTANCE_STRIDE: u64 = 10 * 4;
+/// Floats of an instance: place, colour, layer and kind, grain, and colour
+/// at night.
+const INSTANCE: usize = 13;
+const INSTANCE_STRIDE: u64 = INSTANCE as u64 * 4;
 
 fn layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
     const V: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
@@ -236,11 +241,12 @@ fn layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
         2 => Float32,
         7 => Float32x2
     ];
-    const I: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+    const I: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
         3 => Float32x3,
         4 => Float32x3,
         5 => Float32x2,
-        6 => Float32x2
+        6 => Float32x2,
+        8 => Float32x3
     ];
     [
         wgpu::VertexBufferLayout {
@@ -620,7 +626,9 @@ impl Renderer {
             .collect();
             (v, vec![0_u32, 1, 2, 0, 2, 3], back - WALL_GAP)
         };
-        let inst = [0.0, 0.0, z, 0.78, 0.76, 0.72, -1.0, 3.0, 0.0, 0.0];
+        let inst: [f32; INSTANCE] = [
+            0.0, 0.0, z, 0.78, 0.76, 0.72, -1.0, 3.0, 0.0, 0.0, 0.78, 0.76, 0.72,
+        ];
         let idx_bytes: Vec<u8> = idx.iter().flat_map(|x| x.to_le_bytes()).collect();
         (
             bulb::buffer(
@@ -658,22 +666,32 @@ impl Renderer {
         let mut order: Vec<&Instance> =
             instances.iter().filter(|i| i.mesh < meshes.len()).collect();
         order.sort_by_key(|i| i.mesh);
-        let mut inst = Vec::with_capacity(order.len() * 10);
+        let mut inst = Vec::with_capacity(order.len() * INSTANCE);
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        let mut woods = BTreeMap::<[u32; 3], [f32; 3]>::new();
         for i in &order {
+            let color = match i.finish {
+                Finish::Wood => *woods
+                    .entry(i.color.map(f32::to_bits))
+                    .or_insert_with(|| look::reflecting(i.color)),
+                _ => i.color,
+            };
             #[expect(clippy::cast_precision_loss, reason = "a layer index")]
             let layer = i.layer.map_or(-1.0, |l| l as f32);
             inst.extend_from_slice(&[
                 i.at[0],
                 i.at[1],
                 i.at[2],
-                i.color[0],
-                i.color[1],
-                i.color[2],
+                color[0],
+                color[1],
+                color[2],
                 layer,
                 i.finish.code(),
                 i.grain[0],
                 i.grain[1],
+                i.color[0],
+                i.color[1],
+                i.color[2],
             ]);
             for v in &meshes[i.mesh].vertices {
                 for k in 0..3 {
@@ -722,7 +740,7 @@ impl Renderer {
         }
         if inst.is_empty() {
             (lo, hi) = ([-50.0, -50.0, 0.0], [50.0, 50.0, 3.0]);
-            inst.extend_from_slice(&[0.0; 10]);
+            inst.extend_from_slice(&[0.0; INSTANCE]);
         }
         let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         let radius = libm::hypotf(hi[0] - lo[0], hi[1] - lo[1]) / 2.0;
@@ -1681,6 +1699,52 @@ mod tests {
 
     // Straight on, 1.48 px a mm: the hole's edges are at x ≈ 116 and 204
     // on the middle row.
+
+    /// Where the light falls on it, a wood has the colour the flat view
+    /// paints it in.
+    #[test]
+    fn a_wood_is_its_own_colour_in_the_light() {
+        let Some((mut r, device, queue)) = stack(3.0) else {
+            return; // no GPU here
+        };
+        let back = ll_mesh::extrude(&plate(50_000, 1), 0.0, 3.0);
+        let woods = [
+            ("birch ply", [226, 200, 160]),
+            ("oak", [204, 166, 116]),
+            ("cherry", [172, 104, 70]),
+            ("padauk", [190, 78, 42]),
+            ("purpleheart", [118, 48, 78]),
+            ("walnut", [82, 58, 44]),
+        ];
+        for (name, looks) in woods {
+            let one = Instance {
+                mesh: 0,
+                at: [0.0; 3],
+                color: wood_tone(name),
+                layer: Some(0),
+                finish: Finish::Wood,
+                grain: [40.0, 50.0],
+            };
+            r.set_scene(&device, &queue, std::slice::from_ref(&back), &[one]);
+            let view = View {
+                halo: 0.0,
+                ..STRAIGHT_ON
+            };
+            r.render(&device, &queue, [320, 240], &view).unwrap();
+            let img = r.read_rgba(&device, &queue).unwrap();
+            // The average over some of the grain.
+            let mut sum = [0_u32; 3];
+            for x in 180..220 {
+                for y in 100..140 {
+                    let p = at(&img, x, y);
+                    (0..3).for_each(|k| sum[k] += u32::from(p[k]));
+                }
+            }
+            let is = sum.map(|s| s / 1_600);
+            let off = (0..3).map(|k| is[k].abs_diff(looks[k])).max();
+            assert!(off <= Some(6), "{name}: {is:?}, not {looks:?}");
+        }
+    }
 
     #[test]
     fn a_stack_renders_lit_and_shadowed() {

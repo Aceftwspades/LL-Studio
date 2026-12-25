@@ -28,9 +28,48 @@ pub fn tenths(um: i32) -> String {
     }
 }
 
+/// Several things in a row: "Oak", "Oak and Walnut", "Oak, Cherry and
+/// Walnut"; nothing for none.
+#[must_use]
+pub fn all_of(things: &[impl AsRef<str>]) -> String {
+    let Some((last, others)) = things.split_last() else {
+        return String::new();
+    };
+    let last = last.as_ref();
+    if others.is_empty() {
+        return last.to_owned();
+    }
+    let others: Vec<&str> = others.iter().map(AsRef::as_ref).collect();
+    format!("{} and {last}", others.join(", "))
+}
+
+/// A wood's name without the thickness it ends with: "Walnut" for "Walnut
+/// 3 mm".
+#[must_use]
+pub fn without_thickness(wood: &str) -> &str {
+    wood.strip_suffix(" mm")
+        .map(|n| n.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.'))
+        .filter(|n| n.ends_with(' ') && !n.trim().is_empty())
+        .map_or(wood, str::trim_end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wood_without_its_thickness() {
+        for (name, short) in [
+            ("Walnut 3 mm", "Walnut"),
+            ("Oak 3.2 mm", "Oak"),
+            ("1/8 in Baltic birch ply", "1/8 in Baltic birch ply"),
+            ("Walnut 3 mm, my batch", "Walnut 3 mm, my batch"),
+            ("3 mm", "3 mm"),
+            ("Ply3 mm", "Ply3 mm"),
+        ] {
+            assert_eq!(without_thickness(name), short);
+        }
+    }
 
     #[test]
     fn plurals_are_words() {
@@ -38,6 +77,14 @@ mod tests {
         assert_eq!(count(0_usize, "sheet"), "0 sheets");
         assert_eq!(count(2_i32, "patch"), "2 patches");
         assert_eq!(count(3_u32, "box"), "3 boxes");
+    }
+
+    #[test]
+    fn a_row_of_things_ends_with_and() {
+        assert_eq!(all_of(&[""; 0]), "");
+        assert_eq!(all_of(&["Oak"]), "Oak");
+        assert_eq!(all_of(&["Oak", "Walnut"]), "Oak and Walnut");
+        assert_eq!(all_of(&["1", "3", "5"]), "1, 3 and 5");
     }
 
     #[test]

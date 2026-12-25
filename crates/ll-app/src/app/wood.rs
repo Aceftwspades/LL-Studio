@@ -1,15 +1,17 @@
-//! What the piece is cut from (UI_DESIGN §3.7): its wood, a front in
-//! another, and the stain; whether its laser settings are measured or a
-//! guess; and the walls it needs.
+//! What the piece is cut from (UI_DESIGN §3.7): its wood, the layers of
+//! another, and the stain; whether the laser's settings for it are measured
+//! or a guess; and the walls it needs.
 
-use super::{App, STOCK};
+use super::{App, STOCK, stock};
 use crate::controls::{Controls, Tone};
 use crate::io;
 use crate::theme::{self, colors};
 use eframe::egui;
 use egui::{ComboBox, Ui};
+use ll_engine::stock::{like, walls};
 use ll_export::assembly::Cutter;
 use ll_export::svg::write::mm;
+use ll_gen::recipe::Wood;
 use ll_model::edit::Edit;
 use ll_model::ids::{BandId, LayerId};
 use ll_model::profiles::{
@@ -53,6 +55,14 @@ pub(super) fn sheet_words((w, h): (i32, i32)) -> String {
     }
 }
 
+/// A band whose walls are thinner than its wood asks for.
+struct Thin {
+    layer: LayerId,
+    band: BandId,
+    /// What it asks for.
+    want: Wood,
+}
+
 /// Something bigger than the laser's bed.
 pub(super) struct OffTheBed {
     /// What's wrong, as a sentence.
@@ -63,7 +73,7 @@ pub(super) struct OffTheBed {
 }
 
 /// Whether a wood's settings were measured.
-fn state_words(m: &MaterialProfile) -> String {
+pub(super) fn state_words(m: &MaterialProfile) -> String {
     match &m.calibration {
         Calibration::Tested(d) => format!("Tested {d}"),
         Calibration::Estimated => "Estimated: no test cut yet".to_owned(),
@@ -97,22 +107,20 @@ impl App {
     /// What the wood called `id` looks like, as light.
     pub(super) fn wood_color(&self, id: &str) -> [f32; 3] {
         let m = self.profiles.as_ref().and_then(|b| b.material(id));
-        ll_render::wood_tone(&m.map_or(id.to_owned(), |m| format!("{id} {}", m.name)))
+        m.map_or_else(|| ll_render::wood_tone(id), stock::tone)
     }
 
-    /// The current wood's name.
-    pub(super) fn wood_name(&self) -> String {
-        let m = self
-            .profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material));
-        m.map_or_else(|| self.material.clone(), |m| m.name.clone())
+    /// The name of the wood called `id`.
+    pub(super) fn wood_name(&self, id: &str) -> String {
+        let m = self.profiles.as_ref().and_then(|b| b.material(id));
+        m.map_or(id, |m| &m.name).to_owned()
     }
 
-    /// The laser everything is cut on: the one the wood's settings are for.
+    /// The laser everything is cut on: the one the usual wood's settings
+    /// are for.
     pub(super) fn laser(&self) -> Option<&MachineProfile> {
-        let b = self.profiles.as_ref()?;
-        b.machine(&b.material(&self.material)?.machine)
+        let laser = &self.usual()?.machine;
+        self.profiles.as_ref()?.machine(laser)
     }
 
     /// What cuts it, for the steps and the assembly sheet.
@@ -125,13 +133,12 @@ impl App {
     }
 
     /// The woods there are settings for on this laser.
-    fn woods_here(&self) -> impl Iterator<Item = &MaterialProfile> {
-        let b = self.profiles.as_ref();
-        let here = b.and_then(|b| b.material(&self.material));
-        let here = here.map(|m| m.machine.as_str());
-        let all = b.map_or(&[][..], |b| b.materials.as_slice());
+    pub(super) fn woods_here(&self) -> impl Iterator<Item = &MaterialProfile> {
+        let laser = self.usual().map(|m| m.machine.as_str());
+        let all = self.profiles.as_ref();
+        let all = all.map_or(&[][..], |b| b.materials.as_slice());
         all.iter()
-            .filter(move |m| here.is_none_or(|h| m.machine == h))
+            .filter(move |m| laser.is_none_or(|l| m.machine == l))
     }
 
     /// Every laser: its id, its name, and whether there are settings for
@@ -158,12 +165,9 @@ impl App {
         else {
             return;
         };
-        // A name can end in its laser's: "Walnut 3 mm (K40)".
-        let kind = |m: &MaterialProfile| m.name.split(" (").next().map(str::to_owned);
-        let now = b.material(&self.material).and_then(kind);
-        let there = || b.materials.iter().filter(|m| m.machine == id);
-        let same = there().find(|m| kind(m) == now);
-        let Some(wood) = same.or_else(|| there().next()) else {
+        let same = b.material(&self.material).and_then(|m| like(b, m, id));
+        let first = || b.materials.iter().find(|m| m.machine == id);
+        let Some(wood) = same.or_else(first) else {
             return;
         };
         let wood = wood.id.clone();
@@ -176,16 +180,15 @@ impl App {
         self.shell.air_assist = Some(air.to_owned());
         self.software = software;
         self.shell.set_laser_software(software);
-        // The front's wood was the other laser's.
-        self.front_wood = None;
         self.use_wood(wood);
     }
 
-    fn use_wood(&mut self, id: String) {
+    /// Starts new pieces, and what the tools cut, in the wood called `id`.
+    pub(super) fn use_wood(&mut self, id: String) {
         self.shell.material = Some(id.clone());
         self.material = id;
         io::save_shell(&self.shell);
-        self.send_profiles();
+        self.tell_the_engine();
     }
 
     /// What's wrong if something this size is bigger than the laser's bed.
@@ -226,16 +229,17 @@ impl App {
         io::save_shell(&self.shell);
     }
 
-    /// The board: how thick it is, and which way solid wood's grain lies.
-    pub(super) fn board_rows(&mut self, ui: &mut Ui) {
+    /// The board: how thick it is and, for one of `solid` wood, which way
+    /// its grain lies.
+    pub(super) fn board_rows(&mut self, ui: &mut Ui, solid: bool) {
         let about = "Measured with calipers, if you have them: 3 mm ply is often 2.7 to 3.2 mm. Spacers, joints and frames are made to it";
         let now = self.thickness();
         if let Some(t) = self.mm_row(ui, ("Thickness", about), now, 1_000..=12_000) {
             self.shell.thickness_um = Some(t);
             io::save_shell(&self.shell);
-            self.send_profiles();
+            self.tell_the_engine();
         }
-        if self.grain().milli > 1_000 {
+        if solid {
             let mut y = self.shell.grain_y;
             let about = "As the board lies on the bed. Walls across the grain are made wider";
             let ways = [
@@ -245,7 +249,7 @@ impl App {
             if ui.row("Grain runs", |ui, _| ui.choose(&mut y, &ways)) {
                 self.shell.grain_y = y;
                 io::save_shell(&self.shell);
-                self.send_profiles();
+                self.tell_the_engine();
             }
         }
     }
@@ -272,7 +276,7 @@ impl App {
         }
     }
 
-    /// The wood everything is cut from.
+    /// The usual wood: what's made next is cut from it.
     pub(super) fn wood_row(&mut self, ui: &mut Ui) {
         let woods: Vec<&MaterialProfile> = self.woods_here().collect();
         let about = "What it's cut from. Its kerf, and the thinnest walls and gaps it can hold, are what the checks go by";
@@ -284,96 +288,119 @@ impl App {
         }
     }
 
+    /// Whether the usual wood is solid, with a grain that matters.
+    pub(super) fn usual_solid(&self) -> bool {
+        self.usual().is_some_and(|m| m.grain_factor_milli > 1_000)
+    }
+
+    /// What the open piece is cut from, and its stain.
     pub(super) fn wood_section(&mut self, ui: &mut Ui) {
-        self.wood_row(ui);
-        let woods: Vec<MaterialProfile> = self.woods_here().cloned().collect();
-        let own = woods.iter().find(|m| m.id == self.material).cloned();
-        let layers = self.doc.project.piece.layers.len();
-        if layers > 1 {
-            self.front_row(ui, &woods);
+        const ABOUT: &str = "What the piece is cut from: every layer that has no wood of its own (under Layers), the spacers and the frame. Its kerf, and the thinnest walls and gaps it can hold, are what the checks go by. New pieces start in the wood chosen last";
+        let Some(now) = self.stock() else {
+            return;
+        };
+        self.missing_notice(ui);
+        let own = now.own();
+        let woods: Vec<&MaterialProfile> = self.woods_here().collect();
+        let chosen = ui.row("Wood", |ui, id| {
+            wood_pick(ui, (id, "material", ABOUT), &woods, &own.id)
+        });
+        if let Some(id) = chosen {
+            self.send_edit(Edit::SetWood(id.clone()));
+            self.use_wood(id);
         }
-        self.board_rows(ui);
+        for line in now.others() {
+            ui.label(theme::small(line, ui))
+                .on_hover_text("Cut from a wood of its own. Each layer has that under Layers");
+        }
+        self.board_rows(ui, now.solid());
         self.sheet_row(ui);
         self.bed_notice(ui);
+        self.stain_row(ui, now.stain());
+        let tested = matches!(own.calibration, Calibration::Tested(_));
+        ui.horizontal(|ui| {
+            let c = colors(ui);
+            let tone = if tested { Tone::Ok } else { Tone::Info };
+            let (at, _) = ui.allocate_exact_size(egui::Vec2::splat(15.0), egui::Sense::hover());
+            tone.icon().paint(ui.painter(), at, tone.color(c));
+            ui.label(theme::small(state_words(own), ui)).on_hover_text(
+                "Whether its kerf, walls and speeds were measured on your laser, or are a good guess",
+            );
+        });
+        if ui
+            .button("Enter test-cut results")
+            .on_hover_text("After cutting the test file (Home saves it): type in what you measured")
+            .clicked()
+        {
+            self.enter_results(own.id.clone());
+        }
+    }
+
+    /// The stain plan.
+    fn stain_row(&mut self, ui: &mut Ui, now: Option<&str>) {
+        const NONE: &str = "None";
+        let mut to = None;
         ui.row("Stain", |ui, id| {
-            let now = self.finish;
-            let name = STAINS.iter().find(|s| Some(s.0) == now).map_or("None", |s| s.1);
+            let name = STAINS.iter().find(|s| Some(s.0) == now);
+            let name = name.map_or(now.unwrap_or(NONE), |s| s.1);
             let r = ui.pick(ComboBox::from_id_salt("finish").selected_text(name), |ui| {
-                ui.selectable_value(&mut self.finish, None, "None");
-                for (f, name, about) in STAINS {
-                    ui.selectable_value(&mut self.finish, Some(f), name)
-                        .on_hover_text(about);
+                if ui.selectable_label(now.is_none(), NONE).clicked() {
+                    to = Some(None);
+                }
+                for (plan, name, about) in STAINS {
+                    let r = ui.selectable_label(now == Some(plan), name);
+                    if r.on_hover_text(about).clicked() {
+                        to = Some(Some(plan.to_owned()));
+                    }
                 }
             });
             r.response.labelled_by(id).on_hover_text(
                 "One stain, mixed to a different strength for each layer. The views show it, and the assembly sheet says how to mix it",
             );
         });
-        if let Some(m) = &own {
-            let tested = matches!(m.calibration, Calibration::Tested(_));
-            ui.horizontal(|ui| {
-                let c = colors(ui);
-                let tone = if tested { Tone::Ok } else { Tone::Info };
-                let (at, _) = ui.allocate_exact_size(egui::Vec2::splat(15.0), egui::Sense::hover());
-                tone.icon().paint(ui.painter(), at, tone.color(c));
-                ui.label(theme::small(state_words(m), ui)).on_hover_text(
-                    "Whether its kerf, walls and speeds were measured on your laser, or are a good guess",
-                );
-            });
-            if ui
-                .button("Enter test-cut results")
-                .on_hover_text(
-                    "After cutting the test file (Home saves it): type in what you measured",
-                )
-                .clicked()
-            {
-                self.enter_results();
-            }
+        if let Some(plan) = to.filter(|t| t.as_deref() != now) {
+            self.send_edit(Edit::SetStain(plan));
         }
     }
 
-    /// The front layer in another wood.
-    fn front_row(&mut self, ui: &mut Ui, woods: &[MaterialProfile]) {
-        const SAME: &str = "The same wood";
-        let mut to = None;
-        ui.row("Front layer", |ui, id| {
-            let now = self.front_material();
-            let name = now.as_ref().map_or(SAME, |m| m.name.as_str());
-            let combo = ComboBox::from_id_salt("front_wood").selected_text(name);
-            let r = ui.pick(combo, |ui| {
-                if ui.selectable_label(now.is_none(), SAME).clicked() {
-                    to = Some(None);
-                }
-                for m in woods.iter().filter(|m| m.id != self.material) {
-                    let on = self.front_wood.as_ref() == Some(&m.id);
-                    let r = ui.selectable_label(on, &m.name);
-                    if r.on_hover_text(state_words(m)).clicked() {
-                        to = Some(Some(m.id.clone()));
-                    }
-                }
-            });
-            r.response.labelled_by(id).on_hover_text(
-                "Cut the front layer from another wood (a walnut front on ply): it gets its own sheet and kerf, and every layer is checked for the stricter of the two",
-            );
-        });
-        if let Some(front) = to {
-            self.front_wood = front;
-            self.send_profiles();
+    /// When the piece was made for a wood this laser has no settings for:
+    /// which, and a button that settles for the one it's worked out for.
+    fn missing_notice(&mut self, ui: &mut Ui) {
+        let (words, edits) = self.missing_woods();
+        if words.is_empty() {
+            return;
         }
+        for w in words {
+            ui.notice(Tone::Warning, w);
+        }
+        let own = self
+            .stock()
+            .map_or_else(String::new, |s| s.own().name.clone());
+        let about = "Its project names the wood it was made for, and goes back to that on a laser that has settings for it. This makes it a piece of the wood here";
+        let use_it = ui.button(format!("Use {own}")).on_hover_text(about);
+        if use_it.clicked() {
+            self.in_one_step(edits);
+        }
+        ui.add_space(4.0);
     }
 
-    /// The bands whose walls are thinner than this wood asks for, and how
-    /// many bands have walls to set.
-    fn thin_walls(&self) -> (Vec<(LayerId, BandId)>, usize) {
-        let want = self.wood().wall;
+    /// The bands whose walls are thinner than the wood they're cut from asks
+    /// for, and how many bands have walls to set.
+    fn thin_walls(&self) -> (Vec<Thin>, usize) {
+        let limits = self.limits();
         let wall = ParamKey("wall".to_owned());
         let (mut thin, mut all) = (Vec::new(), 0);
         for l in &self.doc.project.piece.layers {
+            let want = limits.as_ref().map_or(Wood::PLY, |p| walls(p.of(l.id)));
             for b in &l.bands {
                 if let Some(ParamValue::Len(w)) = b.params.get(&wall) {
                     all += 1;
-                    if w.get() < want {
-                        thin.push((l.id, b.id));
+                    if w.get() < want.wall {
+                        thin.push(Thin {
+                            layer: l.id,
+                            band: b.id,
+                            want,
+                        });
                     }
                 }
             }
@@ -381,14 +408,14 @@ impl App {
         (thin, all)
     }
 
-    /// The edits that make layer `i`'s walls as thick as this wood asks for,
+    /// The edits that make layer `i`'s walls as thick as its wood asks for,
     /// and how thick in µm; `None` when they're thick enough already.
     pub(super) fn thicken(&self, i: usize) -> Option<(Vec<Edit>, i32)> {
         let layer = self.doc.project.piece.layers.get(i)?.id;
         let (mut thin, _) = self.thin_walls();
-        thin.retain(|(l, _)| *l == layer);
-        let want = self.wood().wall;
-        (!thin.is_empty()).then(|| (self.thicker(&thin, want), want))
+        thin.retain(|t| t.layer == layer);
+        let want = thin.first()?.want.wall;
+        Some((self.thicker(&thin), want))
     }
 
     /// When the piece was made for a wood that takes thinner walls than
@@ -399,30 +426,39 @@ impl App {
         if thin.len() * 2 <= all {
             return;
         }
-        let want = self.wood().wall;
-        let grain = self.limits().is_some_and(|p| p.grain_milli > 1_000);
-        ui.notice(
-            Tone::Warning,
-            if grain {
-                "This wood needs thicker walls than the piece has: across the grain, thin ones snap."
-            } else {
-                "This wood needs thicker walls than the piece has."
-            },
-        );
-        let name = format!("Thicken walls to {} mm for this wood", mm(want));
-        if ui.button(name).clicked() {
-            let edits = self.thicker(&thin, want);
+        let Some(stock) = self.stock() else {
+            return;
+        };
+        let want = thin[0].want.wall;
+        let (need, button) = if stock.woods().len() == 1 {
+            let to = format!("Thicken walls to {} mm for this wood", mm(want));
+            ("This wood needs", to)
+        } else {
+            (
+                "Its woods need",
+                "Thicken walls to suit its woods".to_owned(),
+            )
+        };
+        let snap = if stock.solid() {
+            ": across the grain, thin ones snap"
+        } else {
+            ""
+        };
+        let words = format!("{need} thicker walls than the piece has{snap}.");
+        ui.notice(Tone::Warning, words);
+        if ui.button(button).clicked() {
+            let edits = self.thicker(&thin);
             self.in_one_step(edits);
         }
     }
 
-    /// The edits that give the bands `thin` walls of `want` µm.
-    fn thicker(&self, thin: &[(LayerId, BandId)], want: i32) -> Vec<Edit> {
+    /// The edits that give the bands `thin` the walls their woods ask for.
+    fn thicker(&self, thin: &[Thin]) -> Vec<Edit> {
         let piece = &self.doc.project.piece;
         let d = piece.outline.pattern_diameter();
-        let min_gap = self.wood().min_gap;
         let mut edits = Vec::new();
-        for &(layer, band) in thin {
+        for &Thin { layer, band, want } in thin {
+            let (want, min_gap) = (want.wall, want.min_gap);
             let set = |key: &str, value| Edit::SetParam {
                 layer,
                 band,
@@ -466,7 +502,6 @@ mod tests {
     use crate::app::{Style, View, Workspace, new_document};
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use ll_gen::recipe::Wood;
     use ll_model::profiles::LaserSoftware;
 
     /// Tall enough for all of the Design panel.
@@ -491,7 +526,6 @@ mod tests {
         let all = app.profiles.as_ref().unwrap().materials.len();
         assert!(app.woods_here().count() < all);
         app.use_wood("walnut-3mm-20w".to_owned());
-        app.front_wood = Some("cherry-3mm-20w".to_owned());
         // It has settings for ply alone.
         app.use_laser("k40-40w");
         assert_eq!(app.material, "ply-3mm-k40");
@@ -499,7 +533,6 @@ mod tests {
         assert_eq!(app.woods_here().count(), 1);
         assert_eq!(app.software, LaserSoftware::K40Whisperer);
         assert_eq!(app.shell.air_assist.as_deref(), Some("none"));
-        assert!(app.front_material().is_none());
         // The same wood where there is one.
         app.use_laser("atomstack-a20-pro");
         assert_eq!(app.material, "ply-3mm-20w");

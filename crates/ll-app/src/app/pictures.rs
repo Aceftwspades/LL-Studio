@@ -11,7 +11,7 @@
 //! makes another picture, and nothing here can show an old one for new.
 
 use super::front::{self, Front};
-use super::{Style, made_document, new_document, stain_for, um};
+use super::{Style, made_document, new_document, stock, um};
 use crate::icon::Icon;
 use crate::io;
 use crate::theme::{colors, over};
@@ -19,7 +19,8 @@ use eframe::egui;
 use eframe::egui_wgpu::wgpu;
 use egui::{Color32, Rect, Vec2, pos2};
 use ll_engine::key::Lod;
-use ll_engine::pipeline::{Evaluator, ProfilesIn, Up};
+use ll_engine::pipeline::{Evaluator, Profiles, Up};
+use ll_engine::stock::{Board, Stock};
 use ll_gen::recipe::Wood;
 use ll_mesh::Mesh2D;
 use ll_model::project::{Document, Outline, Piece, Project};
@@ -64,9 +65,9 @@ pub(super) enum Of {
 }
 
 impl Of {
-    /// `piece`, cut from wood that asks for `profiles`, its layers in
+    /// `piece`, cut from woods that ask for `profiles`, its layers in
     /// `tones`.
-    pub(super) fn design(piece: &Arc<Piece>, profiles: ProfilesIn, tones: Vec<[f32; 3]>) -> Self {
+    pub(super) fn design(piece: &Arc<Piece>, profiles: Profiles, tones: Vec<[f32; 3]>) -> Self {
         // Its locks, and the ids it goes on with, make no difference.
         let p = &**piece;
         let cut = (&p.layers, &p.outline, &p.assembly, &p.gaps, &p.make);
@@ -85,7 +86,7 @@ pub(super) struct Dressed {
     /// A digest of all that shows.
     name: String,
     piece: Arc<Piece>,
-    profiles: ProfilesIn,
+    profiles: Profiles,
     tones: Vec<[f32; 3]>,
 }
 
@@ -545,26 +546,21 @@ pub(super) fn in_a_few_words(piece: &Piece) -> String {
     format!("{}, {size} mm{lit}", count(piece.layers.len(), "layer"))
 }
 
-/// The project's piece in plain ply (a landscape stained as they come):
-/// straight RGBA, [`SIDE`] square.
+/// The project's piece in its own woods and stain, or in ply when it doesn't
+/// say: straight RGBA, [`SIDE`] square.
 fn draw_project(kit: &Kit, project: &Project) -> Option<Vec<u8>> {
-    let builtins = ll_export::builtins::builtins().ok()?;
-    let material = builtins.material(super::DEFAULT_MATERIAL)?;
-    let n = project.piece.layers.len();
-    let style = project
-        .recipe
-        .as_ref()
-        .and_then(|r| Style::from_id(&r.style));
-    let stain = style
-        .and_then(stain_for)
-        .and_then(|plan| ll_export::assembly::stain_strengths(plan, n))
-        .unwrap_or_else(|| vec![0.0; n]);
-    let ply = ll_render::wood_tone("ply");
-    let tones: Vec<[f32; 3]> = stain
-        .into_iter()
-        .map(|s| ll_render::stained(ply, s))
-        .collect();
-    let profiles = ProfilesIn::new(material, THICKNESS);
+    let (all, _) = io::profiles().ok()?;
+    let own = project.setup.wood.as_ref().and_then(|id| all.material(id));
+    let usual = own.or_else(|| all.material(super::DEFAULT_MATERIAL))?;
+    let setup = stock::set_up(project, usual);
+    let setup = setup.as_ref().unwrap_or(&project.setup);
+    let stock = Stock::of(&all, usual, setup, &project.piece);
+    let board = Board {
+        thickness: THICKNESS,
+        along_x: true,
+    };
+    let profiles = stock.profiles(board.of(stock.own()), &project.piece);
+    let tones = stock::tones(&stock);
     draw(kit, &project.piece, (&profiles, &tones), SIDE)
 }
 
@@ -590,7 +586,7 @@ pub(super) fn pitch(piece: &Piece, thickness: i32, scale: f32, side: f32) -> f32
 fn draw(
     kit: &Kit,
     piece: &Piece,
-    (profiles, tones): (&ProfilesIn, &[[f32; 3]]),
+    (profiles, tones): (&Profiles, &[[f32; 3]]),
     side: u32,
 ) -> Option<Vec<u8>> {
     let mut evaluator = Evaluator::new(1 << 28).with_meshes();
@@ -628,10 +624,10 @@ fn draw(
     let items = front.items(piece.make.backlit, at, |_| true);
     let look = Look {
         scale,
-        pitch: pitch(piece, profiles.thickness, scale, px as f32),
+        pitch: pitch(piece, profiles.own.thickness, scale, px as f32),
         ground: [0.0; 4],
         shade: 0.62,
-        grain_along_x: profiles.grain_along_x,
+        grain_along_x: profiles.own.grain_along_x,
     };
     let easel = kit.easel.get_or_init(|| {
         let (device, queue) = (kit.gpu)()?;
@@ -791,6 +787,7 @@ fn from_png(bytes: &[u8]) -> Option<Picture> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ll_engine::pipeline::ProfilesIn;
     use std::time::Duration;
 
     /// A picture with something different in every pixel.
@@ -927,12 +924,12 @@ mod tests {
             builtins.material(super::super::DEFAULT_MATERIAL).unwrap(),
             THICKNESS,
         );
-        let design = |k: u8| Of::design(&piece, profiles, vec![[f32::from(k); 3]; 2]);
+        let design = |k: u8| Of::design(&piece, profiles.into(), vec![[f32::from(k); 3]; 2]);
         // The same look is the same picture, whoever asks for it.
         assert_eq!(design(1), design(1));
         assert_ne!(design(1), design(2));
         let again = Arc::new(Piece::clone(&piece));
-        let twin = Of::design(&again, profiles, vec![[1.0; 3]; 2]);
+        let twin = Of::design(&again, profiles.into(), vec![[1.0; 3]; 2]);
         assert_eq!(twin, design(1));
 
         let mut all = Pictures::none();

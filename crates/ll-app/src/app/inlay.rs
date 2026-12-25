@@ -48,22 +48,10 @@ impl Default for InlayState {
 }
 
 impl App {
-    /// The woods for the laser the current one is for.
-    fn inlay_woods(&self) -> Vec<&MaterialProfile> {
-        let Some(b) = self.profiles.as_ref() else {
-            return Vec::new();
-        };
-        let machine = b.material(&self.material).map(|m| &m.machine);
-        b.materials
-            .iter()
-            .filter(|m| Some(&m.machine) == machine)
-            .collect()
-    }
-
-    /// The ground's wood (the current one unless another is chosen) and the
+    /// The ground's wood (the usual one unless another is chosen) and the
     /// inserts' (the first other one, walnut if there is any).
     fn inlay_pair(&self) -> Option<(&MaterialProfile, &MaterialProfile)> {
-        let woods = self.inlay_woods();
+        let woods: Vec<&MaterialProfile> = self.woods_here().collect();
         let find = |id: &String| woods.iter().copied().find(|m| m.id == *id);
         let s = &self.inlay;
         let ground = s.ground.as_ref().and_then(find);
@@ -125,7 +113,7 @@ impl App {
         });
         let (mut ground, mut insert) = (None, None);
         ui.section("Woods", true, |ui| {
-            let woods = self.inlay_woods();
+            let woods: Vec<&MaterialProfile> = self.woods_here().collect();
             let Some((g, i)) = self.inlay_pair() else {
                 return;
             };

@@ -9,7 +9,7 @@ use super::gallery::{Way, beside, keep_arrows};
 use super::notices::Do;
 use super::pattern::{Drawn, Stuck, few};
 use super::pictures::{Of, in_a_few_words};
-use super::{App, Style, View, Workspace};
+use super::{App, Style, View, Workspace, stock};
 use crate::controls::{BESIDE, IconButton, across};
 use crate::icon::Icon;
 use crate::io;
@@ -22,9 +22,9 @@ use egui::{
     WidgetInfo, pos2, vec2,
 };
 use ll_engine::document::Change;
-use ll_engine::pipeline::ProfilesIn;
+use ll_engine::pipeline::Profiles;
+use ll_engine::stock::Board;
 use ll_gen::choice::{self, Leap};
-use ll_gen::recipe::Wood;
 use ll_model::edit::Edit;
 use ll_model::history::{Design, HistoryEntry};
 use ll_model::project::{Piece, Project};
@@ -65,7 +65,8 @@ pub(super) struct Variations {
 /// What decides which draws there are.
 struct Basis {
     project: Arc<Project>,
-    wood: Wood,
+    /// What the woods ask of the layers.
+    limits: Option<Profiles>,
     roll: u64,
 }
 
@@ -73,7 +74,7 @@ impl Basis {
     /// Whether the draws from the two are the same.
     fn same(&self, other: &Self) -> bool {
         let (a, b) = (&self.project, &other.project);
-        self.wood == other.wood
+        self.limits == other.limits
             && self.roll == other.roll
             && (Arc::ptr_eq(a, b)
                 || a.design().same(&b.design())
@@ -88,10 +89,22 @@ struct Looks {
     all: Vec<(Arc<Piece>, Of)>,
 }
 
-/// What they're all cut from: what the wood asks for, the wood, the front's
-/// own, and the stain.
-#[derive(Clone, PartialEq)]
-struct Dress(ProfilesIn, String, Option<String>, Option<&'static str>);
+/// What decides how they look, besides what they are: they're cut from the
+/// woods the piece is cut from, and stained as it is.
+#[derive(Clone)]
+struct Dress {
+    project: Arc<Project>,
+    board: Board,
+    /// The usual wood, and which reading of the profiles it's from.
+    usual: (String, u64),
+}
+
+impl PartialEq for Dress {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.project, &other.project)
+            && (self.board, &self.usual) == (other.board, &other.usual)
+    }
+}
 
 /// A place on the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -273,7 +286,7 @@ impl App {
     fn draw_again(&self, vary: &mut Variations) -> bool {
         let basis = Basis {
             project: Arc::clone(self.newest()),
-            wood: self.wood(),
+            limits: self.limits(),
             roll: vary.roll,
         };
         let same = vary.of.as_ref().is_some_and(|of| of.same(&basis));
@@ -292,10 +305,11 @@ impl App {
 
     /// Forgets how the designs look when they're cut from something else.
     fn dress(&self, looks: &mut Looks) {
-        let front = self.front_material().map(|m| m.id);
-        let dress = self
-            .limits()
-            .map(|p| Dress(p, self.material.clone(), front, self.finish));
+        let dress = Some(Dress {
+            project: Arc::clone(self.newest()),
+            board: self.board(),
+            usual: (self.material.clone(), self.profiles_number),
+        });
         // Far more than there are on a page: old ones.
         if looks.dress != dress || looks.all.len() > 256 {
             looks.all.clear();
@@ -303,14 +317,16 @@ impl App {
         looks.dress = dress;
     }
 
-    /// How `piece` looks, or `None` without a wood to cut it from.
-    fn look_of(&self, looks: &mut Looks, piece: &Arc<Piece>) -> Option<Of> {
+    /// How `design` looks once it's taken, or `None` without a wood to cut
+    /// it from.
+    fn look_of(&self, looks: &mut Looks, design: &Design) -> Option<Of> {
+        let piece = &design.piece;
         if let Some((_, of)) = looks.all.iter().find(|(p, _)| Arc::ptr_eq(p, piece)) {
             return Some(of.clone());
         }
-        let profiles = looks.dress.as_ref()?.0;
-        let tones = self.tones_with(piece.layers.len(), self.finish);
-        let of = Of::design(piece, profiles, tones);
+        let stock = self.stock_after(piece, design.recipe.as_deref())?;
+        let limits = stock.profiles(self.board().of(stock.own()), piece);
+        let of = Of::design(piece, limits, stock::tones(&stock));
         looks.all.push((Arc::clone(piece), of.clone()));
         Some(of)
     }
@@ -373,7 +389,7 @@ impl App {
                     here: false,
                     starred: starred(&d.design),
                 };
-                let of = self.look_of(&mut vary.looks, &d.design.piece);
+                let of = self.look_of(&mut vary.looks, &d.design);
                 let place = Place::Drawn(k);
                 let r = card.show(ui, place, at, |ui| {
                     if let Some(of) = &of {
@@ -429,7 +445,7 @@ impl App {
                             here: design.same(&now),
                             starred: e.starred,
                         };
-                        let of = self.look_of(looks, &e.piece);
+                        let of = self.look_of(looks, &design);
                         let r = card.show(ui, place, at, |ui| {
                             if let Some(of) = &of {
                                 self.pictures.show(ui, of, 0, picture_in(at, SMALL));
@@ -471,6 +487,7 @@ impl App {
         let edit = Edit::Restore {
             design: design.clone(),
             name,
+            stain: self.stain_after(design.recipe.as_deref()),
         };
         if self.send_draw(edit, &design) {
             self.offer("Back to an earlier design", Do::Undo);
@@ -707,6 +724,7 @@ mod tests {
     use super::*;
     use egui::Key;
     use egui_kittest::kittest::{NodeT as _, Queryable};
+    use ll_gen::recipe::Wood;
     use ll_model::project::LockTarget;
     use ll_model::recipe::Recipe;
 

@@ -8,8 +8,8 @@ use crate::history::Design;
 use crate::ids::{BandId, ElementPath, LayerId, PathSeg};
 use crate::profiles::LaserSoftware;
 use crate::project::{
-    Assembly, Band, Layer, LayerRole, LockTarget, MakeOptions, Outline, ParamKey, ParamValue,
-    Piece, Project, band_paths,
+    Assembly, Band, JobSetup, Layer, LayerRole, LockTarget, MakeOptions, Outline, ParamKey,
+    ParamValue, Piece, Project, band_paths,
 };
 use crate::rng::{Rng, scope_seed};
 use std::collections::BTreeSet;
@@ -124,18 +124,23 @@ pub enum Edit {
         recipe: Arc<crate::recipe::Recipe>,
         /// Its name, when that goes with it (a piece named after its style).
         name: Option<String>,
+        /// The stain plan it has from then on: what it had, or its new
+        /// style's.
+        stain: Option<String>,
         /// What stays of the piece before.
         keep: Keep,
     },
     /// Put an earlier design in the place of this one: the pattern, the
-    /// shape and the size. What isn't the pattern's (the assembly, all of
-    /// Make) stays as it is.
+    /// shape and the size. What isn't the pattern's (the assembly, the
+    /// woods, all of Make) stays as it is.
     Restore {
         /// The earlier design.
         design: Design,
         /// The piece's name, when that goes with it (a piece named after
         /// its style).
         name: Option<String>,
+        /// The stain plan it has from then on, as for [`Edit::Remake`].
+        stain: Option<String>,
     },
     /// Undo what you changed by hand in a layer: all of it, or a part.
     /// Nothing for a layer that you added.
@@ -152,13 +157,18 @@ pub enum Edit {
     /// Each gap's own depth, back to front (`Piece::gaps`; empty: all the
     /// assembly's).
     SetGaps(Vec<crate::units::Um>),
-    /// Stock for one layer.
+    /// The piece's wood (a material profile's id): that of every layer that
+    /// hasn't one of its own.
+    SetWood(String),
+    /// A layer's own wood.
     SetStock {
         /// Layer.
         layer: LayerId,
-        /// Stock profile id.
-        stock: String,
+        /// Material profile id; `None`: the piece's wood again.
+        stock: Option<String>,
     },
+    /// The stain plan (`None`: no stain).
+    SetStain(Option<String>),
     /// Machine profile.
     SetMachine(String),
     /// Laser software.
@@ -270,6 +280,18 @@ pub(crate) fn locked_bands(piece: &Piece) -> BTreeSet<(LayerId, BandId)> {
         })
         .map(|(l, b)| (l, b.id))
         .collect()
+}
+
+/// The project's setup with `f` done to it: the same one, shared, when
+/// that changes nothing.
+fn setup_with(p: &Project, f: impl FnOnce(&mut JobSetup)) -> Arc<JobSetup> {
+    let mut setup = (*p.setup).clone();
+    f(&mut setup);
+    if setup == *p.setup {
+        Arc::clone(&p.setup)
+    } else {
+        Arc::new(setup)
+    }
 }
 
 fn with_piece(
@@ -410,39 +432,51 @@ pub fn apply_since(since: &Project, p: &Arc<Project>, edit: &Edit) -> Result<App
                 piece.layers.remove(i);
                 Ok(())
             })?;
-            if next.setup.stock_by_layer.contains_key(layer) {
-                let mut setup = (*next.setup).clone();
-                setup.stock_by_layer.remove(layer);
-                next.setup = Arc::new(setup);
-            }
+            next.setup = setup_with(p, |s| {
+                s.stock_by_layer.remove(layer);
+            });
             next
         }
-        Edit::DuplicateLayer { layer } => with_piece(p, |piece| {
-            let i = layer_index(piece, *layer)?;
-            let mut copy = (*piece.layers[i]).clone();
-            copy.id = LayerId::new(piece.next_id);
-            piece.next_id += 1;
-            copy.bands = copy
-                .bands
-                .iter()
-                .map(|b| {
-                    let mut b = (**b).clone();
-                    b.id = BandId::new(piece.next_id);
-                    piece.next_id += 1;
-                    Arc::new(b)
-                })
-                .collect();
-            piece.layers.insert(i + 1, Arc::new(copy));
-            Ok(())
-        })?,
+        Edit::DuplicateLayer { layer } => {
+            let copied = LayerId::new(p.piece.next_id);
+            let mut next = with_piece(p, |piece| {
+                let i = layer_index(piece, *layer)?;
+                let mut copy = (*piece.layers[i]).clone();
+                copy.id = copied;
+                piece.next_id += 1;
+                copy.bands = copy
+                    .bands
+                    .iter()
+                    .map(|b| {
+                        let mut b = (**b).clone();
+                        b.id = BandId::new(piece.next_id);
+                        piece.next_id += 1;
+                        Arc::new(b)
+                    })
+                    .collect();
+                piece.layers.insert(i + 1, Arc::new(copy));
+                Ok(())
+            })?;
+            next.setup = setup_with(p, |s| {
+                if let Some(own) = s.stock_by_layer.get(layer).cloned() {
+                    s.stock_by_layer.insert(copied, own);
+                }
+            });
+            next
+        }
         Edit::Remake {
             piece,
             recipe,
             name,
+            stain,
             keep,
         } => {
             let next = again(p, since, piece, *keep);
             Project {
+                setup: setup_with(p, |s| {
+                    s.stock_by_layer = since.stock_for(&next);
+                    s.stain.clone_from(stain);
+                }),
                 made: (next.layers != piece.layers).then(|| Arc::clone(piece)),
                 piece: Arc::new(next),
                 recipe: Some(Arc::clone(recipe)),
@@ -450,10 +484,21 @@ pub fn apply_since(since: &Project, p: &Arc<Project>, edit: &Edit) -> Result<App
                 ..(**p).clone()
             }
         }
-        Edit::Restore { design, name } => Project {
-            name: name.as_ref().unwrap_or(&p.name).clone(),
-            ..restored(p, design)
-        },
+        Edit::Restore {
+            design,
+            name,
+            stain,
+        } => {
+            let next = restored(p, design);
+            Project {
+                setup: setup_with(p, |s| {
+                    s.stock_by_layer = p.stock_for(&next.piece);
+                    s.stain.clone_from(stain);
+                }),
+                name: name.as_ref().unwrap_or(&p.name).clone(),
+                ..next
+            }
+        }
         Edit::PutBack { layer, part } => {
             let Some(was) = p.made_layer(*layer).cloned() else {
                 return Ok(Applied::NoOp);
@@ -485,31 +530,34 @@ pub fn apply_since(since: &Project, p: &Arc<Project>, edit: &Edit) -> Result<App
             piece.gaps.clone_from(g);
             Ok(())
         })?,
+        Edit::SetWood(wood) => Project {
+            setup: setup_with(p, |s| s.wood = Some(wood.clone())),
+            ..(**p).clone()
+        },
         Edit::SetStock { layer, stock } => {
             layer_index(&p.piece, *layer)?;
-            let mut setup = (*p.setup).clone();
-            setup.stock_by_layer.insert(*layer, stock.clone());
             Project {
-                setup: Arc::new(setup),
+                setup: setup_with(p, |s| {
+                    match stock {
+                        Some(own) => s.stock_by_layer.insert(*layer, own.clone()),
+                        None => s.stock_by_layer.remove(layer),
+                    };
+                }),
                 ..(**p).clone()
             }
         }
-        Edit::SetMachine(m) => {
-            let mut setup = (*p.setup).clone();
-            setup.machine.clone_from(m);
-            Project {
-                setup: Arc::new(setup),
-                ..(**p).clone()
-            }
-        }
-        Edit::SetLaserSoftware(s) => {
-            let mut setup = (*p.setup).clone();
-            setup.laser_software = *s;
-            Project {
-                setup: Arc::new(setup),
-                ..(**p).clone()
-            }
-        }
+        Edit::SetStain(stain) => Project {
+            setup: setup_with(p, |s| s.stain.clone_from(stain)),
+            ..(**p).clone()
+        },
+        Edit::SetMachine(m) => Project {
+            setup: setup_with(p, |s| s.machine.clone_from(m)),
+            ..(**p).clone()
+        },
+        Edit::SetLaserSoftware(software) => Project {
+            setup: setup_with(p, |s| s.laser_software = *software),
+            ..(**p).clone()
+        },
         Edit::Rename(name) => Project {
             name: name.clone(),
             ..(**p).clone()
@@ -532,7 +580,7 @@ pub fn apply_since(since: &Project, p: &Arc<Project>, edit: &Edit) -> Result<App
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::project::{Form, JobSetup};
+    use crate::project::Form;
     use crate::units::Um;
     use std::collections::BTreeMap;
 
@@ -577,6 +625,8 @@ pub(crate) mod tests {
                 machine: "a20".into(),
                 stock_by_layer: BTreeMap::new(),
                 laser_software: LaserSoftware::LightBurn,
+                wood: None,
+                stain: None,
             }),
         })
     }
@@ -786,6 +836,7 @@ pub(crate) mod tests {
             piece,
             recipe: Arc::new(crate::recipe::Recipe::new("lace", layers, size)),
             name: None,
+            stain: None,
             keep: Keep::NOTHING,
         }
     }
@@ -872,22 +923,63 @@ pub(crate) mod tests {
         );
     }
 
+    /// Layer `layer` cut from `wood` (none: from the piece's).
+    fn stock(layer: u32, wood: Option<&str>) -> Edit {
+        Edit::SetStock {
+            layer: LayerId::new(layer),
+            stock: wood.map(str::to_owned),
+        }
+    }
+
+    /// The layers with a wood of their own, by their ids.
+    fn own_woods(p: &Project) -> Vec<(u32, &str)> {
+        let all = p.setup.stock_by_layer.iter();
+        all.map(|(l, w)| (l.get(), w.as_str())).collect()
+    }
+
     #[test]
-    fn removing_a_layer_drops_its_stock() {
-        let p = changed(apply(
-            &sample(),
-            &Edit::SetStock {
-                layer: LayerId::new(2),
-                stock: "walnut".into(),
-            },
-        ));
-        let q = changed(apply(
-            &p,
-            &Edit::RemoveLayer {
-                layer: LayerId::new(2),
-            },
-        ));
-        assert!(q.setup.stock_by_layer.is_empty());
+    fn a_layers_own_wood_stays_with_it_and_goes_with_it() {
+        let p = changed(apply(&sample(), &stock(2, Some("walnut"))));
+        assert_eq!(own_woods(&p), [(2, "walnut")]);
+        assert_eq!(p.piece, sample().piece);
+        let layer = LayerId::new(2);
+        // A copy is of the same wood; moved, both still are.
+        let q = changed(apply(&p, &Edit::DuplicateLayer { layer }));
+        assert_eq!(q.piece.layers[3].id, LayerId::new(100));
+        assert_eq!(own_woods(&q), [(2, "walnut"), (100, "walnut")]);
+        let q = changed(apply(&q, &Edit::MoveLayer { layer, index: 0 }));
+        assert_eq!(own_woods(&q), [(2, "walnut"), (100, "walnut")]);
+        let q = changed(apply(&q, &Edit::RemoveLayer { layer }));
+        assert_eq!(own_woods(&q), [(100, "walnut")]);
+        // One in the piece's wood has nothing to take along.
+        let other = LayerId::new(1);
+        let r = changed(apply(&p, &Edit::DuplicateLayer { layer: other }));
+        assert!(Arc::ptr_eq(&r.setup, &p.setup));
+        let r = changed(apply(&p, &stock(2, None)));
+        assert!(own_woods(&r).is_empty());
+        assert_eq!(apply(&r, &stock(2, None)), Ok(Applied::NoOp));
+        let nobody = LayerId::new(9);
+        let no = Err(EditError::NoSuchLayer(nobody));
+        assert_eq!(apply(&p, &stock(9, None)), no);
+    }
+
+    #[test]
+    fn the_piece_has_a_wood_and_a_stain() {
+        let p = sample();
+        let walnut = Edit::SetWood("walnut".into());
+        let q = changed(apply(&p, &walnut));
+        assert_eq!(q.setup.wood.as_deref(), Some("walnut"));
+        assert!(Arc::ptr_eq(&p.piece, &q.piece));
+        assert_eq!(apply(&q, &walnut), Ok(Applied::NoOp));
+        let q = changed(apply(&q, &Edit::SetStain(Some("ombre".into()))));
+        assert_eq!(q.setup.stain.as_deref(), Some("ombre"));
+        let r = changed(apply(&q, &Edit::SetStain(None)));
+        assert_eq!((&r.setup.wood, &r.setup.stain), (&q.setup.wood, &None));
+        // What isn't said isn't written, and files that don't say it open.
+        let text = |p: &Project| ron::to_string(p).unwrap();
+        assert!(!text(&p).contains("wood") && !text(&p).contains("stain"));
+        assert_eq!(ron::from_str::<Project>(&text(&p)).unwrap(), *p);
+        assert_eq!(ron::from_str::<Project>(&text(&q)).unwrap(), *q);
     }
 
     #[test]

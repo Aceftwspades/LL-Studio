@@ -9,7 +9,9 @@ use crate::piece::Rules;
 use ll_engine::key::Lod;
 use ll_engine::pipeline::Evaluator;
 use ll_engine::scene::{Role, drawn, scene_woods};
-use ll_model::project::Piece;
+use ll_engine::stock::Stock;
+use ll_model::profiles::MaterialProfile;
+use ll_model::project::{JobSetup, Piece};
 use ll_render::{Finish, Instance, View};
 
 /// What to render.
@@ -25,6 +27,8 @@ pub(crate) struct Options {
     supersample: u32,
     pub(crate) view: View,
     pub(crate) out: String,
+    /// `--material` for a project: this wood in place of its own.
+    other_wood: bool,
 }
 
 fn degrees(v: Option<&String>, name: &str) -> Result<f32, String> {
@@ -51,6 +55,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
             ..View::default()
         },
         out: "ll-mockup.png".to_owned(),
+        other_wood: false,
     };
     let mut rest = Vec::new();
     let mut i = 0;
@@ -132,6 +137,7 @@ pub(crate) fn parse(args: &[String]) -> Result<Options, String> {
             match rest[j].as_str() {
                 "--material" => {
                     o.rules.material = rest.get(j + 1).cloned().ok_or("--material needs an id")?;
+                    o.other_wood = true;
                 }
                 "--thickness" => o.thickness = crate::piece::um(rest.get(j + 1), "--thickness")?,
                 other => {
@@ -273,30 +279,65 @@ pub(crate) fn render_leds(l: &ll_engine::scene::Lights) -> Vec<ll_render::Led> {
         .collect()
 }
 
+/// The colour of each of the woods.
+fn tones(stock: &Stock) -> Vec<[f32; 3]> {
+    let name = |m: &MaterialProfile| format!("{} {}", m.id, m.name);
+    let woods = stock.woods().iter();
+    woods.map(|m| ll_render::wood_tone(&name(m))).collect()
+}
+
 /// The surface behind the stack, as the renderer takes it.
 pub(crate) fn plane((z, from_behind): (f32, bool)) -> ll_render::Plane {
     ll_render::Plane { z, from_behind }
 }
 
-/// Renders the mock-up (or builds its GLB model), with lines to print.
-pub(crate) fn run(o: &Options) -> Result<(Made, Vec<String>), String> {
-    let piece: Piece = match (&o.project, &o.mandala) {
+/// What a project's `piece` is cut from: its own woods (`setup`), or
+/// `--material` in place of the piece's.
+fn cut_from(o: &Options, setup: &JobSetup, piece: &Piece) -> Result<Stock, String> {
+    let all = &crate::catalog::get()?.profiles;
+    let mut setup = setup.clone();
+    if o.other_wood {
+        setup.wood = None;
+    }
+    let usual = o.rules.material()?;
+    let own = setup.wood.as_ref().and_then(|id| all.material(id));
+    Ok(Stock::of(all, own.unwrap_or(&usual), &setup, piece))
+}
+
+/// What to show, and what it's cut from.
+fn subject(o: &Options) -> Result<(Piece, Stock), String> {
+    let (piece, stock) = match (&o.project, &o.mandala) {
         (Some(path), _) => {
             let bytes =
                 crate::out::read_bytes(path).map_err(|e| format!("couldn't read {path}: {e}"))?;
             let loaded = ll_io::project_file::from_bytes(&bytes).map_err(|e| e.to_string())?;
-            (*loaded.document.project.piece).clone()
+            let project = &loaded.document.project;
+            let stock = cut_from(o, &project.setup, &project.piece)?;
+            ((*project.piece).clone(), stock)
         }
         (None, Some(m)) => {
             // As the mandala command makes it: its gaps and LED rings too.
             let mut p = crate::mandala::piece(m);
             crate::mandala::apply_gaps(&mut p, m)?;
-            p
+            let stock = crate::mandala::stock(m, p.layers.len())?;
+            (p, stock)
         }
         (None, None) => return Err("nothing to render".to_owned()),
     };
-    let profiles = o.rules.profiles(o.thickness)?;
-    let material = o.rules.material()?;
+    Ok(match &o.finish {
+        Some(stain) => (piece, stock.stained(Some(stain))),
+        None => (piece, stock),
+    })
+}
+
+/// Renders the mock-up (or builds its GLB model), with lines to print.
+pub(crate) fn run(o: &Options) -> Result<(Made, Vec<String>), String> {
+    let (piece, stock) = subject(o)?;
+    let rules = Rules {
+        material: stock.own().id.clone(),
+        ..o.rules.clone()
+    };
+    let profiles = stock.profiles(rules.profiles(o.thickness)?, &piece);
     let eval = Evaluator::new(1 << 30)
         .with_meshes()
         .evaluate(&piece, &profiles, Lod::Full)
@@ -307,28 +348,11 @@ pub(crate) fn run(o: &Options) -> Result<(Made, Vec<String>), String> {
         .map(|l| l.mesh.as_ref().map(ll_engine::pipeline::Up::mesh))
         .collect();
     let n = piece.layers.len();
-    // Each layer's wood (`--layer-material`), for its tone and its sheets.
-    let (wood_of, others) = match &o.mandala {
-        Some(m) => {
-            let others = crate::mandala::other_woods(m)?;
-            (crate::mandala::wood_of_layers(m, n, &others)?, others)
-        }
-        None => (Vec::new(), Vec::new()),
-    };
-    let sc = scene_woods(&piece, o.thickness, o.stock, &wood_of);
+    let sc = scene_woods(&piece, o.thickness, o.stock, stock.of_layer());
     let d = drawn(&sc, &meshes);
-    let tone = ll_render::wood_tone(&format!("{} {}", material.id, material.name));
-    let tone_of = |i: usize| match wood_of.get(i).copied().unwrap_or(0) {
-        0 => tone,
-        g => others.get(g - 1).map_or(tone, |m| {
-            ll_render::wood_tone(&format!("{} {}", m.id, m.name))
-        }),
-    };
-    let stain = o
-        .finish
-        .as_deref()
-        .and_then(|f| ll_export::assembly::stain_strengths(f, n))
-        .unwrap_or_else(|| vec![0.0; n]);
+    let tones = tones(&stock);
+    let tone = tones[0];
+    let stain = stock.strengths();
     // At night the LEDs glow and light the layers (PLAN §9's preview).
     let lights = ll_engine::scene::lights(&piece, o.thickness, o.stock);
     let night = o.view.night;
@@ -338,7 +362,7 @@ pub(crate) fn run(o: &Options) -> Result<(Made, Vec<String>), String> {
         .map(|q| {
             let (color, layer, finish) = match q.role {
                 Role::Layer(i) => (
-                    ll_render::stained(tone_of(i), stain.get(i).copied().unwrap_or(0.0)),
+                    ll_render::stained(tones[stock.of_layer()[i]], stain[i]),
                     u32::try_from(i).ok(),
                     Finish::Wood,
                 ),
@@ -501,6 +525,38 @@ pub(crate) fn lamp(shade: &ll_engine::lamp::Shade, shot: &LampShot) -> Result<Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ll_model::ids::LayerId;
+    use ll_model::profiles::LaserSoftware;
+
+    /// A project is shown in its own woods, whatever laser they're for.
+    #[test]
+    fn a_project_is_shown_in_its_own_woods() {
+        let piece = ll_gen::recipe::mandala_piece(3, 180_000, 6_000, ll_gen::recipe::Wood::PLY);
+        let setup = |wood: Option<&str>, front: &str| JobSetup {
+            machine: String::new(),
+            stock_by_layer: [(LayerId::new(3), front.to_owned())].into(),
+            laser_software: LaserSoftware::LightBurn,
+            wood: wood.map(str::to_owned),
+            stain: Some("ombre".to_owned()),
+        };
+        let of = |extra: &[&str], setup: &JobSetup| {
+            let args = [&["--project", "x.llproj"], extra].concat();
+            let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
+            let s = cut_from(&parse(&args).unwrap(), setup, &piece).unwrap();
+            let ids: Vec<String> = s.woods().iter().map(|m| m.id.clone()).collect();
+            (ids.join(" "), s.of_layer().to_vec())
+        };
+        let made = setup(Some("walnut-3mm-20w"), "cherry-3mm-20w");
+        let two = |a: &str, b: &str| (format!("{a} {b}"), vec![0, 0, 1]);
+        assert_eq!(of(&[], &made), two("walnut-3mm-20w", "cherry-3mm-20w"));
+        let oak = ["--material", "oak-3mm-20w"];
+        assert_eq!(of(&oak, &made), two("oak-3mm-20w", "cherry-3mm-20w"));
+        // One made for another laser, and one from before pieces had a wood.
+        let other = setup(Some("ply-3mm-k40"), "ply-3mm-k40");
+        assert_eq!(of(&[], &other), ("ply-3mm-k40".to_owned(), vec![0; 3]));
+        let old = setup(None, "walnut-3mm-20w");
+        assert_eq!(of(&[], &old), two("ply-3mm-20w", "walnut-3mm-20w"));
+    }
 
     #[test]
     fn rings_in_the_gaps_light_the_layers_behind_at_night() {

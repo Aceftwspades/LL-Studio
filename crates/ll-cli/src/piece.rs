@@ -91,19 +91,25 @@ impl Rules {
     /// One line naming the material and whether its values are measured.
     pub(crate) fn describe_material(&self) -> Result<String, String> {
         let m = self.material()?;
-        let state = match &m.calibration {
-            Calibration::Estimated => {
-                "seed values, not yet calibrated: run `ll-cli test-cut mini` and record the results"
-                    .to_owned()
-            }
-            Calibration::Tested(date) => format!("calibrated {date}"),
-        };
-        let mut line = format!("Material: {} ({state}).", m.name);
-        if m.sensitiser {
-            line.push_str(" Its dust and smoke can cause allergic reactions: vent the laser outdoors or use an enclosure with an exhaust.");
-        }
-        Ok(line)
+        Ok(format!("Material: {} {}", m.name, about(&m)))
     }
+}
+
+/// Whether a wood's values are measured, and what its dust does: what
+/// follows its name.
+pub(crate) fn about(m: &MaterialProfile) -> String {
+    let state = match &m.calibration {
+        Calibration::Estimated => {
+            "seed values, not yet calibrated: run `ll-cli test-cut mini` and record the results"
+                .to_owned()
+        }
+        Calibration::Tested(date) => format!("calibrated {date}"),
+    };
+    let mut words = format!("({state}).");
+    if m.sensitiser {
+        words.push_str(" Its dust and smoke can cause allergic reactions: vent the laser outdoors or use an enclosure with an exhaust.");
+    }
+    words
 }
 
 /// What a run produced.
@@ -301,7 +307,7 @@ pub(crate) fn make_set(
 ) -> Result<Made, String> {
     let profiles = rules.profiles(thickness)?;
     let eval = Evaluator::new(256 << 20)
-        .evaluate(piece, &profiles, Lod::Full)
+        .evaluate(piece, profiles, Lod::Full)
         .map_err(|e| e.to_string())?;
     let layout = layout(piece, thickness).ok_or("only round outlines are supported for now")?;
     let at = |i: usize, p: Point| {

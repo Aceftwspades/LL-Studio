@@ -61,7 +61,7 @@ impl App {
         self.shell.first_run_done = true;
         self.shell.material = Some(self.material.clone());
         io::save_shell(&self.shell);
-        self.send_profiles();
+        self.tell_the_engine();
     }
 
     /// Asks the next of the setup questions, if they're being asked.
@@ -169,7 +169,7 @@ impl App {
             }
             _ => {
                 self.wood_row(ui);
-                self.board_rows(ui);
+                self.board_rows(ui, self.usual_solid());
                 self.sheet_row(ui);
                 self.bed_notice(ui);
             }

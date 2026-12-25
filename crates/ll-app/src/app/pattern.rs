@@ -284,7 +284,7 @@ impl App {
         // locked layer would be.
         for n in [most, (3 * most).max(8)] {
             found.clear();
-            for r in choice::others(&now, leap, n, roll, self.wood()) {
+            for r in choice::others(&now, leap, n, roll, self.walls()) {
                 let Some((edit, project)) = self.remade(&r, keep) else {
                     continue;
                 };

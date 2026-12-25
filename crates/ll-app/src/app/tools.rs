@@ -278,10 +278,7 @@ impl App {
 
     /// The wood it's cut from, with its kerf and least walls.
     pub(super) fn own_profiles(&self) -> Result<ProfilesIn, String> {
-        self.profiles
-            .as_ref()
-            .and_then(|b| b.material(&self.material))
-            .map(|m| ProfilesIn::new(m, self.thickness()))
+        self.usual_limits()
             .ok_or_else(|| format!("There's no wood called {}.", self.material))
     }
 
@@ -297,9 +294,9 @@ impl App {
         };
         let revision = self.profiles_number;
         format!(
-            "{tool:?} {own} {} {} {:?} {revision}",
+            "{tool:?} {own} {} {:?} {:?} {revision}",
             self.material,
-            self.thickness(),
+            self.board(),
             self.sheet()
         )
     }
@@ -347,7 +344,7 @@ impl App {
             self.wood_row(ui);
         }
         if tool == Tool::Lamp {
-            self.board_rows(ui); // its joints are made to it
+            self.board_rows(ui, self.usual_solid()); // its joints are made to it
         }
         if tool.nests() {
             self.sheet_row(ui);

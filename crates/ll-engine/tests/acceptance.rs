@@ -152,7 +152,7 @@ fn problems(material: &str, style: &str, layers: u32, diameter: i32) -> Vec<Stri
     let wood = Wood::of(m.min_width.get(), m.min_gap.get(), m.grain_factor_milli);
     let p = piece(style, layers, diameter, wood);
     let e = Evaluator::new(1 << 30)
-        .evaluate(&p, &ProfilesIn::new(m, 3_000), Lod::Full)
+        .evaluate(&p, ProfilesIn::new(m, 3_000), Lod::Full)
         .expect("evaluates");
     e.issues
         .iter()
@@ -280,7 +280,7 @@ fn landscape_scenes_are_clean() {
                         },
                     );
                     let e = Evaluator::new(1 << 30)
-                        .evaluate(&p, &ProfilesIn::new(m, 3_000), Lod::Full)
+                        .evaluate(&p, ProfilesIn::new(m, 3_000), Lod::Full)
                         .expect("evaluates");
                     let bad: Vec<String> = e
                         .issues
@@ -411,7 +411,7 @@ fn street_maps_are_clean() {
             .expect("a piece")
             .piece;
             let e = Evaluator::new(1 << 30)
-                .evaluate(&piece, &ProfilesIn::new(m, 3_000), Lod::Full)
+                .evaluate(&piece, ProfilesIn::new(m, 3_000), Lod::Full)
                 .expect("evaluates");
             found.extend(
                 e.issues

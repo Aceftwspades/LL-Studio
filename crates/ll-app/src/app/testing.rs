@@ -141,7 +141,7 @@ pub(super) fn takes(style: Style, n: u32, mm: i32, stock: i32, copies: usize) ->
     let recipe = Recipe::new(style.id(), n, um(mm * 1_000));
     let piece = ll_gen::style::make(&recipe, Wood::PLY).unwrap();
     let profiles = ProfilesIn::new(wood, 3_000);
-    let e = Evaluator::new(1 << 28).evaluate(&piece, &profiles, Lod::Full);
+    let e = Evaluator::new(1 << 28).evaluate(&piece, profiles, Lod::Full);
     let job = Job {
         stock: (stock * 1_000, stock * 1_000),
         copies,
@@ -150,7 +150,7 @@ pub(super) fn takes(style: Style, n: u32, mm: i32, stock: i32, copies: usize) ->
             kerf: Vec::new(),
         },
         software: LaserSoftware::LightBurn,
-        cut: CutSettings::of(wood),
+        cuts: vec![CutSettings::of(wood)],
         motion: Motion::for_machine(machine),
     };
     work_out(&piece, &e.unwrap(), &job)

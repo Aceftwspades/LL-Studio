@@ -87,8 +87,10 @@ pub struct Project { pub format: FormatVersion, pub name: String, pub piece: Arc
 pub struct Recipe { pub style: String, pub layers: u32, pub size: Um, /* shape, light, dots, texture, fills, photo */
                     pub choices: BTreeMap<String, ParamValue>,  // what you chose under Pattern; what's not there is the style's own
                     pub kept: BTreeSet<String> }                // the choices Shuffle and Variations leave alone
-pub struct JobSetup { pub machine: MachineRef, pub stock_by_layer: BTreeMap<LayerId, StockRef>,   // nest key = (StockRef, PaintGroup)
-                      pub printer: Option<PrinterRef>, pub laser_software: LaserSoftware }
+pub struct JobSetup { pub machine: String, pub laser_software: LaserSoftware,
+                      pub wood: Option<String>,                 // the piece's, by its profile's id; None: a file from before it was kept
+                      pub stock_by_layer: BTreeMap<LayerId, String>, // the layers with a wood of their own; it's the nest key
+                      pub stain: Option<String> }               // the stain plan's name
 pub struct Piece { pub form: Form, pub assembly: Assembly, pub outline: Outline, pub grain_axis: GrainAxis /* piece X relative to stock grain */,
                    pub layers: Vec<Arc<Layer>>, pub finish: Arc<FinishPlan>, pub make: Arc<MakeOptions>,
                    pub locks: BTreeSet<LockTarget>, pub seed: Seed }
@@ -106,7 +108,7 @@ pub struct Issue { pub id: IssueId, pub severity: Severity, pub code: IssueCode,
 pub enum Severity { Hard /* blocks export */, Advisory /* needs ack */, Info /* shown, no ack */ }
 pub struct FixAction { pub id: FixId, pub label: FixLabel, pub edit: Edit, pub base_rev: ModelRev } // rejected if the model moved on
 ```
-- **Edits (undoable, change `project`):** `SetParam`, `SetFamily`, `RerollBand` (a relief's bands together), `Shuffle` (every unlocked seed, for a piece without a recipe), `Remake { piece, recipe, name, keep }` (another size, more layers, other choices, a shuffle), `PutBack { layer, part }`, `Restore { design, name }` (an earlier design), `SetLock(LockTarget, bool)`, `AddLayer`, `RemoveLayer(LayerId)`, `MoveLayer`, `SetAssembly`, `SetMake(MakeOptions)`, `SetStock(LayerId, StockRef)`, `SetMachine`, `SetLaserSoftware`, `SetGrainAxis`, `SetOutline`, `SetFinish`, `ApplyFix(FixAction)`, `Rename`.
+- **Edits (undoable, change `project`):** `SetParam`, `SetFamily`, `RerollBand` (a relief's bands together), `Shuffle` (every unlocked seed, for a piece without a recipe), `Remake { piece, recipe, name, stain, keep }` (another size, more layers, other choices, a shuffle), `PutBack { layer, part }`, `Restore { design, name, stain }` (an earlier design), `SetLock(LockTarget, bool)`, `AddLayer`, `RemoveLayer(LayerId)`, `MoveLayer`, `SetAssembly`, `SetMake(MakeOptions)`, `SetWood(id)`, `SetStock { layer, stock }` (`None`: the piece's wood again), `SetStain`, `SetMachine`, `SetLaserSoftware`, `SetGrainAxis`, `SetOutline`, `SetFinish`, `ApplyFix(FixAction)`, `Rename`.
 - **Intents (not undoable):**
   - **Files:** `Open(path)`, `Save`, `SaveAs(path)`, `Close`, `Export(ExportOptions)`.
   - **Work control:** `Cancel(Scope)`, `ViewChange`.
@@ -155,7 +157,7 @@ Layer index grows toward the **front**; `i+1` is in front of `i`.
 
 | # | Stage | Unit | Inputs | Output | Pool | Cache | Cancel point |
 |---|---|---|---|---|---|---|---|
-| S1 | ResolveProfiles | stack | profile content, measured board thickness, grain axis | `ResolvedSetup`: per layer role and **op class (inner / release)** kerf_top/kerf_bottom, **per machine axis (x/y)**, char_halo, w_e, g_e, neck k/p/L0 and **grain factor a**, rho_max, halo; profile issues (unsupported op, LED current) | inline | ✓ | — |
+| S1 | ResolveProfiles | wood | profile content, measured board thickness, grain axis. **Each layer goes by its own wood's** (`Profiles { own, of_layer }`): S3 and S10b of a layer take that wood's S1, and what's for the whole stack takes the piece's | `ResolvedSetup`: per layer role and **op class (inner / release)** kerf_top/kerf_bottom, **per machine axis (x/y)**, char_halo, w_e, g_e, neck k/p/L0 and **grain factor a**, rho_max, halo; profile issues (unsupported op, LED current) | inline | ✓ | — |
 | S2 | Arrange | layer × band | S1, band params, scope seed, **LOD** | noded arrangement + faces | interactive | **pin** | per band |
 | S3 | Compose | layer | S2 of its bands, layer params, LOD; **S3(i+1)** only for a layer that bridges loose pieces or has a back texture (both keep behind the wood in front) | `LayerGeom` (C0–C4) | interactive | **pin** | per step |
 | S4 | Clean | layer | S3, S1, LOD | cleaned geometry (suspect zones only) + Info issues | interactive | **pin** | per suspect tile |

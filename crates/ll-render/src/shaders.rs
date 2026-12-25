@@ -50,6 +50,8 @@ struct VIn {
     @location(5) info: vec2<f32>,
     // Where the part's origin lies in its wood's grain, mm.
     @location(6) grain: vec2<f32>,
+    // Its colour under lamps at night (`col` is made for daylight: look.rs).
+    @location(8) dark: vec3<f32>,
 };
 
 // Exploded view: every part's back face moves out from the stack's back
@@ -254,7 +256,7 @@ struct VOut {{
     o.pos = u.view_proj * vec4<f32>(w, 1.0);
     o.w = w;
     o.n = i.n;
-    o.col = i.col;
+    o.col = mix(i.col, i.dark, u.p6.w);
     o.wall = i.wall;
     o.info = i.info;
     o.g = i.uv + i.grain;

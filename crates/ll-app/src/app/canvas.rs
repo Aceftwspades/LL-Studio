@@ -9,11 +9,12 @@
 
 use super::front::{self, Front};
 use super::tools::Thing;
-use super::{App, View, keys, pictures, place_word};
-use crate::controls::{IconButton, Tone, floating};
+use super::{App, View, keys, pictures, place_word, stock};
+use crate::controls::{IconButton, Tone, elided, floating};
 use crate::icon::Icon;
 use crate::theme::{self, colors};
 use eframe::egui;
+use eframe::egui_wgpu::wgpu::FilterMode;
 use egui::emath::GuiRounding as _;
 use egui::{Align2, Color32, Pos2, Rect, Rgba, Shape, Stroke, TextStyle, Vec2, pos2, vec2};
 use ll_engine::export::{PartKind, PlannedPart};
@@ -66,7 +67,7 @@ pub(super) enum Whose {
 #[derive(Default)]
 struct Shown {
     texture: Option<egui::TextureId>,
-    of: Option<(Vec<Item>, Look, [u32; 2])>,
+    of: Option<(Vec<Item>, Look, [u32; 2], FilterMode)>,
 }
 
 /// Their numbers in [`Flat`].
@@ -85,13 +86,13 @@ impl Canvas {
 
 impl Gpu {
     /// Draws `items` of `meshes`, which are `whose`, into picture `number`,
-    /// `size` pixels: its texture, or `None` when there's nothing to draw.
-    /// Only what changed is drawn again.
+    /// `size` pixels, to be shown through `filter`: its texture, or `None`
+    /// when there's nothing to draw. Only what changed is drawn again.
     fn draw(
         &mut self,
         rs: &eframe::egui_wgpu::RenderState,
         (whose, meshes): (Whose, &[&Mesh2D]),
-        (number, size): (u32, [u32; 2]),
+        (number, size, filter): (u32, [u32; 2], FilterMode),
         items: Vec<Item>,
         look: Look,
     ) -> Option<egui::TextureId> {
@@ -107,12 +108,11 @@ impl Gpu {
         } else {
             &mut self.small
         };
-        let state = (items, look, size);
+        let state = (items, look, size, filter);
         if shown.of.as_ref() != Some(&state) {
             let gpu = (&rs.device, &rs.queue);
             let out = flat.render(gpu, number, size, &state.0, &look)?;
             let mut egui_r = rs.renderer.write();
-            let filter = eframe::egui_wgpu::wgpu::FilterMode::Nearest;
             if let Some(id) = shown.texture {
                 egui_r.update_egui_texture_from_wgpu_texture(&rs.device, out, filter, id);
             } else {
@@ -146,17 +146,24 @@ impl Gpu {
             }
             return;
         };
+        // The pixels drawn, to a point: the screen's, or four averaged to
+        // each of those.
+        let (fine, filter) = if p.small {
+            (2.0 * ppp, FilterMode::Linear)
+        } else {
+            (ppp, FilterMode::Nearest)
+        };
         for i in &mut p.items {
-            i.at = i.at.map(|v| v * ppp);
+            i.at = i.at.map(|v| v * fine);
         }
         let look = Look {
-            scale: p.scale * ppp,
-            pitch: p.pitch * ppp,
+            scale: p.scale * fine,
+            pitch: p.pitch * fine,
             ground: linear(p.ground),
             shade: 0.62,
             grain_along_x,
         };
-        let of = (VIEW, pixels(rect.size(), ppp));
+        let of = (VIEW, pixels(rect.size(), fine), filter);
         if let Some(id) = self.draw(rs, (whose, meshes), of, p.items, look) {
             painter.image(id, rect, WHOLE, Color32::WHITE);
         }
@@ -164,8 +171,8 @@ impl Gpu {
 }
 
 /// What the sheet plan is worked out from: the piece, the thickness, the
-/// sheets' size, the copies and the front layer's wood.
-type PartsKey = (ModelRev, i32, (i32, i32), usize, Option<String>);
+/// sheets' size, the copies, which wood each layer is and the kerf.
+type PartsKey = (ModelRev, i32, (i32, i32), usize, Vec<usize>, i32);
 
 /// The sheet plan, and the meshes of what's in it but the layers.
 struct Parts {
@@ -250,6 +257,9 @@ pub(super) struct Picture {
     pub(super) scale: f32,
     /// Between levels, points.
     pub(super) pitch: f32,
+    /// A small one, drawn finer than the screen is, so that it looks like
+    /// the ones [`pictures`] makes.
+    pub(super) small: bool,
 }
 
 /// Words in the middle of an empty canvas: a heading, and a line about it.
@@ -475,12 +485,15 @@ impl App {
     /// Works the sheet plan and its parts' shapes out again when the piece
     /// changed.
     pub(super) fn update_parts(&mut self) {
+        let kerf = self.eval.as_ref().map_or(150, |e| e.2.setup.kerf_release);
+        let stock = self.stock();
         let key = (
             self.rev,
             self.thickness(),
             self.sheet(),
             self.copies,
-            self.front_material().map(|m| m.id),
+            stock.map_or_else(Vec::new, |s| s.of_layer().to_vec()),
+            kerf,
         );
         if self.canvas.parts.as_ref().is_some_and(|p| p.key == key) {
             return;
@@ -489,14 +502,8 @@ impl App {
         let plan = if piece.layers.len() == 1 {
             ll_engine::export::plan_copies(piece, self.sheet(), self.copies)
         } else {
-            ll_engine::export::plan_sheets_woods(
-                piece,
-                self.thickness(),
-                self.sheet(),
-                &[],
-                &self.woods().of_layer,
-            )
-            .map(|p| p.parts)
+            ll_engine::export::plan_sheets_woods(piece, self.thickness(), self.sheet(), &[], &key.4)
+                .map(|p| p.parts)
         };
         let outline = ll_engine::scene::outline_shape(piece).unwrap_or_default();
         let (w, h) = self.sheet();
@@ -506,7 +513,6 @@ impl App {
         };
         let mut meshes = vec![ll_mesh::triangulate(&outline), sheet];
         let mut kinds = Vec::new();
-        let kerf = self.eval.as_ref().map_or(150, |e| e.2.setup.kerf_release);
         for (kind, shape) in
             ll_engine::export::part_shapes(piece, self.sheet(), self.thickness(), kerf)
                 .unwrap_or_default()
@@ -528,19 +534,13 @@ impl App {
         parts.plan.as_ref().ok().cloned()
     }
 
-    /// Each layer's own colour (its wood, stained by the plan), linear.
+    /// Each of `n` layers' own colour (its wood, stained by the plan),
+    /// linear.
     fn tones(&self, n: usize) -> Vec<[f32; 3]> {
-        self.tones_with(n, self.finish)
-    }
-
-    /// [`Self::tones`], stained as `finish` has it.
-    pub(super) fn tones_with(&self, n: usize, finish: Option<&str>) -> Vec<[f32; 3]> {
-        let (_, woods, stain) = self.look_with(n, finish);
-        woods
-            .iter()
-            .zip(stain)
-            .map(|(w, s)| ll_render::stained(ll_render::wood_tone(w), s))
-            .collect()
+        let mut tones = self.stock().map_or_else(Vec::new, |s| stock::tones(&s));
+        // (For a moment there can be layers here that the piece has no more.)
+        tones.resize(n, self.wood_color(&self.material));
+        tones
     }
 
     /// Where on its sheet each layer is cut, mm: its grain's place.
@@ -612,6 +612,7 @@ impl App {
             items,
             scale,
             pitch: (self.thickness() as f32 * scale * 0.8).clamp(1.5, 24.0),
+            small: false,
         };
         let (rs, along) = (self.render_state.as_ref(), !self.shell.grain_y);
         let gpu = &mut self.canvas.gpu;
@@ -666,7 +667,8 @@ impl App {
         let Canvas { gpu, parts } = &mut self.canvas;
         let parts = parts.as_ref()?;
         let whose = Whose::Piece((*rev, *lod), parts.key.clone());
-        gpu.draw(rs, (whose, &meshes(parts, e)), (SMALL, size), items, look)
+        let of = (SMALL, size, FilterMode::Nearest);
+        gpu.draw(rs, (whose, &meshes(parts, e)), of, items, look)
     }
 
     /// Points per µm that fit the piece in a small picture.
@@ -748,6 +750,7 @@ impl App {
             items: front.items(piece.make.backlit, at, shown),
             scale,
             pitch: pictures::pitch(&piece, self.thickness(), scale, rect.width()),
+            small: true,
         };
         self.show(ui, picture);
         true
@@ -807,6 +810,7 @@ impl App {
                 items,
                 scale,
                 pitch: front::pitch(&piece, self.thickness(), scale),
+                small: false,
             },
         );
         self.pins(ui, resp, &e, centre, scale);
@@ -959,6 +963,7 @@ impl App {
                 items,
                 scale,
                 pitch: (self.thickness() as f32 * scale * 0.8).clamp(1.5, 24.0),
+                small: false,
             },
         );
         let c = colors(ui);
@@ -1005,20 +1010,22 @@ impl App {
         let scale = grid.scale * self.zoom;
         let n = self.doc.project.piece.layers.len();
         let w = self.doc.project.piece.outline.size().0;
-        let (tones, grains) = (self.tones(n), self.grains(n));
-        let own = self.tones(n.max(2))[0];
+        let Some(stock) = self.stock() else {
+            return;
+        };
+        // Bare, as it's cut: the stain comes after.
+        let bare: Vec<[f32; 3]> = stock.woods().iter().map(stock::tone).collect();
+        let (own, grains) = (bare[0], self.grains(n));
         let corner = |k: usize| self.view_pos(rect, grid.thing(k).min) - rect.min;
         let mut items = Vec::with_capacity(plan.len() * 2 + sheets);
+        let mut names = Vec::with_capacity(sheets);
         for k in 0..sheets {
+            let on_it = plan.iter().filter(|p| p.sheet == k).map(|p| p.kind);
+            let (_, contents, wood) = self.sheet_of(&stock, k, &on_it.collect::<Vec<_>>());
+            names.push(format!("Sheet {}: {contents}", k + 1));
             // The sheet is of the wood of what's on it, dimmed: what's left
             // over once the parts are out.
-            let wood = plan
-                .iter()
-                .find_map(|p| match p.kind {
-                    PartKind::Layer(i) if p.sheet == k => tones.get(i).copied(),
-                    _ => None,
-                })
-                .unwrap_or(own);
+            let wood = bare[wood];
             let (sx, sy) = (k as f32 * 401.8, k as f32 * 365.8);
             items.push(Item {
                 mesh: SHEET,
@@ -1049,7 +1056,7 @@ impl App {
                         items.push(part(ring, 2, own.map(|v| v * 0.8), here));
                     }
                     let grain = if self.copies > 1 { here } else { grains[i] };
-                    items.push(part(self.layer_mesh(i), 3, tones[i], grain));
+                    items.push(part(self.layer_mesh(i), 3, wood, grain));
                 } else if let Some(m) = find(p.kind) {
                     items.push(part(m, 3, own, here));
                 }
@@ -1067,17 +1074,12 @@ impl App {
                 scale,
                 // A kerf wide: they're still in the sheet.
                 pitch: (400.0 * scale).clamp(0.8, 6.0),
+                small: false,
             },
         );
         let painter = ui.painter_at(rect);
-        for (k, there) in marks.into_iter().enumerate() {
-            name_under(
-                &painter,
-                ui,
-                there,
-                &format!("Sheet {}", k + 1),
-                c.secondary,
-            );
+        for (there, name) in marks.into_iter().zip(names) {
+            name_under(&painter, ui, there, &name, c.secondary);
         }
     }
 }
@@ -1131,15 +1133,12 @@ impl Cells {
     }
 }
 
-/// A name under the thing at `at` on the screen; the box round both.
+/// A name under the thing at `at` on the screen, as much of it as that's
+/// wide; the box round both.
 fn name_under(painter: &egui::Painter, ui: &egui::Ui, at: Rect, name: &str, ink: Color32) -> Rect {
-    painter.text(
-        pos2(at.center().x, at.bottom() + 5.0),
-        Align2::CENTER_TOP,
-        name,
-        TextStyle::Body.resolve(ui.style()),
-        ink,
-    );
+    let words = elided(ui, name, &TextStyle::Body, ink, at.width());
+    let left = at.center().x - words.size().x / 2.0;
+    painter.galley(pos2(left, at.bottom() + 5.0), words, ink);
     let low = at.max + vec2(0.0, NAME);
     Rect::from_min_max(at.min, low).expand(ROUND * 0.7)
 }

@@ -251,7 +251,7 @@ mod tests {
     fn a_mandala_prints_as_a_band_per_layer_dark_to_light() {
         let p = mandala_piece(4, 160_000, 6_000, Wood::PLY);
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap_or_else(|e| unreachable!("{e}"));
         let (bands, bytes, words) = relief(&p, &e, 3_000).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(bands.len(), 4);
@@ -275,7 +275,7 @@ mod tests {
             filament: crate::filament::record(&ll_print::printer::PLA_BASIC_JADE_WHITE),
         });
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap_or_else(|e| unreachable!("{e}"));
         let (solid, bytes, words) =
             layer_plate(&p, &e, 2, 3_000).unwrap_or_else(|e| unreachable!("{e}"));

@@ -197,7 +197,7 @@ mod tests {
         assert_eq!(p.layers[0].bands, back);
         assert_eq!(p.layers[0].role, ll_model::project::LayerRole::Back);
         let e = Evaluator::new(1 << 30)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let t = through_light(&p, &e).unwrap();
         assert!(t.area > 0 && t.area < t.window, "{t:?}");

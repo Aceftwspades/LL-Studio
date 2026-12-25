@@ -481,12 +481,12 @@ mod tests {
         let mut p = stack_piece(6_000);
         p.make.combs = true;
         let e = Evaluator::new(64 << 20)
-            .evaluate(&p, &profiles(), Lod::Full)
+            .evaluate(&p, profiles(), Lod::Full)
             .unwrap_or_else(|e| unreachable!("{e:?}"));
         // No spacer locators scored (the layer number still is), no spacer
         // discs on the sheet.
         let plain = Evaluator::new(64 << 20)
-            .evaluate(&stack_piece(6_000), &profiles(), Lod::Full)
+            .evaluate(&stack_piece(6_000), profiles(), Lod::Full)
             .unwrap_or_else(|e| unreachable!("{e:?}"));
         let scores = |e: &crate::pipeline::Evaluation| e.layers[0].written.written().score.len();
         assert_eq!(scores(&plain), scores(&e) + 4);
@@ -580,7 +580,7 @@ mod tests {
         let mut lit = p.clone();
         lit.make.backlit = true;
         let e = Evaluator::new(64 << 20)
-            .evaluate(&lit, &profiles(), Lod::Full)
+            .evaluate(&lit, profiles(), Lod::Full)
             .unwrap_or_else(|e| unreachable!("{e:?}"));
         assert_eq!(scores(&e), scores(&plain));
     }

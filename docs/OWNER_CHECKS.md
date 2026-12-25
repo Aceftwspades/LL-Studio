@@ -236,3 +236,15 @@ says why it matters and what to report. Remove an item once it's answered.
     it looks like what the app makes. If Finder still shows the plain
     picture after you've put the new build in place of an old one, that's
     macOS remembering it: it's gone after you log out and in.
+34. **A wood for each layer (M12).** On the next Mac build, make a small
+    piece in ply, select its front layer under Layers and choose Walnut (or
+    a hardwood you have). Look at Stack, 3D and Sheets: say whether the
+    woods look like the boards on your bench, in 3D above all, where dark
+    woods used to come out pale and red. Then look at Cut it, and at the
+    LightBurn project it exports: the front's sheet should have walnut's
+    speed and passes, the others ply's. Save, close, choose another wood
+    for a new piece, and open the first again: it should still be ply with
+    a walnut front. If you have a piece of hardwood to spare, cut the two
+    sheets, and say whether the front fits the rest and came free. If you
+    exported such a piece from an earlier build, don't cut its front from
+    those files: it had ply's speed.

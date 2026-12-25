@@ -75,6 +75,8 @@ impl App {
         if let Some((_, next)) = self.after(&change) {
             self.now = next;
             self.behind = true;
+            // It may have another wood now.
+            self.tell_the_engine();
             self.ctx.request_repaint();
         }
         self.seq += 1;
@@ -107,9 +109,10 @@ impl App {
     /// project it leads to; `None` if it can't be made.
     pub(super) fn remade(&self, recipe: &Recipe, keep: Keep) -> Option<(Edit, Arc<Project>)> {
         let edit = Edit::Remake {
-            piece: Arc::new(ll_gen::style::make(recipe, self.wood())?),
+            piece: Arc::new(self.piece_of(recipe)?),
             recipe: Arc::new(recipe.clone()),
             name: self.name_after(recipe),
+            stain: self.stain_after(Some(recipe)),
             keep,
         };
         let gesture = self.gesture;

@@ -37,6 +37,8 @@ pub fn save(dir: &Path, list: &[Offcut]) -> Result<(), String> {
 pub struct Written {
     /// Where it was written (shown to find the leftover again).
     pub path: String,
+    /// The material it's cut from, by its profile's id.
+    pub material: String,
     /// The sheet's size, µm.
     pub size: (i32, i32),
     /// The saved offcut it was cut into, if any.
@@ -47,12 +49,12 @@ pub struct Written {
 
 /// Updates the saved list `all` after sheets are written: an offcut that
 /// was cut into is replaced by what is left of it, and each sheet that
-/// leaves something adds an offcut. Returns (offcuts used, offcuts added).
+/// leaves something adds an offcut, of its own material. Returns (offcuts
+/// used, offcuts added).
 pub fn update(
     all: &mut Vec<Offcut>,
     written: &[Written],
     date: &str,
-    material: &str,
     thickness: i32,
 ) -> (usize, usize) {
     let (mut used, mut added) = (0, 0);
@@ -78,7 +80,7 @@ pub fn update(
         };
         all.push(Offcut {
             id,
-            material: material.to_owned(),
+            material: w.material.clone(),
             thickness,
             sheet: w.size,
             from,
@@ -126,23 +128,33 @@ mod tests {
             &[
                 Written {
                     path: "a/01.svg".to_owned(),
+                    material: "ply-3mm-20w".to_owned(),
                     size: (304_800, 304_800),
                     offcut: Some(list[0].clone()),
                     free: left.clone(),
                 },
                 Written {
                     path: "a/02.svg".to_owned(),
+                    material: "ply-3mm-20w".to_owned(),
                     size: (304_800, 304_800),
                     offcut: None,
                     free: Vec::new(),
                 },
+                // The front's, in another wood: never offered to ply.
+                Written {
+                    path: "a/03.svg".to_owned(),
+                    material: "walnut-3mm-20w".to_owned(),
+                    size: (304_800, 304_800),
+                    offcut: None,
+                    free: left.clone(),
+                },
             ],
             "2026-11-30",
-            "ply-3mm-20w",
             3_000,
         );
-        assert_eq!((used, added), (1, 1));
-        assert_eq!(all.len(), 1);
+        assert_eq!((used, added), (1, 2));
+        let of: Vec<&str> = all.iter().map(|o| o.material.as_str()).collect();
+        assert_eq!(of, ["ply-3mm-20w", "walnut-3mm-20w"]);
         assert_eq!(all[0].from, list[0].from);
         assert_eq!(all[0].free, left);
         assert_ne!(all[0].id, list[0].id);

@@ -488,15 +488,26 @@ impl Piece {
     }
 }
 
-/// Machine, stock and laser software for this project.
+/// What this project is cut from, on which machine and for which software,
+/// and how its layers are stained.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobSetup {
     /// Machine profile id.
     pub machine: String,
-    /// Stock profile id per layer.
+    /// The woods (material profile ids) of the layers that have one of their
+    /// own; every other layer is cut from the piece's.
     pub stock_by_layer: BTreeMap<LayerId, String>,
     /// Laser software.
     pub laser_software: LaserSoftware,
+    /// The piece's wood, by its material profile's id. Missing in files from
+    /// before it was kept, which are for whatever wood is in use, and not
+    /// written when there's none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wood: Option<String>,
+    /// The stain plan, by its name: one stain, mixed to a strength of its
+    /// own for each layer. Not written when the layers aren't stained.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stain: Option<String>,
 }
 
 /// The undoable root.
@@ -518,7 +529,7 @@ pub struct Project {
     /// ([`crate::again`]). Not written when nothing does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made: Option<Arc<Piece>>,
-    /// Machine and stock.
+    /// Machine, woods and stain.
     pub setup: Arc<JobSetup>,
 }
 

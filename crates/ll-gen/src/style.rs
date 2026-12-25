@@ -336,6 +336,15 @@ impl Style {
             (least..=most, 0)
         }
     }
+
+    /// Whether its layers are one pattern together, so that all of them have
+    /// to be drawn for the same wood: a moiré's gratings are a hair apart,
+    /// and a kumiko lattice runs on from layer to layer. In every other
+    /// style a layer drawn for another wood fits among the rest.
+    #[must_use]
+    pub const fn in_step(self) -> bool {
+        matches!(self, Style::Moire | Style::Kumiko)
+    }
 }
 
 /// An SVG outline and its regions, scaled from the size it was read at.
