@@ -251,6 +251,20 @@ fn stepped_styles_step_down() {
     });
 }
 
+/// A summit close to a drawn shape's frame pinches the sky to less than a
+/// gap, and filling that leaves a wall too thin: the wall is made a full one.
+#[test]
+fn a_summit_close_to_a_drawn_frame_cuts_clean() {
+    for (roll, size, layers) in [(7_515, 200, 9), (2_849, 120, 3)] {
+        let mut r = recipe("drawn", "landscape", layers);
+        r.size = mm(size);
+        r.choices
+            .insert("roll".into(), ll_model::project::ParamValue::Int(roll));
+        let e = evaluated(&ll_gen::style::make(&r, Wood::PLY).expect("made"));
+        assert_eq!(faults(&format!("roll {roll}"), &e), Vec::<String>::new());
+    }
+}
+
 /// A ring of dots goes through every layer's rim at the same places, in every
 /// shape: also where the pattern fills the shape (a landscape) and where the
 /// layers are islands (a relief).

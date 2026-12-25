@@ -32,6 +32,8 @@ pub(super) enum Window {
     Preferences,
     /// What a test cut measured.
     Results,
+    /// The keys, all of them.
+    Keys,
 }
 
 impl Window {
@@ -41,6 +43,7 @@ impl Window {
             Self::Preferences => 500.0,
             Self::Results => 560.0,
             Self::StreetMap => 600.0,
+            Self::Keys => 640.0,
             Self::Import | Self::Subject => 660.0,
             Self::NewPiece => 1_080.0,
         }
@@ -54,7 +57,7 @@ impl Window {
 
     /// Whether it has a row of buttons.
     fn has_foot(self) -> bool {
-        self != Self::Preferences
+        !matches!(self, Self::Preferences | Self::Keys)
     }
 }
 
@@ -237,6 +240,7 @@ impl App {
             Window::StreetMap => "Street map".to_owned(),
             Window::Import => "Import layers".to_owned(),
             Window::Preferences => "Preferences".to_owned(),
+            Window::Keys => "Keyboard shortcuts".to_owned(),
             Window::Results => format!("Test-cut results · {}", self.wood_name()),
         }
     }
@@ -249,6 +253,7 @@ impl App {
             Window::Import => self.import_body(ui),
             Window::Preferences => self.prefs_body(ui),
             Window::Results => self.results_body(ui),
+            Window::Keys => self.keys_body(ui),
         }
     }
 
@@ -258,7 +263,7 @@ impl App {
             Window::Subject => self.subject_foot(ui),
             Window::StreetMap => self.map_foot(ui),
             Window::Import => self.import_foot(ui),
-            Window::Preferences => {}
+            Window::Preferences | Window::Keys => {}
             Window::Results => self.results_foot(ui),
         }
     }

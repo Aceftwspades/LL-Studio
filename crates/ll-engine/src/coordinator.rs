@@ -185,7 +185,8 @@ pub struct Coordinator {
     seq: u64,
     now_ms: u64,
     last_autosave_ms: u64,
-    autosaved_rev: ModelRev,
+    /// The document has changed since it was last autosaved.
+    changed: bool,
     autosave_every_ms: u64,
     panics: VecDeque<u64>,
     safe_mode: bool,
@@ -208,14 +209,12 @@ pub const CACHE_BUDGET: u64 = 512 << 20;
 impl Coordinator {
     /// Starts with a loaded document.
     pub fn new(doc: Document) -> Self {
-        let timeline = Timeline::new(doc);
-        let rev = timeline.rev();
         Self {
-            timeline,
+            timeline: Timeline::new(doc),
             seq: 0,
             now_ms: 0,
             last_autosave_ms: 0,
-            autosaved_rev: rev,
+            changed: false,
             autosave_every_ms: AUTOSAVE_MS,
             panics: VecDeque::new(),
             safe_mode: false,
@@ -345,16 +344,23 @@ impl Coordinator {
             Msg::Change { seq, change } => {
                 self.seq = seq;
                 let was = self.rev();
-                let checks = matches!(change, Change::Ack { .. } | Change::Unack(_));
-                let outcome = if self.safe_mode && !checks {
+                // Those that leave the piece as it is.
+                let safe = matches!(
+                    change,
+                    Change::Ack { .. } | Change::Unack(_) | Change::Star { .. }
+                );
+                let outcome = if self.safe_mode && !safe {
                     EditOutcome::SafeMode
                 } else {
                     let outcome = self.timeline.change(&change);
-                    if let Change::Edit { gesture, .. } = change {
-                        self.dragging = gesture;
+                    match change {
+                        Change::Edit { gesture, .. } => self.dragging = gesture,
+                        Change::Draw(_) => self.dragging = None,
+                        _ => {}
                     }
                     outcome
                 };
+                self.changed |= matches!(outcome, EditOutcome::Applied(_));
                 let ack = Update::EditAck(EditAck { seq, outcome });
                 let mut out = vec![ack, self.committed()];
                 if self.rev() != was {
@@ -376,7 +382,7 @@ impl Coordinator {
                 gesture,
             } => {
                 self.timeline.open(*document, rev);
-                self.autosaved_rev = self.timeline.rev();
+                self.changed = false;
                 self.safe_mode = false;
                 self.panics.clear();
                 self.dragging = gesture;
@@ -424,9 +430,8 @@ impl Coordinator {
             Msg::Tick { now_ms } => {
                 self.now_ms = now_ms;
                 let due = now_ms.saturating_sub(self.last_autosave_ms) >= self.autosave_every_ms;
-                if due && self.timeline.rev() != self.autosaved_rev {
+                if due && std::mem::take(&mut self.changed) {
                     self.last_autosave_ms = now_ms;
-                    self.autosaved_rev = self.timeline.rev();
                     vec![Update::Autosave {
                         rev: self.rev(),
                         document: Arc::new(self.timeline.document().clone()),
@@ -592,17 +597,12 @@ mod tests {
     use ll_model::edit::Edit;
     use ll_model::ids::{BandId, LayerId};
     use ll_model::issue::IssueId;
-    use ll_model::project::{History, ParamKey, ParamValue, Project};
+    use ll_model::project::{ParamKey, ParamValue};
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn doc() -> Document {
-        let project: Project = ron::from_str(include_str!("../tests/sample_project.ron")).unwrap();
-        Document {
-            project: Arc::new(project),
-            acks: BTreeMap::new(),
-            history: History::default(),
-        }
+        Document::new(ron::from_str(include_str!("../tests/sample_project.ron")).unwrap())
     }
 
     /// The change numbered `seq`.
@@ -739,6 +739,28 @@ mod tests {
     }
 
     #[test]
+    fn a_check_and_a_star_are_autosaved_too() {
+        let mut c = Coordinator::new(doc());
+        let star = Change::Star {
+            design: doc().project.design(),
+            on: true,
+        };
+        let mut now_ms = 0;
+        for (seq, msg) in [ack(1, IssueId([1; 32])), change(2, star)]
+            .into_iter()
+            .enumerate()
+        {
+            let out = c.handle_guarded(msg);
+            assert_eq!(out.len(), 2, "{seq}: nothing to work out");
+            now_ms += AUTOSAVE_MS;
+            let out = c.handle_guarded(Msg::Tick { now_ms });
+            assert!(matches!(&out[..], [Update::Autosave { .. }]), "{seq}");
+        }
+        now_ms += AUTOSAVE_MS;
+        assert!(c.handle_guarded(Msg::Tick { now_ms }).is_empty());
+    }
+
+    #[test]
     fn acks_survive_undo_through_the_coordinator() {
         let mut c = Coordinator::new(doc());
         c.handle_guarded(folds(1, 13));
@@ -848,7 +870,7 @@ mod tests {
 
     use crate::export::Blocked;
     use crate::pipeline::tests::{profiles, stack_piece};
-    use ll_model::project::JobSetup;
+    use ll_model::project::{JobSetup, Project};
     use ll_model::units::Um;
 
     fn stack_doc(gap: i32) -> Document {

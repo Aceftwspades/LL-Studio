@@ -133,7 +133,7 @@ pub(super) struct Gallery {
 
 /// Which way an arrow goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Way {
+pub(super) enum Way {
     Left,
     Right,
     Up,
@@ -141,7 +141,7 @@ enum Way {
 }
 
 impl Way {
-    const KEYS: [(Key, Self); 4] = [
+    pub(super) const KEYS: [(Key, Self); 4] = [
         (Key::ArrowLeft, Self::Left),
         (Key::ArrowRight, Self::Right),
         (Key::ArrowUp, Self::Up),
@@ -305,15 +305,7 @@ impl Gallery {
         let focus = ui.memory(egui::Memory::focused);
         let on_card = focus == Some(card_id(*style));
         if on_card {
-            // The arrows are for the pictures, not for going to whatever
-            // stands beside this one.
-            let arrows = EventFilter {
-                horizontal_arrows: true,
-                vertical_arrows: true,
-                ..EventFilter::default()
-            };
-            let id = card_id(*style);
-            ui.memory_mut(|m| m.set_focus_lock_filter(id, arrows));
+            keep_arrows(ui, card_id(*style));
         }
         if free && (focus.is_none() || on_card) {
             for (key, way) in Way::KEYS {
@@ -343,9 +335,20 @@ pub(super) fn card_id(style: Style) -> Id {
     Id::unique(("style", style.id()))
 }
 
-/// The style `way` from `from`: left and right as in reading, up and down
+/// The arrows are for the pictures while the one called `id` has the
+/// keyboard, not for going to whatever stands beside it.
+pub(super) fn keep_arrows(ui: &Ui, id: Id) {
+    let arrows = EventFilter {
+        horizontal_arrows: true,
+        vertical_arrows: true,
+        ..EventFilter::default()
+    };
+    ui.memory_mut(|m| m.set_focus_lock_filter(id, arrows));
+}
+
+/// The picture `way` from `from`: left and right as in reading, up and down
 /// to the nearest in the next row.
-fn beside(places: &[(Style, Rect)], from: Style, way: Way) -> Option<Style> {
+pub(super) fn beside<T: Copy + PartialEq>(places: &[(T, Rect)], from: T, way: Way) -> Option<T> {
     let Some(k) = places.iter().position(|p| p.0 == from) else {
         // The chosen one isn't shown: any arrow starts at the first.
         return places.first().map(|p| p.0);

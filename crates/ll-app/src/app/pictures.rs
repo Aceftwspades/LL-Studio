@@ -1,8 +1,10 @@
 //! Small pictures of pieces (UI_DESIGN §3.5, §4.2): of each style in the
-//! New piece window, and of your projects and the samples on Home. They're
-//! made from the pieces themselves, evaluated and drawn as the Stack view
-//! does it, on threads of their own; then kept in the user's folder for
-//! such things ([`ll_io::shelf`]), so each is made once.
+//! New piece window, of your projects and the samples on Home, and of other
+//! draws of the open piece (Variations). They're made from the pieces
+//! themselves, evaluated and drawn as the Stack view does it, on threads of
+//! their own; then kept in the user's folder for such things
+//! ([`ll_io::shelf`]), so each is made once. Draws come and go: they're kept
+//! only here, and only the last ones seen.
 //!
 //! A picture's name there is a digest of the project it shows, everything
 //! that decides how a piece is worked out, and [`LOOK`]: whatever changes
@@ -24,14 +26,19 @@ use ll_model::project::{Document, Outline, Piece, Project};
 use ll_model::recipe::Recipe;
 use ll_model::words::{count, tenths};
 use ll_render::flat::{Flat, Look};
+use ll_render::srgb::{Curve, byte};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// A picture's sides, px: enough for a card on a sharp screen.
 const SIDE: u32 = 400;
+/// A design's, which is shown larger.
+const LARGE: u32 = 560;
+/// How many pictures of designs are kept, beside those on the screen.
+const DESIGNS: usize = 32;
 /// It's drawn this many times larger, then averaged down.
 const FINE: u32 = 2;
 /// How pictures are drawn: another number, and they're all made again.
@@ -52,12 +59,67 @@ pub(super) enum Of {
     Sample(usize),
     /// A project file.
     File(PathBuf),
+    /// The open piece in another design.
+    Design(Arc<Dressed>),
 }
 
-/// A picture: straight RGBA, [`SIDE`] pixels square, and what the piece is
-/// in a few words ("7 layers, 260 mm").
+impl Of {
+    /// `piece`, cut from wood that asks for `profiles`, its layers in
+    /// `tones`.
+    pub(super) fn design(piece: &Arc<Piece>, profiles: ProfilesIn, tones: Vec<[f32; 3]>) -> Self {
+        // Its locks, and the ids it goes on with, make no difference.
+        let p = &**piece;
+        let cut = (&p.layers, &p.outline, &p.assembly, &p.gaps, &p.make);
+        let all = format!("{cut:?} {profiles:?} {tones:?}");
+        Self::Design(Arc::new(Dressed {
+            name: ll_io::shelf::name(&[all.as_bytes()]),
+            piece: Arc::clone(piece),
+            profiles,
+            tones,
+        }))
+    }
+}
+
+/// A piece in its own wood and colours. Two that look the same are the same.
+pub(super) struct Dressed {
+    /// A digest of all that shows.
+    name: String,
+    piece: Arc<Piece>,
+    profiles: ProfilesIn,
+    tones: Vec<[f32; 3]>,
+}
+
+impl core::fmt::Debug for Dressed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+impl PartialEq for Dressed {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for Dressed {}
+
+impl PartialOrd for Dressed {
+    fn partial_cmp(&self, other: &Self) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Dressed {
+    fn cmp(&self, other: &Self) -> core::cmp::Ordering {
+        self.name.cmp(&other.name)
+    }
+}
+
+/// A picture: straight RGBA, `side` pixels square, and what the piece is in
+/// a few words ("7 layers, 260 mm").
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Picture {
+    side: u32,
     rgba: Vec<u8>,
     about: String,
 }
@@ -110,14 +172,23 @@ fn open(desk: &Mutex<Orders>) -> MutexGuard<'_, Orders> {
     desk.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A device to draw on, and the pipelines there.
+struct Easel {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    flat: Flat,
+}
+
+/// Gets a device. Not the window's own ([`ll_render::apart`]).
+type Gpu = Arc<dyn Fn() -> Option<(wgpu::Device, wgpu::Queue)> + Send + Sync>;
+
 /// What the makers draw with.
 #[derive(Clone)]
 struct Kit {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    /// One set of pipelines between them: drawing takes no time beside
-    /// working the piece out.
-    flat: Arc<Mutex<Option<Flat>>>,
+    gpu: Gpu,
+    /// One between them, from the first picture on: drawing takes no time
+    /// beside working the piece out. `None` if there's none to be had.
+    easel: Arc<OnceLock<Option<Mutex<Easel>>>>,
     shelf: Option<ll_io::shelf::Shelf>,
     /// What each sample is.
     samples: Arc<[Document]>,
@@ -144,9 +215,23 @@ struct Have {
     picture: Option<Picture>,
     /// It couldn't be made.
     failed: bool,
-    /// Its texture, and how many pixels that is across.
-    texture: Option<(egui::TextureHandle, u32)>,
+    /// Its textures: one for each size it's shown at.
+    textures: Vec<Texture>,
+    /// The frame it was last shown in.
+    seen: u64,
 }
+
+/// A picture at one size.
+struct Texture {
+    handle: egui::TextureHandle,
+    /// How many pixels it is across.
+    px: u32,
+    /// The frame it was last shown in.
+    seen: u64,
+}
+
+/// Sizes of one picture there are at a time.
+const SIZES: usize = 2;
 
 impl Drop for Pictures {
     fn drop(&mut self) {
@@ -170,17 +255,17 @@ impl Pictures {
         }
     }
 
-    /// Makers on `rs`'s GPU. The first of them goes on to make every
+    /// Makers on the GPU `rs` has. The first of them goes on to make every
     /// style's picture, so they're there when the New piece window opens.
     pub(super) fn new(
         rs: &eframe::egui_wgpu::RenderState,
         ctx: &egui::Context,
         samples: Vec<Document>,
     ) -> Self {
+        let (adapter, limits) = (rs.adapter.clone(), rs.device.limits());
         let kit = Kit {
-            device: rs.device.clone(),
-            queue: rs.queue.clone(),
-            flat: Arc::default(),
+            gpu: Arc::new(move || ll_render::apart(&adapter, limits.clone())),
+            easel: Arc::default(),
             shelf: io::picture_shelf(),
             samples: samples.into(),
         };
@@ -215,6 +300,7 @@ impl Pictures {
 
     /// Takes in what's been made since the last frame.
     pub(super) fn poll(&mut self) {
+        self.drop_designs();
         self.frame += 1;
         (self.asked, self.fresh) = (0, 0);
         let Some(made) = &self.made else {
@@ -231,9 +317,38 @@ impl Pictures {
             have.failed = m.picture.is_none();
             if m.picture.is_some() {
                 have.picture = m.picture;
-                have.texture = None;
+                have.textures.clear();
             }
         }
+    }
+
+    /// Designs come and go while you look for one. Those that have gone off
+    /// the screen before their turn came aren't made, and of the others only
+    /// the last ones seen are kept.
+    fn drop_designs(&mut self) {
+        let gone = |have: &Have| have.seen < self.frame;
+        let designs = || {
+            let all = self.have.iter();
+            all.filter(|(of, h)| matches!(of, Of::Design(_)) && gone(h))
+        };
+        if let Some(desk) = &self.desk
+            && designs().any(|(_, h)| h.picture.is_none() && !h.failed)
+        {
+            let mut orders = open(&desk.0);
+            orders.asked.retain(|_, o| {
+                let design = matches!(o.of, Of::Design(_));
+                !(design && self.have.get(&o.of).is_none_or(gone))
+            });
+        }
+        let mut last: Vec<(u64, Of)> = designs()
+            .filter(|(_, h)| h.picture.is_some())
+            .map(|(of, h)| (h.seen, of.clone()))
+            .collect();
+        last.sort_by_key(|l| Reverse(l.0));
+        let kept: BTreeSet<Of> = last.into_iter().take(DESIGNS).map(|l| l.1).collect();
+        let frame = self.frame;
+        self.have
+            .retain(|of, h| !matches!(of, Of::Design(_)) || h.seen >= frame || kept.contains(of));
     }
 
     /// Asks for the picture of `of` as it is `at` that time, unless it's
@@ -243,6 +358,7 @@ impl Pictures {
             return;
         };
         let have = self.have.entry(of.clone()).or_default();
+        have.seen = self.frame;
         if have.at == Some(at) {
             return;
         }
@@ -269,25 +385,36 @@ impl Pictures {
         self.want(of, at);
         let square =
             Rect::from_center_size(rect.center(), Vec2::splat(rect.width().min(rect.height())));
-        let px = pixels(square.width() * ui.ctx().pixels_per_point());
         let c = colors(ui);
         let painter = ui.painter_at(rect);
         let have = self.have.entry(of.clone()).or_default();
         if let Some(p) = &have.picture {
-            let ready = have.texture.as_ref().is_some_and(|t| t.1 == px);
+            let px = pixels(square.width() * ui.ctx().pixels_per_point()).min(p.side);
+            let ready = have.textures.iter().any(|t| t.px == px);
             if !ready && self.fresh < A_FRAME {
                 self.fresh += 1;
-                let image = fitted(&p.rgba, px);
+                let image = fitted(p, px);
                 let name = format!("{of:?}");
-                let t = ui
-                    .ctx()
-                    .load_texture(name, image, egui::TextureOptions::LINEAR);
-                have.texture = Some((t, px));
+                if have.textures.len() == SIZES {
+                    have.textures.sort_by_key(|t| Reverse(t.seen));
+                    have.textures.pop();
+                }
+                have.textures.push(Texture {
+                    handle: ui
+                        .ctx()
+                        .load_texture(name, image, egui::TextureOptions::LINEAR),
+                    px,
+                    seen: self.frame,
+                });
             } else if !ready {
                 ui.ctx().request_repaint();
             }
-            if let Some((t, _)) = &have.texture {
-                painter.image(t.id(), square, WHOLE, Color32::WHITE);
+            // One of another size will do until it's this one's turn.
+            let mut all = have.textures.iter_mut();
+            let near = all.by_ref().min_by_key(|t| t.px.abs_diff(px));
+            if let Some(t) = near {
+                t.seen = self.frame;
+                painter.image(t.handle.id(), square, WHOLE, Color32::WHITE);
                 return;
             }
         }
@@ -307,14 +434,14 @@ const WHOLE: Rect = Rect {
     max: pos2(1.0, 1.0),
 };
 
-/// A picture's side in whole pixels, never more than it was made with.
+/// A picture's side in whole pixels.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     reason = "a card's size in pixels"
 )]
 fn pixels(side: f32) -> u32 {
-    (side.round().max(1.0) as u32).min(SIDE)
+    side.round().max(1.0) as u32
 }
 
 /// A maker: one picture after another until the window closes.
@@ -362,6 +489,13 @@ fn picture(kit: &Kit, of: &Of) -> Option<Picture> {
         Of::Style(id) => file_of(&of_style(Style::from_id(id)?))?,
         Of::Sample(k) => file_of(kit.samples.get(*k)?)?,
         Of::File(path) => io::read_bytes(&path.to_string_lossy()).ok()?,
+        Of::Design(d) => {
+            return Some(Picture {
+                side: LARGE,
+                rgba: draw(kit, &d.piece, (&d.profiles, &d.tones), LARGE)?,
+                about: in_a_few_words(&d.piece),
+            });
+        }
     };
     let engine = ll_engine::fingerprint::fingerprint();
     let name = ll_io::shelf::name(&[LOOK, &engine, &bytes]);
@@ -371,7 +505,8 @@ fn picture(kit: &Kit, of: &Of) -> Option<Picture> {
     let loaded = ll_io::project_file::from_bytes(&bytes).ok()?;
     let project = &loaded.document.project;
     let picture = Picture {
-        rgba: draw(kit, project)?,
+        side: SIDE,
+        rgba: draw_project(kit, project)?,
         about: in_a_few_words(&project.piece),
     };
     if let (Some(shelf), Some(png)) = (&kit.shelf, to_png(&picture)) {
@@ -410,19 +545,56 @@ pub(super) fn in_a_few_words(piece: &Piece) -> String {
     format!("{}, {size} mm{lit}", count(piece.layers.len(), "layer"))
 }
 
-/// The project's piece from the front on a clear ground: straight RGBA,
-/// [`SIDE`] square.
+/// The project's piece in plain ply (a landscape stained as they come):
+/// straight RGBA, [`SIDE`] square.
+fn draw_project(kit: &Kit, project: &Project) -> Option<Vec<u8>> {
+    let builtins = ll_export::builtins::builtins().ok()?;
+    let material = builtins.material(super::DEFAULT_MATERIAL)?;
+    let n = project.piece.layers.len();
+    let style = project
+        .recipe
+        .as_ref()
+        .and_then(|r| Style::from_id(&r.style));
+    let stain = style
+        .and_then(stain_for)
+        .and_then(|plan| ll_export::assembly::stain_strengths(plan, n))
+        .unwrap_or_else(|| vec![0.0; n]);
+    let ply = ll_render::wood_tone("ply");
+    let tones: Vec<[f32; 3]> = stain
+        .into_iter()
+        .map(|s| ll_render::stained(ply, s))
+        .collect();
+    let profiles = ProfilesIn::new(material, THICKNESS);
+    draw(kit, &project.piece, (&profiles, &tones), SIDE)
+}
+
+/// How much of a picture the piece takes up across, and where its middle is:
+/// there's room at the edge for the shadow, which falls to the lower right.
+pub(super) const FILLS: f32 = 0.88;
+pub(super) const MIDDLE: f32 = 0.485;
+
+/// How far apart layers of `piece` are drawn in a picture `side` across, at
+/// `scale`: a deep stack on a small piece mustn't throw its shadow out of it.
+#[expect(clippy::cast_precision_loss, reason = "at most 12 layers")]
+pub(super) fn pitch(piece: &Piece, thickness: i32, scale: f32, side: f32) -> f32 {
+    let deepest = side * 0.052 / piece.layers.len().max(3) as f32;
+    front::pitch(piece, thickness, scale).min(deepest)
+}
+
+/// `piece` from the front on a clear ground, in its wood and `tones`:
+/// straight RGBA, `side` square.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a picture's pixels and a piece's size in µm"
 )]
-fn draw(kit: &Kit, project: &Project) -> Option<Vec<u8>> {
-    let piece: &Piece = &project.piece;
-    let builtins = ll_export::builtins::builtins().ok()?;
-    let material = builtins.material(super::DEFAULT_MATERIAL)?;
-    let profiles = ProfilesIn::new(material, THICKNESS);
+fn draw(
+    kit: &Kit,
+    piece: &Piece,
+    (profiles, tones): (&ProfilesIn, &[[f32; 3]]),
+    side: u32,
+) -> Option<Vec<u8>> {
     let mut evaluator = Evaluator::new(1 << 28).with_meshes();
-    let e = evaluator.evaluate(piece, &profiles, Lod::Coarse).ok()?;
+    let e = evaluator.evaluate(piece, profiles, Lod::Coarse).ok()?;
     let none = Mesh2D {
         vertices: Vec::new(),
         indices: Vec::new(),
@@ -441,50 +613,45 @@ fn draw(kit: &Kit, project: &Project) -> Option<Vec<u8>> {
         .collect();
     let (least, most) = bounds(&meshes)?;
     let size = [most[0] - least[0], most[1] - least[1]];
-    let px = SIDE * FINE;
+    let px = side * FINE;
     let across = size[0].max(size[1]).max(1) as f32;
-    // Room at the edge for the shadow, which falls to the lower right.
-    let scale = px as f32 * 0.88 / across;
-    let middle = px as f32 * 0.485;
+    let scale = px as f32 * FILLS / across;
+    let middle = px as f32 * MIDDLE;
     let at = [0, 1].map(|k| middle - (least[k] + size[k] / 2) as f32 * scale);
-    let n = piece.layers.len();
-    let style = project
-        .recipe
-        .as_ref()
-        .and_then(|r| Style::from_id(&r.style));
-    let stain = style
-        .and_then(stain_for)
-        .and_then(|plan| ll_export::assembly::stain_strengths(plan, n))
-        .unwrap_or_else(|| vec![0.0; n]);
-    let ply = ll_render::wood_tone("ply");
-    let tones: Vec<[f32; 3]> = stain
-        .into_iter()
-        .map(|s| ll_render::stained(ply, s))
-        .collect();
-    let grains = front::any_grain(n);
+    let grains = front::any_grain(piece.layers.len());
     let front = Front {
         outline: 0,
         back: 1,
-        tones: &tones,
+        tones,
         grains: &grains,
     };
     let items = front.items(piece.make.backlit, at, |_| true);
-    // A deep stack on a small piece would throw its shadow out of the
-    // picture.
-    let deepest = px as f32 * 0.052 / n.max(3) as f32;
     let look = Look {
         scale,
-        pitch: front::pitch(piece, THICKNESS, scale).min(deepest),
+        pitch: pitch(piece, profiles.thickness, scale, px as f32),
         ground: [0.0; 4],
         shade: 0.62,
-        grain_along_x: true,
+        grain_along_x: profiles.grain_along_x,
     };
-    let (device, queue) = (&kit.device, &kit.queue);
-    let mut flat = kit.flat.lock().unwrap_or_else(PoisonError::into_inner);
-    let flat = flat.get_or_insert_with(|| Flat::new(device));
-    flat.set_meshes(device, &meshes);
-    flat.render((device, queue), 0, [px; 2], &items, &look)?;
-    let (rgba, size) = flat.read_rgba(device, queue, 0)?;
+    let easel = kit.easel.get_or_init(|| {
+        let (device, queue) = (kit.gpu)()?;
+        let flat = Flat::new(&device);
+        Some(Mutex::new(Easel {
+            device,
+            queue,
+            flat,
+        }))
+    });
+    let (rgba, size) = {
+        let easel = &mut *easel
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (device, queue, flat) = (&easel.device, &easel.queue, &mut easel.flat);
+        flat.set_meshes(device, &meshes);
+        flat.render((device, queue), 0, [px; 2], &items, &look)?;
+        flat.read_rgba(device, queue, 0)?
+    };
     Some(ll_render::downsample(&straight(&rgba), size, FINE).0)
 }
 
@@ -503,58 +670,41 @@ fn bounds(meshes: &[&Mesh2D]) -> Option<([i32; 2], [i32; 2])> {
     }))
 }
 
-/// sRGB as light, 0–1.
-fn light() -> [f32; 256] {
-    core::array::from_fn(|c| {
-        #[expect(clippy::cast_precision_loss, reason = "0–255")]
-        let c = c as f32 / 255.0;
-        if c <= 0.040_45 {
-            c / 12.92
-        } else {
-            libm::powf((c + 0.055) / 1.055, 2.4)
-        }
-    })
-}
-
-/// Light, 0–1, as sRGB.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "0–255"
-)]
-fn srgb(l: f32) -> u8 {
-    let c = if l <= 0.003_130_8 {
-        l * 12.92
-    } else {
-        1.055 * libm::powf(l, 1.0 / 2.4) - 0.055
-    };
-    (c.clamp(0.0, 1.0) * 255.0).round() as u8
+/// A pixel for egui, which lays one over the other in sRGB, though light
+/// adds up otherwise: laid over a page it looks as if it were drawn there.
+/// Exactly so on a black page and on a white one, and next to it on any
+/// between. `light` is multiplied by the alpha `a`.
+fn over_a_page(curve: &Curve, light: [f32; 3], a: f32) -> Color32 {
+    let on_black = light.map(|l| curve.srgb(l));
+    let on_white = light.map(|l| curve.srgb(l + 1.0 - a));
+    let through: f32 = on_white.iter().zip(on_black).map(|(w, b)| w - b).sum();
+    let a = 1.0 - through / 3.0;
+    let [r, g, b] = on_black.map(|v| byte(v.min(a)));
+    Color32::from_rgba_premultiplied(r, g, b, byte(a))
 }
 
 /// The renderer's pixels, whose light is multiplied by their alpha, with
 /// their own colours again.
 fn straight(rgba: &[u8]) -> Vec<u8> {
-    let light = light();
+    let curve = Curve::get();
     let mut out = rgba.to_vec();
     for p in out.chunks_exact_mut(4) {
         let a = f32::from(p[3]) / 255.0;
         if p[3] > 0 && p[3] < 255 {
             for v in &mut p[..3] {
-                *v = srgb(light[usize::from(*v)] / a);
+                *v = byte(curve.srgb(curve.light(*v) / a));
             }
         }
     }
     out
 }
 
-/// A picture `px` across, every pixel of it the mean of what it covers.
-fn fitted(rgba: &[u8], px: u32) -> egui::ColorImage {
-    let from = SIDE as usize;
+/// The picture `px` across, at most as large as it was made, every pixel of
+/// it the mean of what it covers.
+fn fitted(p: &Picture, px: u32) -> egui::ColorImage {
+    let (rgba, from) = (&p.rgba, p.side as usize);
     let to = px as usize;
-    if to >= from {
-        return egui::ColorImage::from_rgba_unmultiplied([from; 2], rgba);
-    }
-    let light = light();
+    let curve = Curve::get();
     let spans: Vec<Vec<(usize, f32)>> = (0..to).map(|k| covered(k, from, to)).collect();
     // Across first, then down.
     let mut rows = vec![[0.0_f32; 4]; to * from];
@@ -565,13 +715,13 @@ fn fitted(rgba: &[u8], px: u32) -> egui::ColorImage {
                 let p = &rgba[(y * from + k) * 4..][..4];
                 let a = f32::from(p[3]) / 255.0 * w;
                 for c in 0..3 {
-                    out[c] += light[usize::from(p[c])] * a;
+                    out[c] += curve.light(p[c]) * a;
                 }
                 out[3] += a;
             }
         }
     }
-    let mut out = Vec::with_capacity(to * to * 4);
+    let mut out = Vec::with_capacity(to * to);
     for span in &spans {
         for x in 0..to {
             let mut sum = [0.0_f32; 4];
@@ -580,17 +730,11 @@ fn fitted(rgba: &[u8], px: u32) -> egui::ColorImage {
                     *s += v * w;
                 }
             }
-            let a = sum[3].max(1e-6);
-            out.extend([srgb(sum[0] / a), srgb(sum[1] / a), srgb(sum[2] / a)]);
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "0–255"
-            )]
-            out.push((sum[3] * 255.0).round().clamp(0.0, 255.0) as u8);
+            let [r, g, b, a] = sum;
+            out.push(over_a_page(curve, [r, g, b], a));
         }
     }
-    egui::ColorImage::from_rgba_unmultiplied([to; 2], &out)
+    egui::ColorImage::new([to; 2], out)
 }
 
 /// Which of `from` pixels lie under pixel `k` of `to`, and how much of it
@@ -609,7 +753,7 @@ fn covered(k: usize, from: usize, to: usize) -> Vec<(usize, f32)> {
 
 fn to_png(p: &Picture) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
-    let mut enc = png::Encoder::new(&mut bytes, SIDE, SIDE);
+    let mut enc = png::Encoder::new(&mut bytes, p.side, p.side);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);
     enc.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
@@ -637,7 +781,11 @@ fn from_png(bytes: &[u8]) -> Option<Picture> {
         .ok()?;
     let mut rgba = vec![0; reader.output_buffer_size()?];
     reader.next_frame(&mut rgba).ok()?;
-    (rgba.len() == (SIDE * SIDE * 4) as usize).then_some(Picture { rgba, about })
+    (rgba.len() == (SIDE * SIDE * 4) as usize).then_some(Picture {
+        side: SIDE,
+        rgba,
+        about,
+    })
 }
 
 #[cfg(test)]
@@ -655,13 +803,18 @@ mod tests {
             })
             .collect();
         Picture {
+            side: SIDE,
             rgba,
             about: "1 layer, 60 × 80 mm, backlit".to_owned(),
         }
     }
 
-    fn plain(rgba: [u8; 4]) -> Vec<u8> {
-        rgba.repeat((SIDE * SIDE) as usize)
+    fn plain(rgba: [u8; 4]) -> Picture {
+        Picture {
+            side: SIDE,
+            rgba: rgba.repeat((SIDE * SIDE) as usize),
+            about: String::new(),
+        }
     }
 
     #[test]
@@ -697,13 +850,46 @@ mod tests {
         for y in 0..SIDE as usize {
             for x in 0..201 {
                 let at = (y * SIDE as usize + x) * 4;
-                half[at..at + 4].fill(0);
+                half.rgba[at..at + 4].fill(0);
             }
         }
         let small = fitted(&half, 100);
-        let [r, _, _, a] = small.pixels[50 * 100 + 50].to_srgba_unmultiplied();
-        assert!((180..=200).contains(&a), "three quarters of it: {a}");
-        assert!(r.abs_diff(wood[0]) <= 2, "{r}");
+        let edge = small.pixels[50 * 100 + 50];
+        assert!((180..=220).contains(&edge.a()), "{edge:?}");
+        assert_eq!(small.pixels[50 * 100 + 49], Color32::TRANSPARENT);
+        // One alpha does for all three colours, so an edge can be a shade
+        // off.
+        for ground in [17, 240] {
+            looks_as_drawn(edge, (wood[0], 0.75), ground, 14);
+        }
+    }
+
+    /// `p` laid over a page of `ground` as egui does it is within `off` of
+    /// `red` drawn there as light, which covers `a` of it.
+    fn looks_as_drawn(p: Color32, (red, a): (u8, f32), ground: u8, off: u8) {
+        let curve = Curve::get();
+        let drawn = curve.light(red) * a + curve.light(ground) * (1.0 - a);
+        let drawn = byte(curve.srgb(drawn));
+        let through = 1.0 - f32::from(p.a()) / 255.0;
+        let laid = f32::from(p.r()) + f32::from(ground) * through;
+        let laid = byte(laid / 255.0);
+        let near = laid.abs_diff(drawn) <= off;
+        assert!(near, "{laid}, not {drawn}, on {ground}");
+    }
+
+    /// The draws beside "As it is", which is drawn on the page itself.
+    #[test]
+    fn a_shadow_is_as_dark_as_one_drawn_there() {
+        let mut shadow = plain([0, 0, 0, 158]);
+        shadow.side = 2;
+        let small = fitted(&shadow, 1);
+        for ground in [0, 17, 128, 240, 255] {
+            looks_as_drawn(small.pixels[0], (0, 158.0 / 255.0), ground, 5);
+        }
+        // Whole, and clear, it's just that.
+        for (p, is) in [([0; 4], Color32::TRANSPARENT), ([255; 4], Color32::WHITE)] {
+            assert_eq!(fitted(&plain(p), 3).pixels[4], is);
+        }
     }
 
     #[test]
@@ -730,6 +916,71 @@ mod tests {
         assert_eq!(next(true), None);
     }
 
+    /// Looking for a variation, you leave pictures behind that weren't made
+    /// yet, and many that were.
+    #[test]
+    fn designs_come_and_go() {
+        let piece = made_document(Recipe::new("lace", 2, um(120_000)), false, Wood::PLY);
+        let piece = Arc::clone(&piece.unwrap().project.piece);
+        let builtins = ll_export::builtins::builtins().unwrap();
+        let profiles = ProfilesIn::new(
+            builtins.material(super::super::DEFAULT_MATERIAL).unwrap(),
+            THICKNESS,
+        );
+        let design = |k: u8| Of::design(&piece, profiles, vec![[f32::from(k); 3]; 2]);
+        // The same look is the same picture, whoever asks for it.
+        assert_eq!(design(1), design(1));
+        assert_ne!(design(1), design(2));
+        let again = Arc::new(Piece::clone(&piece));
+        let twin = Of::design(&again, profiles, vec![[1.0; 3]; 2]);
+        assert_eq!(twin, design(1));
+
+        let mut all = Pictures::none();
+        let desk = Desk::default();
+        all.desk = Some(Arc::clone(&desk));
+        let (tx, rx) = channel();
+        all.made = Some(rx);
+        let wanted = || {
+            let orders = open(&desk.0);
+            orders.asked.values().map(|o| o.of.clone()).collect()
+        };
+        let file = Of::File("Mine.llproj".into());
+        all.poll();
+        all.want(&file, 0);
+        all.want(&design(1), 0);
+        all.want(&design(2), 0);
+        let first: Vec<Of> = wanted();
+        assert_eq!(first.len(), 3);
+        // The next page shows the second of them, and others.
+        all.poll();
+        all.want(&design(2), 0);
+        all.want(&design(3), 0);
+        all.poll();
+        let left: BTreeSet<Of> = wanted().into_iter().collect();
+        assert_eq!(left, [design(2), design(3), file.clone()].into());
+        // The first is asked for again when it's back.
+        all.want(&design(1), 0);
+        assert_eq!(wanted().len(), 4);
+        // Of those that were made, the last ones seen are kept.
+        for k in 0..60 {
+            let order = Order {
+                of: design(k),
+                at: 0,
+            };
+            let picture = Some(plain([k; 4]));
+            tx.send(Made { order, picture }).unwrap();
+            all.poll();
+            all.want(&design(k), 0);
+        }
+        all.poll();
+        all.poll();
+        let left: Vec<u8> = (0..60)
+            .filter(|k| all.have.contains_key(&design(*k)))
+            .collect();
+        assert_eq!(left, (28..60).collect::<Vec<u8>>());
+        assert!(all.have.contains_key(&file), "projects stay");
+    }
+
     #[test]
     fn a_late_picture_never_replaces_a_newer_one() {
         let (tx, rx) = channel();
@@ -737,6 +988,7 @@ mod tests {
         all.made = Some(rx);
         let of = Of::File("Mine.llproj".into());
         let named = |about: &str| Picture {
+            side: SIDE,
             rgba: Vec::new(),
             about: about.to_owned(),
         };
@@ -780,15 +1032,14 @@ mod tests {
 
     #[test]
     fn a_picture_is_made_once_and_kept() {
-        let Some((device, queue)) = ll_render::headless() else {
+        if ll_render::headless().is_none() {
             return;
-        };
+        }
         let dir = PathBuf::from(io::default_export_dir());
         let shelf = || Some(ll_io::shelf::Shelf::new(dir.clone(), 1 << 24));
         let kit = Kit {
-            device,
-            queue,
-            flat: Arc::default(),
+            gpu: Arc::new(ll_render::headless),
+            easel: Arc::default(),
             shelf: shelf(),
             samples: super::super::home::samples().into(),
         };

@@ -1049,6 +1049,7 @@ pub fn sky(
         };
         let inner = offset(win_shape, -(min_gap / 4).max(4 * tol), tol).map_err(geometry)?;
         let mut land = boolean(win_shape, &raw, Bool::Difference).map_err(geometry)?;
+        let mut settled = false;
         for _ in 0..4 {
             let sky = open_sky(&boolean(win_shape, &land, Bool::Difference).map_err(geometry)?)?;
             let with_frame = wood_round(&sky).map_err(geometry)?;
@@ -1076,11 +1077,26 @@ pub fn sky(
             let moved = total_area2(&boolean(&next, &land, Bool::Difference).map_err(geometry)?)
                 + total_area2(&boolean(&land, &next, Bool::Difference).map_err(geometry)?);
             land = next;
-            if moved == 0 {
+            settled = moved == 0;
+            if settled {
                 break;
             }
         }
         let mut sky = boolean(win_shape, &land, Bool::Difference).map_err(geometry)?;
+        // Where the sky narrows between two wider parts of it (a summit
+        // close to a drawn frame), the two undo each other for ever: the
+        // neck filled is a wall too thin, and cut away it's the neck again.
+        // There the wall is made a full one.
+        if !settled {
+            let wood = wood_round(&sky).map_err(geometry)?;
+            let necks = ll_core::validate::min_gap(&wood, min_gap, tol).map_err(geometry)?;
+            if !necks.is_empty() {
+                let wood =
+                    crate::tidy::settle(&wood, spec.wall, min_gap, grain, tol).map_err(geometry)?;
+                let left = boolean(win_shape, &wood, Bool::Difference).map_err(geometry)?;
+                sky = open_sky(&left)?;
+            }
+        }
         // A ridge's sky is one piece, along the window's top (the skyline
         // keeps clear of it): any other piece is a pocket closed in by wood,
         // as between the tiers of trees standing close in a group, with only

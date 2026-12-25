@@ -23,6 +23,7 @@ pub mod flat;
 mod glow;
 mod math;
 mod shaders;
+pub mod srgb;
 
 pub use bulb::Bulb;
 pub use glow::{LED_POWER, LED_WARM, Led, Plane};
@@ -1464,14 +1465,7 @@ fn scene_bind_group(
 
 /// sRGB (0–255) to linear light.
 fn linear(c: [u8; 3]) -> [f32; 3] {
-    c.map(|v| {
-        let v = f32::from(v) / 255.0;
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            libm::powf((v + 0.055) / 1.055, 2.4)
-        }
-    })
+    c.map(|v| srgb::light(f32::from(v) / 255.0))
 }
 
 /// A wood's face colour (linear), by name: walnut, cherry, oak, maple,
@@ -1524,6 +1518,20 @@ pub fn headless() -> Option<(wgpu::Device, wgpu::Queue)> {
     .ok()
 }
 
+/// Another device on `adapter`, with the same `limits` as the one that draws
+/// the window. Whatever draws from another thread needs it: before a
+/// window's surface changes size, wgpu waits for its device to finish, and
+/// if that's handed more to do meanwhile it gives up, which ends the app.
+#[must_use]
+pub fn apart(adapter: &wgpu::Adapter, limits: wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
+    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("ll-render, apart"),
+        required_limits: limits,
+        ..Default::default()
+    }))
+    .ok()
+}
+
 /// `rgba` (`w` × `h`) averaged down by `k` in each direction (stills are
 /// rendered `k` times larger, then filtered, PLAN §9.1).
 #[must_use]
@@ -1532,28 +1540,8 @@ pub fn downsample(rgba: &[u8], [w, h]: [u32; 2], k: u32) -> (Vec<u8>, [u32; 2]) 
     let (ow, oh) = (w / k, h / k);
     let mut out = Vec::with_capacity((ow * oh * 4) as usize);
     // Averaged in linear light, not in sRGB.
-    let lin = |c: u8| {
-        let c = f32::from(c) / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            libm::powf((c + 0.055) / 1.055, 2.4)
-        }
-    };
-    let enc = |l: f32| {
-        let c = if l <= 0.003_130_8 {
-            l * 12.92
-        } else {
-            1.055 * libm::powf(l, 1.0 / 2.4) - 0.055
-        };
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "0–255"
-        )]
-        let b = (c.clamp(0.0, 1.0) * 255.0).round() as u8;
-        b
-    };
+    let curve = srgb::Curve::get();
+    let enc = |l: f32| srgb::byte(curve.srgb(l));
     #[expect(clippy::cast_precision_loss, reason = "a sample count")]
     let n = (k * k) as f32;
     for y in 0..oh {
@@ -1566,7 +1554,7 @@ pub fn downsample(rgba: &[u8], [w, h]: [u32; 2], k: u32) -> (Vec<u8>, [u32; 2]) 
                     let i = (((y * k + dy) * w + x * k + dx) * 4) as usize;
                     let a = f32::from(rgba[i + 3]);
                     for c in 0..3 {
-                        acc[c] += lin(rgba[i + c]) * a;
+                        acc[c] += curve.light(rgba[i + c]) * a;
                     }
                     acc[3] += a;
                 }

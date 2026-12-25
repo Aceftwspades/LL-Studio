@@ -218,3 +218,15 @@ says why it matters and what to report. Remove an item once it's answered.
     and Pattern: your change should stay, with a dot by the layer's name
     and arrows that put it back. Say if anything of yours went without a
     word.
+32. **Variations and the keys (M12 D).** On the next Mac build, open a
+    piece you like and press V. Say how long until all eight are there,
+    whether they're near enough to the piece to be worth a look and
+    different enough to tell apart, and whether the one you take is what
+    its picture promised. Then try to get somewhere with it: lock what you
+    like, take one, press V again, five or six times. Say whether you end
+    up with something you'd cut, and what you missed on the way. Give two
+    designs a star, save, close and open the project, and look for them
+    under Earlier. Press F1 and try each single key once (R, V, E, D, F,
+    1 to 9, 0): say which one does something you didn't expect. And while
+    Home is filling with pictures for the first time, drag the window's
+    corner about: earlier builds could close at that.

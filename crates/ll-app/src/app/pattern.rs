@@ -4,7 +4,7 @@
 //! draw is like any other change: one undo step, saved with the project.
 
 use super::notices::Do;
-use super::{App, Style};
+use super::{App, Style, View, keys};
 use crate::controls::{BESIDE, Controls, IconButton, Tone, hover};
 use crate::icon::Icon;
 use crate::io;
@@ -16,6 +16,7 @@ use ll_gen::family::by_chance;
 use ll_gen::words::Unit;
 use ll_model::again::Keep;
 use ll_model::edit::{Applied, Edit, apply};
+use ll_model::history::Design;
 use ll_model::project::{ParamValue, Piece};
 use ll_model::recipe::Recipe;
 use ll_model::words::count;
@@ -31,8 +32,57 @@ pub(super) const fn shown(unit: Unit) -> (f64, &'static str) {
     }
 }
 
+/// Another draw of the piece.
+pub(super) struct Drawn {
+    /// The change that makes it.
+    pub(super) edit: Edit,
+    /// What the piece is then.
+    pub(super) design: Design,
+    /// What's different, a few words each.
+    pub(super) words: Vec<String>,
+}
+
+/// Why there's no other draw of a piece.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stuck {
+    /// Every choice about its pattern is locked.
+    Pattern,
+    /// The choices that aren't change nothing in it.
+    Same,
+    /// They'd only change layers that are locked.
+    Layers,
+    /// So is every layer that's drawn by chance, in a piece without choices.
+    Chance,
+    /// Nothing in it is drawn by chance.
+    Nothing,
+    /// It's a photo.
+    Photo,
+}
+
+impl Stuck {
+    /// That in words: what to unlock `to` do it, or that there's `none`.
+    pub(super) fn words(self, to: &str, none: &str) -> String {
+        match self {
+            Self::Pattern => {
+                format!("Everything under Pattern is locked. Unlock some of it {to}.")
+            }
+            Self::Same => format!(
+                "What isn't locked under Pattern changes nothing here. Unlock more of it {to}."
+            ),
+            Self::Layers => {
+                format!("Every layer that would change is locked. Unlock one under Layers {to}.")
+            }
+            Self::Chance => format!(
+                "Every layer that's drawn by chance is locked. Unlock one under Layers {to}."
+            ),
+            Self::Nothing => format!("Nothing here is drawn by chance, so there's {none}."),
+            Self::Photo => format!("A photo is cut as it is, so there's {none}."),
+        }
+    }
+}
+
 /// The first few of `list`, and how many more there are.
-fn few(list: &[String]) -> String {
+pub(super) fn few(list: &[String]) -> String {
     const MOST: usize = 3;
     let more = list.len().saturating_sub(MOST);
     // "and 1 more" says no less than the one it stands for.
@@ -62,10 +112,27 @@ impl App {
             let shuffle = Button::new((Icon::SHUFFLE.atom(BESIDE), "Shuffle"));
             if ui
                 .add(shuffle)
-                .on_hover_text("Another draw of whatever isn't locked, here and in Layers")
+                .on_hover_text(keys::with(
+                    ui.ctx(),
+                    "Another draw of whatever isn't locked, here and in Layers",
+                    &keys::SHUFFLE,
+                ))
                 .clicked()
             {
                 self.shuffle();
+            }
+            let on = self.view == View::Variations;
+            let vary = (Icon::GRID_NINE.atom(BESIDE), "Variations");
+            if ui
+                .add(Button::selectable(on, vary).frame_when_inactive(true))
+                .on_hover_text(keys::with(
+                    ui.ctx(),
+                    "Eight other draws side by side, each a step away from this one",
+                    &keys::VARIATIONS,
+                ))
+                .clicked()
+            {
+                self.toggle_variations();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let own = IconButton::new(Icon::ARROW_COUNTER_CLOCKWISE, "The style's own");
@@ -111,7 +178,14 @@ impl App {
                     let rolled = r.clicked().then(|| choice::roll(io::now_ms(), v));
                     rolled.or(typed).map(|v| ParamValue::Int(v.max(0)))
                 }
-                (Of::Name(list) | Of::Words(list, _), v) => pick(ui, id, c, list, v),
+                // However long the name is.
+                (Of::Name(list) | Of::Words(list, _), v) => {
+                    let pick = |ui: &mut Ui| {
+                        ui.set_max_width(room);
+                        pick(ui, id, c, list, v)
+                    };
+                    ui.scope(pick).inner
+                }
             };
             if !c.stays {
                 lock(ui, r, c);
@@ -179,47 +253,68 @@ impl App {
     /// Draws the pattern again: a change that shows, or a word on why there
     /// is none.
     pub(super) fn shuffle(&mut self) {
-        let salt = io::now_ms();
-        let Some(now) = self.recipe().filter(|_| self.has_choices()) else {
-            self.shuffle_seeds(salt);
-            return;
-        };
-        if choice::loose(&now).is_empty() {
-            self.tell("Everything under Pattern is locked. Unlock some of it to shuffle.");
-            return;
+        match self.draws(Leap::All, 1, io::now_ms()) {
+            Ok(drawn) => {
+                for d in drawn {
+                    if self.send_draw(d.edit, &d.design) {
+                        self.offer(format!("Shuffled: {}", few(&d.words)), Do::Undo);
+                    }
+                }
+            }
+            Err(why) => self.tell(why.words("to shuffle", "nothing to shuffle")),
         }
-        let keep = Keep {
-            shuffle: Some(salt),
-            ..Keep::YOURS
-        };
-        let wood = self.wood();
-        // One will do, unless it only changes what a locked layer would be.
-        let found = [1, 8].into_iter().find_map(|n| {
-            let drawn = choice::others(&now, Leap::All, n, salt, wood);
-            drawn.into_iter().find_map(|r| {
-                let (edit, piece) = self.remade(&r, keep)?;
-                let shows = piece.layers != self.newest().piece.layers;
-                shows.then_some((r, edit, piece))
-            })
-        });
-        let Some((r, edit, piece)) = found else {
-            self.tell(if self.newest().piece.locks.is_empty() {
-                "What isn't locked under Pattern changes nothing here. Unlock more of it to shuffle."
-            } else {
-                "Every layer that would change is locked. Unlock one under Layers to shuffle."
-            });
-            return;
-        };
-        self.send_remade(edit, &piece);
-        self.offer(
-            format!("Shuffled: {}", few(&choice::differs(&now, &r))),
-            Do::Undo,
-        );
     }
 
-    /// Shuffle for a piece whose recipe has nothing to choose, or that has
-    /// none: another draw of each pattern that's drawn by chance.
-    fn shuffle_seeds(&mut self, salt: u64) {
+    /// Up to `most` other draws of the piece, each `leap` away from it, no
+    /// two the same and none what it is now. The same `roll`, the same draws.
+    pub(super) fn draws(&self, leap: Leap, most: usize, roll: u64) -> Result<Vec<Drawn>, Stuck> {
+        let Some(now) = self.recipe().filter(|_| self.has_choices()) else {
+            return self.by_chance(most, roll);
+        };
+        if choice::loose(&now).is_empty() {
+            return Err(Stuck::Pattern);
+        }
+        let keep = match leap {
+            Leap::All => Keep::shuffled(roll),
+            Leap::Step => Keep::VARIED,
+        };
+        let was = &self.newest().piece.layers;
+        let mut found: Vec<Drawn> = Vec::new();
+        // As many as are asked for will do, unless some only change what a
+        // locked layer would be.
+        for n in [most, (3 * most).max(8)] {
+            found.clear();
+            for r in choice::others(&now, leap, n, roll, self.wood()) {
+                let Some((edit, project)) = self.remade(&r, keep) else {
+                    continue;
+                };
+                let mut seen = found.iter().map(|d| &d.design.piece.layers);
+                let shows = project.piece.layers != *was;
+                if shows && seen.all(|l| *l != project.piece.layers) {
+                    found.push(Drawn {
+                        edit,
+                        design: project.design(),
+                        words: choice::differs(&now, &r),
+                    });
+                }
+                if found.len() == most {
+                    return Ok(found);
+                }
+            }
+        }
+        if !found.is_empty() {
+            return Ok(found);
+        }
+        Err(if self.newest().piece.locks.is_empty() {
+            Stuck::Same
+        } else {
+            Stuck::Layers
+        })
+    }
+
+    /// [`Self::draws`] of a piece whose recipe has nothing to choose, or
+    /// that has none: another draw of each pattern that's drawn by chance.
+    fn by_chance(&self, most: usize, roll: u64) -> Result<Vec<Drawn>, Stuck> {
         let by_chance = |p: &Piece| -> Vec<u64> {
             let bands = p.layers.iter().flat_map(|l| &l.bands);
             let these = bands.filter(|b| by_chance(&b.family));
@@ -228,28 +323,28 @@ impl App {
         let seeds = by_chance(&self.newest().piece);
         if seeds.is_empty() {
             let photo = self.recipe().is_some_and(|r| r.style == Style::Photo.id());
-            self.tell(if photo {
-                "A photo is cut as it is, so there's nothing to shuffle."
-            } else {
-                "Nothing here is drawn by chance, so there's nothing to shuffle."
-            });
-            return;
+            return Err(if photo { Stuck::Photo } else { Stuck::Nothing });
         }
-        let edit = Edit::Shuffle { salt };
-        let after = match apply(self.newest(), &edit) {
-            Ok(Applied::Changed(p)) => by_chance(&p.piece),
-            _ => seeds.clone(),
+        let drawn = |salt: u64| {
+            let edit = Edit::Shuffle { salt };
+            let Ok(Applied::Changed(p)) = apply(self.newest(), &edit) else {
+                return None;
+            };
+            let after = by_chance(&p.piece);
+            let changed = seeds.iter().zip(&after).filter(|(a, b)| a != b).count();
+            (changed > 0).then(|| Drawn {
+                edit,
+                design: p.design(),
+                words: vec![format!("another draw of {}", count(changed, "pattern"))],
+            })
         };
-        let changed = seeds.iter().zip(&after).filter(|(a, b)| a != b).count();
-        if changed == 0 {
-            self.tell("Every layer that's drawn by chance is locked. Unlock one to shuffle.");
-            return;
+        // One of them can be the draw it has now.
+        let salts = (0..).map(|k| roll.wrapping_add(k)).take(2 * most);
+        let found: Vec<Drawn> = salts.filter_map(drawn).take(most).collect();
+        if found.is_empty() {
+            return Err(Stuck::Chance);
         }
-        self.send_edit(edit);
-        self.offer(
-            format!("Shuffled: another draw of {}", count(changed, "pattern")),
-            Do::Undo,
-        );
+        Ok(found)
     }
 }
 
@@ -286,14 +381,14 @@ fn lock(ui: &mut Ui, r: &mut Recipe, c: &Choice) {
         (
             Icon::LOCK_SIMPLE,
             format!("Unlock {}", c.words.name),
-            "Shuffle leaves it as it is. Click to unlock it",
+            "Shuffle and Variations leave it as it is. Click to unlock it",
             hues.text,
         )
     } else {
         (
             Icon::LOCK_SIMPLE_OPEN,
             format!("Lock {}", c.words.name),
-            "Lock it: Shuffle leaves it as it is",
+            "Lock it: Shuffle and Variations leave it as it is",
             hues.secondary,
         )
     };

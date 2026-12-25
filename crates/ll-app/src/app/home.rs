@@ -9,10 +9,8 @@ use super::pictures::{Of, Pictures};
 use super::tools::Tool;
 use super::window::Window;
 use super::wood::sheet_words;
-use super::{App, Style, made_document, new_document, um};
-use crate::controls::{
-    BESIDE, Controls, IconButton, PrimaryWith, Tone, across, elided, grid, keys_of,
-};
+use super::{App, Style, keys, made_document, new_document, um};
+use crate::controls::{BESIDE, Controls, IconButton, PrimaryWith, Tone, across, elided, grid};
 use crate::icon::Icon;
 use crate::io::{self, Found};
 use crate::theme::{self, colors, over, small, strong};
@@ -372,17 +370,16 @@ impl App {
         ui.label(RichText::new("LL Studio").text_style(theme::display()));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let keys = |ui: &Ui, about: &str, k| format!("{about} ({})", keys_of(ui.ctx(), &k));
             let new = ui.add(PrimaryWith(Some(Icon::PLUS), "New piece…"));
             let about = "Choose a style, shape, size and layers";
-            let about = keys(ui, about, super::document::keys::NEW);
+            let about = keys::with(ui.ctx(), about, &keys::NEW);
             if new.on_hover_text(about).clicked() {
                 self.open_window(Window::NewPiece);
             }
             let open = Button::new((Icon::FOLDER_OPEN.atom(BESIDE), "Open…"));
             let open = ui.add(open.min_size(vec2(72.0, 30.0)));
             let about = "Open a project (.llproj); you can also drop one on the window";
-            let about = keys(ui, about, super::document::keys::OPEN);
+            let about = keys::with(ui.ctx(), about, &keys::OPEN);
             if open.on_hover_text(about).clicked() {
                 self.open();
             }

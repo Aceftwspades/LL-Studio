@@ -3,9 +3,8 @@
 //! | Entry | Contents |
 //! |---|---|
 //! | `project.ron` | the project model (migrated) |
-//! | `history.ron` | acknowledgements + starred history (migrated with the model) |
+//! | `history.ron` | acknowledgements + the earlier designs with a star (migrated with the model) |
 //! | `sources/…` | imported files, verbatim |
-//! | `thumbs/…` | small derived thumbnails of the history (not written yet) |
 //! | `exports.ron` | hashes of exported files (from S13) |
 //!
 //! No geometry is stored in the file. Writing is deterministic: fixed entry
@@ -15,8 +14,9 @@
 pub mod migrate;
 
 use ll_model::format::{FileKind, Readability, readability};
+use ll_model::history::History;
 use ll_model::issue::IssueId;
-use ll_model::project::{Ack, Document, History, Project};
+use ll_model::project::{Ack, Document, Project};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
@@ -107,7 +107,7 @@ pub fn to_bytes(
     let history = HistoryFile {
         format: FileKind::Project.current(),
         acks: doc.acks.clone(),
-        history: doc.history.clone(),
+        history: doc.history.starred(),
     };
     let history = ron::ser::to_string_pretty(&history, ron_config()).map_err(|e| werr(&e))?;
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -219,19 +219,14 @@ mod tests {
     const SAMPLE: &str = include_str!("../../../ll-engine/tests/sample_project.ron");
 
     fn doc() -> Document {
-        let project: Project = ron::from_str(SAMPLE).unwrap();
-        let mut acks = BTreeMap::new();
-        acks.insert(
+        let mut doc = Document::new(ron::from_str(SAMPLE).unwrap());
+        doc.acks.insert(
             IssueId([5; 32]),
             Ack {
                 at: "2026-11-23T09:00".into(),
             },
         );
-        Document {
-            project: Arc::new(project),
-            acks,
-            history: History::default(),
-        }
+        doc
     }
 
     #[test]
@@ -315,6 +310,30 @@ mod tests {
             from_bytes(&zip_with(&[("other.txt", "x")])),
             Err(ProjectFileError::Missing("project.ron"))
         ));
+    }
+
+    #[test]
+    fn earlier_designs_with_a_star_are_saved() {
+        let mut doc = doc();
+        let mut design = doc.project.design();
+        design.recipe = Some(Arc::new(ll_model::recipe::Recipe::new(
+            "lace",
+            3,
+            ll_model::units::Um::new_checked(200_000).unwrap(),
+        )));
+        design.made = Some(Arc::clone(&design.piece));
+        doc.history.add(&design);
+        let layers = &mut Arc::make_mut(&mut design.piece).layers;
+        layers.pop();
+        doc.history.star(&design, true);
+        let loaded = from_bytes(&to_bytes(&doc, &BTreeMap::new()).unwrap()).unwrap();
+        assert_eq!(loaded.document.history, doc.history.starred());
+        assert_eq!(loaded.document.history.entries[0].design(), design);
+        // As an LL Studio before this one wrote it, if it ever did.
+        let old = "(format: 1, acks: {}, history: (entries: []))";
+        let loaded =
+            from_bytes(&zip_with(&[("project.ron", SAMPLE), ("history.ron", old)])).unwrap();
+        assert!(loaded.document.history.entries.is_empty());
     }
 
     #[test]

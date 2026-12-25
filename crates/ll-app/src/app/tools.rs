@@ -7,7 +7,8 @@
 //! page, the picture and the export are the same for all of them, and it's
 //! made again whenever something it depends on changes.
 
-use super::document::{Leave, Want, keys};
+use super::document::{Leave, Want};
+use super::keys;
 use super::notices::Do;
 use super::{App, Screen, View, ground, scrolled, side_panel};
 use crate::controls::{BESIDE, Controls, IconButton, Primary, Tone, floating, keys_of};

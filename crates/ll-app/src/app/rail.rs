@@ -34,11 +34,18 @@ impl App {
         self.ctx.content_rect().width() < least
     }
 
-    /// Brings `side`'s panel into view, if it's folded.
+    /// Brings `side`'s panel into view, if it's folded or put away.
     pub(super) fn unfold(&mut self, side: Side) {
+        self.alone = false;
         if self.folded(side) {
             self.unfolded = Some(side);
         }
+    }
+
+    /// Puts both panels away, to give the canvas the room, or back.
+    pub(super) fn toggle_panels(&mut self) {
+        self.alone = !self.alone;
+        self.unfolded = None;
     }
 
     /// The left strip: the workspaces, each opening its settings.

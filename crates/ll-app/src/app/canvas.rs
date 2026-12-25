@@ -9,7 +9,7 @@
 
 use super::front::{self, Front};
 use super::tools::Thing;
-use super::{App, View, place_word};
+use super::{App, View, keys, pictures, place_word};
 use crate::controls::{IconButton, Tone, floating};
 use crate::icon::Icon;
 use crate::theme::{self, colors};
@@ -278,17 +278,7 @@ pub(super) fn nothing_yet(ui: &egui::Ui, rect: Rect, name: &str, about: &str) {
 
 impl App {
     pub(super) fn canvas(&mut self, ui: &mut egui::Ui) {
-        // D: into 3D and back to the 2D view it came from (not while typing,
-        // or with a window over the piece).
-        let d = ui.input(|i| i.key_pressed(egui::Key::D) && i.modifiers.is_none());
-        if d && !ui.ctx().text_edit_focused() && self.windows.top().is_none() {
-            if self.view == View::Render3D {
-                self.view = self.view_2d;
-            } else {
-                self.view_2d = self.view;
-                self.view = View::Render3D;
-            }
-        }
+        self.piece_keys();
         let rect = ui.available_rect_before_wrap();
         self.notices.lie_over(rect);
         match self.view {
@@ -303,45 +293,54 @@ impl App {
             }
             View::CutIt => self.cut_it(ui),
             View::Render3D => self.canvas_3d(ui, rect),
+            View::Variations => {
+                self.variations(ui, rect);
+                return;
+            }
         }
         self.toolbar(ui, rect);
     }
 
     /// Which view, and the zoom, over the bottom of the canvas.
     fn toolbar(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let words = rect.width() > 640.0;
+        let words = rect.width() > 680.0;
         floating(ui, "toolbar", rect, Align2::CENTER_BOTTOM, |ui| {
             let mut to = self.view;
-            for (view, icon, name, about) in [
+            for (view, icon, name, about, key) in [
                 (
                     View::Stack,
                     Icon::STACK,
                     "Stack",
                     "The layers stacked, seen from the front",
+                    None,
                 ),
                 (
                     View::Exploded,
                     Icon::SQUARES_FOUR,
                     "Exploded",
                     "Every layer side by side",
+                    Some(keys::EXPLODED),
                 ),
                 (
                     View::Render3D,
                     Icon::CUBE,
                     "3D",
-                    "The assembled piece in 3D: drag to turn it (D)",
+                    "The assembled piece in 3D: drag to turn it",
+                    Some(keys::SOLID),
                 ),
                 (
                     View::Sheets,
                     Icon::FILES,
                     "Sheets",
                     "The sheets as they will be cut",
+                    None,
                 ),
                 (
                     View::CutIt,
                     Icon::LIST_CHECKS,
                     "Cut it",
                     "The cutting guide: settings and steps",
+                    None,
                 ),
             ] {
                 let on = to == view;
@@ -353,6 +352,10 @@ impl App {
                 } else {
                     ui.add(IconButton::new(icon, name).on(on))
                 };
+                let about = match key {
+                    Some(k) => keys::with(ui.ctx(), about, &k),
+                    None => about.to_owned(),
+                };
                 if r.on_hover_text(about).clicked() {
                     to = view;
                 }
@@ -362,12 +365,23 @@ impl App {
             // Always there, so the views' buttons keep their places.
             let zooms = to != View::CutIt;
             ui.add_enabled_ui(zooms, |ui| self.zoom_buttons(ui));
+            ui.separator();
+            let name = if self.alone {
+                "Show the panels"
+            } else {
+                "Hide the panels"
+            };
+            let panels = IconButton::new(Icon::SIDEBAR, name).on(self.alone);
+            let about = keys::with(ui.ctx(), name, &keys::ALONE);
+            if ui.add(panels).on_hover_text(about).clicked() {
+                self.toggle_panels();
+            }
         });
     }
 
     /// How close the view is, and closer, further and fit.
     pub(super) fn zoom_buttons(&mut self, ui: &mut egui::Ui) {
-        let keys = super::document::zoom_words(ui.ctx());
+        let keys = keys::zoom_words(ui.ctx());
         if ui
             .add(IconButton::new(Icon::MINUS, "Zoom out"))
             .on_hover_text(keys.1)
@@ -410,7 +424,7 @@ impl App {
         if self.view == View::Render3D {
             let z = &mut self.view3d.view.zoom;
             *z = (*z * factor).clamp(0.5, 8.0);
-        } else {
+        } else if self.view != View::Variations {
             let z = (self.zoom * factor).clamp(*ZOOM.start(), *ZOOM.end());
             self.pan *= z / self.zoom;
             self.zoom = z;
@@ -703,6 +717,39 @@ impl App {
             return false;
         }
         nothing_yet(ui, rect, "Generating…", "");
+        true
+    }
+
+    /// The open piece in the square `rect` as [`super::pictures`] draws one:
+    /// the whole of it, whatever the zoom and the hidden layers. Whether
+    /// there's anything to show yet.
+    pub(super) fn picture_of_it(&mut self, ui: &egui::Ui, rect: Rect) -> bool {
+        let Some((_, _, e)) = &self.eval else {
+            return false;
+        };
+        let e = std::sync::Arc::clone(e);
+        self.update_parts();
+        let piece = std::sync::Arc::clone(&self.doc.project.piece);
+        let (w, h) = piece.outline.size();
+        let scale = rect.width() * pictures::FILLS / w.max(h).max(1) as f32;
+        let n = e.layers.len();
+        let (tones, grains) = (self.tones(n), front::any_grain(n));
+        let front = Front {
+            outline: OUTLINE,
+            back: self.layer_mesh(0),
+            tones: &tones,
+            grains: &grains,
+        };
+        let at = [rect.width() * pictures::MIDDLE; 2];
+        let shown = |i: usize| e.layers[i].mesh.is_some();
+        let picture = Picture {
+            rect,
+            ground: colors(ui).canvas,
+            items: front.items(piece.make.backlit, at, shown),
+            scale,
+            pitch: pictures::pitch(&piece, self.thickness(), scale, rect.width()),
+        };
+        self.show(ui, picture);
         true
     }
 

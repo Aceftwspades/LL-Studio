@@ -14,6 +14,7 @@
 //!   the first one's answer takes.
 
 use ll_model::edit::{Applied, Edit, EditError, apply_since};
+use ll_model::history::Design;
 use ll_model::ids::ModelRev;
 use ll_model::issue::IssueId;
 use ll_model::project::{Ack, Document, Project};
@@ -37,6 +38,16 @@ pub enum Change {
         /// The drag or typing gesture it's part of.
         gesture: Option<GestureId>,
     },
+    /// An edit that puts another design in this one's place (a shuffle, a
+    /// variation, an earlier design): both are there to go back to.
+    Draw(Edit),
+    /// Give a design a star, or take it away.
+    Star {
+        /// The design.
+        design: Design,
+        /// Whether it's to have one.
+        on: bool,
+    },
     /// Undo one step.
     Undo,
     /// Redo one step.
@@ -55,7 +66,8 @@ pub enum Change {
 /// How a change ended (sent to the UI as `EditAck`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditOutcome {
-    /// It was made, and this is the rev now (a check keeps the rev).
+    /// It was made, and this is the rev now (a check or a star keeps the
+    /// rev).
     Applied(ModelRev),
     /// Nothing changed.
     NoOp,
@@ -148,6 +160,8 @@ impl Timeline {
     pub fn change(&mut self, change: &Change) -> EditOutcome {
         let to = match change {
             Change::Edit { edit, gesture } => return self.edit(edit, *gesture),
+            Change::Draw(edit) => return self.draw(edit),
+            Change::Star { design, on } => self.doc.history.star(design, *on).then_some(self.rev),
             Change::Undo => self.undo(),
             Change::Redo => self.redo(),
             Change::Ack { issue, at } => {
@@ -178,6 +192,18 @@ impl Timeline {
                 EditOutcome::Applied(self.commit_root(root))
             }
         }
+    }
+
+    /// Applies an edit that puts another design in this one's place, and
+    /// keeps both to go back to.
+    fn draw(&mut self, edit: &Edit) -> EditOutcome {
+        let was = self.doc.project.design();
+        let outcome = self.edit(edit, None);
+        if matches!(outcome, EditOutcome::Applied(_)) {
+            self.doc.history.add(&was);
+            self.doc.history.add(&self.doc.project.design());
+        }
+        outcome
     }
 
     /// Ends a gesture: the next edit starts a new undo step.
@@ -218,18 +244,12 @@ impl Timeline {
 mod tests {
     use super::*;
     use ll_model::ids::{BandId, LayerId};
-    use ll_model::project::{History, ParamKey, ParamValue};
-    use std::collections::BTreeMap;
+    use ll_model::project::{ParamKey, ParamValue};
 
     fn timeline() -> Timeline {
         // Build the same 3-layer sample as ll-model's tests, via RON (public API only).
         let text = include_str!("../tests/sample_project.ron");
-        let project: Project = ron::from_str(text).unwrap();
-        Timeline::new(Document {
-            project: Arc::new(project),
-            acks: BTreeMap::new(),
-            history: History::default(),
-        })
+        Timeline::new(Document::new(ron::from_str(text).unwrap()))
     }
 
     fn folds(n: i64) -> Edit {
@@ -358,6 +378,64 @@ mod tests {
         );
         assert!(t.unack(&issue));
         assert!(t.document().acks.is_empty());
+    }
+
+    #[test]
+    fn a_draw_keeps_what_was_there_and_what_came() {
+        let mut t = timeline();
+        let salt = |salt| Change::Draw(Edit::Shuffle { salt });
+        let of = |t: &Timeline| -> Vec<u64> {
+            let all = t.document().history.entries.iter();
+            all.map(|e| e.piece.layers[1].bands[0].seed).collect()
+        };
+        let seed = |t: &Timeline| t.document().project.piece.layers[1].bands[0].seed;
+        let first = seed(&t);
+        assert!(matches!(t.change(&salt(1)), EditOutcome::Applied(_)));
+        let second = seed(&t);
+        assert_eq!(of(&t), [first, second]);
+        // Nothing drawn, nothing kept.
+        let bad = Change::Draw(Edit::RemoveLayer {
+            layer: LayerId::new(42),
+        });
+        assert!(matches!(t.change(&bad), EditOutcome::Rejected(_)));
+        t.edit(&folds(13), None);
+        assert_eq!(of(&t).len(), 2);
+        // Undone, it's still there, and there once.
+        t.undo();
+        t.undo();
+        assert_eq!((seed(&t), of(&t)), (first, vec![first, second]));
+        t.change(&salt(1));
+        assert_eq!(of(&t), [first, second]);
+        // An earlier one comes back as a step of its own.
+        let design = t.document().history.entries[0].design();
+        let back = Change::Draw(Edit::Restore { design, name: None });
+        assert!(matches!(t.change(&back), EditOutcome::Applied(_)));
+        assert_eq!((seed(&t), t.depth()), (first, (2, 0)));
+        assert_eq!(t.change(&back), EditOutcome::NoOp, "it's there now");
+        assert_eq!(of(&t), [first, second]);
+        t.undo();
+        assert_eq!(seed(&t), second);
+    }
+
+    #[test]
+    fn undo_never_changes_stars() {
+        let mut t = timeline();
+        let star = |t: &Timeline, on| Change::Star {
+            design: t.document().project.design(),
+            on,
+        };
+        let rev = t.rev();
+        assert_eq!(t.change(&star(&t, true)), EditOutcome::Applied(rev));
+        assert_eq!(t.change(&star(&t, true)), EditOutcome::NoOp);
+        assert_eq!(t.depth(), (0, 0));
+        t.edit(&folds(13), None);
+        t.undo();
+        assert_eq!(t.document().history.starred().entries.len(), 1);
+        assert!(matches!(
+            t.change(&star(&t, false)),
+            EditOutcome::Applied(_)
+        ));
+        assert!(t.document().history.starred().entries.is_empty());
     }
 
     #[test]

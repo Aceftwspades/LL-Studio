@@ -17,8 +17,10 @@
 //! is.
 
 use crate::edit::{SHARED, locked_bands};
+use crate::history::Design;
 use crate::ids::{BandId, ElementPath, LayerId, PathSeg};
-use crate::project::{Band, Layer, LockTarget, ParamKey, ParamValue, Piece, Project};
+use crate::project::{Band, Layer, LockTarget, ParamKey, ParamValue, Piece, Project, band_paths};
+use crate::recipe::Recipe;
 use crate::rng::scope_seed;
 use crate::units::Um;
 use std::cmp::Reverse;
@@ -32,9 +34,10 @@ pub struct Keep {
     pub changes: bool,
     /// The layers you added, took out and moved.
     pub stack: bool,
+    /// It's another draw of the design: locked layers stay just as they are.
+    pub locked: bool,
     /// For a shuffle, the salt to draw again with what the recipe doesn't
-    /// (patterns you picked). Locked layers then stay just as they are, and
-    /// no other keeps its draw.
+    /// (patterns you picked). No layer that isn't locked keeps its draw.
     pub shuffle: Option<u64>,
 }
 
@@ -43,14 +46,30 @@ impl Keep {
     pub const YOURS: Self = Self {
         changes: true,
         stack: true,
+        locked: false,
         shuffle: None,
+    };
+    /// All that's yours, and locked layers as they are: a variation.
+    pub const VARIED: Self = Self {
+        locked: true,
+        ..Self::YOURS
     };
     /// None of it: it's another style.
     pub const NOTHING: Self = Self {
         changes: false,
         stack: false,
+        locked: false,
         shuffle: None,
     };
+
+    /// A shuffle with `salt`.
+    #[must_use]
+    pub const fn shuffled(salt: u64) -> Self {
+        Self {
+            shuffle: Some(salt),
+            ..Self::VARIED
+        }
+    }
 }
 
 /// What a layer is to the piece as its recipe made it.
@@ -104,18 +123,57 @@ pub(crate) fn again(p: &Project, since: &Project, fresh: &Piece, keep: Keep) -> 
     } else {
         fresh.clone()
     };
-    let now = &*p.piece;
+    rest(&mut piece, &p.piece);
+    piece
+}
+
+/// `p` with an earlier `design` in place of its own. Locks stay as they are
+/// now while it's the same style: they're there for the next draw.
+pub(crate) fn restored(p: &Project, design: &Design) -> Project {
+    let mut piece = (*design.piece).clone();
+    let mut recipe = design.recipe.clone();
+    rest(&mut piece, &p.piece);
+    piece.next_id = piece.next_id.max(p.piece.next_id);
+    let style = |r: &Option<Arc<Recipe>>| r.as_ref().map(|r| r.style.clone());
+    if style(&recipe) == style(&p.recipe) {
+        let bands: BTreeSet<ElementPath> = band_paths(&piece).into_iter().map(|b| b.0).collect();
+        piece.locks.clone_from(&p.piece.locks);
+        piece.locks.retain(|l| {
+            let (LockTarget::Seed(at) | LockTarget::Param(at, _)) = l;
+            bands.contains(at)
+        });
+        if let (Some(r), Some(now)) = (&mut recipe, &p.recipe)
+            && r.kept != now.kept
+        {
+            Arc::make_mut(r).kept.clone_from(&now.kept);
+        }
+    }
+    Project {
+        piece: Arc::new(piece),
+        recipe,
+        made: design.made.clone(),
+        ..p.clone()
+    }
+}
+
+/// Gives `piece` what isn't the pattern's as it is in `now`: the assembly,
+/// the gaps, all of Make.
+fn rest(piece: &mut Piece, now: &Piece) {
+    let backlit = piece.make.backlit;
     piece.make = now.make.clone();
-    piece.make.backlit = fresh.make.backlit;
+    piece.make.backlit = backlit;
     let n = piece.layers.len();
     let there = |k: u32, n: usize| usize::try_from(k).is_ok_and(|k| k < n);
     piece.make.printed_layers.retain(|l| there(l.layer, n));
-    piece.make.led_rings.retain(|r| there(r.gap, n - 1));
+    piece
+        .make
+        .led_rings
+        .retain(|r| there(r.gap, n.saturating_sub(1)));
+    // The depths belong to a number of layers.
     if now.gaps.len() + 1 == n {
         piece.gaps.clone_from(&now.gaps);
     }
     piece.assembly = now.assembly;
-    piece
 }
 
 /// What a band is to its layer: its texture, its dots, the fill of a region
@@ -180,7 +238,7 @@ impl<'a> Carry<'a> {
                 made.outline.pattern_diameter().max(1),
                 fresh.outline.pattern_diameter().max(1),
             ),
-            locked: if keep.shuffle.is_some() {
+            locked: if keep.locked {
                 locked_bands(now)
             } else {
                 BTreeSet::new()
@@ -444,8 +502,7 @@ impl<'a> Carry<'a> {
 mod tests {
     use super::*;
     use crate::edit::{Applied, Edit, Part, apply, apply_since, tests::sample};
-    use crate::project::{LayerRole, Outline};
-    use crate::recipe::Recipe;
+    use crate::project::{Assembly, LayerRole, Outline};
 
     fn um(v: i32) -> Um {
         Um::new_checked(i64::from(v)).unwrap()
@@ -711,6 +768,68 @@ mod tests {
     }
 
     #[test]
+    fn an_earlier_design_comes_back_with_what_was_changed_in_it() {
+        let of = |id: u32| LayerId::new(id);
+        let first = after(
+            &new(5, 200_000),
+            [
+                set(2, "folds", ParamValue::Int(9)),
+                Edit::DuplicateLayer { layer: of(2) },
+            ],
+        );
+        let design = first.design();
+        // Another size since, more layers, other parts, a lock.
+        let anew = Keep {
+            stack: false,
+            ..Keep::YOURS
+        };
+        let mut p = after(&first, [remake(style(7, 260_000, 0), anew), lock(2)]);
+        let own = Arc::make_mut(&mut p);
+        let r = Arc::make_mut(own.recipe.as_mut().unwrap());
+        r.kept.insert("cells".into());
+        let piece = Arc::make_mut(&mut own.piece);
+        piece.make.labels = !piece.make.labels;
+        piece.assembly = Assembly::Glued;
+        let back = Edit::Restore {
+            design: design.clone(),
+            name: None,
+        };
+        let q = after(&p, [back.clone()]);
+        assert!(q.design().same(&design));
+        assert_eq!(q.made, first.made, "what's yours is still told apart");
+        assert_eq!(q.recipe.as_ref().unwrap().layers, 5);
+        // Make, the assembly and what's locked are as they are now.
+        assert_eq!(q.piece.make, p.piece.make);
+        assert_eq!(q.piece.assembly, Assembly::Glued);
+        assert_eq!(q.piece.locks, p.piece.locks);
+        assert_eq!(
+            q.recipe.as_ref().unwrap().kept,
+            p.recipe.as_ref().unwrap().kept
+        );
+        assert!(q.piece.next_id >= p.piece.next_id);
+        assert_eq!(apply(&q, &back), Ok(Applied::NoOp), "it's there already");
+        // Of another style, what was locked there comes with it.
+        let mut other = first.clone();
+        Arc::make_mut(Arc::make_mut(&mut other).recipe.as_mut().unwrap()).style = "maze".into();
+        let r = after(&other, [lock(3), back]);
+        assert_eq!(r.piece.locks, first.piece.locks);
+        assert!(r.piece.locks.is_empty());
+        // A lock of a layer that isn't there has nothing to hold.
+        let gone = after(
+            &p,
+            [
+                lock(7),
+                Edit::Restore {
+                    design,
+                    name: Some("Lace".into()),
+                },
+            ],
+        );
+        assert_eq!(gone.piece.locks.len(), 1);
+        assert_eq!(gone.name, "Lace");
+    }
+
+    #[test]
     fn a_shuffle_leaves_locked_layers_and_draws_the_rest() {
         let p = after(
             &new(5, 200_000),
@@ -722,10 +841,7 @@ mod tests {
                 lock(4),
             ],
         );
-        let shuffle = Keep {
-            shuffle: Some(5),
-            ..Keep::YOURS
-        };
+        let shuffle = Keep::shuffled(5);
         let mut drawn = style(5, 200_000, 3);
         for l in &mut drawn.layers {
             let l = Arc::make_mut(l);

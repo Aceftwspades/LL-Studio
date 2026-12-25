@@ -39,6 +39,7 @@
 
 use crate::field::{Grid, region};
 use crate::lace::{circle, round};
+use crate::recent::Recent;
 use crate::tidy::past;
 use crate::web::HOLE_MIN;
 use ll_core::arrange::faces::{Face, faces};
@@ -47,6 +48,7 @@ use ll_core::arrange::{Opened, open_faces};
 use ll_core::flatten::flatten;
 use ll_core::geom::{Contour, Point};
 use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
+use std::sync::Arc;
 
 /// Iterations before a point counts as in the set.
 const ITER: u32 = 256;
@@ -126,6 +128,12 @@ pub fn connected(c: (f64, f64)) -> bool {
 
 /// The potential G at z and the size of its gradient (0, 0 in the set).
 pub fn potential(z: (f64, f64), c: (f64, f64)) -> (f64, f64) {
+    slope_from(z, c, 0.0)
+}
+
+/// [`potential`] where G is at least `least`; where it's less, (0, 0) as
+/// soon as that's certain (see [`potential_from`]).
+fn slope_from(z: (f64, f64), c: (f64, f64), least: f64) -> (f64, f64) {
     let (mut x, mut y) = z;
     let (mut dx, mut dy) = (1.0_f64, 0.0_f64);
     let mut scale = 1.0_f64;
@@ -134,7 +142,10 @@ pub fn potential(z: (f64, f64), c: (f64, f64)) -> (f64, f64) {
         if r2 > BAIL2 {
             let g = 0.5 * libm::log(r2) / scale;
             let grad = libm::hypot(dx, dy) / libm::sqrt(r2) / scale;
-            return (g, grad);
+            return if g < least { (0.0, 0.0) } else { (g, grad) };
+        }
+        if r2 <= 4.0 && scale * least > 0.92 {
+            return (0.0, 0.0);
         }
         // z′ ← 2 z z′, then z ← z² + c.
         (dx, dy) = (2.0 * (x * dx - y * dy), 2.0 * (x * dy + y * dx));
@@ -221,71 +232,74 @@ pub struct Plan {
     pub levels: Vec<f64>,
 }
 
-/// Plans `windows` windows for c: the front one fits radius `r_win` µm, the
-/// deepest keeps a mean clearance `depth` µm from the set (see the module
-/// notes); a single window is the deepest. None if c's set isn't connected
-/// or the piece is too small for that clearance.
-pub fn plan(c: (f64, f64), windows: usize, r_win: f64, depth: f64) -> Option<Plan> {
+/// What a plan needs to know of a set, whatever the piece: none if the set
+/// isn't connected.
+#[derive(Debug)]
+struct Around {
+    /// The front window's level, and how far from the middle it reaches.
+    front: (f64, f64),
+    /// Levels from the set outwards, log-spaced, and the mean distance from
+    /// the set out to each, in units of the plane.
+    edges: Vec<f64>,
+    out: Vec<f64>,
+}
+
+/// The sets looked at last. (Looking takes 20 ms, and a drag of the size or
+/// a page of variations keeps to a few sets.)
+static AROUND: Recent<[u64; 2], Option<Arc<Around>>> = Recent::new(16);
+
+/// Looks at the plane around c's set.
+fn around(c: (f64, f64)) -> Option<Around> {
     const HALF: f64 = 3.6;
     const N: u32 = 480;
-    if windows == 0 || r_win <= 0.0 || !connected(c) {
+    /// The least level that's told from the set.
+    const LEAST: f64 = 1.0e-10;
+    if !connected(c) {
         return None;
     }
     let h = 2.0 * HALF / f64::from(N);
-    // (G, |∇G|, |z|) at every node, sorted by G.
-    let mut nodes: Vec<(f64, f64, f64)> = Vec::new();
-    for j in 0..=N {
-        for i in 0..=N {
+    // (G, |∇G|, |z|) at every node but the middle one, which is in the set:
+    // at one half of them, since it's the same at −z.
+    let half = (0..=N / 2).flat_map(|j| {
+        let row = if j < N / 2 { N + 1 } else { N / 2 };
+        (0..row).map(move |i| (i, j))
+    });
+    let nodes: Vec<(f64, f64, f64)> = half
+        .map(|(i, j)| {
             let z = (-HALF + f64::from(i) * h, -HALF + f64::from(j) * h);
-            let (g, d) = potential(z, c);
-            nodes.push((g, d, libm::hypot(z.0, z.1)));
-        }
-    }
-    nodes.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let (g, d) = slope_from(z, c, LEAST);
+            (g, d, (z.0 * z.0 + z.1 * z.1).sqrt())
+        })
+        .collect();
     // The set's reach (its close neighbourhood's, for a set without
     // interior), then the front level: where the windows first reach
     // reach / FRONT.
-    let reach = nodes
-        .iter()
-        .take_while(|n| n.0 <= 0.002)
-        .map(|n| n.2)
-        .fold(0.0, f64::max);
+    let close = nodes.iter().filter(|n| n.0 <= 0.002);
+    let reach = close.map(|n| n.2).fold(0.0, f64::max);
     if reach <= 0.0 {
         return None;
     }
-    let mut far = 0.0_f64;
-    let mut front = None;
-    for n in &nodes {
-        far = far.max(n.2);
-        if far >= reach / FRONT {
-            front = Some((n.0, far));
-            break;
-        }
-    }
-    let (t_front, r_front) = front?;
-    let unit = 0.98 * r_win / r_front;
+    let past = nodes.iter().filter(|n| n.2 >= reach / FRONT);
+    let front = past.min_by(|a, b| a.0.total_cmp(&b.0))?;
+    let front = (front.0, front.2);
     // The mean distance from the set out to each level, D(t) = ∫ ⟨1/|∇G|⟩
     // dt, over log-spaced bins: in a bin, ⟨1/|∇G|⟩ = ΔA / ΔF, the area
     // over the gradient's integral (the coarea formula).
-    let mut cum = Vec::with_capacity(nodes.len() + 1);
-    cum.push(0.0);
-    for n in &nodes {
-        cum.push(cum.last().copied().unwrap_or(0.0) + n.1);
+    let (lo, hi) = (LEAST, front.0 * 1.5);
+    let steps = 600;
+    let edges: Vec<f64> = (0..=steps)
+        .map(|k| lo * libm::pow(hi / lo, f64::from(k) / f64::from(steps)))
+        .collect();
+    let mut bins = vec![(0.0_f64, 0.0_f64); edges.len()];
+    for n in nodes.iter().filter(|n| lo < n.0 && n.0 <= hi) {
+        if let Some((da, df)) = bins.get_mut(edges.partition_point(|&e| e < n.0)) {
+            *da += 1.0;
+            *df += n.1;
+        }
     }
-    let (lo, hi) = (1.0e-10_f64, t_front * 1.5);
-    let bins = 600;
-    let edges: Vec<f64> = (0..=bins)
-        .map(|k| lo * libm::pow(hi / lo, f64::from(k) / f64::from(bins)))
-        .collect();
-    let idx: Vec<usize> = edges
-        .iter()
-        .map(|&e| nodes.partition_point(|n| n.0 <= e))
-        .collect();
     let mut d = vec![0.0_f64; edges.len()];
     for k in 1..edges.len() {
-        #[expect(clippy::cast_precision_loss, reason = "node counts")]
-        let da = (idx[k] - idx[k - 1]) as f64;
-        let df = cum[idx[k]] - cum[idx[k - 1]];
+        let (da, df) = bins[k];
         d[k] = d[k - 1]
             + if df > 0.0 {
                 (edges[k] - edges[k - 1]) * da / df
@@ -293,6 +307,30 @@ pub fn plan(c: (f64, f64), windows: usize, r_win: f64, depth: f64) -> Option<Pla
                 0.0
             };
     }
+    Some(Around {
+        front,
+        edges,
+        out: d,
+    })
+}
+
+/// Plans `windows` windows for c: the front one fits radius `r_win` µm, the
+/// deepest keeps a mean clearance `depth` µm from the set (see the module
+/// notes); a single window is the deepest. None if c's set isn't connected
+/// or the piece is too small for that clearance.
+pub fn plan(c: (f64, f64), windows: usize, r_win: f64, depth: f64) -> Option<Plan> {
+    if windows == 0 || r_win <= 0.0 {
+        return None;
+    }
+    let key = [c.0, c.1].map(f64::to_bits);
+    let around = AROUND.get(key, || around(c).map(Arc::new))?;
+    let Around {
+        front: (t_front, r_front),
+        edges,
+        out: d,
+    } = &*around;
+    let (t_front, r_front) = (*t_front, *r_front);
+    let unit = 0.98 * r_win / r_front;
     let d_at = |t: f64| -> f64 {
         let k = edges.partition_point(|&e| e < t).clamp(1, edges.len() - 1);
         let s = ((t - edges[k - 1]) / (edges[k] - edges[k - 1])).clamp(0.0, 1.0);
@@ -300,7 +338,7 @@ pub fn plan(c: (f64, f64), windows: usize, r_win: f64, depth: f64) -> Option<Pla
     };
     let t_back = edges
         .iter()
-        .zip(&d)
+        .zip(d)
         .find(|(_, v)| **v * unit >= depth)
         .map(|(e, _)| *e)?;
     if t_back >= t_front {

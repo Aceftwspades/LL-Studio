@@ -20,6 +20,7 @@ use ll_gen::texture::Kind;
 use ll_gen::words;
 use ll_model::again::Keep;
 use ll_model::edit::Edit;
+use ll_model::history::Design;
 use ll_model::ids::LayerId;
 use ll_model::project::{Assembly, Piece, Project};
 use ll_model::recipe::{Fill, Recipe};
@@ -43,8 +44,17 @@ impl App {
 
     /// Sends one edit, in the open gesture if there is one.
     pub(super) fn send_edit(&mut self, edit: Edit) {
+        if self.may_change() {
+            let gesture = self.gesture;
+            self.change(Change::Edit { edit, gesture });
+        }
+    }
+
+    /// Whether the piece can be changed (a newer LL Studio's can't, which is
+    /// said). What was said about it as it was goes.
+    fn may_change(&mut self) -> bool {
         if self.newer_only("change") {
-            return;
+            return false;
         }
         // Undo takes back a whole drag, whatever was said along the way.
         if self.gesture.is_none() || self.gesture != self.changed_in {
@@ -54,8 +64,7 @@ impl App {
         if std::mem::take(&mut self.work.export_waits) {
             self.tell("Not exported: the piece changed first.");
         }
-        let gesture = self.gesture;
-        self.change(Change::Edit { edit, gesture });
+        true
     }
 
     /// Makes a change to the document: here at once, where the next frame
@@ -95,8 +104,8 @@ impl App {
     }
 
     /// The change that makes the open piece again from `recipe`, and the
-    /// piece it leads to; `None` if it can't be made.
-    pub(super) fn remade(&self, recipe: &Recipe, keep: Keep) -> Option<(Edit, Arc<Piece>)> {
+    /// project it leads to; `None` if it can't be made.
+    pub(super) fn remade(&self, recipe: &Recipe, keep: Keep) -> Option<(Edit, Arc<Project>)> {
         let edit = Edit::Remake {
             piece: Arc::new(ll_gen::style::make(recipe, self.wood())?),
             recipe: Arc::new(recipe.clone()),
@@ -106,10 +115,10 @@ impl App {
         let gesture = self.gesture;
         let change = Change::Edit { edit, gesture };
         let (outcome, next) = self.after(&change)?;
-        let piece = Arc::clone(&next.document().project.piece);
+        let project = Arc::clone(&next.document().project);
         match (outcome, change) {
             (EditOutcome::Applied(_) | EditOutcome::NoOp, Change::Edit { edit, .. }) => {
-                Some((edit, piece))
+                Some((edit, project))
             }
             _ => None,
         }
@@ -119,12 +128,24 @@ impl App {
     /// what you changed by hand.
     pub(super) fn rebuild(&mut self, recipe: &Recipe, keep: Keep) {
         if let Some((edit, next)) = self.remade(recipe, keep) {
-            self.send_remade(edit, &next);
+            self.mind_the_layers(&next.piece);
+            self.send_edit(edit);
         }
     }
 
-    /// Sends `edit`, which leads to the piece `next`.
-    pub(super) fn send_remade(&mut self, edit: Edit, next: &Piece) {
+    /// Sends `edit`, which puts the design `next` in this one's place; both
+    /// are there to go back to. Whether it could.
+    pub(super) fn send_draw(&mut self, edit: Edit, next: &Design) -> bool {
+        let may = self.may_change();
+        if may {
+            self.mind_the_layers(&next.piece);
+            self.change(Change::Draw(edit));
+        }
+        may
+    }
+
+    /// What's selected and hidden, as the piece is about to be `next`.
+    fn mind_the_layers(&mut self, next: &Piece) {
         let ids = |p: &Piece| -> Vec<LayerId> { p.layers.iter().map(|l| l.id).collect() };
         let (was, now) = (ids(&self.newest().piece), ids(next));
         // The front stays selected through a change of layer count.
@@ -136,7 +157,6 @@ impl App {
             self.hidden.clear();
             self.solo = None;
         }
-        self.send_edit(edit);
     }
 
     /// Makes the piece again from `m`, changed in the Piece section; `anew`

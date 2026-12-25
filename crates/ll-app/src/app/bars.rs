@@ -4,9 +4,9 @@
 
 use super::rail::Side;
 use super::window::Window;
-use super::{App, View, Workspace, document};
+use super::{App, View, Workspace, document, keys};
 use crate::controls;
-use crate::controls::{Controls, IconButton, Tone, keys_of};
+use crate::controls::{Controls, IconButton, Tone};
 use crate::icon::Icon;
 use crate::theme::{self, colors};
 use eframe::egui;
@@ -63,7 +63,7 @@ impl App {
         let unsaved = self.unsaved();
         if ui
             .add_enabled(unsaved, Button::new("Save"))
-            .on_hover_text(document::save_words(ui.ctx()))
+            .on_hover_text(keys::save_words(ui.ctx()))
             .on_disabled_hover_text("Everything is saved")
             .clicked()
         {
@@ -111,9 +111,10 @@ impl App {
         let mut left = row(ui, bar, Layout::left_to_right(Align::Center));
         if left
             .add(IconButton::new(Icon::HOUSE, "Home"))
-            .on_hover_text(format!(
-                "Home: close this piece ({})",
-                keys_of(left.ctx(), &document::keys::CLOSE)
+            .on_hover_text(keys::with(
+                left.ctx(),
+                "Home: close this piece",
+                &keys::CLOSE,
             ))
             .clicked()
         {
@@ -137,11 +138,16 @@ impl App {
         let mut middle = row(ui, middle, Layout::left_to_right(Align::Center));
         // In a narrow window they're on the left strip.
         if !self.folded(Side::Left) {
-            let mut w = self.workspace;
-            let all =
-                WORKSPACES.map(|(w, icon, name, about)| (w, wide.then_some(icon), name, about));
-            middle.choose(&mut w, &all);
-            self.go_to(w);
+            // With the panels put away none of them is open, and each brings
+            // them back.
+            let mut w = (!self.alone).then_some(self.workspace);
+            let all = WORKSPACES
+                .map(|(w, icon, name, about)| (Some(w), wide.then_some(icon), name, about));
+            if middle.choose(&mut w, &all)
+                && let Some(w) = w
+            {
+                self.show_workspace(w);
+            }
         }
 
         let mut right = row(ui, bar, Layout::right_to_left(Align::Center));
@@ -151,18 +157,18 @@ impl App {
     /// Right to left: what every screen has in its top right corner.
     pub(super) fn app_buttons(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let keys = |k: &egui::KeyboardShortcut| keys_of(ui.ctx(), k);
-        let (prefs, find) = (keys(&document::keys::PREFS), keys(&document::keys::PALETTE));
+        let prefs = keys::with(ui.ctx(), "Preferences", &keys::PREFS);
+        let find = keys::with(ui.ctx(), "Find a command", &keys::PALETTE);
         if ui
             .add(IconButton::new(Icon::GEAR_SIX, "Preferences"))
-            .on_hover_text(format!("Preferences ({prefs})"))
+            .on_hover_text(prefs)
             .clicked()
         {
             self.open_window(Window::Preferences);
         }
         if ui
             .add(IconButton::new(Icon::MAGNIFYING_GLASS, "Find a command"))
-            .on_hover_text(format!("Find a command ({find})"))
+            .on_hover_text(find)
             .clicked()
         {
             self.open_palette();
@@ -172,7 +178,7 @@ impl App {
     /// Right to left: Preferences, the commands, Redo and Undo.
     fn tools(&mut self, ui: &mut egui::Ui) {
         self.app_buttons(ui);
-        let (undo, redo) = document::undo_words(ui.ctx());
+        let (undo, redo) = keys::undo_words(ui.ctx());
         ui.separator();
         let (back, forth) = self.now.depth();
         if ui
@@ -276,6 +282,10 @@ impl App {
         let was = std::mem::replace(&mut self.workspace, w);
         if w == was {
             return;
+        }
+        self.alone = false;
+        if self.view == View::Variations {
+            self.close_variations();
         }
         let files = matches!(self.view, View::Sheets | View::CutIt);
         if w == Workspace::Export && !files {

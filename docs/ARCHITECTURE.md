@@ -77,9 +77,10 @@ ll-io/src/     project_file/{envelope,migrate}.rs  recovery.rs (sidecars, locks,
 ```rust
 pub struct Document { pub project: Arc<Project>,               // the undoable root
                       pub acks: BTreeMap<IssueId, Ack>,          // NOT undoable: Ctrl+Z never changes checks (Unack intent instead)
-                      pub history: History }                     // NOT undoable: shuffle/variation results, starred entries
-pub struct History { pub entries: Vec<HistoryEntry>, pub cap: u16 /* 100, starred never evicted */ }
-pub struct HistoryEntry { pub id: HistoryId, pub piece: Arc<Piece>, pub starred: bool, pub label: HistoryLabel }
+                      pub history: History }                     // NOT undoable: designs to go back to
+pub struct History { pub entries: Vec<HistoryEntry> }            // oldest first, no two the same; the last 100, and every starred one
+pub struct HistoryEntry { pub id: u32, pub piece: Arc<Piece>, pub recipe: Option<Arc<Recipe>>, pub made: Option<Arc<Piece>>,
+                          pub starred: bool }                    // starred: saved with the project
 pub struct Project { pub format: FormatVersion, pub name: String, pub piece: Arc<Piece>, pub setup: Arc<JobSetup>,
                      pub recipe: Option<Arc<Recipe>>,           // what the piece was made from, if from a style
                      pub made: Option<Arc<Piece>> }             // the piece as the recipe made it, from your first change to a layer on
@@ -105,11 +106,11 @@ pub struct Issue { pub id: IssueId, pub severity: Severity, pub code: IssueCode,
 pub enum Severity { Hard /* blocks export */, Advisory /* needs ack */, Info /* shown, no ack */ }
 pub struct FixAction { pub id: FixId, pub label: FixLabel, pub edit: Edit, pub base_rev: ModelRev } // rejected if the model moved on
 ```
-- **Edits (undoable, change `project`):** `SetParam`, `SetFamily`, `RerollBand` (a relief's bands together), `Shuffle` (every unlocked seed, for a piece without a recipe), `Remake { piece, recipe, name, keep }` (another size, more layers, other choices, a shuffle), `PutBack { layer, part }`, `PickVariation(VarId)`, `RestoreHistory(HistoryId)`, `SetLock(LockTarget, bool)`, `AddLayer`, `RemoveLayer(LayerId)`, `MoveLayer`, `SetAssembly`, `SetMake(MakeOptions)`, `SetStock(LayerId, StockRef)`, `SetMachine`, `SetLaserSoftware`, `SetGrainAxis`, `SetOutline`, `SetFinish`, `ApplyFix(FixAction)`, `Rename`.
+- **Edits (undoable, change `project`):** `SetParam`, `SetFamily`, `RerollBand` (a relief's bands together), `Shuffle` (every unlocked seed, for a piece without a recipe), `Remake { piece, recipe, name, keep }` (another size, more layers, other choices, a shuffle), `PutBack { layer, part }`, `Restore { design, name }` (an earlier design), `SetLock(LockTarget, bool)`, `AddLayer`, `RemoveLayer(LayerId)`, `MoveLayer`, `SetAssembly`, `SetMake(MakeOptions)`, `SetStock(LayerId, StockRef)`, `SetMachine`, `SetLaserSoftware`, `SetGrainAxis`, `SetOutline`, `SetFinish`, `ApplyFix(FixAction)`, `Rename`.
 - **Intents (not undoable):**
   - **Files:** `Open(path)`, `Save`, `SaveAs(path)`, `Close`, `Export(ExportOptions)`.
-  - **Work control:** `Cancel(Scope)`, `RequestVariations`, `ViewChange`.
-  - **Checks and history:** `Ack(IssueId)`, `Unack(IssueId)`, `Star(HistoryId, bool)`, `PreviewFix(IssueId, FixId)`.
+  - **Work control:** `Cancel(Scope)`, `ViewChange`.
+  - **Checks and history:** `Ack(IssueId)`, `Unack(IssueId)`, `Star { design, on }`, `PreviewFix(IssueId, FixId)`.
   - **Test cuts:** `StartTestCut(TestCutSpec)`, `SaveTestResults(TestResults)`, `SetWarningSkip(MaterialRef, MachineRef, bool)`.
   - **Clock:** `Tick(now)`.
   - Shell-only intents (Home, preferences, recovery) are handled by the shell (§12.1).
@@ -169,7 +170,7 @@ Layer index grows toward the **front**; `i+1` is in front of `i`.
 | S12 | Nest | stack | all S7, stock (with grain axis), S1 | sheets (rotation 0/180° only on grain-directional stock, so grain angles are known before nesting) + fit issues | background | ✓ | per iteration |
 | S13 | Export | stack | S12, S7, **the complete Full-LOD issue set** (below), acks, adapter | file bytes (via `ll-export`) + **writer/linter issues on the final bytes** | background | ✗ | per file |
 | S14 | Mesh2D | layer | S7 | triangulated canvas mesh (`Arc`) | interactive | **pin** | per layer |
-| S15 | Thumbs | item | per kind: layer → S14; sheet → S7 + S12; history entry → its piece's S14 at coarse LOD (small pictures of whole pieces are the app's: §10) | small RGBA | background | ✓ | per item |
+| S15 | Thumbs | item | per kind: layer → S14; sheet → S7 + S12; pictures of whole pieces, the variations' and the earlier designs' too, are the app's: §10 | small RGBA | background | ✓ | per item |
 
 - **Stage inputs and keys come from one struct:**
   - Each stage function takes a single `&Inputs` struct implementing `Canon`.
@@ -215,12 +216,12 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
   - **Layers whose keys didn't change** in a new rev are re-tagged "unchanged at rev r", so the UI never dims a layer that isn't stale.
   - **Events** are FIFO and never dropped: `Failed`, `Toast`, `ExportDone`, `ExportBlocked`, `EditAck`, `FixPreview`.
 - **Revisions:** `ModelRev` is a **strictly increasing u64 assigned to every committed root**, including undo and redo; numbers are never reused.
-- **Changes (`Msg::Change { seq, change }`: an edit, undo, redo, a check accepted or taken back)** carry the window's number. **Each gets an `EditAck { seq, outcome }`**, where outcome is applied, no-op, rejected (stale `FixAction`, safe mode, newer format) or failed, **and a `Committed { seq, now }`**: the document as it is then with its undo history, also when nothing came of the change (§6, Optimistic UI).
+- **Changes (`Msg::Change { seq, change }`: an edit, a draw, undo, redo, a check accepted or taken back, a star)** carry the window's number. **Each gets an `EditAck { seq, outcome }`**, where outcome is applied, no-op, rejected (stale `FixAction`, safe mode, newer format) or failed, **and a `Committed { seq, now }`**: the document as it is then with its undo history, also when nothing came of the change (§6, Optimistic UI).
 - **Cancellation (per key, demand-driven):**
   - **Each in-flight key** has its own `Arc<AtomicBool>`.
   - **On a new rev,** the coordinator computes the **demand set**: the keys reachable from the new root at the scheduled LOD. It cancels only in-flight keys **outside** it, so work another layer still needs keeps running.
   - **A cancelled result** removes its `in_flight` entry and re-schedules its waiters if the key is still demanded.
-  - **User cancels:** `Cancel(Scope)` (export, variations, thumbnails) sets the tokens of that scope's keys.
+  - **User cancels:** `Cancel(Scope)` (export, thumbnails) sets the tokens of that scope's keys.
   - **Latency:** cancellation takes about one unit (measured [✓]).
   - **Level of detail** (`Lod::{Coarse, Full}`):
     - LOD is an input to every stage key from S2 on.
@@ -249,6 +250,10 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
   - Roots share structure, so the cost is the changed parameters plus `Arc` bumps.
   - Imported blobs are shared, never copied.
   - **Acks and history live in `Document`, outside the ring.** Ctrl+Z never changes checks; `Unack` reverses a check.
+- **History** (`ll_model::history`) has the designs a draw put in place and those it replaced: `Change::Draw(edit)` is an edit that notes both, used for Shuffle, a variation and an earlier design taken back, and for nothing else.
+  - A `Design` is the piece, its recipe and `made`. Two are the same if their layers, outline and light are: what's under Make, the assembly and the locks don't count.
+  - `Edit::Restore` puts one in place of the piece's own, with the piece's own Make and assembly, and its locks while it's the same style.
+  - `Change::Star` keeps one. It doesn't change the piece, so it has no undo step and no new rev, and works nothing out again.
 - **A piece is made again from its recipe, around what you changed** (`ll_model::again`, `Edit::Remake`):
   - `Project::made` is the piece as the recipe made it. It's set by the first edit of a layer and dropped when the layers are as made again, so most projects have none. What differs from it is yours.
   - At another size, a length you set grows as the style's own does between the two sizes; one the style doesn't give grows with the piece; `SHARED` settings (rim, wall, hang hole) don't.
@@ -257,8 +262,8 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
 - **Choices** (`ll_gen::choice`): each style has a list of them (`Style::choices`), with a unit, limits, and what a draw may give. The recipe keeps only what was chosen; the style's code spreads it over the layers. A choice carries what holds the layers together: windows that nest, one ground for a relief.
 - **Shuffle and locks:**
   - Shuffle draws the choices that aren't in `Recipe::kept` (`choice::others`), makes the piece, and draws again while it equals the one there is. `LockTarget::Seed` keeps a layer as it is.
-  - Variations use the same draw, a step or two for each choice instead of a leap.
-  - Each variation carries the list of values it changed, for the UI tooltip.
+  - Variations use the same draw, a step or two for each choice instead of a leap. The window makes them itself: eight take ≤ 2 ms (a Julia tunnel's < 0.1 s), each with the list of what it changed.
+  - Their pictures are worked out apart from the open piece, on the threads that make Home's (§10).
 - **Fix preview:**
   - **Computing it:** `PreviewFix` runs the fix **at coarse LOD on a scratch root** that is never committed.
   - **Result:** it returns `Update::FixPreview { issue, fix, base_rev, ghost }`. The UI discards it unless `base_rev` is the current rev, and labels the ghost "approximate".
@@ -307,6 +312,7 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
   - Layer meshes (S14) are uploaded **once** to persistent wgpu buffers (`ll_render::flat::Flat::set_meshes`) and drawn into an off-screen picture that egui shows as a native texture.
   - Pan and zoom only change a uniform and a few numbers per item, and the picture is drawn again only when something in it changed.
   - The small pictures in the layer list come from the same meshes and the same renderer.
+  - **The window's device is for the window's thread.** Before its surface changes size, wgpu waits for that device to come to rest, and gives up if another thread hands it work meanwhile [✓ source, wgpu-core 30 `surface_configure`]. The makers of small pictures (§10) have one of their own (`ll_render::apart`). In a finished build a refused call is noted and told (`App.undrawn`); while developing it panics.
   - `Shape::Mesh(Arc<Mesh>)` is copied every frame, so it is **only** for small overlays [✓].
 - **Overlays** (selection, issue pins, names, grain arrows, fix-preview ghosts) are egui shapes over the picture.
 - **GPU choice:** see UI_DESIGN §9 (Automatic → `PowerPreference::None`; explicit choices via the adapter selector; applies after restart).
@@ -332,7 +338,6 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
 | `project.ron` | the project model: human-diffable, migrated |
 | `history.ron` | starred history entries + acks (migrated with the same `Piece` migrations) |
 | `sources/` | imported SVG, audio, CSV, verbatim |
-| `thumbs/` | history thumbnails (derived, small; not written yet) |
 | `exports.ron` | per exported file: hash of the SVG bytes, app version, project format, engine fingerprint, date |
 
 - **No geometry inside the zip.** Derived geometry goes to the **per-user cache directory** (`<cache dir>/<project id>/<build id>/geometry.postcard`). It is written on explicit save, capped (Preference "disk geometry cache", default 512 MB, LRU across projects), discarded on a build mismatch and never migrated.
@@ -340,6 +345,7 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
   - They're PNGs in the user's cache folder: `~/Library/Caches/LL Studio/pictures` on a Mac, `%LOCALAPPDATA%\LL Studio\pictures` on Windows, `~/.cache/ll-studio/pictures` elsewhere. Anybody may clear it; they're made again.
   - A picture's name is a digest of the project file's bytes, the engine's fingerprint (every stage version) and a number for how pictures are drawn. So a stale one can't be shown, and a project sent by somebody else gets a picture too.
   - The folder is kept under 64 MB, about 250 pictures; those looked at longest ago go first.
+  - The variations' and the earlier designs' are made the same way, from the design, the wood's limits and the tones, and never put in the folder: the last 32 are in memory.
 - After an engine change, a reopened project whose regenerated SVG bytes differ from `exports.ron` shows: "Geometry changed since your last export (engine updated). Review before cutting."
 - **Compatibility promise** (project files **and** user profile files):
   - **Before 1.0:** an app opens every format ≥ `MIN_READABLE_FORMAT`, which each MINOR release sets to the first format of the previous minor, and migrates it. Older files get a message naming the release that can open them.
@@ -388,8 +394,6 @@ pub struct ViewModel {
     pub calibration: CalibrationView,                        // per (machine, stock): tested ✓ date / estimated, pending test cuts, warning skips
     pub sheets: Option<Arc<SheetsView>>,                     // incl. grain arrows and per-sheet op settings (speed × passes per op)
     pub export_plan: Option<Arc<ExportPlan>>,                // file list, groups, Cut-it steps with per-sheet settings, block reasons, progress, result
-    pub variations: Option<Arc<VariationsView>>,             // cells with changed-value lists
-    pub history_thumbs: Vec<(HistoryId, TextureKey, bool /* starred */)>,
     pub fix_preview: Option<Arc<FixPreview>>,
     pub jobs: Vec<JobProgress>, pub toasts: VecDeque<Toast>,
     pub mode: CoordinatorMode,                               // Normal | SafeMode

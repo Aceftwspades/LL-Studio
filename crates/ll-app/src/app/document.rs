@@ -15,6 +15,7 @@
 //!   every minute and when the window goes, and offered at the next start;
 //!   what's turned down with "Don't save" can be brought back for 7 days.
 
+use super::keys;
 use super::notices::Do;
 use super::preview::Worked;
 use super::tools::Tool;
@@ -25,7 +26,7 @@ use crate::dialogs::{self, Ask};
 use crate::engine::Engine;
 use crate::io::{self, ProjectFile, SaveError, Sources};
 use eframe::egui;
-use egui::{Key, KeyboardShortcut, Modifiers, TextEdit, ViewportCommand};
+use egui::{Key, KeyboardShortcut, TextEdit, ViewportCommand};
 use ll_engine::coordinator::Msg;
 use ll_engine::document::Timeline;
 use ll_io::recovery::Recoverable;
@@ -43,8 +44,8 @@ use std::sync::Arc;
 pub(super) struct Work {
     /// Its file, once it has one.
     file: Option<ProjectFile>,
-    /// The project and the checks accepted, as they were last saved.
-    saved: Option<(Arc<Project>, BTreeMap<IssueId, Ack>)>,
+    /// The document as it was last saved.
+    saved: Option<Saved>,
     /// Files imported into the project.
     sources: Sources,
     /// From a newer LL Studio: to look at only.
@@ -67,6 +68,32 @@ pub(super) struct Work {
     pub(super) export_waits: bool,
     /// The document as it was when the export on its way was asked for.
     pub(super) exporting: Option<Arc<Document>>,
+}
+
+/// What a file has of a document, to tell whether there's more to save.
+struct Saved {
+    project: Arc<Project>,
+    /// The checks accepted.
+    acks: BTreeMap<IssueId, Ack>,
+    /// The earlier designs with a star.
+    stars: Vec<u32>,
+}
+
+impl Saved {
+    fn of(doc: &Document) -> Self {
+        Self {
+            project: Arc::clone(&doc.project),
+            acks: doc.acks.clone(),
+            stars: doc.history.stars(),
+        }
+    }
+
+    /// Whether `doc` is still that.
+    fn is(&self, doc: &Document) -> bool {
+        Arc::ptr_eq(&self.project, &doc.project)
+            && self.acks == doc.acks
+            && self.stars == doc.history.stars()
+    }
 }
 
 /// A piece about to be opened.
@@ -267,47 +294,6 @@ pub(super) fn ago(ms: u64) -> String {
     age(io::now_ms().saturating_sub(ms) / 60_000)
 }
 
-/// The keys that work anywhere in the window (UI_DESIGN §5). The palette
-/// and the menus show them as this system writes them.
-pub(super) mod keys {
-    use super::{Key, KeyboardShortcut, Modifiers};
-
-    const fn cmd(key: Key) -> KeyboardShortcut {
-        KeyboardShortcut::new(Modifiers::COMMAND, key)
-    }
-
-    const fn shift_cmd(key: Key) -> KeyboardShortcut {
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), key)
-    }
-
-    pub(crate) const PALETTE: KeyboardShortcut = cmd(Key::K);
-    pub(crate) const NEW: KeyboardShortcut = cmd(Key::N);
-    pub(crate) const OPEN: KeyboardShortcut = cmd(Key::O);
-    pub(crate) const SAVE: KeyboardShortcut = cmd(Key::S);
-    pub(crate) const SAVE_AS: KeyboardShortcut = shift_cmd(Key::S);
-    pub(crate) const CLOSE: KeyboardShortcut = cmd(Key::W);
-    pub(crate) const EXPORT: KeyboardShortcut = cmd(Key::E);
-    pub(crate) const PREFS: KeyboardShortcut = cmd(Key::Comma);
-    pub(crate) const UNDO: KeyboardShortcut = cmd(Key::Z);
-    pub(crate) const REDO: KeyboardShortcut = shift_cmd(Key::Z);
-    /// Redo as Windows has it.
-    pub(crate) const REDO_Y: KeyboardShortcut = cmd(Key::Y);
-    /// The canvas closer, further and back to the whole piece. + is on =
-    /// where that needs Shift.
-    pub(crate) const ZOOM_IN: [KeyboardShortcut; 2] = [cmd(Key::Equals), cmd(Key::Plus)];
-    pub(crate) const ZOOM_OUT: KeyboardShortcut = cmd(Key::Minus);
-    pub(crate) const FIT: KeyboardShortcut = cmd(Key::Num0);
-
-    const fn alt_cmd(key: Key) -> KeyboardShortcut {
-        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::ALT), key)
-    }
-
-    /// The whole interface larger, smaller and at its own size.
-    pub(crate) const LARGER: [KeyboardShortcut; 2] = [alt_cmd(Key::Equals), alt_cmd(Key::Plus)];
-    pub(crate) const SMALLER: KeyboardShortcut = alt_cmd(Key::Minus);
-    pub(crate) const FULL_SIZE: KeyboardShortcut = alt_cmd(Key::Num0);
-}
-
 impl App {
     /// What the open piece is called: what its file is, once it has one.
     pub(super) fn title(&self) -> String {
@@ -325,12 +311,7 @@ impl App {
 
     /// Whether `doc` is something other than what was last saved.
     fn differs(&self, doc: &Document) -> bool {
-        !self.work.newer
-            && self
-                .work
-                .saved
-                .as_ref()
-                .is_none_or(|(p, acks)| !Arc::ptr_eq(p, &doc.project) || *acks != doc.acks)
+        !self.work.newer && self.work.saved.as_ref().is_none_or(|s| !s.is(doc))
     }
 
     /// From a newer LL Studio: says so and returns true, for what a file
@@ -446,6 +427,8 @@ impl App {
         self.workspace = Workspace::Design;
         self.view = View::Stack;
         self.view_2d = View::Stack;
+        self.vary = super::variations::Variations::default();
+        self.alone = false;
         self.zoom = 1.0;
         self.pan = egui::Vec2::ZERO;
         match &o.restored {
@@ -453,9 +436,7 @@ impl App {
             _ => self.claim_new(now),
         }
         self.work = Work {
-            saved: o
-                .clean
-                .then(|| (Arc::clone(&o.doc.project), o.doc.acks.clone())),
+            saved: o.clean.then(|| Saved::of(&o.doc)),
             file: o.file,
             sources: o.sources,
             newer: o.newer,
@@ -554,7 +535,7 @@ impl App {
                 );
                 self.remember(&path);
                 self.work.file = Some(ProjectFile { path, bytes });
-                self.work.saved = Some((Arc::clone(&doc.project), doc.acks.clone()));
+                self.work.saved = Some(Saved::of(doc));
                 self.work.restored = None;
                 if let (Some(r), Some(h)) = (&self.recovery, &self.held) {
                     let _ignored = r.saved(h);
@@ -1047,122 +1028,6 @@ impl App {
         });
     }
 
-    /// The keys that work anywhere in the window, unless it's asking
-    /// something.
-    pub(super) fn shortcuts(&mut self) {
-        if self.work.asking.is_some() || self.dialog.is_some() {
-            return;
-        }
-        let ctx = self.ctx.clone();
-        self.press_ends_typing();
-        let hit = |k: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&k));
-        if hit(keys::PALETTE) {
-            if self.palette_open {
-                self.palette_open = false;
-            } else {
-                self.open_palette();
-            }
-        }
-        if self.palette_open || self.first_run_step != 0 {
-            return;
-        }
-        if self.hit_once_typed(keys::NEW) {
-            self.open_window(Window::NewPiece);
-        }
-        if self.hit_once_typed(keys::OPEN) {
-            self.open();
-        }
-        if hit(keys::PREFS) {
-            self.open_window(Window::Preferences);
-        }
-        // The longer of two that start the same goes first, here and below.
-        if hit(keys::LARGER[0]) || hit(keys::LARGER[1]) {
-            self.resize_interface(1);
-        }
-        if hit(keys::SMALLER) {
-            self.resize_interface(-1);
-        }
-        if hit(keys::FULL_SIZE) {
-            self.resize_interface(0);
-        }
-        if self.screen == Screen::Home {
-            return;
-        }
-        if hit(keys::ZOOM_IN[0]) || hit(keys::ZOOM_IN[1]) {
-            self.zoom_by(1.25);
-        }
-        if hit(keys::ZOOM_OUT) {
-            self.zoom_by(0.8);
-        }
-        if hit(keys::FIT) {
-            self.zoom_fit();
-        }
-        // A window over the screen goes first.
-        if self.hit_once_typed(keys::CLOSE) {
-            if self.windows.top().is_some() {
-                self.close_window();
-            } else {
-                self.leave_for(Leave::Home);
-            }
-        }
-        if self.screen != Screen::Editor {
-            return;
-        }
-        if self.hit_once_typed(keys::SAVE_AS) {
-            self.save_as();
-        }
-        if self.hit_once_typed(keys::SAVE) {
-            self.save();
-        }
-        if self.hit_once_typed(keys::EXPORT) {
-            self.show_workspace(Workspace::Export);
-        }
-        // While you're typing, undo is the text's.
-        if !ctx.text_edit_focused() {
-            if hit(keys::REDO) || hit(keys::REDO_Y) {
-                self.redo();
-            }
-            if hit(keys::UNDO) {
-                self.undo();
-            }
-        }
-    }
-
-    /// What's typed in a box goes in as the mouse goes down beside it, so
-    /// it's there for the button that's clicked.
-    fn press_ends_typing(&self) {
-        let ctx = &self.ctx;
-        let press = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()));
-        let Some(at) = press.flatten().filter(|_| ctx.text_edit_focused()) else {
-            return;
-        };
-        let typed = ctx
-            .memory(egui::Memory::focused)
-            .and_then(|id| ctx.read_response(id));
-        if typed.is_some_and(|r| !r.rect.contains(at)) {
-            ctx.memory_mut(egui::Memory::stop_text_input);
-        }
-    }
-
-    /// Whether `k` was pressed. Pressed while something's typed, it counts
-    /// in the next frame, when that has gone in: Save saves it too.
-    fn hit_once_typed(&mut self, k: KeyboardShortcut) -> bool {
-        if self.after_typing == Some(k) {
-            self.after_typing = None;
-            return true;
-        }
-        if !self.ctx.input_mut(|i| i.consume_shortcut(&k)) {
-            return false;
-        }
-        if !self.ctx.text_edit_focused() {
-            return true;
-        }
-        self.ctx.memory_mut(egui::Memory::stop_text_input);
-        self.after_typing = Some(k);
-        self.ctx.request_repaint();
-        false
-    }
-
     /// Keeps the window's title in step: "● Name — LL Studio", the dot when
     /// there are changes to save.
     pub(super) fn show_title(&mut self) {
@@ -1286,7 +1151,7 @@ impl App {
             Some(1) => {
                 self.let_go();
                 // Nothing is left to ask about.
-                self.work.saved = Some((Arc::clone(&self.doc.project), self.doc.acks.clone()));
+                self.work.saved = Some(Saved::of(&self.doc));
                 self.go(to);
             }
             Some(_) => {}
@@ -1489,31 +1354,6 @@ fn select_all(ui: &egui::Ui, r: &egui::Response, text: &str) {
     state.store(ui.ctx(), r.id);
 }
 
-/// The Save button's tooltip.
-pub(super) fn save_words(ctx: &egui::Context) -> String {
-    format!("Save the project ({})", keys_of(ctx, &keys::SAVE))
-}
-
-/// The zoom's tooltips: closer, further and fit.
-pub(super) fn zoom_words(ctx: &egui::Context) -> (String, String, String) {
-    (
-        format!("Zoom in ({})", keys_of(ctx, &keys::ZOOM_IN[0])),
-        format!("Zoom out ({})", keys_of(ctx, &keys::ZOOM_OUT)),
-        format!(
-            "Fit the whole piece ({}, or double-click)",
-            keys_of(ctx, &keys::FIT)
-        ),
-    )
-}
-
-/// Undo's and redo's keys as this system writes them, for the tooltips.
-pub(super) fn undo_words(ctx: &egui::Context) -> (String, String) {
-    (
-        format!("Undo ({})", keys_of(ctx, &keys::UNDO)),
-        format!("Redo ({})", keys_of(ctx, &keys::REDO)),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1523,6 +1363,7 @@ mod tests {
         until, window, window_with,
     };
     use crate::app::window::Window as Over;
+    use egui::Modifiers;
     use egui_kittest::kittest::Queryable;
     use ll_engine::key::Lod;
     use ll_gen::recipe::Wood;

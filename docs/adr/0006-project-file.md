@@ -1,12 +1,11 @@
 # ADR-0006: .llproj = zip of RON model + sources; geometry cache outside the file
-- **Status:** accepted, 2026-11-21; amended rounds 16 and 17.
+- **Status:** accepted, 2026-11-21; amended rounds 16 and 17, and Dec 2026 (M12).
 - **Decision:**
   - **Inside the zip:**
-    - `project.ron` and `history.ron`: migrated, with versioned envelopes and a migration chain tested against fixtures;
+    - `project.ron` and `history.ron` (checks accepted, designs with a star): migrated, with versioned envelopes and a migration chain tested against fixtures;
     - `sources/`: imports verbatim;
-    - `thumbs/`: history thumbnails, derived, small (a project's own picture is in the cache directory, below);
     - `exports.ron`: per file, hash + app version + project format + engine fingerprint.
-  - **Outside the zip:** derived geometry lives in the per-user cache directory, keyed by project id and build id, written on explicit save, capped and discarded on any build mismatch. Export never uses persisted geometry. The small pictures of projects and styles are kept in the user's cache folder, each named after a digest of all it's made from (amended Dec 2026, M12 C: a picture in the file would be a project's only when this app wrote it, and would change the file when nothing in it had).
+  - **Outside the zip:** derived geometry lives in the per-user cache directory, keyed by project id and build id, written on explicit save, capped and discarded on any build mismatch. Export never uses persisted geometry. The small pictures of projects and styles are kept in the user's cache folder, each named after a digest of all it's made from (amended Dec 2026, M12 C: a picture in the file would be a project's only when this app wrote it, and would change the file when nothing in it had; the `thumbs/` planned for earlier designs went the same way with M12 D: they're drawn when they're looked at).
   - **Autosave** writes only the model to a recovery sidecar.
   - **Writes** are atomic, with Windows rename retries.
   - **Compatibility** (project and profile files):

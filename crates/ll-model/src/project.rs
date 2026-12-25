@@ -3,6 +3,7 @@
 //! shares untouched subtrees through `Arc`.
 
 use crate::format::FormatVersion;
+use crate::history::History;
 use crate::ids::{BandId, ElementPath, LayerId, PathSeg};
 use crate::issue::IssueId;
 use crate::profiles::LaserSoftware;
@@ -528,24 +529,6 @@ pub struct Ack {
     pub at: String,
 }
 
-/// Shuffle and variation results (UI history strip).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct History {
-    /// Entries, oldest first.
-    pub entries: Vec<HistoryEntry>,
-}
-
-/// One history entry.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HistoryEntry {
-    /// Stable id.
-    pub id: u32,
-    /// The design at that point.
-    pub piece: Arc<Piece>,
-    /// Starred entries are saved and never evicted.
-    pub starred: bool,
-}
-
 /// The project plus what lives outside undo: acknowledgements and history
 /// (Ctrl+Z never changes checks; ADR-0005).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -554,8 +537,20 @@ pub struct Document {
     pub project: Arc<Project>,
     /// "Cut as is" acknowledgements by issue.
     pub acks: BTreeMap<IssueId, Ack>,
-    /// History strip.
+    /// Earlier designs to go back to.
     pub history: History,
+}
+
+impl Document {
+    /// A project with nothing accepted and nothing to go back to.
+    #[must_use]
+    pub fn new(project: Project) -> Self {
+        Self {
+            project: Arc::new(project),
+            acks: BTreeMap::new(),
+            history: History::default(),
+        }
+    }
 }
 
 /// Paths to every band, for Shuffle and invariants.

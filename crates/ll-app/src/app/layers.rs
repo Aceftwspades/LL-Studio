@@ -6,7 +6,7 @@
 
 use super::notices::Do;
 use super::pattern::shown;
-use super::{App, place_word};
+use super::{App, keys, place_word};
 use crate::controls::{BESIDE, Controls, IconButton, Tone, hover, known_by, number};
 use crate::icon::Icon;
 use crate::theme::{self, colors};
@@ -106,6 +106,21 @@ impl App {
         }
     }
 
+    /// Shows layer `i` alone, from the back, or all of them again, and its
+    /// settings.
+    pub(super) fn only_layer(&mut self, i: usize) {
+        let Some(id) = self.newest().piece.layers.get(i).map(|l| l.id) else {
+            return;
+        };
+        self.solo = (self.solo != Some(id)).then_some(id);
+        self.selected = i;
+    }
+
+    pub(super) fn show_every_layer(&mut self) {
+        self.hidden.clear();
+        self.solo = None;
+    }
+
     /// Whether every band of `layer` keeps its seed through Shuffle.
     fn locked(&self, layer: &Layer) -> bool {
         let locks = seed_locks(layer);
@@ -148,9 +163,9 @@ impl App {
                     "Some layers are hidden here, not in the files.",
                     ui,
                 ));
-                if ui.link("Show all").clicked() {
-                    self.hidden.clear();
-                    self.solo = None;
+                let about = keys::with(ui.ctx(), "Show every layer", &keys::EVERY_LAYER);
+                if ui.link("Show all").on_hover_text(about).clicked() {
+                    self.show_every_layer();
                 }
             });
         }
@@ -392,6 +407,10 @@ impl App {
             "Show the others again"
         } else {
             "Show only this layer"
+        };
+        let about = match keys::layer_key(i) {
+            Some(k) => keys::with(ui.ctx(), about, &k),
+            None => about.to_owned(),
         };
         if ui.add(b).on_hover_text(about).clicked() {
             self.solo = (!solo).then_some(layer.id);

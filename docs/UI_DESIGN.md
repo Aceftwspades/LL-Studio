@@ -59,6 +59,7 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 | **Accept** (cut it as it is: acknowledges a note) | OK / acknowledge |
 | **Show the place** | Go |
 | **Shuffle** (the whole piece) · **Re-roll** (one layer's pattern) · **Roll** (a drawing's number) | seed, re-seed, randomise |
+| **Variations** (other draws to choose from) · **Earlier** (designs to go back to), those with a **star** kept | seed grid, history, favourites |
 | **Bulb & fitting** | Light (lamp-shade section) |
 | "Arranging pieces… 62%" | NFP progress |
 
@@ -75,9 +76,10 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 │   Rings  22 mm    🔓 │                                        │   Centre   84 mm      ↺  │
 │   Window 25 %     🔒 │                                        │   …                      │
 │   ⚂ Shuffle          │                                        │                          │
+│   ▦ Variations       │                                        │                          │
 │ ▾ Wood and finish    │   ┌──────────────────────────────────┐ │   its settings, by name  │
 │   Wood  Ply 3 mm ▾   │   │ Stack Exploded 3D Sheets Cut it  │ ├──────────────────────────┤
-│   Sheet 12 in ▾      │   │ − 100% +  Fit                    │ │ CHECKS   1 note          │
+│   Sheet 12 in ▾      │   │ − 100% +  Fit  ◧                 │ │ CHECKS   1 note          │
 │   Stain None ▾       │   └──────────────────────────────────┘ │   Thin bridge ◎ ☐ Accept │
 ├──────────────────────┴────────────────────────────────────────┴──────────────────────────┤
 │ ⚠ 1 note   Checked                                                                         │
@@ -108,12 +110,13 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 - **Canvas toolbar** (floating, bottom-centre; segmented):
   - The views: Stack, Exploded, 3D, Sheets, Cut it.
   - ⊡ fit (Ctrl 0), zoom ± (Ctrl +/−).
+  - ◧ hides the panels (F, *focus mode*): the piece has the whole window but for the top bar and this toolbar. The same button, F or Esc brings them back; so does whatever shows something in one (Design, Make or Export, a mark on the piece, a command), and another piece starts with them.
   - When a form has no layers, the left section "Layer count & spacing" is replaced by the form's own sections.
 - **Status bar:**
   - what the checks found, the worst first (a click leads to Checks), and "Checking…" or "Checked";
   - for a backlit piece, the share of the window that lets light straight through.
   - *Not built:* the laser, wood and sheets with the cutting time ("~" for an estimate), progress with [Cancel] for long jobs, icons only below 600 pt of height.
-- **Variations (V)** replace the canvas with a 3×3 grid until Esc or a pick (§4.3).
+- **Variations (V)** take the canvas's place until Esc or a pick (§4.3).
 - **Breakpoints:** logical width from `ctx.content_rect()` (egui 0.37 [✓]).
 
   | Width | Behaviour |
@@ -301,16 +304,14 @@ One window (`app/new_piece.rs`), two halves: the styles as pictures on the left,
   - an arrow (↺) at the end of each setting you've changed, of the pattern, and of the layer's name: it puts that much back. No arrow, no change: the rows keep their full width.
   - What can't survive (another style; layers added, moved or taken out when the number of layers changes) goes with a notice that says so and has Undo.
 - **Re-roll**, the dice beside a layer's pattern: a new draw of that layer, only on patterns that chance draws. A relief's layers are one drawing and are drawn again together.
-- **Variations (V):**
-  - a 3×3 grid replaces the canvas;
-  - it varies the **unlocked choices of the Pattern section**, a step or two each (`ll_gen::choice::others`);
-  - it fills progressively at coarse detail;
-  - each cell's tooltip names the changed values ("Folds 12→10 · Band 2 motif");
-  - pick with click/Enter (`Edit::PickVariation`), leave with Esc.
-- **History strip:**
-  - shuffle and variation results only (cap 100; starred entries are saved in the project);
-  - clicking a thumb **restores it** (`Edit::RestoreHistory`, undoable), and the hover/focus star emits `Intent::Star`;
-  - **undo covers every edit**.
+- **Variations (V)**, a button beside Shuffle (`app/variations.rs`): a page in the canvas's place with the piece as it is and eight other draws, each a step or two away from it in **what isn't locked under Pattern** (`ll_gen::choice::others`).
+  - **Another eight** draws eight more. When a setting, a lock or the wood changes, they're drawn again from there; while you drag they're pale and can't be taken, and the piece itself is live in its card.
+  - Each card has the whole piece in its own wood and stain, worked out coarsely (the checks run once it's taken), and says what's different in it, all of it on hover ("Cells 14 mm · Window 40 %"). As many across as makes them largest: three in most windows, five where there's much more width than height.
+  - A click takes one, or the arrows and Enter: one undo step, back in the view the page was opened from, with a notice that names it and has Undo.
+  - A piece without a recipe has other draws of its patterns, if chance draws them. When there's nothing to vary the page says why, in Shuffle's words.
+- **Earlier**, a row under them, the last one first: what Shuffle and Variations drew, and what was there before each. Not every change is there: undo covers those.
+  - A click brings one back (`Edit::Restore`, undoable) with its settings and what you'd changed on its layers. What you've chosen under Make stays as it is now, and so do your locks while it's the same style.
+  - **A star**, on every card of the page, keeps a design: those with one are saved with the project, the last hundred others go when it's closed. A star isn't a change to the piece, so undo doesn't touch it; it does make the project unsaved.
 ### 4.4 Fix
 - The `⚠` chip opens the issue drawer.
 - Clicking an issue zooms to it.
@@ -343,7 +344,7 @@ Every control emits `Edit::SetMake` (ARCHITECTURE §3).
 - **File names** follow the PLAN §7.2 pattern, numbered in cut order, in a folder per piece (`ll_io::exports`).
 - *Not built:* the untested-wood banner with "Don't ask again" (`skip_untested_warning`), the test-cut detour that comes back to Export with a diff, a filename pattern of your own, "Open in LightBurn".
 ### 4.7 Long work
-Export checks, arranging pieces and variations show progress, an ETA and Cancel in the status bar. Editing during a run marks the results stale and restarts the job.
+Export checks and arranging pieces show progress, an ETA and Cancel in the status bar (*not built*: "Checking…" and "Checked"). Editing during a run marks the results stale and restarts the job.
 
 ### 4.8 Calibration
 Hub (§3.6) → guided test cut → results form with **no-calipers paths** → write-back with a before/after summary.
@@ -430,7 +431,7 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   | stale | 60% opacity |
 
 - **Focus rules:**
-  - Esc closes, in order: palette → modal → window → opened strip → Variations → selection; while you type, it only ends the typing
+  - Esc closes, in order: palette → modal → window → opened strip → Variations → focus mode; while you type, it only ends the typing
   - focus returns to the opener after a modal
   - **Regions** (*not built*): F6 / Shift F6 cycle regions (left panel → canvas → right panel → status bar → notices).
     - Each frame, a `RegionRegistry` records each region's first and last focusable widget ids.
@@ -442,31 +443,32 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
     - Esc handlers restore focus explicitly with `request_focus(opener)`;
     - **focus never moves on hover**, so a half-typed field isn't committed by moving the mouse.
 - **Shortcuts:**
-  - **single-key shortcuts are gated on `ctx.text_edit_focused()`** [✓]
-  - **Space-pan**: at frame start, if the pointer is over the canvas and no text edit is focused, `consume_key(Modifiers::NONE, Key::Space)` and start the pan. Space and Enter would otherwise click the focused button [✓ source]
+  - **all of them are constants in `app/keys.rs`**: the tooltips, the menus, the commands and the sheet (F1) take them from there, written as the system writes them (⌘ on a Mac), and a test checks that the sheet has every command's key
+  - **single-key shortcuts are gated on `ctx.text_edit_focused()`** [✓], and wait while a list, a menu, a window, the palette or a question is open; held down, a key counts once
+  - **Space-pan** (*not built*: any drag on the canvas pans): at frame start, if the pointer is over the canvas and no text edit is focused, `consume_key(Modifiers::NONE, Key::Space)` and start the pan. Space and Enter would otherwise click the focused button [✓ source]
   - **egui's built-in keyboard zoom is turned off** (`ctx.options_mut(|o| o.zoom_with_keyboard = false)` [✓]), so Ctrl = / Ctrl + / Ctrl − zoom the **canvas**. **UI scale uses Ctrl Alt**, and is consumed before the zoom shortcuts, because `consume_shortcut` matches logically and ignores extra Shift/Alt [✓ source]
   - modifier shortcuts go through `consume_shortcut` and work everywhere [✓]
-  - **each form registers its own shortcut map**: 1–9 solo layers in layered forms and select list items elsewhere
+  - **each form registers its own shortcut map** (when there's more than one): 1–9 show one layer alone in layered forms and select list items elsewhere
 
   | Shortcut | Action |
   |---|---|
   | Ctrl N / O / S / Shift S / W | new / open / save / save as / close |
-  | Ctrl Z / Ctrl Shift Z | undo / redo |
+  | Ctrl Z / Ctrl Shift Z or Ctrl Y | undo / redo |
   | R | shuffle |
-  | V | variations |
-  | Space+drag · wheel | pan · zoom |
+  | V | variations and back; there, arrows and Enter choose one |
+  | drag · wheel or pinch | pan (in 3D: turn) · zoom |
   | Ctrl = or Ctrl + or numpad + / Ctrl − or numpad − / Ctrl 0 | zoom canvas / fit sheet |
-  | arrows (canvas focused, nothing selected) | pan |
+  | arrows (canvas focused, nothing selected) | pan (*not built*) |
   | Ctrl Alt = / Ctrl Alt − / Ctrl Alt 0 | UI scale up / down / reset (also in Preferences and the palette) |
-  | 1–9 · 0 | solo layer / list item · show all (beyond 9: list or Alt+↑/↓) |
-  | D | 2D/3D (from M2c) |
-  | E | exploded view |
-  | F | focus mode |
+  | 1–9 · 0 | one layer alone, from the back, and its settings (again: all of them) · every layer |
+  | D | 3D and back |
+  | E | exploded view and back |
+  | F | focus mode and back |
   | Ctrl E | Export tab |
   | Ctrl K | palette |
   | Ctrl , | preferences |
-  | F1 or ? | shortcut sheet |
-  | F6 | next region |
+  | F1 or ? | shortcut sheet, on every screen |
+  | F6 | next region (*not built*) |
 
   Tab is reserved for keyboard navigation.
 
@@ -638,7 +640,10 @@ Every interactive control reads a ViewModel or ShellState field and emits an Edi
 | Design | 🔒 on a row or band | `piece.locks` | `Edit::SetLock` |
 | Design · Pattern | each choice / Roll / own words / The style's own | `recipe.choices` | `Edit::Remake` (gesture-coalesced) |
 | Design · Pattern | 🔒 on a choice | `recipe.kept` | `Edit::Remake` |
-| Design · Pattern | Shuffle / Variations / history thumb / ☆ | `variations`, `history_thumbs` | `Edit::Remake`, `Intent::RequestVariations`, `Edit::PickVariation`, `Edit::RestoreHistory`, `Intent::Star` |
+| Design · Pattern | Shuffle | `recipe`, `piece.locks` | `Change::Draw(Edit::Remake)`; without a recipe `Change::Draw(Edit::Shuffle)` |
+| Variations | a card | drawn by the window (`choice::others`) | the same two |
+| Variations | an earlier design | `document.history` | `Change::Draw(Edit::Restore)` |
+| Variations | ☆ on any card | `document.history` | `Change::Star` (not undoable) |
 | Right list | layer row / add / remove / drag | `layers`, `items` | `Selection` (UI-local), `Edit::{AddLayer, RemoveLayer, MoveLayer}` |
 | Inspector | ↺ on a setting, the pattern, the layer | `project.made` | `Edit::PutBack` |
 | Inspector | band row, [Re-roll], named fix, [Go to] | `selection`, `issues`, `fix_preview` | `Edit::RerollBand`, `Intent::PreviewFix` (hover/focus), `Edit::ApplyFix`, UI-local zoom |

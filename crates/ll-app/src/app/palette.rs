@@ -2,7 +2,8 @@
 //! arrows to choose, Enter to run it, Esc to close. Every command is also a
 //! button somewhere; the palette is the fast way, not the only one.
 
-use super::document::{Leave, keys};
+use super::document::Leave;
+use super::keys;
 use super::tools::Tool;
 use super::window::Window;
 use super::{App, Screen, View, Workspace};
@@ -17,7 +18,7 @@ use egui::{
 
 /// What a palette entry does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Cmd {
+pub(super) enum Cmd {
     Home,
     NewPiece,
     Open,
@@ -29,6 +30,7 @@ enum Cmd {
     Undo,
     Redo,
     Shuffle,
+    Variations,
     Design,
     Make,
     Files,
@@ -42,6 +44,9 @@ enum Cmd {
     ZoomOut,
     Fit,
     Results,
+    /// The panels, away or back.
+    Panels,
+    Keys,
     Preferences,
     SaveTestFile,
     FirstCut,
@@ -57,7 +62,7 @@ enum Cmd {
 
 impl Cmd {
     /// Its keys, if it has any.
-    fn keys(self) -> Option<KeyboardShortcut> {
+    pub(super) fn keys(self) -> Option<KeyboardShortcut> {
         match self {
             Cmd::Home => Some(keys::CLOSE),
             Cmd::NewPiece => Some(keys::NEW),
@@ -66,6 +71,12 @@ impl Cmd {
             Cmd::SaveAs => Some(keys::SAVE_AS),
             Cmd::Undo => Some(keys::UNDO),
             Cmd::Redo => Some(keys::REDO),
+            Cmd::Shuffle => Some(keys::SHUFFLE),
+            Cmd::Variations => Some(keys::VARIATIONS),
+            Cmd::Exploded => Some(keys::EXPLODED),
+            Cmd::Solid => Some(keys::SOLID),
+            Cmd::Panels => Some(keys::ALONE),
+            Cmd::Keys => Some(keys::KEYS),
             Cmd::Files => Some(keys::EXPORT),
             Cmd::ZoomIn => Some(keys::ZOOM_IN[0]),
             Cmd::ZoomOut => Some(keys::ZOOM_OUT),
@@ -86,6 +97,7 @@ impl Cmd {
             | Cmd::Open
             | Cmd::Discarded
             | Cmd::Results
+            | Cmd::Keys
             | Cmd::Preferences
             | Cmd::SaveTestFile
             | Cmd::FirstCut
@@ -102,7 +114,7 @@ impl Cmd {
 }
 
 /// The commands: what they do, their names and a word more.
-const COMMANDS: [(Cmd, &str, &str); 42] = [
+pub(super) const COMMANDS: [(Cmd, &str, &str); 45] = [
     (Cmd::NewPiece, "New piece…", ""),
     (Cmd::Open, "Open…", "a project"),
     (Cmd::Save, "Save", "the project"),
@@ -116,6 +128,11 @@ const COMMANDS: [(Cmd, &str, &str); 42] = [
         Cmd::Shuffle,
         "Shuffle",
         "another draw of the pattern's unlocked parts",
+    ),
+    (
+        Cmd::Variations,
+        "Variations",
+        "eight other draws side by side, and earlier ones",
     ),
     (
         Cmd::Export,
@@ -132,7 +149,7 @@ const COMMANDS: [(Cmd, &str, &str); 42] = [
     (Cmd::Stack, "View: Stack", "the layers from the front"),
     (Cmd::Exploded, "View: Exploded", "every layer side by side"),
     (Cmd::Sheets, "View: Sheets", "the sheets as they'll be cut"),
-    (Cmd::Solid, "View: 3D", "the piece put together (D)"),
+    (Cmd::Solid, "View: 3D", "the piece put together"),
     (
         Cmd::CutIt,
         "View: Cut it",
@@ -141,6 +158,11 @@ const COMMANDS: [(Cmd, &str, &str); 42] = [
     (Cmd::ZoomIn, "Zoom in", ""),
     (Cmd::ZoomOut, "Zoom out", ""),
     (Cmd::Fit, "Fit the whole piece", ""),
+    (
+        Cmd::Panels,
+        "Hide or show the panels",
+        "for more of the piece",
+    ),
     (Cmd::Tool(Tool::Sign), "Name sign", "words on a plate"),
     (Cmd::Tool(Tool::StarMap), "Star map", "a night's sky"),
     (
@@ -186,6 +208,7 @@ const COMMANDS: [(Cmd, &str, &str); 42] = [
         "Preferences",
         "look, folder, laser software, printer, timing",
     ),
+    (Cmd::Keys, "Keyboard shortcuts", "all of them"),
     (Cmd::Theme("dark"), "Theme: Dark", ""),
     (Cmd::Theme("light"), "Theme: Light", ""),
     (Cmd::Theme("system"), "Theme: Like the computer", ""),
@@ -230,6 +253,7 @@ impl App {
             Cmd::Undo => self.undo(),
             Cmd::Redo => self.redo(),
             Cmd::Shuffle => self.shuffle(),
+            Cmd::Variations => self.toggle_variations(),
             Cmd::Export => self.export_sheets(),
             Cmd::Stack => self.show_view(View::Stack),
             Cmd::Exploded => self.show_view(View::Exploded),
@@ -243,6 +267,8 @@ impl App {
             Cmd::ZoomOut => self.zoom_by(0.8),
             Cmd::Fit => self.zoom_fit(),
             Cmd::Results => self.enter_results(),
+            Cmd::Panels => self.toggle_panels(),
+            Cmd::Keys => self.open_window(Window::Keys),
             Cmd::Preferences => self.open_window(Window::Preferences),
             Cmd::StreetMap => self.open_window(Window::StreetMap),
             Cmd::Import => self.open_window(Window::Import),
@@ -257,7 +283,7 @@ impl App {
 
     /// Shows `view` on the canvas; the piece's own views leave the Export
     /// panel, which is about its files.
-    fn show_view(&mut self, view: View) {
+    pub(super) fn show_view(&mut self, view: View) {
         if matches!(view, View::Stack | View::Exploded) && self.workspace == Workspace::Export {
             self.workspace = Workspace::Design;
         }

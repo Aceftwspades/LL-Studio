@@ -178,7 +178,7 @@ fn drain(coord: &mut Coordinator, mut out: Vec<Update>) -> Vec<Update> {
 /// A coordinator on the 7-layer stack with everything evaluated.
 fn warm_coordinator() -> Coordinator {
     use ll_model::profiles::LaserSoftware;
-    use ll_model::project::{Document, History, JobSetup, Project};
+    use ll_model::project::{Document, JobSetup, Project};
     let project = Project {
         format: 1,
         name: "Bench".into(),
@@ -191,11 +191,7 @@ fn warm_coordinator() -> Coordinator {
             laser_software: LaserSoftware::LightBurn,
         }),
     };
-    let mut coord = Coordinator::new(Document {
-        project: Arc::new(project),
-        acks: std::collections::BTreeMap::new(),
-        history: History::default(),
-    });
+    let mut coord = Coordinator::new(Document::new(project));
     let first = coord.handle_guarded(Msg::SetProfiles(profiles()));
     drop(drain(&mut coord, first));
     coord

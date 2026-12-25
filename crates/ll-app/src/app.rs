@@ -21,14 +21,13 @@ use ll_io::exports::Export;
 use ll_io::recovery::{Held, Recoverable, Recovery};
 use ll_model::ids::{LayerId, ModelRev};
 use ll_model::profiles::LaserSoftware;
-use ll_model::project::{
-    Document, History, JobSetup, LayerRole, Outline, ParamKey, ParamValue, Project,
-};
+use ll_model::project::{Document, JobSetup, LayerRole, Outline, ParamKey, ParamValue, Project};
 use ll_model::recipe::Recipe;
 use ll_model::units::Um;
 use ll_model::words::count;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The sheets everything is cut from unless they're set to another size:
 /// 12″ × 12″, µm.
@@ -49,6 +48,7 @@ mod gallery;
 mod home;
 mod import;
 mod inlay;
+mod keys;
 mod lamp;
 mod layers;
 mod make;
@@ -70,6 +70,7 @@ mod subject;
 mod testing;
 mod tiles;
 mod tools;
+mod variations;
 mod view3d;
 mod window;
 mod wood;
@@ -88,6 +89,8 @@ enum View {
     CutIt,
     /// The assembled piece in 3D (ll-render).
     Render3D,
+    /// Other draws of the piece, beside it as it is (variations.rs).
+    Variations,
 }
 
 /// The editor's workspaces (UI_DESIGN §3.1): what the left panel shows.
@@ -152,22 +155,18 @@ fn um(v: i32) -> Um {
 
 /// A new document holding `piece`, named `name`, on the default machine.
 pub(super) fn document_of(piece: ll_model::project::Piece, name: &str) -> Document {
-    Document {
-        project: Arc::new(Project {
-            format: ll_model::format::FileKind::Project.current(),
-            name: name.to_owned(),
-            piece: Arc::new(piece),
-            recipe: None,
-            made: None,
-            setup: Arc::new(JobSetup {
-                machine: ll_export::builtins::DEFAULT_MACHINE.to_owned(),
-                stock_by_layer: BTreeMap::new(),
-                laser_software: LaserSoftware::LightBurn,
-            }),
+    Document::new(Project {
+        format: ll_model::format::FileKind::Project.current(),
+        name: name.to_owned(),
+        piece: Arc::new(piece),
+        recipe: None,
+        made: None,
+        setup: Arc::new(JobSetup {
+            machine: ll_export::builtins::DEFAULT_MACHINE.to_owned(),
+            stock_by_layer: BTreeMap::new(),
+            laser_software: LaserSoftware::LightBurn,
         }),
-        acks: BTreeMap::new(),
-        history: History::default(),
-    }
+    })
 }
 
 /// A layer's name by its place in the stack (0 = back).
@@ -264,6 +263,8 @@ pub(crate) struct App {
     recovery: Option<Recovery>,
     held: Option<Held>,
     last_tick: u64,
+    /// The GPU refused something since the last frame.
+    undrawn: Arc<AtomicBool>,
     /// When to look again for work a crash left (its lock takes a moment to
     /// go stale); 0 once done.
     rescan_at: u64,
@@ -286,6 +287,10 @@ pub(crate) struct App {
     view: View,
     /// The 2D view the D key goes back to from 3D.
     view_2d: View,
+    /// The other draws of the piece (View::Variations).
+    vary: variations::Variations,
+    /// The panels are put away, to give the piece the room.
+    alone: bool,
     /// Save a mock-up picture with each export (UI_DESIGN §3.4: Export's
     /// Mock-up PNG).
     mockup_on_export: bool,
@@ -441,6 +446,7 @@ impl App {
             recovery: io::recovery_root().map(Recovery::new),
             held: None,
             last_tick: 0,
+            undrawn: Arc::default(),
             rescan_at: 0,
             offered: Vec::new(),
             offers_wait: false,
@@ -453,6 +459,8 @@ impl App {
             print_filament_result: String::new(),
             view: View::Stack,
             view_2d: View::Stack,
+            vary: variations::Variations::default(),
+            alone: false,
             mockup_on_export: false,
             export_lbrn2: false,
             export_gcode: false,
@@ -510,6 +518,14 @@ impl App {
     pub(crate) fn with_render_state(mut self, rs: Option<eframe::egui_wgpu::RenderState>) -> Self {
         if let Some(rs) = &rs {
             self.pictures = pictures::Pictures::new(rs, &self.ctx, home::samples());
+            // Whatever the GPU is asked that it can't do ends the app, unless
+            // somebody takes it in. Your piece matters more than a hole in
+            // its picture. (While LL Studio is being written, it stops there.)
+            if !cfg!(debug_assertions) {
+                let undrawn = Arc::clone(&self.undrawn);
+                let note = move |_| undrawn.store(true, Ordering::Relaxed);
+                rs.device.on_uncaptured_error(Arc::new(note));
+            }
         }
         self.render_state = rs;
         self
@@ -536,6 +552,9 @@ impl App {
     /// Every second: the engine's clock (it autosaves by it) and the lock's
     /// heartbeat.
     fn tick(&mut self) {
+        if self.undrawn.swap(false, Ordering::Relaxed) {
+            self.fail("Something couldn't be drawn. Your piece is all right: save it, and start LL Studio again if it looks wrong here.");
+        }
         let now = io::now_ms();
         if now.saturating_sub(self.last_tick) >= 1_000 {
             self.last_tick = now;
@@ -1721,6 +1740,24 @@ impl App {
         egui::Panel::top("top")
             .frame(ground(c.bar, 8, 6))
             .show(ui, |ui| self.top_bar(ui));
+        if !self.alone {
+            self.panels(ui);
+        }
+        let canvas = egui::CentralPanel::no_frame()
+            .frame(ground(c.canvas, 0, 0))
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                self.canvas(ui);
+                rect
+            })
+            .inner;
+        self.open_strip(canvas);
+    }
+
+    /// What's round the canvas: the status bar and the side panels, or their
+    /// strips.
+    fn panels(&mut self, ui: &mut egui::Ui) {
+        let c = theme::colors(ui);
         egui::Panel::bottom("status")
             .frame(ground(c.bar, 8, 3))
             .show(ui, |ui| self.status_bar(ui));
@@ -1738,15 +1775,6 @@ impl App {
                 scrolled(ui, "layers_scroll", |ui| self.layers_panel(ui));
             });
         }
-        let canvas = egui::CentralPanel::no_frame()
-            .frame(ground(c.canvas, 0, 0))
-            .show(ui, |ui| {
-                let rect = ui.max_rect();
-                self.canvas(ui);
-                rect
-            })
-            .inner;
-        self.open_strip(canvas);
     }
 }
 
@@ -2171,9 +2199,12 @@ mod tests {
         h.get_by_label("Duplicate").click();
         shows(&mut h, "6 Front", "six layers");
         assert!(h.query_by_label_contains("Layer 2 · Middle").is_some());
+        // The notice is looked for at once: it goes after a while.
         h.get_by_label("Delete").click();
-        shows(&mut h, "5 Front", "five again");
+        h.run_steps(3);
         assert!(h.query_by_label("Deleted layer 2").is_some(), "it says so");
+        assert!(h.query_by_label_contains("6 Front").is_none());
+        assert!(h.query_by_label_contains("5 Front").is_some(), "five again");
         // The notice's own Undo brings it back, and the notice goes.
         h.get_all_by_label("Undo").last().unwrap().click();
         shows(&mut h, "6 Front", "the layer is back");

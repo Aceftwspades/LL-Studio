@@ -35,6 +35,7 @@ impl Icon {
     pub(crate) const FILE_SVG: Self = Self('\u{ed08}');
     pub(crate) const FOLDER_OPEN: Self = Self('\u{e256}');
     pub(crate) const GEAR_SIX: Self = Self('\u{e272}');
+    pub(crate) const GRID_NINE: Self = Self('\u{ec8c}');
     pub(crate) const HAMMER: Self = Self('\u{e80e}');
     pub(crate) const HEXAGON: Self = Self('\u{e2ae}');
     pub(crate) const HOUSE: Self = Self('\u{e2c2}');
@@ -52,8 +53,10 @@ impl Icon {
     pub(crate) const PLUS: Self = Self('\u{e3d4}');
     pub(crate) const RULER: Self = Self('\u{e6b8}');
     pub(crate) const SHUFFLE: Self = Self('\u{e422}');
+    pub(crate) const SIDEBAR: Self = Self('\u{ec24}');
     pub(crate) const SQUARES_FOUR: Self = Self('\u{e464}');
     pub(crate) const STACK: Self = Self('\u{e466}');
+    pub(crate) const STAR: Self = Self('\u{e46a}');
     pub(crate) const TARGET: Self = Self('\u{e47c}');
     pub(crate) const TEXT_AA: Self = Self('\u{e6ee}');
     pub(crate) const TRASH: Self = Self('\u{e4a6}');
@@ -64,7 +67,7 @@ impl Icon {
 
     /// Every icon the app uses.
     #[cfg(test)]
-    const ALL: [Self; 50] = [
+    const ALL: [Self; 53] = [
         Self::ARROW_COUNTER_CLOCKWISE,
         Self::ARROW_DOWN,
         Self::ARROW_LEFT,
@@ -89,6 +92,7 @@ impl Icon {
         Self::FILE_SVG,
         Self::FOLDER_OPEN,
         Self::GEAR_SIX,
+        Self::GRID_NINE,
         Self::HAMMER,
         Self::HEXAGON,
         Self::HOUSE,
@@ -106,8 +110,10 @@ impl Icon {
         Self::PLUS,
         Self::RULER,
         Self::SHUFFLE,
+        Self::SIDEBAR,
         Self::SQUARES_FOUR,
         Self::STACK,
+        Self::STAR,
         Self::TARGET,
         Self::TEXT_AA,
         Self::TRASH,

@@ -3,7 +3,8 @@
 //! `apply` builds a new root and shares every untouched subtree. Non-undoable
 //! requests (save, export, acks, …) are `Intent`s, handled by the coordinator.
 
-use crate::again::{Keep, again};
+use crate::again::{Keep, again, restored};
+use crate::history::Design;
 use crate::ids::{BandId, ElementPath, LayerId, PathSeg};
 use crate::profiles::LaserSoftware;
 use crate::project::{
@@ -125,6 +126,16 @@ pub enum Edit {
         name: Option<String>,
         /// What stays of the piece before.
         keep: Keep,
+    },
+    /// Put an earlier design in the place of this one: the pattern, the
+    /// shape and the size. What isn't the pattern's (the assembly, all of
+    /// Make) stays as it is.
+    Restore {
+        /// The earlier design.
+        design: Design,
+        /// The piece's name, when that goes with it (a piece named after
+        /// its style).
+        name: Option<String>,
     },
     /// Undo what you changed by hand in a layer: all of it, or a part.
     /// Nothing for a layer that you added.
@@ -439,6 +450,10 @@ pub fn apply_since(since: &Project, p: &Arc<Project>, edit: &Edit) -> Result<App
                 ..(**p).clone()
             }
         }
+        Edit::Restore { design, name } => Project {
+            name: name.as_ref().unwrap_or(&p.name).clone(),
+            ..restored(p, design)
+        },
         Edit::PutBack { layer, part } => {
             let Some(was) = p.made_layer(*layer).cloned() else {
                 return Ok(Applied::NoOp);
@@ -503,7 +518,7 @@ pub fn apply_since(since: &Project, p: &Arc<Project>, edit: &Edit) -> Result<App
     let mut next = next;
     // From the first change to its layers on, the piece as it was made is
     // kept, until it's the same again.
-    if !matches!(edit, Edit::Remake { .. }) && next.recipe.is_some() {
+    if !matches!(edit, Edit::Remake { .. } | Edit::Restore { .. }) && next.recipe.is_some() {
         let made = p.made.as_ref().unwrap_or(&p.piece);
         next.made = (made.layers != next.piece.layers).then(|| Arc::clone(made));
     }

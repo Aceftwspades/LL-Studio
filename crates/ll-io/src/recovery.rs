@@ -379,8 +379,6 @@ impl Recovery {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ll_model::project::History;
-    use std::sync::Arc;
 
     fn root(name: &str) -> Recovery {
         let d = std::env::temp_dir().join(format!("ll-io-recovery-{name}-{}", std::process::id()));
@@ -392,11 +390,7 @@ mod tests {
         let mut project: ll_model::project::Project =
             ron::from_str(include_str!("../../ll-engine/tests/sample_project.ron")).unwrap();
         project.name = name.into();
-        Document {
-            project: Arc::new(project),
-            acks: BTreeMap::new(),
-            history: History::default(),
-        }
+        Document::new(project)
     }
 
     const ALIVE: &dyn Fn(u32) -> bool = &|_| true;
