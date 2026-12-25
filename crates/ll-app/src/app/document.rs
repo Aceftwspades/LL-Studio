@@ -1539,15 +1539,16 @@ mod tests {
         })
     }
 
-    /// Changes the piece, and waits for the change to come back.
+    /// Changes the piece, and waits until the engine has too: its document
+    /// has then taken the place of the window's own, which is its equal.
     fn change(h: &mut Window) {
-        let before = Arc::clone(&h.state().doc.project);
         // A new draw each time: the same one again would change nothing.
         static SALT: AtomicU64 = AtomicU64::new(1);
         let salt = SALT.fetch_add(1, Ordering::Relaxed);
         h.state_mut().send_edit(Edit::Shuffle { salt });
-        until(h, "the change comes back", |a| {
-            !Arc::ptr_eq(&a.doc.project, &before)
+        let own = Arc::clone(h.state().newest());
+        until(h, "the engine's answer", |a| {
+            !Arc::ptr_eq(&a.doc.project, &own)
         });
     }
 
