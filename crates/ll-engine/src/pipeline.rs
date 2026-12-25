@@ -3,16 +3,18 @@
 //! same stage functions later; the keys, inputs and outputs here are final.
 //!
 //! Implemented stages: S1 ResolveProfiles, S3 Compose (bands → holes → hole
-//! rule; S2 Arrange and S4 Clean arrive with the arrangement), S5 Cover, S6
-//! Construct (spacers, labels, pins), S7 Finalize, S10b ValidateLayer, S11 Glue
-//! (glued pairs, Full LOD). S13 Export is
+//! rule; S2 Arrange and S4 Clean arrive with the arrangement), S6 Construct
+//! (spacers, labels, pins), S7 Finalize; at Full LOD the checks S5 Cover, S8
+//! Reveal, S10b ValidateLayer and S11 Glue (glued pairs). S13 Export is
 //! [`crate::export`].
 //!
 //! - **One struct per stage:** each stage function takes its `*In` struct, and
 //!   its key is computed from that same struct, with upstream outputs written
 //!   as their keys ([`Up`]). A stage can't read anything its key omits.
-//! - **Order:** layer index grows toward the front. S5 of layer i reads S7 of
-//!   every layer in front, so layers are finalised front to back.
+//! - **Order:** layer index grows toward the front. No layer's cut waits for
+//!   another's, except that bars holding loose pieces and back textures keep
+//!   behind the layer in front (S3). Checks that look through the stack read
+//!   the layers in front: S5 their S7, S8 what the next one leaves open.
 //! - Geometry is designed centred on (0, 0); export places it on the sheet.
 
 use crate::cache::Cache;
@@ -23,8 +25,7 @@ use ll_core::flatten::{area2, flatten};
 use ll_core::geom::{Contour, Point};
 use ll_core::ops::{Bool, OpError, Shape, boolean, clip_lines, offset, tidied};
 use ll_core::validate::{
-    Finding, connectivity, erode_for_view, glue_coverage, glue_zone, min_gap, min_width_grain,
-    outside,
+    Finding, connectivity, glue_coverage, glue_zone, hidden, min_gap, min_width_grain,
 };
 use ll_gen::family::{Ctx, holes_and_settings};
 use ll_mesh::{Mesh2D, triangulate};
@@ -257,25 +258,17 @@ pub struct BandRead {
     pub settings: Vec<ll_gen::family::Setting>,
 }
 
-/// S5 output: H_i, the area hidden by the layers in front (not yet clipped to
-/// the layer). The shapes may overlap: read them with non-zero fill.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CoverGeom {
-    /// Hidden area.
-    pub hidden: Vec<Shape>,
-}
-
-/// S6 output: construction features.
+/// S6 output: what the piece is built with that goes on one layer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Construction {
     /// Spacer centres (design coordinates); scored as locators on this layer.
     pub spacers: Vec<Point>,
-    /// Layer-number label strokes (open score lines), in the hidden rim.
+    /// The layer number's strokes (open score lines).
     pub labels: Vec<Contour>,
+    /// The number's box: its least and its greatest corner.
+    pub label_box: Option<(Point, Point)>,
     /// Registration pin hole centres.
     pub pins: Vec<Point>,
-    /// Feature findings (spacers that would show or sit over a hole).
-    pub findings: Vec<Finding>,
 }
 
 /// S7 output: M_i, the written geometry (before kerf, which is per op at export).
@@ -305,13 +298,13 @@ pub enum Output {
     Setup(ResolvedSetup),
     /// S3.
     Layer(LayerGeom),
-    /// S5.
-    Cover(CoverGeom),
     /// S6.
     Construct(Construction),
     /// S7.
     Written(Written),
-    /// S10b.
+    /// S8.
+    Reveal(Reveal),
+    /// S5 and S10b.
     Findings(Vec<Finding>),
     /// S11.
     Glue(GlueGeom),
@@ -330,7 +323,6 @@ impl Output {
         64 + match self {
             Output::Setup(_) => 0,
             Output::Layer(l) => shape_bytes(&l.material) + shape_bytes(&l.engrave),
-            Output::Cover(c) => shape_bytes(&c.hidden),
             Output::Construct(c) => u64::try_from(c.spacers.len() * 8).unwrap_or(0),
             Output::Written(w) => {
                 shape_bytes(&w.material)
@@ -340,6 +332,7 @@ impl Output {
             }
             Output::Findings(f) => u64::try_from(f.len() * 32).unwrap_or(0),
             Output::Glue(g) => shape_bytes(&g.zone),
+            Output::Reveal(r) => shape_bytes(&r.open),
             Output::Mesh(m) => m.bytes(),
         }
     }
@@ -375,15 +368,21 @@ impl Up {
             _ => unreachable_output(),
         }
     }
-    fn cover(&self) -> &CoverGeom {
-        match &*self.value {
-            Output::Cover(c) => c,
-            _ => unreachable_output(),
-        }
-    }
     fn construct(&self) -> &Construction {
         match &*self.value {
             Output::Construct(c) => c,
+            _ => unreachable_output(),
+        }
+    }
+    fn findings(&self) -> &[Finding] {
+        match &*self.value {
+            Output::Findings(f) => f,
+            _ => unreachable_output(),
+        }
+    }
+    fn revealed(&self) -> &Reveal {
+        match &*self.value {
+            Output::Reveal(r) => r,
             _ => unreachable_output(),
         }
     }
@@ -695,15 +694,14 @@ fn clip_to(
             opened.push(h);
             continue;
         }
-        let grown = off(one, wall / 2)?;
-        if has_own_walls(one, &grown, wall, t)? {
+        if has_own_walls(one, wall, t)? {
             walled.extend(
                 boolean(one, area, Bool::Intersect)?
                     .into_iter()
                     .filter_map(face),
             );
         } else {
-            let cells = boolean(&grown, &grown_area, Bool::Intersect)?;
+            let cells = boolean(&off(one, wall / 2)?, &grown_area, Bool::Intersect)?;
             faces.extend(cells.into_iter().filter_map(face));
         }
     }
@@ -766,13 +764,18 @@ fn clip_to(
     Ok((opened, solid))
 }
 
-/// Whether hole `one` wraps round walls no wider than `wall`: `grown` by half
-/// a wall, it has swallowed them, and shrinking it back doesn't bring them
-/// back. A thin tip of wood reaching into a hole goes too, but that's less
-/// than half a wall's square, and unlike a short bar it holds nothing: with
-/// the bar gone, what hung from it is an island.
-fn has_own_walls(one: &[Shape], grown: &[Shape], wall: i32, t: i32) -> Result<bool, EvalError> {
-    let closed = ll_core::ops::offset(grown, -(wall / 2), t)?;
+/// Whether hole `one` wraps round walls no wider than `wall`: grown by half
+/// a wall, it swallows them, and shrinking it back doesn't bring them back. A
+/// thin tip of wood reaching into a hole goes too, but that's less than half
+/// a wall's square, and unlike a short bar it holds nothing: with the bar
+/// gone, what hung from it is an island.
+///
+/// It's grown a hair more than half a wall: of a bar just a wall wide,
+/// growing by half would leave a crack a µm or two across, enough to bring
+/// the bar back here but not to come through the clipping.
+fn has_own_walls(one: &[Shape], wall: i32, t: i32) -> Result<bool, EvalError> {
+    let by = wall / 2 + 2 * t;
+    let closed = ll_core::ops::offset(&ll_core::ops::offset(one, by, t)?, -by, t)?;
     let speck = i64::from(wall) * i64::from(wall);
     let islands = |s: &[Shape]| {
         let inner = s.iter().flat_map(|s| s.iter().skip(1));
@@ -1310,38 +1313,26 @@ fn frame_title(
     }
 }
 
-/// S5, part 1: one front layer's S7 eroded by its view depth from this
-/// layer, erode(M_j, d_ij·tan θ). Its own cache entry, so editing one layer
-/// re-erodes only that layer for each layer behind it (not all pairs).
-pub struct ErodeIn {
-    /// S7 of the front layer j.
-    pub written: Up,
-    /// d_ij, µm.
-    pub depth: i32,
-}
-
-impl Canon for ErodeIn {
-    fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
-        e.tag(2); // domain separation from CoverIn inside the Cover stage
-        e.field(&self.written)?;
-        e.field(&self.depth)
-    }
-}
-
-impl StageInputs for ErodeIn {
-    const STAGE: StageId = StageId::Cover;
-}
-
-/// S5 inputs: the erosions of every layer in front (H_i is their union).
+/// S5 inputs: what's put on a layer, and the wood in front of it.
 pub struct CoverIn {
-    /// One erosion per front layer.
-    pub parts: Vec<Up>,
+    /// S6 of this layer.
+    pub on: Up,
+    /// S3 of this layer (before its pin holes are cut).
+    pub layer: Up,
+    /// S7 of each layer in front, the nearest first, and how far in front it
+    /// is, µm (0 when glued).
+    pub fronts: Vec<(Up, i32)>,
 }
 
 impl Canon for CoverIn {
     fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
-        e.tag(1);
-        e.field(&self.parts)
+        e.field(&self.on)?;
+        e.field(&self.layer)?;
+        e.u32(Encoder::len_u32(self.fronts.len())?);
+        self.fronts.iter().try_for_each(|(front, depth)| {
+            e.field(front)?;
+            e.field(depth)
+        })
     }
 }
 
@@ -1349,40 +1340,47 @@ impl StageInputs for CoverIn {
     const STAGE: StageId = StageId::Cover;
 }
 
-/// Erosion tolerance at Coarse LOD, µm: the drag preview only needs H_i
-/// roughly; Full (checks, export) always recomputes at `TOL_FULL`.
-const TOL_ERODE_COARSE: i32 = 200;
-
-fn erode(i: &ErodeIn, lod: Lod) -> Result<CoverGeom, EvalError> {
-    let t = match lod {
-        Lod::Coarse => TOL_ERODE_COARSE,
-        Lod::Full => TOL_FULL,
+/// S5: a note for each spacer, pin and number of a layer that isn't on its
+/// wood, or shows past the layers in front.
+fn cover(i: &CoverIn) -> Result<Vec<Finding>, EvalError> {
+    let on = i.on.construct();
+    let disc_at = |c: Point, r: i32| -> Shape {
+        let mut ring = flatten(&disc(c, r), TOL_FULL);
+        if area2(&ring) < 0 {
+            ring.reverse();
+        }
+        vec![ring]
     };
-    Ok(CoverGeom {
-        hidden: erode_for_view(&i.written.written().material, i.depth, t)?,
-    })
-}
-
-fn cover(i: &CoverIn) -> CoverGeom {
-    // H_i = ⋃ parts. The parts are kept side by side, not unioned: every
-    // consumer uses non-zero-fill booleans, which treat overlapping parts as
-    // their union, so an explicit union would only cost time.
-    CoverGeom {
-        hidden: i
-            .parts
-            .iter()
-            .flat_map(|u| u.cover().hidden.iter().cloned())
-            .collect(),
+    let mut features: Vec<Shape> = on
+        .spacers
+        .iter()
+        .map(|&c| disc_at(c, SPACER.0 / 2))
+        .collect();
+    // The dowel ends show if there's less than 0.5 mm of wood round a hole.
+    features.extend(on.pins.iter().map(|&c| disc_at(c, PIN_HOLE / 2 + 500)));
+    if let Some((lo, hi)) = on.label_box {
+        // 0.5 mm round the strokes too.
+        let m = 500;
+        features.push(vec![vec![
+            Point::new(lo.x - m, lo.y - m),
+            Point::new(hi.x + m, lo.y - m),
+            Point::new(hi.x + m, hi.y + m),
+            Point::new(lo.x - m, hi.y + m),
+        ]]);
     }
+    let covers: Vec<(&[Shape], i32)> = i
+        .fronts
+        .iter()
+        .map(|(front, depth)| (front.written().material.as_slice(), *depth))
+        .collect();
+    let wood = &i.layer.layer().material;
+    Ok(hidden(&features, wood, &covers, TOL_FULL)?)
 }
 
-/// S6 inputs.
+/// S6 inputs: what goes on a layer to build the piece with. Where it goes
+/// follows from the outline alone.
 pub struct ConstructIn {
-    /// S3 of this layer.
-    pub layer: Up,
-    /// S5 of this layer.
-    pub cover: Up,
-    /// The outline (spacer placement).
+    /// The outline.
     pub outline: Outline,
     /// Spacers go on this layer (spaced assembly, not the front).
     pub spacers: bool,
@@ -1394,8 +1392,6 @@ pub struct ConstructIn {
 
 impl Canon for ConstructIn {
     fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
-        e.field(&self.layer)?;
-        e.field(&self.cover)?;
         e.field(&self.outline)?;
         e.field(&self.spacers)?;
         e.field(&SPACER.0)?;
@@ -1521,104 +1517,31 @@ pub fn spacer_disc(c: Point) -> Contour {
     }
 }
 
-fn construct(i: &ConstructIn, lod: Lod) -> Result<Construction, EvalError> {
-    let spacers = if i.spacers {
-        spacer_centres(&i.outline)
-    } else {
-        Vec::new()
+fn construct(i: &ConstructIn) -> Construction {
+    let on = |yes: bool, at: fn(&Outline) -> Vec<Point>| {
+        if yes { at(&i.outline) } else { Vec::new() }
     };
-    let label_at = i.label.zip(label_centre(&i.outline));
-    let labels = label_at.map_or_else(Vec::new, |(n, c)| ll_gen::label::number(n, c));
-    let pins = if i.pins {
-        pin_centres(&i.outline)
-    } else {
-        Vec::new()
-    };
-    if spacers.is_empty() && labels.is_empty() && pins.is_empty() {
-        return Ok(Construction {
-            spacers,
-            labels,
-            pins,
-            findings: Vec::new(),
-        });
+    let label = i.label.zip(label_centre(&i.outline));
+    Construction {
+        spacers: on(i.spacers, spacer_centres),
+        labels: label.map_or_else(Vec::new, |(n, c)| ll_gen::label::number(n, c)),
+        label_box: label.map(|(n, c)| ll_gen::label::bounds(n, c)),
+        pins: on(i.pins, pin_centres),
     }
-    let mut features: Vec<Shape> = spacers
-        .iter()
-        .map(|&c| {
-            let mut p = flatten(&spacer_disc(c), tol(lod));
-            if area2(&p) < 0 {
-                p.reverse();
-            }
-            vec![p]
-        })
-        .collect();
-    for &c in &pins {
-        // A pin hole must be hidden too, with 0.5 mm of wood around it: the
-        // dowel ends show otherwise.
-        features.push(vec![flatten(&disc(c, PIN_HOLE / 2 + 500), tol(lod))]);
-    }
-    if let Some((n, c)) = label_at {
-        // The label's box, 0.5 mm around the strokes, must be hidden too.
-        let (lo, hi) = ll_gen::label::bounds(n, c);
-        let m = 500;
-        features.push(vec![vec![
-            Point::new(lo.x - m, lo.y - m),
-            Point::new(hi.x + m, lo.y - m),
-            Point::new(hi.x + m, hi.y + m),
-            Point::new(lo.x - m, hi.y + m),
-        ]]);
-    }
-    let area = boolean(
-        &i.cover.cover().hidden,
-        &i.layer.layer().material,
-        Bool::Intersect,
-    )?;
-    Ok(Construction {
-        spacers,
-        labels,
-        pins,
-        findings: outside(&features, &area)?,
-    })
 }
 
-/// S7 inputs. **Keyed on S6's feature content, not S6's key (ADR-0008):** a
-/// cover change that doesn't move a feature leaves S7's key, and so M_i and
-/// everything behind it, unchanged.
+/// S7 inputs.
 pub struct FinalizeIn {
     /// S3 of this layer.
     pub layer: Up,
-    /// S6's feature geometry: spacer centres (design coordinates).
-    pub spacers: Vec<Point>,
-    /// S6's label strokes.
-    pub labels: Vec<Contour>,
-    /// S6's registration pin hole centres.
-    pub pins: Vec<Point>,
+    /// S6 of this layer.
+    pub on: Up,
 }
 
 impl Canon for FinalizeIn {
     fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
         e.field(&self.layer)?;
-        e.u32(Encoder::len_u32(self.spacers.len())?);
-        for p in &self.spacers {
-            e.i32(p.x);
-            e.i32(p.y);
-        }
-        e.u32(Encoder::len_u32(self.pins.len())?);
-        for p in &self.pins {
-            e.i32(p.x);
-            e.i32(p.y);
-        }
-        // Label strokes are straight lines: their vertices are their content.
-        e.u32(Encoder::len_u32(self.labels.len())?);
-        for c in &self.labels {
-            let v: Vec<Point> = c.vertices().collect();
-            e.u32(Encoder::len_u32(v.len())?);
-            for p in v {
-                e.i32(p.x);
-                e.i32(p.y);
-            }
-        }
-        Ok(())
+        e.field(&self.on)
     }
 }
 
@@ -1630,10 +1553,11 @@ fn finalize(i: &FinalizeIn, lod: Lod) -> Result<Written, EvalError> {
     // Arc refit happens on the kerf-offset polylines at export (ADR-0007), so
     // M_i keeps the composed material; snapping arrives with the arrangement.
     // Pin holes are cut out of the material: they become inner cuts.
+    let on = i.on.construct();
     let mut material = i.layer.layer().material.clone();
     let mut engrave = i.layer.layer().engrave.clone();
-    if !i.pins.is_empty() {
-        let holes: Vec<Shape> = i
+    if !on.pins.is_empty() {
+        let holes: Vec<Shape> = on
             .pins
             .iter()
             .map(|&c| vec![flatten(&pin_hole(c), tol(lod))])
@@ -1647,11 +1571,11 @@ fn finalize(i: &FinalizeIn, lod: Lod) -> Result<Written, EvalError> {
     Ok(Written {
         material,
         engrave,
-        score: i
+        score: on
             .spacers
             .iter()
             .map(|&c| spacer_disc(c))
-            .chain(i.labels.iter().cloned())
+            .chain(on.labels.iter().cloned())
             .chain(i.layer.layer().score.iter().cloned())
             .collect(),
     })
@@ -1740,20 +1664,20 @@ fn glue(i: &GlueIn) -> Result<GlueGeom, EvalError> {
     Ok(GlueGeom { zone, findings })
 }
 
-/// S8 inputs: a layer and every layer in front of it.
+/// S8 inputs: a layer, and what the layers in front of it leave open.
 pub struct RevealIn {
-    /// S7 of layer i.
+    /// S7 of this layer.
     pub layer: Up,
-    /// S7 of each layer in front, back to front (the last is the front).
-    pub fronts: Vec<Up>,
-    /// The piece outline (the front window is it less the front layer).
+    /// S8 of the next layer in front (none in front of the front).
+    pub next: Option<Up>,
+    /// The piece outline.
     pub outline: Outline,
 }
 
 impl Canon for RevealIn {
     fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
         e.field(&self.layer)?;
-        e.field(&self.fronts)?;
+        e.field(&self.next)?;
         e.field(&self.outline)?;
         e.field(&REVEAL_MIN_PPM)
     }
@@ -1763,53 +1687,59 @@ impl StageInputs for RevealIn {
     const STAGE: StageId = StageId::Reveal;
 }
 
+/// S8 output: what one can still see through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reveal {
+    /// The piece's outline less this layer's wood and that of every layer in
+    /// front of it.
+    pub open: Vec<Shape>,
+    /// The area open in the front layer, µm².
+    pub window: i64,
+    /// The note, if the layer hardly shows.
+    pub findings: Vec<Finding>,
+}
+
 /// A layer showing less than this share of the front window, parts per
 /// million, gets a note (v2.1 §8.3: 5%).
 pub const REVEAL_MIN_PPM: i64 = 50_000;
 
-/// S8: what layer i shows past the layers in front, V_i = M_i \ U_i, and
-/// a note if that's under [`REVEAL_MIN_PPM`] of the front window.
-fn reveal(i: &RevealIn) -> Result<Vec<Finding>, EvalError> {
-    let Some(front) = i.fronts.last() else {
-        return Ok(Vec::new());
-    };
-    let Some(c) = outline_contour(&i.outline) else {
-        return Ok(Vec::new());
-    };
-    let mut ring = flatten(&c, TOL_FULL);
-    if area2(&ring) < 0 {
-        ring.reverse();
-    }
-    let window = boolean(&[vec![ring]], &front.written().material, Bool::Difference)?;
-    let window_area = ll_core::ops::total_area2(&window) / 2;
-    if window_area <= 0 {
-        return Ok(Vec::new());
-    }
-    let cover: Vec<Shape> = i
-        .fronts
-        .iter()
-        .flat_map(|f| f.written().material.iter().cloned())
-        .collect();
+/// S8: what the layers from the front to this one leave open. What this one
+/// covers of it is what shows of it: a note if that's under
+/// [`REVEAL_MIN_PPM`] of the front window.
+fn reveal(i: &RevealIn) -> Result<Reveal, EvalError> {
+    let area = |shapes: &[Shape]| ll_core::ops::total_area2(shapes) / 2;
     let mine = &i.layer.written().material;
-    let visible = boolean(mine, &cover, Bool::Difference)?;
-    let area = ll_core::ops::total_area2(&visible) / 2;
-    if i128::from(area) * 1_000_000 >= i128::from(window_area) * i128::from(REVEAL_MIN_PPM) {
-        return Ok(Vec::new());
+    let Some(next) = i.next.as_ref().map(Up::revealed) else {
+        let mut ring = outline_contour(&i.outline).map_or_else(Vec::new, |c| flatten(&c, TOL_FULL));
+        if area2(&ring) < 0 {
+            ring.reverse();
+        }
+        let open = boolean(&[vec![ring]], mine, Bool::Difference)?;
+        return Ok(Reveal {
+            window: area(&open),
+            open,
+            findings: Vec::new(),
+        });
+    };
+    let open = boolean(&next.open, mine, Bool::Difference)?;
+    let shows = area(&next.open) - area(&open);
+    let enough = i128::from(next.window) * i128::from(REVEAL_MIN_PPM);
+    let mut findings = Vec::new();
+    if i128::from(shows) * 1_000_000 < enough {
+        // Where it shows at all, else anywhere on it.
+        let visible = boolean(mine, &next.open, Bool::Intersect)?;
+        let mut points = visible.iter().chain(mine).flatten().flatten();
+        findings.push(Finding {
+            code: IssueCode::LayerHidden,
+            at: points.next().copied().unwrap_or(Point::new(0, 0)),
+            area: shows,
+        });
     }
-    // Where it shows at all, else its middle.
-    let at = visible
-        .iter()
-        .chain(mine.iter())
-        .flatten()
-        .flatten()
-        .next()
-        .copied()
-        .unwrap_or_else(|| Point::new(0, 0));
-    Ok(vec![Finding {
-        code: IssueCode::LayerHidden,
-        at,
-        area,
-    }])
+    Ok(Reveal {
+        open,
+        window: next.window,
+        findings,
+    })
 }
 
 /// S14 inputs.
@@ -1893,14 +1823,11 @@ fn s_compose(i: &ComposeIn, lod: Lod) -> Result<Output, EvalError> {
     layer.material = tidied(layer.material, tol(lod));
     Ok(Output::Layer(layer))
 }
-fn s_erode(i: &ErodeIn, lod: Lod) -> Result<Output, EvalError> {
-    erode(i, lod).map(Output::Cover)
-}
 fn s_cover(i: &CoverIn, _: Lod) -> Result<Output, EvalError> {
-    Ok(Output::Cover(cover(i)))
+    cover(i).map(Output::Findings)
 }
-fn s_construct(i: &ConstructIn, lod: Lod) -> Result<Output, EvalError> {
-    construct(i, lod).map(Output::Construct)
+fn s_construct(i: &ConstructIn, _: Lod) -> Result<Output, EvalError> {
+    Ok(Output::Construct(construct(i)))
 }
 fn s_finalize(i: &FinalizeIn, lod: Lod) -> Result<Output, EvalError> {
     Ok(Output::Written(finalize(i, lod)?))
@@ -1909,7 +1836,7 @@ fn s_validate_layer(i: &ValidateLayerIn, _: Lod) -> Result<Output, EvalError> {
     validate_layer(i).map(Output::Findings)
 }
 fn s_reveal(i: &RevealIn, _: Lod) -> Result<Output, EvalError> {
-    reveal(i).map(Output::Findings)
+    reveal(i).map(Output::Reveal)
 }
 fn s_glue(i: &GlueIn, _: Lod) -> Result<Output, EvalError> {
     glue(i).map(Output::Glue)
@@ -2008,7 +1935,7 @@ pub enum Scope {
     Piece,
     /// One layer (index, back = 0).
     Layer(usize),
-    /// A layer and one layer in front of it (cover erosions).
+    /// A layer and the one glued on it.
     Pair(usize, usize),
 }
 
@@ -2162,66 +2089,53 @@ impl Evaluator {
         }
         self.unmade = geoms.iter().filter(|g| g.is_none()).count();
 
-        // Front to back: S5(i) needs S7(j) for every j > i.
+        // Each layer on its own from here to what's written.
         let gap = match piece.assembly {
             Assembly::Glued => None,
             Assembly::Spaced { gap } => Some(gap.get()),
         };
         let mut written: Vec<Option<Up>> = vec![None; n];
         let mut constructs: Vec<Option<Up>> = vec![None; n];
-        for i in (0..n).rev() {
-            let mut parts = Vec::with_capacity(n - i - 1);
-            for (j, front) in written.iter().enumerate().skip(i + 1) {
-                let Some(wj) = front.clone() else {
-                    break; // a layer in front is still being computed
-                };
-                // d_ij: the gaps between plus the sheets in between (0 when glued).
-                let between = i32::try_from(j - i - 1).unwrap_or(0);
-                let depth = gap.map_or(0, |_| piece.gaps_between(i, j) + s.thickness * between);
-                if let Some(e) = self.need(
-                    w,
-                    Scope::Pair(i, j),
-                    ErodeIn { written: wj, depth },
-                    s_erode,
-                )? {
-                    parts.push(e);
-                }
-            }
-            if parts.len() < n - i - 1 {
-                break;
-            }
-            let Some(cov) = self.need(w, Scope::Layer(i), CoverIn { parts }, s_cover)? else {
-                break;
-            };
-            let Some(geom) = geoms[i].clone() else {
-                break;
-            };
+        for i in 0..n {
+            let behind = i + 1 < n;
             let con_in = ConstructIn {
-                layer: geom.clone(),
-                cover: cov,
                 outline: piece.outline.clone(),
                 // With combs, only a backlit piece's back layer keeps its
                 // circles: the diffuser's spacer stacks go behind them.
                 spacers: gap.is_some()
-                    && i + 1 < n
+                    && behind
                     && (!piece.make.combs || (piece.make.backlit && i == 0)),
-                label: (piece.make.labels && i + 1 < n).then(|| u32::try_from(i + 1).unwrap_or(0)),
-                pins: gap.is_none() && piece.make.pins && i + 1 < n,
+                label: (piece.make.labels && behind).then(|| u32::try_from(i + 1).unwrap_or(0)),
+                pins: gap.is_none() && piece.make.pins && behind,
             };
-            let Some(con) = self.need(w, Scope::Layer(i), con_in, s_construct)? else {
-                break;
-            };
-            let fin_in = FinalizeIn {
-                layer: geom,
-                spacers: con.construct().spacers.clone(),
-                labels: con.construct().labels.clone(),
-                pins: con.construct().pins.clone(),
-            };
-            let Some(fin) = self.need(w, Scope::Layer(i), fin_in, s_finalize)? else {
-                break;
-            };
-            written[i] = Some(fin);
-            constructs[i] = Some(con);
+            constructs[i] = self.need(w, Scope::Layer(i), con_in, s_construct)?;
+            if let (Some(layer), Some(on)) = (geoms[i].clone(), constructs[i].clone()) {
+                let fin_in = FinalizeIn { layer, on };
+                written[i] = self.need(w, Scope::Layer(i), fin_in, s_finalize)?;
+            }
+        }
+
+        // S5: whether what's put on each layer is out of sight, Full LOD.
+        let mut covers: Vec<Option<Up>> = vec![None; n];
+        if lod == Lod::Full {
+            for i in 0..n.saturating_sub(1) {
+                let (Some(layer), Some(on)) = (geoms[i].clone(), constructs[i].clone()) else {
+                    continue;
+                };
+                let fronts: Vec<(Up, i32)> = (i + 1..n)
+                    .map_while(|j| {
+                        // The gaps between plus the sheets in between.
+                        let between = i32::try_from(j - i - 1).unwrap_or(0);
+                        let sheets = s.thickness * between;
+                        let depth = gap.map_or(0, |_| piece.gaps_between(i, j) + sheets);
+                        written[j].clone().map(|front| (front, depth))
+                    })
+                    .collect();
+                if fronts.len() == n - i - 1 {
+                    let input = CoverIn { on, layer, fronts };
+                    covers[i] = self.need(w, Scope::Layer(i), input, s_cover)?;
+                }
+            }
         }
 
         let mut validated: Vec<Option<Up>> = vec![None; n];
@@ -2237,18 +2151,26 @@ impl Evaluator {
                 }
             }
         }
-        // S8: what each layer shows past the layers in front, Full LOD.
+        // S8: what each layer shows past the layers in front, from the front
+        // one back, Full LOD.
         let mut reveals: Vec<Option<Up>> = vec![None; n];
-        if lod == Lod::Full && written.iter().all(Option::is_some) {
-            for i in 0..n.saturating_sub(1) {
-                if let Some(wr) = written[i].clone() {
-                    let input = RevealIn {
-                        layer: wr,
-                        fronts: written[i + 1..].iter().flatten().cloned().collect(),
-                        outline: piece.outline.clone(),
-                    };
-                    reveals[i] = self.need(w, Scope::Layer(i), input, s_reveal)?;
+        if lod == Lod::Full && n > 1 {
+            let mut next = None;
+            for i in (0..n).rev() {
+                let Some(layer) = written[i].clone() else {
+                    break;
+                };
+                let outline = piece.outline.clone();
+                let input = RevealIn {
+                    layer,
+                    next,
+                    outline,
+                };
+                next = self.need(w, Scope::Layer(i), input, s_reveal)?;
+                if next.is_none() {
+                    break;
                 }
+                reveals[i].clone_from(&next);
             }
         }
         // S11: glued pairs, Full LOD (background checks and the glue engrave).
@@ -2276,7 +2198,7 @@ impl Evaluator {
                 || (lod == Lod::Full && validated[i].is_none())
                 || (self.meshes && meshes[i].is_none())
                 || (glued && i + 1 < n && glues[i].is_none())
-                || (lod == Lod::Full && i + 1 < n && reveals[i].is_none())
+                || (lod == Lod::Full && i + 1 < n && (reveals[i].is_none() || covers[i].is_none()))
         });
         if missing {
             return Ok(Step::Pending(std::mem::take(&mut w.jobs)));
@@ -2286,14 +2208,12 @@ impl Evaluator {
         let mut layers = Vec::with_capacity(n);
         let mut pins = Vec::new();
         for (index, layer) in piece.layers.iter().enumerate() {
-            let (Some(geom), Some(wr), Some(con)) = (
-                geoms[index].clone(),
-                written[index].clone(),
-                constructs[index].clone(),
-            ) else {
+            let (Some(geom), Some(wr)) = (geoms[index].clone(), written[index].clone()) else {
                 continue;
             };
-            let mut findings: Vec<Finding> = con.construct().findings.clone();
+            let mut findings: Vec<Finding> = covers[index]
+                .as_ref()
+                .map_or_else(Vec::new, |c| c.findings().to_vec());
             for _ in &geom.layer().failures {
                 findings.push(Finding {
                     code: IssueCode::FeatureFailed,
@@ -2305,15 +2225,11 @@ impl Evaluator {
             if let Some(g) = index.checked_sub(1).and_then(|b| glues[b].as_ref()) {
                 findings.extend(g.glue().findings.iter().cloned());
             }
-            if let Some(r) = &reveals[index]
-                && let Output::Findings(f) = &*r.value
-            {
-                findings.extend(f.iter().cloned());
+            if let Some(r) = &reveals[index] {
+                findings.extend(r.revealed().findings.iter().cloned());
             }
             if let Some(v) = &validated[index] {
-                if let Output::Findings(f) = &*v.value {
-                    findings.extend(f.iter().cloned());
-                }
+                findings.extend(v.findings().iter().cloned());
                 pins.extend([geom.key, wr.key]);
             }
             for finding in findings {
@@ -2520,12 +2436,10 @@ pub(crate) mod tests {
             panic!("compose is next")
         };
         let stages: Vec<StageId> = jobs.iter().map(|j| j.stage).collect();
-        // Both layers compose at once, and the front layer's cover (nothing in
-        // front of it) is ready too.
-        assert_eq!(
-            stages,
-            vec![StageId::Compose, StageId::Compose, StageId::Cover]
-        );
+        // Both layers compose at once, and what goes on them (which only
+        // the outline says) is ready too.
+        let (compose, construct) = (StageId::Compose, StageId::Construct);
+        assert_eq!(stages, vec![compose, compose, construct, construct]);
         // In flight: not handed out again.
         let flying: BTreeSet<StageKey> = jobs.iter().map(|j| j.key).collect();
         let Step::Pending(again) = ev.step(&p, &profiles(), Lod::Full, &flying).unwrap() else {
@@ -2604,6 +2518,51 @@ pub(crate) mod tests {
         assert_eq!(without.layers[0].written.written().material, back.material);
     }
 
+    /// A disc held in the middle of a hole by a bar just a wall wide, and a
+    /// drawn shape's frame that cuts the bar half way: the disc still hangs
+    /// on the frame, whichever way the bar runs (its sides are rounded to
+    /// whole µm, so it's sometimes a hair wider than a wall).
+    #[test]
+    fn a_bar_a_wall_wide_still_holds_where_a_frame_cuts_it() {
+        use ll_core::bridge::{Span, bar, cut_holes};
+        let ring = |r: i32, t: i32| flatten(&disc(Point::new(0, 0), r), t);
+        let positive = |mut r: Vec<Point>| {
+            if area2(&r) < 0 {
+                r.reverse();
+            }
+            vec![r]
+        };
+        for (min_width, t) in [(2_000, 10), (2_500, 10), (2_000, 50)] {
+            let mut setup = resolve_profiles(&profiles());
+            setup.min_width = min_width;
+            let wall = min_width + 1_000;
+            let rc = setup.min_gap / 2 + 2 * t;
+            let area = vec![positive(ring(35_000, t))];
+            let frame = vec![positive(ring(48_000, t))];
+            let hole = boolean(
+                &[positive(ring(50_000, t))],
+                &[positive(ring(12_000, t))],
+                Bool::Difference,
+            )
+            .unwrap();
+            for deg in (0..360).step_by(7) {
+                let a = f64::from(deg).to_radians();
+                let at = |r: f64| (r * libm::cos(a), r * libm::sin(a));
+                let span = Span {
+                    a: at(11_900.0),
+                    b: at(50_100.0),
+                    len: 38_200.0,
+                };
+                let min = ll_gen::web::HOLE_MIN;
+                let holes = cut_holes(&hole, &[bar(&span, wall)], wall, rc, min, t).unwrap();
+                let (cut, _) = clip_to(&holes, &area, wall, setup, t).unwrap();
+                let wood = boolean(&frame, &cut, Bool::Difference).unwrap();
+                assert_eq!(wood.len(), 1, "{deg}°, walls {wall}, to {t} µm");
+                assert!(!cut.is_empty(), "{deg}°, walls {wall}, to {t} µm");
+            }
+        }
+    }
+
     #[test]
     fn the_test_stack_evaluates_clean() {
         let mut ev = Evaluator::new(64 << 20);
@@ -2634,7 +2593,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn editing_the_front_recomputes_the_back_cover_but_not_its_composition() {
+    fn editing_the_front_checks_the_back_again_but_doesnt_make_it_again() {
         let mut ev = Evaluator::new(64 << 20);
         let p = stack_piece(6_000);
         ev.evaluate(&p, &profiles(), Lod::Full).unwrap();
@@ -2646,16 +2605,10 @@ pub(crate) mod tests {
         let e = ev.evaluate(&edited, &profiles(), Lod::Full).unwrap();
         let count = |s| e.computed.iter().filter(|&&c| c == s).count();
         assert_eq!(count(StageId::Compose), 1, "only the front recomposes");
-        assert_eq!(
-            count(StageId::Cover),
-            2,
-            "the front re-eroded, and the back's cover"
-        );
-        assert_eq!(
-            count(StageId::Finalize),
-            1,
-            "only the front re-finalises: the back's spacers didn't move (ADR-0008)"
-        );
+        assert_eq!(count(StageId::Finalize), 1, "and only it is written anew");
+        let checks = (count(StageId::Cover), count(StageId::Reveal));
+        assert_eq!(checks, (1, 2), "but what shows of the back may change");
+        assert_eq!(count(StageId::Construct), 0, "the outline is the same");
         assert_eq!(count(StageId::ResolveProfiles), 0);
     }
 
@@ -2779,6 +2732,46 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_shows_of_a_layer_is_what_the_ones_in_front_leave_open() {
+        // A web behind the lace and the frame.
+        let mut p = stack_piece(6_000);
+        p.layers.insert(
+            0,
+            Arc::new(Layer {
+                id: LayerId::new(9),
+                role: LayerRole::Back,
+                bands: vec![band(12, "web", &[])],
+            }),
+        );
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, &profiles(), Lod::Full)
+            .unwrap();
+        let wood = |i: usize| &e.layers[i].written.written().material;
+        let mut next: Option<Up> = None;
+        for i in (0..3).rev() {
+            let input = RevealIn {
+                layer: e.layers[i].written.clone(),
+                next: next.clone(),
+                outline: p.outline.clone(),
+            };
+            let out = reveal(&input).unwrap();
+            if let Some(before) = &next {
+                let in_front: Vec<Shape> = (i + 1..3).flat_map(|j| wood(j).clone()).collect();
+                let bare = boolean(wood(i), &in_front, Bool::Difference).unwrap();
+                let area = |s: &[Shape]| ll_core::ops::total_area2(s) / 2;
+                let bare = area(&bare);
+                let shows = area(&before.revealed().open) - area(&out.open);
+                assert!(bare > 500_000_000, "layer {i}: {bare} µm²");
+                assert!((bare - shows).abs() < 1_000_000, "{bare}, {shows}");
+            }
+            next = Some(Up {
+                key: StageKey([0; 32]),
+                value: Arc::new(Output::Reveal(out)),
+            });
+        }
+    }
+
+    #[test]
     fn pins_are_150_degrees_apart_inside_the_rim() {
         let o = Outline::Circle {
             diameter: um(260_000),
@@ -2801,7 +2794,8 @@ pub(crate) mod tests {
         let p = stack_piece(6_000);
         let coarse = ev.evaluate(&p, &profiles(), Lod::Coarse).unwrap();
         assert!(!coarse.complete());
-        assert!(!coarse.computed.contains(&StageId::ValidateLayer));
+        let checks = [StageId::Cover, StageId::Reveal, StageId::ValidateLayer];
+        assert!(!checks.iter().any(|c| coarse.computed.contains(c)));
         let full = ev.evaluate(&p, &profiles(), Lod::Full).unwrap();
         assert!(
             full.computed.contains(&StageId::Compose),
@@ -2855,9 +2849,9 @@ mod key_completeness {
 
     const PER_LAYER: [StageId; 6] = [
         StageId::Compose,
-        StageId::Cover,
         StageId::Construct,
         StageId::Finalize,
+        StageId::Reveal,
         StageId::ValidateLayer,
         StageId::Mesh2D,
     ];
@@ -2868,40 +2862,17 @@ mod key_completeness {
         stages.iter().map(|&s| (s, Scope::Layer(layer))).collect()
     }
 
-    /// The back layer's reveal: it reads both layers' S7.
-    const REVEAL: Ref = (StageId::Reveal, Scope::Layer(BACK));
-
-    /// Everything downstream of a layer's composition (its own cover
-    /// excluded), the back's reveal with it.
-    fn after_compose(layer: usize) -> Vec<Ref> {
-        let mut v = on(
-            layer,
-            &[
-                StageId::Compose,
-                StageId::Construct,
-                StageId::Finalize,
-                StageId::ValidateLayer,
-                StageId::Mesh2D,
-            ],
-        );
-        v.push(REVEAL);
-        v
-    }
-
-    /// Everything downstream of a layer's cover, the back's reveal with it.
-    fn after_cover(layer: usize) -> Vec<Ref> {
-        let mut v = on(
-            layer,
-            &[
-                StageId::Cover,
-                StageId::Construct,
-                StageId::Finalize,
-                StageId::ValidateLayer,
-                StageId::Mesh2D,
-            ],
-        );
-        v.push(REVEAL);
-        v
+    /// Everything from `first` on of a layer (what goes on it, or its
+    /// pattern), and what looks at the back through the front.
+    fn from(first: StageId, layer: usize) -> Vec<Ref> {
+        let then = [
+            StageId::Finalize,
+            StageId::Reveal,
+            StageId::ValidateLayer,
+            StageId::Mesh2D,
+        ];
+        let through = [StageId::Cover, StageId::Reveal];
+        [on(layer, &[first]), on(layer, &then), on(BACK, &through)].concat()
     }
 
     fn set_band_param(piece: &mut Piece, layer: usize, key: &str, v: ParamValue) {
@@ -2924,22 +2895,20 @@ mod key_completeness {
         let base_profiles = profiles();
         let base = keys(&base_piece, &base_profiles);
         // Sanity: every stage instance is there, and no two share a key.
-        // Profiles, 6 per-layer stages × 2, one erosion (front seen from the
-        // back), and the back's reveal.
-        assert_eq!(base.len(), 1 + 2 * PER_LAYER.len() + 1 + 1);
+        // Profiles, the stages of each layer, and whether what's on the back
+        // is out of sight.
+        assert_eq!(base.len(), 1 + 2 * PER_LAYER.len() + 1);
         let unique: BTreeSet<&StageKey> = base.values().collect();
         assert_eq!(unique.len(), base.len(), "two stages share a key");
 
-        // The front layer's cover has nothing in front of it: it reads nothing,
-        // so no change ever moves its key.
+        // Where spacers, pins and numbers go follows from the outline alone.
         let all: Vec<_> = base
             .keys()
             .copied()
-            .filter(|&k| k != (StageId::Cover, Scope::Layer(FRONT)))
+            .filter(|&(stage, _)| stage != StageId::Construct)
             .collect();
         type Mutation = Box<dyn Fn(&mut Piece, &mut ProfilesIn)>;
         type Case = (&'static str, Mutation, Vec<Ref>);
-        let erode = (StageId::Cover, Scope::Pair(BACK, FRONT));
         let cases: Vec<Case> = vec![
             (
                 "profile: minimum width",
@@ -2954,18 +2923,12 @@ mod key_completeness {
             (
                 "front band parameter",
                 Box::new(|pc, _| set_band_param(pc, FRONT, "band", ParamValue::Len(um(17_000)))),
-                // ADR-0008: the back's spacers don't move, so its S7 (and all after) stay.
-                [
-                    after_compose(FRONT),
-                    on(BACK, &[StageId::Cover, StageId::Construct]),
-                    vec![erode],
-                ]
-                .concat(),
+                from(StageId::Compose, FRONT),
             ),
             (
                 "back band parameter",
                 Box::new(|pc, _| set_band_param(pc, BACK, "petals", ParamValue::Int(10))),
-                after_compose(BACK),
+                from(StageId::Compose, BACK),
             ),
             (
                 "back band seed",
@@ -2978,19 +2941,19 @@ mod key_completeness {
                         ..(**l).clone()
                     });
                 }),
-                after_compose(BACK),
+                from(StageId::Compose, BACK),
             ),
             (
                 "spacer gap",
                 Box::new(|pc, _| pc.assembly = Assembly::Spaced { gap: um(9_000) }),
-                // The spacers stay put (ADR-0008): S7 and after are unchanged.
-                [on(BACK, &[StageId::Cover, StageId::Construct]), vec![erode]].concat(),
+                // The spacers stay put, but show from further to the side.
+                on(BACK, &[StageId::Cover]),
             ),
             (
                 "spaced → glued",
                 Box::new(|pc, _| pc.assembly = Assembly::Glued),
-                // No spacers any more: the locators go, so S7 and after change.
-                [after_cover(BACK), vec![erode]].concat(),
+                // No spacers any more: their circles go.
+                from(StageId::Construct, BACK),
             ),
             (
                 "outline diameter",
@@ -2999,7 +2962,7 @@ mod key_completeness {
                         diameter: um(110_000),
                     };
                 }),
-                all.iter()
+                base.keys()
                     .copied()
                     .filter(|&k| k != (StageId::ResolveProfiles, Scope::Piece))
                     .collect(),
@@ -3015,26 +2978,14 @@ mod key_completeness {
                 Vec::new(),
             ),
             (
-                "labels off: the back loses its \"1\" (S6 on)",
+                "labels off: the back loses its \"1\"",
                 Box::new(|pc, _| {
                     pc.make = MakeOptions {
                         labels: false,
                         ..pc.make.clone()
                     };
                 }),
-                [
-                    on(
-                        BACK,
-                        &[
-                            StageId::Construct,
-                            StageId::Finalize,
-                            StageId::ValidateLayer,
-                            StageId::Mesh2D,
-                        ],
-                    ),
-                    vec![REVEAL],
-                ]
-                .concat(),
+                from(StageId::Construct, BACK),
             ),
             (
                 "non-geometric while spaced: pins / glue map options and ids",

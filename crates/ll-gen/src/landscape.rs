@@ -42,6 +42,7 @@
 //!   again, and if it still isn't clean the ridge goes bare.
 
 use crate::family::Grain;
+use crate::tidy::past;
 use crate::web::HOLE_MIN;
 use ll_core::flatten::area2;
 use ll_core::geom::Point;
@@ -622,12 +623,12 @@ pub fn birds(
     if chevrons.is_empty() {
         return Ok(chevrons);
     }
-    let half_gap = min_gap / 2 + 2 * tol;
+    let half_gap = min_gap / 2 + past(tol);
     let united = boolean(&chevrons, &[], Bool::Union)?;
     let opened = offset(&offset(&united, -half_gap, tol)?, half_gap, tol)?;
     // And closed by half a wall, so the wood between the shoulders, where
     // the hole turns in, ends in a rounded point, not a sharp one.
-    let half_wall = wall / 2 + 2 * tol;
+    let half_wall = wall / 2 + past(tol);
     let opened = offset(&offset(&opened, half_wall, tol)?, -half_wall, tol)?;
     Ok(opened
         .into_iter()
@@ -742,7 +743,7 @@ pub fn open_land(
     // Across the grain the width rule is w; the wall asked for, if wider,
     // across too.
     let across = grain.min_width.max(scale(wall, false));
-    let half = across / 2 + 2 * tol;
+    let half = across / 2 + past(tol);
     let squashed = map(land, false);
     let opened = offset(&offset(&squashed, -half, tol)?, half, tol)?;
     Ok(map(&opened, true))
@@ -1005,7 +1006,7 @@ pub fn sky(
     let ring_out = 2 * (spec.wall + min_gap);
     let wood_round: WoodRound<'_> = match &win.drawn {
         Some(body) => {
-            let (close, open) = (min_gap / 2 + 2 * tol, grain.min_width / 2 + 2 * tol);
+            let (close, open) = (min_gap / 2 + past(tol), grain.min_width / 2 + past(tol));
             let step = |s: &[Shape], by: i32| offset(s, by, tol).map_err(geometry);
             let closed = step(&step(body, close)?, -close)?;
             let whole = step(&step(&closed, -open)?, open)?;
@@ -1042,7 +1043,7 @@ pub fn sky(
         // changes, at most four times, the land last: what's left is never
         // thinner than the width rule, and a treetop cut off at its waist is
         // loose, so it goes below.
-        let half_gap = min_gap / 2 + 2 * tol;
+        let half_gap = min_gap / 2 + past(tol);
         let open_sky = |s: &[Shape]| -> Result<Vec<Shape>, String> {
             offset(&offset(s, -half_gap, tol).map_err(geometry)?, half_gap, tol).map_err(geometry)
         };

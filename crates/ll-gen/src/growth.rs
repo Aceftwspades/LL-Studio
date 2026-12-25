@@ -6,9 +6,11 @@
 //!   round every attractor pulls on the nearest vein node within reach,
 //!   each pulled node grows a step toward the mean pull, and attractors a
 //!   kill radius from the new nodes die. Growth stops when no attractor is
-//!   left or none can reach a node.
+//!   left or none brings the veins any farther: two attractors either side
+//!   of a node pull it the same way every round, to a spot where it has
+//!   grown already.
 //! - **Taper:** Murray's law, a vein's width cubed the sum of its
-//!   branches' cubes, from a wall-plus-0.1 mm tip, clamped at 2.4 walls
+//!   branches' cubes, from a tip 0.1 mm over a wall, clamped at 2.4 walls
 //!   (blunt tips, never thinner than the wood allows). The kill radius is
 //!   at least the widest vein plus a gap, so veins never crowd.
 //! - **Closed venation:** veins that only hang from the rim would be
@@ -128,6 +130,12 @@ fn grow(spec: &Spec, r: f64, step: f64, kill: f64) -> (Vec<Node>, Vec<(usize, us
         let (cx, cy) = cell(nd.at);
         grid[cy * side + cx].push(i);
     }
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    for (i, nd) in nodes.iter().enumerate() {
+        if let Some(p) = nd.parent {
+            children[p].push(i);
+        }
+    }
     for _ in 0..2_000 {
         if attractors.is_empty() {
             break;
@@ -168,6 +176,17 @@ fn grow(spec: &Spec, r: f64, step: f64, kill: f64) -> (Vec<Node>, Vec<(usize, us
             if libm::hypot(at.0, at.1) > r - step / 2.0 {
                 continue;
             }
+            // Grown there before (the same attractors still pull the same
+            // way): a second twig on top of the first would only thicken
+            // every vein behind it.
+            if children[i]
+                .iter()
+                .any(|&c| dist(nodes[c].at, at) < step / 8.0)
+            {
+                continue;
+            }
+            children[i].push(nodes.len());
+            children.push(Vec::new());
             nodes.push(Node {
                 at,
                 parent: Some(i),
@@ -231,7 +250,9 @@ fn grow(spec: &Spec, r: f64, step: f64, kill: f64) -> (Vec<Node>, Vec<(usize, us
 pub fn holes(spec: &Spec, min_gap: i32, grain: &Grain, tol: i32) -> Result<Vec<Shape>, OpError> {
     let r = f64::from(spec.diameter / 2 - spec.rim);
     let wall = f64::from(spec.wall);
-    let (w_min, w_max) = (wall + 100.0, 2.4 * wall);
+    // The thinnest veins keep clear of what the clean-up takes for too thin,
+    // which is 4 × tol over the wall: or a quick look would lose them.
+    let (w_min, w_max) = (wall + f64::from(6 * tol).max(100.0), 2.4 * wall);
     let step = (1.2 * wall).max(2_500.0);
     let kill = (w_max + f64::from(min_gap)).max(0.6 * f64::from(spec.spacing));
     let (nodes, joins) = grow(spec, r, step, kill);
@@ -276,6 +297,15 @@ mod tests {
         let (nodes, joins) = grow(&spec, r, 3_000.0, 9_000.0);
         assert!(nodes.len() > 200, "{} nodes", nodes.len());
         assert!(!joins.is_empty());
+        // No twig on top of another.
+        for (i, a) in nodes.iter().enumerate() {
+            for b in &nodes[i + 1..] {
+                assert!(
+                    a.parent != b.parent || a.parent.is_none() || dist(a.at, b.at) > 300.0,
+                    "{a:?} and {b:?}"
+                );
+            }
+        }
         // The same seed grows the same veins.
         assert_eq!(grow(&spec, r, 3_000.0, 9_000.0).0.len(), nodes.len());
         let h = holes(&spec, 2_500, &Grain::PLY, 10).unwrap_or_else(|e| unreachable!("{e}"));

@@ -32,7 +32,7 @@
 
 use crate::lace::{circle, round};
 use crate::wallpaper::{Group, replicate};
-use crate::web::HOLE_MIN;
+use crate::web::{HOLE_MIN, between};
 use ll_core::arrange::faces::faces;
 use ll_core::arrange::snap::{Path, node};
 use ll_core::arrange::{Opened, open_faces};
@@ -303,42 +303,18 @@ fn curves(spec: &KumikoSpec) -> Vec<Path> {
 }
 
 /// The cells inside the rim (and outside the centre hole's ring) of the
-/// arrangement `spec` draws.
+/// arrangement `spec` draws. A lattice cell larger than the window leaves a
+/// ring round it, which is none of them.
 fn cells(spec: &KumikoSpec) -> Vec<ll_core::arrange::faces::Face> {
-    let all = faces(&node(&curves(spec)));
-    let lo = i64::from(if spec.centre_hole > 0 {
+    let lo = if spec.centre_hole > 0 {
         spec.centre_hole / 2 + spec.wall
     } else {
         0
-    });
-    let hi = i64::from(spec.diameter / 2 - spec.rim);
-    all.into_iter()
-        .filter(|f| {
-            // A point inside the face: its outer ring's vertex mean can
-            // fall outside a concave cell, so test the centroid of its
-            // area instead.
-            let (mut a, mut cx, mut cy) = (0.0, 0.0, 0.0);
-            for (p, q) in f.outer.iter().zip(f.outer.iter().cycle().skip(1)) {
-                let (px, py, qx, qy) = (
-                    f64::from(p.x),
-                    f64::from(p.y),
-                    f64::from(q.x),
-                    f64::from(q.y),
-                );
-                let k = px * qy - qx * py;
-                (a, cx, cy) = (a + k, cx + (px + qx) * k, cy + (py + qy) * k);
-            }
-            if a.abs() < 1.0 {
-                return false;
-            }
-            #[expect(clippy::cast_possible_truncation, reason = "a cell's centre, µm")]
-            let (x, y) = ((cx / (3.0 * a)) as i64, (cy / (3.0 * a)) as i64);
-            let r2 = x * x + y * y;
-            // The cell centred on the piece (the lattice origin) counts when
-            // there's no centre hole.
-            (lo == 0 || r2 > lo * lo) && r2 < hi * hi
-        })
-        .collect()
+    };
+    let hi = spec.diameter / 2 - spec.rim;
+    let mut all = faces(&node(&curves(spec)));
+    all.retain(|f| between(f, lo, hi));
+    all
 }
 
 /// The holes: (round holes, opened cells). Cells outside the rim (or
@@ -447,6 +423,32 @@ mod tests {
                     min_gap(&m, 2_500, 10).unwrap().is_empty(),
                     "{what}: narrow gaps"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn no_hole_reaches_into_the_rim_however_large_the_cells() {
+        for pattern in Pattern::ALL {
+            // From a third of the window to twice as wide as it.
+            for (edge, frame_only) in
+                (1..=6).flat_map(|k| [(k * 28_000, true), (k * 28_000, false)])
+            {
+                let spec = KumikoSpec {
+                    diameter: 120_000,
+                    rim: 18_000,
+                    pattern,
+                    edge,
+                    frame_only,
+                    ..KumikoSpec::asanoha_200()
+                };
+                let (_, opened) = kumiko(&spec, 2_500, 10).unwrap();
+                let name = pattern.name();
+                assert!(!opened.holes.is_empty(), "{name} at {edge}: a plain disc");
+                let farthest = opened.holes.iter().flatten().flatten();
+                let farthest = farthest.map(|p| i64::from(p.x).pow(2) + i64::from(p.y).pow(2));
+                let farthest = farthest.max().unwrap_or(0);
+                assert!(farthest < 42_000 * 42_000, "{name} at {edge}, {frame_only}");
             }
         }
     }

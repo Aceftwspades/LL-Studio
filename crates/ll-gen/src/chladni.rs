@@ -124,17 +124,46 @@ impl WaveSpec {
     }
 }
 
-/// Chladni's f at piece point `p` (the plate spans the square round radius
-/// `r`).
-fn chladni_f(spec: &ChladniSpec, r: f64, p: (f64, f64)) -> f64 {
-    let t = f64::from(spec.turn_mdeg) / 1000.0 * core::f64::consts::PI / 180.0;
-    let (c, s) = (libm::cos(t), libm::sin(t));
-    let (u, v) = (c * p.0 + s * p.1, -s * p.0 + c * p.1);
-    let (x, y) = ((u + r) / (2.0 * r), (v + r) / (2.0 * r));
-    let pi = core::f64::consts::PI;
-    let (n, m) = (f64::from(spec.n) * pi, f64::from(spec.m) * pi);
-    libm::cos(n * x) * libm::cos(m * y)
-        + f64::from(spec.sign.signum()) * libm::cos(m * x) * libm::cos(n * y)
+/// The plate of a figure: the square round the pattern circle, turned.
+struct Plate {
+    /// Half its side, µm.
+    r: f64,
+    /// Its turn's cosine and sine.
+    turn: (f64, f64),
+    /// The two modes, radians from side to side.
+    n: f64,
+    m: f64,
+    /// How they add.
+    sign: f64,
+}
+
+impl Plate {
+    fn new(spec: &ChladniSpec, r: f64) -> Self {
+        let t = f64::from(spec.turn_mdeg) / 1000.0 * core::f64::consts::PI / 180.0;
+        let pi = core::f64::consts::PI;
+        Self {
+            r,
+            turn: (libm::cos(t), libm::sin(t)),
+            n: f64::from(spec.n) * pi,
+            m: f64::from(spec.m) * pi,
+            sign: f64::from(spec.sign.signum()),
+        }
+    }
+
+    /// Chladni's f at a point of the piece.
+    fn f(&self, x: f64, y: f64) -> f64 {
+        let (c, s) = self.turn;
+        let across = |v: f64| (v + self.r) / (2.0 * self.r);
+        let (u, v) = (across(c * x + s * y), across(-s * x + c * y));
+        libm::cos(self.n * u) * libm::cos(self.m * v)
+            + self.sign * libm::cos(self.m * u) * libm::cos(self.n * v)
+    }
+
+    /// The most f's slope changes in any direction, per µm: each mode's by
+    /// n² + m² for every (2r)² µm² at most.
+    fn bend(&self) -> f64 {
+        (self.n * self.n + self.m * self.m) / (2.0 * self.r * self.r)
+    }
 }
 
 /// The sources' places.
@@ -155,8 +184,12 @@ fn sources(spec: &WaveSpec) -> Vec<(f64, f64)> {
 fn wave_f(src: &[(f64, f64)], wavelength: f64, p: (f64, f64)) -> f64 {
     #[expect(clippy::cast_precision_loss, reason = "a few sources")]
     let k = src.len().max(1) as f64;
+    let turn = core::f64::consts::TAU / wavelength;
     src.iter()
-        .map(|s| libm::cos(core::f64::consts::TAU * libm::hypot(p.0 - s.0, p.1 - s.1) / wavelength))
+        .map(|s| {
+            let (dx, dy) = (p.0 - s.0, p.1 - s.1);
+            libm::cos(turn * (dx * dx + dy * dy).sqrt())
+        })
         .sum::<f64>()
         / k
 }
@@ -166,6 +199,31 @@ pub(crate) fn grid_step(wall: i32, gap: i32) -> f64 {
     (f64::from(wall.min(gap)) / 10.0).clamp(150.0, 400.0)
 }
 
+/// `f` inside radius `r`, and nothing outside.
+fn within(r: f64, f: impl Fn(f64, f64) -> f64) -> impl Fn(f64, f64) -> f64 {
+    move |x, y| {
+        if x * x + y * y > r * r {
+            f64::MAX
+        } else {
+            f(x, y)
+        }
+    }
+}
+
+/// `f` (about −1 to 1) sampled inside radius `r`, finely only where it may
+/// pass zero, which is told from how fast its slope changes (`bend`, per µm).
+fn sampled(f: impl Fn(f64, f64) -> f64, r: f64, step: f64, bend: f64) -> Grid {
+    // Between the coarse nodes f is then within a tenth of their blend.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a few steps"
+    )]
+    let coarse = ((0.4 / bend).sqrt() / step).clamp(1.0, 16.0) as usize;
+    let edge = r + 2.0 * step;
+    Grid::sample_adaptive((-edge, -edge), (edge, edge), step, coarse, bend, f)
+}
+
 /// The regions {f ≤ 0} inside radius `r`, as faces.
 pub(crate) fn cells(
     f: &dyn Fn(f64, f64) -> f64,
@@ -173,16 +231,15 @@ pub(crate) fn cells(
     step: f64,
     tol: i32,
 ) -> Result<Vec<Face>, OpError> {
-    let masked = |x: f64, y: f64| {
-        if libm::hypot(x, y) > r {
-            f64::MAX
-        } else {
-            f(x, y)
-        }
-    };
+    let f = within(r, f);
     let edge = r + 2.0 * step;
-    let grid = Grid::sample((-edge, -edge), (edge, edge), step, masked);
-    let shapes = region(&grid.loops(0.0, Some(&masked)), f64::from(tol))?;
+    let grid = Grid::sample((-edge, -edge), (edge, edge), step, &f);
+    below(&grid, &f, r, tol)
+}
+
+/// The same of a field that's been sampled.
+fn below(grid: &Grid, f: &dyn Fn(f64, f64) -> f64, r: f64, tol: i32) -> Result<Vec<Face>, OpError> {
+    let shapes = region(&grid.loops(0.0, Some(f)), f64::from(tol))?;
     let disc = vec![flatten(&circle(0, 0, 2 * round(r), false), tol)];
     Ok(boolean(&shapes, &[disc], Bool::Intersect)?
         .into_iter()
@@ -206,7 +263,7 @@ pub(crate) fn open_and_bridge(
 ) -> Result<Opened, OpError> {
     let mut opened = open_faces(faces, wall, corner, gap, HOLE_MIN, tol)?;
     let sheet: Vec<Shape> = vec![vec![flatten(&circle(0, 0, diameter, false), tol)]];
-    let rc = corner.max(gap / 2 + 2 * tol);
+    let rc = corner.max(gap / 2 + crate::tidy::past(tol));
     // Wood left thinner than a wall (a cell whose waist was too narrow to
     // open, joined the long way round, leaves a plug in it) is widened, then
     // the loose rings are tied back.
@@ -245,10 +302,13 @@ pub fn chladni(
 ) -> Result<(Vec<Contour>, Opened), OpError> {
     let r = f64::from(spec.diameter / 2 - spec.rim);
     let step = grid_step(spec.wall, gap);
-    let f = |x: f64, y: f64| chladni_f(spec, r, (x, y));
-    let neg = |x: f64, y: f64| -chladni_f(spec, r, (x, y));
-    let mut faces = cells(&f, r, step, tol)?;
-    faces.extend(cells(&neg, r, step, tol)?);
+    let plate = Plate::new(spec, r);
+    // Where the plate moves one way, then where it moves the other.
+    let f = within(r, |x, y| plate.f(x, y));
+    let grid = sampled(&f, r, step, plate.bend());
+    let mut faces = below(&grid, &f, r, tol)?;
+    let f = within(r, |x, y| -plate.f(x, y));
+    faces.extend(below(&grid.turned_about(), &f, r, tol)?);
     let opened = open_and_bridge(
         &faces,
         spec.diameter,
@@ -276,18 +336,14 @@ pub fn interference(
     let t = f64::from(spec.level_milli.clamp(-900, 900)) / 1000.0;
     // Kept 0.03 clear of the field's saddle values (PLAN §4: a level
     // through a saddle pinches two crests together at a point).
-    let rough = |x: f64, y: f64| {
-        if libm::hypot(x, y) > r {
-            f64::MAX
-        } else {
-            wave_f(&src, lambda, (x, y))
-        }
-    };
+    let rough = within(r, |x, y| wave_f(&src, lambda, (x, y)));
     let coarse = Grid::sample((-r, -r), (r, r), 1_000.0, rough);
     let t = clear_of(t, &coarse.saddles(), SADDLE_CLEAR);
-    // The crests {f ≥ t} are {t − f ≤ 0}.
-    let f = |x: f64, y: f64| t - wave_f(&src, lambda, (x, y));
-    let faces = cells(&f, r, step, tol)?;
+    // The crests {f ≥ t} are {t − f ≤ 0}. A wave's slope changes by no more
+    // than (2π/λ)² per µm, and so does the mean of several.
+    let f = within(r, |x, y| t - wave_f(&src, lambda, (x, y)));
+    let turn = core::f64::consts::TAU / lambda;
+    let faces = below(&sampled(&f, r, step, turn * turn), &f, r, tol)?;
     let opened = open_and_bridge(
         &faces,
         spec.diameter,
@@ -335,13 +391,56 @@ mod tests {
             m: 2,
             ..ChladniSpec::plate_200()
         };
-        let r = 88_000.0;
-        for p in [(0.0, 0.0), (30_000.0, 30_000.0), (-50_000.0, -50_000.0)] {
-            assert!(chladni_f(&spec, r, p).abs() < 1e-12, "{p:?}");
+        let plate = Plate::new(&spec, 88_000.0);
+        for p in [0.0, 30_000.0, -50_000.0] {
+            assert!(plate.f(p, p).abs() < 1e-12, "{p}");
         }
-        let a = chladni_f(&spec, r, (20_000.0, -35_000.0));
-        let b = chladni_f(&spec, r, (-35_000.0, 20_000.0));
+        let a = plate.f(20_000.0, -35_000.0);
+        let b = plate.f(-35_000.0, 20_000.0);
         assert!((a + b).abs() < 1e-12 && a.abs() > 0.1);
+    }
+
+    /// What tells where to look closely must never be less than the truth.
+    #[test]
+    fn no_field_bends_more_than_it_says() {
+        let r = 88_000.0;
+        let most = |f: &dyn Fn(f64, f64) -> f64| {
+            let mut rng = ll_model::rng::Rng::new(5);
+            let h = 50.0;
+            (0..40_000)
+                .map(|_| {
+                    let (x, y) = (rng.range_f64(-r, r), rng.range_f64(-r, r));
+                    let a = rng.range_f64(0.0, core::f64::consts::TAU);
+                    let (dx, dy) = (h * libm::cos(a), h * libm::sin(a));
+                    ((f(x + dx, y + dy) + f(x - dx, y - dy) - 2.0 * f(x, y)) / (h * h)).abs()
+                })
+                .fold(0.0, f64::max)
+        };
+        for (n, m, sign, turn_mdeg) in [(2, 5, -1, 0), (4, 9, 1, 30_000), (1, 2, -1, 45_000)] {
+            let spec = ChladniSpec {
+                n,
+                m,
+                sign,
+                turn_mdeg,
+                ..ChladniSpec::plate_200()
+            };
+            let plate = Plate::new(&spec, r);
+            let (is, says) = (most(&|x, y| plate.f(x, y)), plate.bend());
+            assert!(is <= says && is > 0.3 * says, "({n}, {m}): {is} of {says}");
+        }
+        for k in [1, 3, 6] {
+            let spec = WaveSpec {
+                sources: k,
+                ..WaveSpec::ripple_200()
+            };
+            let src = sources(&spec);
+            let turn = core::f64::consts::TAU / 24_000.0;
+            let (is, says) = (most(&|x, y| wave_f(&src, 24_000.0, (x, y))), turn * turn);
+            assert!(
+                is <= says * 1.0001 && is > 0.3 * says,
+                "{k}: {is} of {says}"
+            );
+        }
     }
 
     #[test]

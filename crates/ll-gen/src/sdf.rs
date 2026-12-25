@@ -24,11 +24,11 @@
 //! - **Iso-level windows:** a window is the region {f ≤ level}; for a true
 //!   distance field, level ℓ is the shape grown by ℓ (shrunk if negative),
 //!   so windows at rising levels nest.
-//! - **Adaptive sampling:** f on a 1 mm grid first, then at 0.25 mm only in
-//!   the cells the level could cross, |f − ℓ| ≤ L·(cell diagonal), with the
-//!   Lipschitz bound L carried up the graph (1 for distances, more under a
-//!   twist or a field); the other fine nodes take their cell's side. Each
-//!   crossing is then found by bisection on f itself.
+//! - **Adaptive sampling** ([`crate::nearby`]): f on a 0.25 mm grid, but
+//!   only in the 2 mm squares the level could cross, by a bound on how fast
+//!   f changes carried up the graph (1 for distances, more under a twist or
+//!   a field), and there only of the parts near the square; the other nodes
+//!   take their square's side. Each crossing is then found on f itself.
 //! - **Cleaning:** the windows are opened by g/2, the wood cut back to a
 //!   wall where it's thinner and any loose piece bridged, as the field
 //!   families are, and points of wood where two grown parts overlap are
@@ -38,8 +38,9 @@
 //! Lengths are µm inside (the expression's mm are scaled on parsing); the
 //! piece is centred on (0, 0), the expression's y up the piece.
 
-use crate::field::{Grid, region};
+use crate::field::region;
 use crate::lace::{circle, round};
+use crate::nearby::{Part, Sampled};
 use crate::web::HOLE_MIN;
 use ll_core::bridge::{bridge_and_round, cut_back_thin};
 use ll_core::flatten::flatten;
@@ -387,176 +388,11 @@ pub fn parse(text: &str) -> Result<Node, ParseError> {
     Ok(n)
 }
 
-fn len2(p: (f64, f64)) -> f64 {
-    libm::hypot(p.0, p.1)
-}
-
-/// The polynomial smooth minimum over k (Quílez).
-fn smin(a: f64, b: f64, k: f64) -> f64 {
-    let h = (0.5 + 0.5 * (b - a) / k).clamp(0.0, 1.0);
-    b + (a - b) * h - k * h * (1.0 - h)
-}
-
+#[cfg(test)]
 impl Node {
     /// f at `p` (µm, y up), with `r_max` the reach the fields scale to.
-    pub fn eval(&self, p: (f64, f64), r_max: f64) -> f64 {
-        match self {
-            Node::Circle(r) => len2(p) - r,
-            Node::Box(w, h, r) => {
-                let (qx, qy) = (p.0.abs() - (w / 2.0 - r), p.1.abs() - (h / 2.0 - r));
-                len2((qx.max(0.0), qy.max(0.0))) + qx.max(qy).min(0.0) - r
-            }
-            Node::Polygon(n, r) => {
-                // Folded into one edge's sector: distance to that edge.
-                let a = core::f64::consts::TAU / f64::from(*n);
-                let ang = libm::atan2(p.1, p.0).rem_euclid(a) - a / 2.0;
-                let d = len2(p);
-                let (x, y) = (d * libm::cos(ang), d * libm::sin(ang));
-                let apothem = r * libm::cos(a / 2.0);
-                let half = r * libm::sin(a / 2.0);
-                let yc = y.clamp(-half, half);
-                let dist = len2((x - apothem, y - yc));
-                if x <= apothem {
-                    -(apothem - x).min(dist.max(apothem - x))
-                } else {
-                    dist
-                }
-            }
-            Node::Star(n, ro, ri) => {
-                // Folded into half a point's sector: distance to the edge
-                // from the tip (ro, 0) to the notch at angle π/n.
-                let a = core::f64::consts::PI / f64::from(*n);
-                let ang = libm::atan2(p.1, p.0).rem_euclid(2.0 * a);
-                let ang = if ang > a { 2.0 * a - ang } else { ang };
-                let d = len2(p);
-                let q = (d * libm::cos(ang), d * libm::sin(ang));
-                let tip = (*ro, 0.0);
-                let notch = (ri * libm::cos(a), ri * libm::sin(a));
-                let (ex, ey) = (notch.0 - tip.0, notch.1 - tip.1);
-                let (wx, wy) = (q.0 - tip.0, q.1 - tip.1);
-                let t = ((wx * ex + wy * ey) / (ex * ex + ey * ey)).clamp(0.0, 1.0);
-                let dist = len2((wx - t * ex, wy - t * ey));
-                // Inside when on the centre's side of the edge.
-                let side = ex * wy - ey * wx;
-                if side > 0.0 { -dist } else { dist }
-            }
-            Node::Line(a, b, w) => {
-                let (ex, ey) = (b.0 - a.0, b.1 - a.1);
-                let (vx, vy) = (p.0 - a.0, p.1 - a.1);
-                let l2 = ex * ex + ey * ey;
-                let t = if l2 > 0.0 {
-                    ((vx * ex + vy * ey) / l2).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                len2((vx - t * ex, vy - t * ey)) - w / 2.0
-            }
-            Node::Union(v) => v.iter().map(|n| n.eval(p, r_max)).fold(f64::MAX, f64::min),
-            Node::Intersect(v) => v.iter().map(|n| n.eval(p, r_max)).fold(f64::MIN, f64::max),
-            Node::Subtract(a, b) => a.eval(p, r_max).max(-b.eval(p, r_max)),
-            Node::Smooth(k, v) => {
-                let mut it = v.iter().map(|n| n.eval(p, r_max));
-                let first = it.next().unwrap_or(f64::MAX);
-                it.fold(first, |acc, d| smin(acc, d, *k))
-            }
-            Node::Ring(w, a) => a.eval(p, r_max).abs() - w / 2.0,
-            Node::Move(x, y, a) => a.eval((p.0 - x, p.1 - y), r_max),
-            Node::Turn(t, a) => {
-                let (c, s) = (libm::cos(*t), libm::sin(*t));
-                a.eval((c * p.0 + s * p.1, -s * p.0 + c * p.1), r_max)
-            }
-            Node::Scale(s, a) => a.eval((p.0 / s, p.1 / s), r_max) * s,
-            // The repeats take the nearest copy and its neighbours, so a copy
-            // reaching past its own sector or cell still unions exactly
-            // (folding alone would crease where it crosses).
-            Node::Mirror(a) => a.eval(p, r_max).min(a.eval((-p.0, p.1), r_max)),
-            Node::Polar(n, a) => {
-                let sector = core::f64::consts::TAU / f64::from(*n);
-                let ang = libm::atan2(p.1, p.0);
-                let k = libm::round(ang / sector);
-                let d = len2(p);
-                [-1.0, 0.0, 1.0]
-                    .iter()
-                    .map(|j| {
-                        let t = ang - (k + j) * sector;
-                        a.eval((d * libm::cos(t), d * libm::sin(t)), r_max)
-                    })
-                    .fold(f64::MAX, f64::min)
-            }
-            Node::Grid(dx, dy, a) => {
-                let (kx, ky) = (libm::round(p.0 / dx), libm::round(p.1 / dy));
-                let mut best = f64::MAX;
-                for i in [-1.0, 0.0, 1.0] {
-                    for j in [-1.0, 0.0, 1.0] {
-                        let q = (p.0 - dx * (kx + i), p.1 - dy * (ky + j));
-                        best = best.min(a.eval(q, r_max));
-                    }
-                }
-                best
-            }
-            Node::Twist(k, a) => {
-                let t = -k * len2(p);
-                let (c, s) = (libm::cos(t), libm::sin(t));
-                a.eval((c * p.0 - s * p.1, s * p.0 + c * p.1), r_max)
-            }
-            Node::Waves(k, spread, lambda) => {
-                let mut f = 0.0;
-                for i in 0..*k {
-                    let a = core::f64::consts::FRAC_PI_2
-                        + core::f64::consts::TAU * f64::from(i) / f64::from(*k);
-                    let r = if *k == 1 { 0.0 } else { *spread };
-                    let s = (r * libm::cos(a), r * libm::sin(a));
-                    f += libm::cos(core::f64::consts::TAU * len2((p.0 - s.0, p.1 - s.1)) / lambda);
-                }
-                // Negative on the crests (so they're the inside), about a
-                // distance near the zero level.
-                -f / f64::from(*k) * lambda / core::f64::consts::TAU
-            }
-            Node::Julia(c, size) => {
-                // ½·G/|∇G| estimates the distance to the set (to within a
-                // factor of 2 near it); 0 in the set.
-                let (g, grad) = crate::julia::potential((p.0 / size, p.1 / size), *c);
-                if g <= 0.0 || grad <= 0.0 {
-                    0.0
-                } else {
-                    0.5 * g / grad * size
-                }
-            }
-            Node::Chladni(n, m) => {
-                let h = r_max.max(1.0);
-                let (x, y) = ((p.0 + h) / (2.0 * h), (p.1 + h) / (2.0 * h));
-                let pi = core::f64::consts::PI;
-                let (a, b) = (f64::from(*n) * pi, f64::from(*m) * pi);
-                let f = libm::cos(a * x) * libm::cos(b * y) - libm::cos(b * x) * libm::cos(a * y);
-                f * 2.0 * h / (pi * f64::from((*n).max(*m)))
-            }
-        }
-    }
-
-    /// A bound on how fast f can change per µm (1 for a distance).
-    pub fn lipschitz(&self, r_max: f64) -> f64 {
-        match self {
-            Node::Circle(_)
-            | Node::Box(..)
-            | Node::Polygon(..)
-            | Node::Star(..)
-            | Node::Line(..) => 1.0,
-            Node::Union(v) | Node::Intersect(v) | Node::Smooth(_, v) => {
-                v.iter().map(|n| n.lipschitz(r_max)).fold(1.0, f64::max)
-            }
-            Node::Subtract(a, b) => a.lipschitz(r_max).max(b.lipschitz(r_max)),
-            Node::Ring(_, a)
-            | Node::Move(_, _, a)
-            | Node::Turn(_, a)
-            | Node::Scale(_, a)
-            | Node::Mirror(a)
-            | Node::Polar(_, a)
-            | Node::Grid(_, _, a) => a.lipschitz(r_max),
-            Node::Twist(k, a) => a.lipschitz(r_max) * libm::sqrt(1.0 + (k * r_max) * (k * r_max)),
-            // A field's gradient, scaled as in `eval`, reaches about 1 at
-            // its level and stays under 2 elsewhere.
-            Node::Waves(..) | Node::Chladni(..) | Node::Julia(..) => 2.0,
-        }
+    pub(crate) fn eval(&self, p: (f64, f64), r_max: f64) -> f64 {
+        Part::of(self, r_max).eval(p)
     }
 }
 
@@ -577,27 +413,18 @@ pub fn windows(
     cover: Option<&[Shape]>,
 ) -> Result<Vec<Shape>, OpError> {
     let fine = (f64::from(wall.min(gap)) / 10.0).clamp(150.0, 400.0);
-    let lip = shape.lipschitz(r_win);
-    let f = |x: f64, y: f64| {
-        if libm::hypot(x, y) > r_win {
-            f64::MAX
-        } else {
-            // The piece's y runs down; the expression's up.
-            shape.eval((x, -y), r_win) - level
-        }
-    };
-    let edge = r_win + 2.0 * fine;
-    let grid = Grid::sample_adaptive((-edge, -edge), (edge, edge), fine, 4, lip, f);
+    let field = Sampled::new(&Part::of(shape, r_win), level, r_win, fine);
+    let loops = field.grid.loops(0.0, Some(&|x, y| field.at(x, y)));
     let mut simplify = f64::from(tol);
-    let mut w = region(&grid.loops(0.0, Some(&f)), simplify)?;
+    let mut w = region(&loops, simplify)?;
     while w.iter().flatten().map(Vec::len).sum::<usize>() > MAX_NODES && simplify < 100.0 {
         simplify *= 2.0;
-        w = region(&grid.loops(0.0, Some(&f)), simplify)?;
+        w = region(&loops, simplify)?;
     }
     let disc = vec![flatten(&circle(0, 0, 2 * round(r_win), false), tol)];
     let w = boolean(&w, &[disc], Bool::Intersect)?;
     // Opened by g/2: no part of a hole narrower than g.
-    let rg = gap / 2 + 2 * tol;
+    let rg = gap / 2 + crate::tidy::past(tol);
     let w: Vec<Shape> = offset(&offset(&w, -rg, tol)?, rg, tol)?
         .into_iter()
         .filter(|s| total_area2(std::slice::from_ref(s)) / 2 >= HOLE_MIN)

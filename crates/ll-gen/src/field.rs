@@ -7,6 +7,8 @@
 //!   contour closes. Contours run with the region on their left, so outer
 //!   boundaries and the holes in them wind opposite ways and a non-zero
 //!   union of the loops is exactly the region.
+//! - **Refined:** where the field itself is at hand, each crossing is found
+//!   on it to within a thousandth of a step, mostly in two or three looks.
 //! - **Simplified:** each loop is thinned (Ramer–Douglas–Peucker, 10 µm)
 //!   before it's handed on.
 //!
@@ -70,17 +72,21 @@ impl Grid {
 
     /// `f` sampled as [`Grid::sample`] does at `step`, but finely only
     /// where its zero level could pass: first on a grid `coarse` steps
-    /// apart, then at `step` only in the coarse cells with a corner where
-    /// |f| ≤ L × the cell's diagonal (`lipschitz` = L bounds how fast f
-    /// changes per µm), or that straddle `f64::MAX` (outside). Elsewhere f
-    /// keeps one sign over the whole cell, so its fine nodes take the
-    /// first corner's value and the loops come out as a full sample's.
+    /// apart, then at `step` in those of its cells that the level may
+    /// cross, or that straddle `f64::MAX` (outside).
+    ///
+    /// Which those are follows from `bend`, the fastest f's slope changes in
+    /// any direction, per µm: in a cell of side h, f is within bend·h²/4 of
+    /// a blend of its corners, linear each way. Where all four are farther
+    /// than that from zero, and on one side of it, f keeps that side all
+    /// over the cell. Its fine nodes take the first corner's value, and the
+    /// loops come out as a full sample's.
     pub fn sample_adaptive(
         (x0, y0): (f64, f64),
         (x1, y1): (f64, f64),
         step: f64,
         coarse: usize,
-        lipschitz: f64,
+        bend: f64,
         f: impl Fn(f64, f64) -> f64,
     ) -> Self {
         let k = coarse.max(1);
@@ -88,7 +94,7 @@ impl Grid {
         let cstep = step * k as f64;
         let rough = Self::sample((x0, y0), (x1, y1), cstep, &f);
         let (nx, ny) = (rough.nx * k, rough.ny * k);
-        let reach = lipschitz.max(1e-9) * cstep * core::f64::consts::SQRT_2;
+        let reach = bend * cstep * cstep / 4.0;
         let mut v = vec![0.0; (nx + 1) * (ny + 1)];
         let mut done = vec![false; v.len()];
         let mut placed = vec![false; v.len()];
@@ -101,8 +107,9 @@ impl Grid {
                     rough.at(ci, cj + 1),
                 ];
                 let outside = corners.iter().filter(|c| **c >= f64::MAX).count();
-                let active = (outside > 0 && outside < 4)
-                    || corners.iter().any(|c| *c < f64::MAX && c.abs() <= reach);
+                let under = corners.iter().filter(|c| **c < -reach).count();
+                let over = corners.iter().filter(|c| **c > reach).count();
+                let active = (outside > 0 && outside < 4) || (under < 4 && over < 4);
                 for jj in 0..=k {
                     for ii in 0..=k {
                         let (i, j) = (ci * k + ii, cj * k + jj);
@@ -127,6 +134,62 @@ impl Grid {
             ny,
             step,
             v,
+        }
+    }
+
+    /// The same field with its sign turned about; outside stays outside.
+    pub(crate) fn turned_about(mut self) -> Self {
+        for v in &mut self.v {
+            if *v < f64::MAX {
+                *v = -*v;
+            }
+        }
+        self
+    }
+
+    /// A square grid of `cells` steps a side from `from`, outside all over:
+    /// for [`Grid::inside`] and [`Grid::set`] to fill where it isn't.
+    pub(crate) fn outside(from: (f64, f64), step: f64, cells: usize) -> Self {
+        Self {
+            x0: from.0,
+            y0: from.1,
+            nx: cells,
+            ny: cells,
+            step,
+            v: vec![f64::INFINITY; (cells + 1) * (cells + 1)],
+        }
+    }
+
+    /// The nodes from `lo` to `hi` (both included) are inside, but for those
+    /// already [`Grid::set`].
+    pub(crate) fn inside(&mut self, lo: (usize, usize), hi: (usize, usize)) {
+        let across = self.nx + 1;
+        for j in lo.1..=hi.1.min(self.ny) {
+            for v in &mut self.v[j * across + lo.0..=j * across + hi.0.min(self.nx)] {
+                if v.is_infinite() {
+                    *v = f64::NEG_INFINITY;
+                }
+            }
+        }
+    }
+
+    /// Samples `f` at the nodes from `lo` to `hi` (both included), but for
+    /// those already sampled.
+    pub(crate) fn set(
+        &mut self,
+        lo: (usize, usize),
+        hi: (usize, usize),
+        f: impl Fn(f64, f64) -> f64,
+    ) {
+        for j in lo.1..=hi.1.min(self.ny) {
+            for i in lo.0..=hi.0.min(self.nx) {
+                #[expect(clippy::cast_precision_loss, reason = "grid indices")]
+                let (x, y) = self.pos(i as f64, j as f64);
+                let v = &mut self.v[j * (self.nx + 1) + i];
+                if v.is_infinite() {
+                    *v = f(x, y);
+                }
+            }
         }
     }
 
@@ -212,8 +275,8 @@ impl Grid {
 
     /// The region {f ≤ t} as closed loops, µm, the region on each loop's
     /// left; nodes on the grid's border count as outside. With `refine`,
-    /// each crossing is found by bisection on the field itself rather than
-    /// by interpolation, so every vertex lies on the level to within a
+    /// each crossing is found on the field itself rather than by
+    /// interpolation, so every vertex lies on the level to within a
     /// thousandth of a step.
     pub fn loops(&self, t: f64, refine: Option<Refine<'_>>) -> Vec<Vec<(f64, f64)>> {
         type Key = (usize, usize, bool);
@@ -233,20 +296,13 @@ impl Grid {
             }
             let (fa, fb) = (self.at(a.0, a.1), self.at(b.0, b.1));
             match refine {
-                Some(f) => {
-                    // Bisection between the inside node and the outside one.
-                    let (mut lo, mut hi) = if fa <= t { (0.0, 1.0) } else { (1.0, 0.0) };
-                    for _ in 0..10 {
-                        let mid = 0.5 * (lo + hi);
-                        let p = at(mid);
-                        if f(p.0, p.1) <= t {
-                            lo = mid;
-                        } else {
-                            hi = mid;
-                        }
-                    }
-                    at(0.5 * (lo + hi))
-                }
+                Some(f) => at(passes(
+                    |s| {
+                        let p = at(s);
+                        f(p.0, p.1) - t
+                    },
+                    (fa - t, fb - t),
+                )),
                 None => {
                     let s = if (fb - fa).abs() < 1e-300 {
                         0.5
@@ -362,6 +418,77 @@ impl Grid {
     }
 }
 
+/// Where between 0 and 1 `f` passes zero, to within a thousandth. `ends` are
+/// its values at 0 and at 1, one above zero and one not.
+///
+/// Two or three looks where `f` is all but straight there, and never more
+/// than a dozen or so, whatever it's like: halving alone would take ten.
+fn passes(f: impl Fn(f64) -> f64, ends: (f64, f64)) -> f64 {
+    const CLOSE: f64 = 1.0 / 1024.0;
+    // Each end and its value, the one that isn't above zero first.
+    let (mut a, mut b): (Look, Look) = if ends.0 <= 0.0 {
+        ((0.0, ends.0), (1.0, ends.1))
+    } else {
+        ((1.0, ends.1), (0.0, ends.0))
+    };
+    // The end left behind last, and how much may be left after a look.
+    let (mut c, mut left) = (None, 4.0_f64);
+    loop {
+        let wide = b.0 - a.0;
+        if wide.abs() <= CLOSE {
+            return a.0 + chord(a, b) * wide;
+        }
+        // Where it should be, and a hair toward the farther end: so a good
+        // guess comes down just past the zero, and the next look brings the
+        // other end in to it.
+        let hair = 0.4 * CLOSE / wide.abs();
+        let s = c.and_then(|c| bend(a, b, c)).unwrap_or(chord(a, b));
+        let s = if s < 0.5 { s + hair } else { s - hair };
+        // Where the guesses are no good, what's left halves all the same,
+        // but for the two looks they had to begin with.
+        left *= 0.5;
+        let most = (left / wide.abs()).max(0.5);
+        let at = a.0 + s.clamp(1.0 - most, most) * wide;
+        let v = f(at);
+        if v <= 0.0 {
+            (c, a) = (Some(a), (at, v));
+        } else {
+            (c, b) = (Some(b), (at, v));
+        }
+    }
+}
+
+/// A place, and what a function is there.
+type Look = (f64, f64);
+
+/// Past any value of a field: outside the window, where there's none.
+const FAR: f64 = 1e300;
+
+/// How far from `a` to `b` a straight line through both passes zero; half
+/// way when one of them has no value.
+fn chord(a: Look, b: Look) -> f64 {
+    if a.1 < -FAR || b.1 > FAR {
+        0.5
+    } else {
+        a.1 / (a.1 - b.1)
+    }
+}
+
+/// The same for the curve through `a`, `b` and `c`, a place outside the two
+/// (the place as a parabola of the value). None if the values don't rise
+/// from each to the next, or the curve passes zero outside.
+fn bend(a: Look, b: Look, c: Look) -> Option<f64> {
+    let past = (c.0 - a.0) / (b.0 - a.0);
+    let before = past < 0.0 && c.1 < a.1 && c.1 > -FAR;
+    let after = past > 1.0 && c.1 > b.1 && c.1 < FAR;
+    if !(before || after) || a.1 < -FAR || b.1 > FAR {
+        return None;
+    }
+    let (p, q, r) = (a.1, b.1, c.1);
+    let s = (p * r) / ((q - p) * (q - r)) + past * (p * q) / ((r - p) * (r - q));
+    (s > 0.0 && s < 1.0).then_some(s)
+}
+
 /// `t`, or the nearest level to it at least `delta` from every value in
 /// `critical` (searched out to 40 steps of `delta`/4 either side; `t`
 /// itself if none is clear). A level through a saddle pinches two regions
@@ -446,19 +573,88 @@ mod tests {
 
     #[test]
     fn adaptive_sampling_gives_the_full_sample_s_loops() {
-        // A wavy disc, |∇f| ≤ about 1.6: the same region either way.
+        // Two waves across each other, seen through a round window: cells
+        // of every size, some of them all but touching.
+        let (a, b) = (3.1e-4, 1.9e-4);
+        let looks = core::cell::Cell::new(0_u32);
         let f = |x: f64, y: f64| {
-            libm::hypot(x, y) - 30_000.0 - 3_000.0 * libm::sin(5.0 * libm::atan2(y, x))
+            looks.set(looks.get() + 1);
+            if libm::hypot(x, y) > 48_000.0 {
+                return f64::MAX;
+            }
+            libm::sin(a * x + b * y) * libm::cos(a * y - b * x) + 0.01
         };
         let lo = (-50_000.0, -50_000.0);
         let hi = (50_000.0, 50_000.0);
-        let full = region(&Grid::sample(lo, hi, 250.0, f).loops(0.0, Some(&f)), 10.0).unwrap();
-        let fast = region(
-            &Grid::sample_adaptive(lo, hi, 250.0, 4, 1.7, f).loops(0.0, Some(&f)),
-            10.0,
-        )
-        .unwrap();
-        assert_eq!(full, fast);
+        let full = Grid::sample(lo, hi, 250.0, f);
+        let every = looks.replace(0);
+        // Neither wave's slope changes by more than a² + b² per µm.
+        let bend = 2.0 * (a * a + b * b);
+        for coarse in [1, 4, 8, 20] {
+            looks.set(0);
+            let fast = Grid::sample_adaptive(lo, hi, 250.0, coarse, bend, f);
+            if coarse == 4 {
+                assert!(looks.get() < every / 2, "{} of {every}", looks.get());
+            }
+            assert_eq!(full.loops(0.0, None).len(), fast.loops(0.0, None).len());
+            for (what, one, other) in [
+                ("below", &full, &fast),
+                (
+                    "above",
+                    &Grid::sample(lo, hi, 250.0, f).turned_about(),
+                    &Grid::sample_adaptive(lo, hi, 250.0, coarse, bend, f).turned_about(),
+                ),
+            ] {
+                let g = |x: f64, y: f64| {
+                    let v = f(x, y);
+                    if what == "above" && v < f64::MAX {
+                        -v
+                    } else {
+                        v
+                    }
+                };
+                assert_eq!(
+                    region(&one.loops(0.0, Some(&g)), 10.0).unwrap(),
+                    region(&other.loops(0.0, Some(&g)), 10.0).unwrap(),
+                    "{what}, {coarse} steps apart"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_zero_is_found_in_a_few_looks() {
+        use core::cell::Cell;
+        let looks = Cell::new(0_u32);
+        let mut most = 0;
+        // Straight, bent, kinked, all but flat to one side, and cut off at
+        // the window's edge; both ways round.
+        type F = fn(f64, f64) -> f64;
+        let shapes: [(F, u32); 5] = [
+            (|s, z| 250.0 * (s - z), 2),
+            (|s, z| (s - z) * (300.0 + 90.0 * s), 4),
+            (|s, z| ((s - z) * 40.0).max((s - z) * 250.0), 13),
+            (|s, z| if s > z { 1e-3 } else { 200.0 * (s - z) }, 13),
+            (|s, z| if s > z { f64::MAX } else { -3.0 }, 13),
+        ];
+        for (f, few) in shapes {
+            for k in 1..100 {
+                let z = f64::from(k) / 100.0;
+                for back in [false, true] {
+                    looks.set(0);
+                    let g = |s: f64| {
+                        looks.set(looks.get() + 1);
+                        f(if back { 1.0 - s } else { s }, z)
+                    };
+                    let at = passes(g, (g(0.0), g(1.0)));
+                    let at = if back { 1.0 - at } else { at };
+                    assert!((at - z).abs() <= 1.0 / 1024.0, "{at} for {z}");
+                    assert!(looks.get() - 2 <= few, "{} looks for {z}", looks.get() - 2);
+                    most = most.max(looks.get() - 2);
+                }
+            }
+        }
+        assert!(most > 3, "the hard ones take longer");
     }
 
     #[test]

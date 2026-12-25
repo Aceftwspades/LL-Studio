@@ -71,7 +71,7 @@ impl CheckerSpec {
     /// The warp used, clamped for this pitch, wall, gap and corner radius.
     pub fn warp(&self, min_gap: i32, tol: i32) -> Warp {
         let r_out = f64::from(self.diameter / 2 - self.rim);
-        let rc = f64::from(self.corner.max(min_gap / 2 + 2 * tol));
+        let rc = f64::from(self.corner.max(min_gap / 2 + crate::tidy::past(tol)));
         let need = f64::from(self.wall + min_gap) + 2.0 * rc;
         Warp::Bulge {
             k: f64::from(self.bulge_milli) / 1000.0,

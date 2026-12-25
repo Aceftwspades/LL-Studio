@@ -979,7 +979,7 @@ mod tests {
         );
     }
 
-    const STACK_GOLDEN: &str = "5c2810660c43929f";
+    const STACK_GOLDEN: &str = "c1c739732f54f660";
 
     #[test]
     fn kerf_differs_by_axis() {

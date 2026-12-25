@@ -98,12 +98,14 @@ fn reflect(z: C, a: C, b: C) -> C {
     from_centre(e.mul(to_centre(z, a).conj()), a)
 }
 
-/// Points along the geodesic from `a` to `b` (without `b`).
-fn geodesic(a: C, b: C, n: u32) -> Vec<C> {
-    let tb = to_centre(b, a);
-    (0..n)
-        .map(|k| from_centre(tb.scale(f64::from(k) / f64::from(n)), a))
-        .collect()
+/// Points along the geodesic from `a` to `b` (without `b`) in a disc of
+/// radius `r` µm.
+fn geodesic(a: C, b: C, r: f64) -> Vec<(f64, f64)> {
+    let middle = from_centre(to_centre(b, a).scale(0.5), a);
+    let at = |c: C| (c.0 * r, c.1 * r);
+    let mut pts = crate::sides::arc_through(at(a), at(middle), at(b));
+    pts.pop();
+    pts
 }
 
 /// A tile: its centre and corners.
@@ -167,8 +169,8 @@ fn tiles(p: u32, q: u32, turn: f64, smallest: f64, cap: usize) -> Vec<Tile> {
 }
 
 #[expect(clippy::cast_possible_truncation, reason = "µm on a piece")]
-fn pt(c: C, r: f64) -> Point {
-    Point::new((c.0 * r).round() as i32, (c.1 * r).round() as i32)
+fn pt(p: (f64, f64)) -> Point {
+    Point::new(p.0.round() as i32, p.1.round() as i32)
 }
 
 /// The tiling's holes.
@@ -190,8 +192,8 @@ pub fn holes(spec: &Spec, min_gap: i32, grain: &Grain, tol: i32) -> Result<Vec<S
     for t in tiles(p, q, turn, smallest, 4_000) {
         let n = t.corners.len();
         let mut ring: Vec<Point> = (0..n)
-            .flat_map(|e| geodesic(t.corners[e], t.corners[(e + 1) % n], 10))
-            .map(|c| pt(c, r))
+            .flat_map(|e| geodesic(t.corners[e], t.corners[(e + 1) % n], r))
+            .map(pt)
             .collect();
         ring.dedup();
         if ll_core::flatten::area2(&ring) < 0 {

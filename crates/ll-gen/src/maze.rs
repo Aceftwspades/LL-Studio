@@ -39,61 +39,43 @@ fn pt(x: f64, y: f64) -> Point {
     Point::new(x.round() as i32, y.round() as i32)
 }
 
-/// A disc of radius `r` at (x, y), 16-gon.
-fn disc(x: f64, y: f64, r: f64) -> Shape {
-    vec![
-        (0..16)
-            .map(|k| {
-                let a = core::f64::consts::TAU * f64::from(k) / 16.0;
-                pt(x + r * libm::cos(a), y + r * libm::sin(a))
-            })
-            .collect(),
-    ]
+/// Points round (x, y), `r` from it: half a turn from angle `from` on.
+fn end(x: f64, y: f64, r: f64, from: f64) -> impl Iterator<Item = Point> {
+    let n = crate::sides::of_arc(r, core::f64::consts::PI);
+    (0..=n).map(move |k| {
+        let a = from + core::f64::consts::PI * f64::from(k) / f64::from(n);
+        pt(x + r * libm::cos(a), y + r * libm::sin(a))
+    })
 }
 
 /// A band `w` wide along the arc of radius `r` from angle `a0` to `a1`,
 /// with round ends.
-fn arc_band(r: f64, a0: f64, a1: f64, w: f64) -> Vec<Shape> {
+fn arc_band(r: f64, a0: f64, a1: f64, w: f64) -> Shape {
     let h = w / 2.0;
-    let n = (((a1 - a0).abs() * r / 1_500.0).ceil()).max(2.0);
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a few hundred"
-    )]
-    let n = n as u32;
-    let at = |k: u32, rr: f64| {
-        let a = a0 + (a1 - a0) * f64::from(k) / f64::from(n);
-        pt(rr * libm::cos(a), rr * libm::sin(a))
+    let n = crate::sides::of_arc(r + h, a1 - a0);
+    let along = |rr: f64| {
+        (1..n).map(move |k| {
+            let a = a0 + (a1 - a0) * f64::from(k) / f64::from(n);
+            pt(rr * libm::cos(a), rr * libm::sin(a))
+        })
     };
-    let mut ring: Vec<Point> = (0..=n).map(|k| at(k, r + h)).collect();
-    ring.extend((0..=n).rev().map(|k| at(k, r - h)));
-    if ll_core::flatten::area2(&ring) < 0 {
-        ring.reverse();
-    }
-    vec![
-        vec![ring],
-        disc(r * libm::cos(a0), r * libm::sin(a0), h),
-        disc(r * libm::cos(a1), r * libm::sin(a1), h),
-    ]
+    let round = |a: f64, from: f64| end(r * libm::cos(a), r * libm::sin(a), h, from);
+    let mut ring: Vec<Point> = along(r + h).collect();
+    ring.extend(round(a1, a1));
+    ring.extend(along(r - h).rev());
+    ring.extend(round(a0, a0 + core::f64::consts::PI));
+    vec![ring]
 }
 
 /// A band `w` wide along the ray at angle `a` from radius `r0` to `r1`,
 /// with round ends.
-fn ray_band(a: f64, r0: f64, r1: f64, w: f64) -> Vec<Shape> {
+fn ray_band(a: f64, r0: f64, r1: f64, w: f64) -> Shape {
     let h = w / 2.0;
     let (c, s) = (libm::cos(a), libm::sin(a));
-    let (nx, ny) = (-s * h, c * h);
-    let mut ring = vec![
-        pt(r0 * c + nx, r0 * s + ny),
-        pt(r1 * c + nx, r1 * s + ny),
-        pt(r1 * c - nx, r1 * s - ny),
-        pt(r0 * c - nx, r0 * s - ny),
-    ];
-    if ll_core::flatten::area2(&ring) < 0 {
-        ring.reverse();
-    }
-    vec![vec![ring], disc(r0 * c, r0 * s, h), disc(r1 * c, r1 * s, h)]
+    let side = core::f64::consts::FRAC_PI_2;
+    let mut ring: Vec<Point> = end(r1 * c, r1 * s, h, a - side).collect();
+    ring.extend(end(r0 * c, r0 * s, h, a + side));
+    vec![ring]
 }
 
 /// The cells per ring, innermost first, for rings `width` apart from
@@ -191,7 +173,7 @@ pub fn holes(spec: &Spec, min_gap: i32) -> Result<Vec<Shape>, String> {
         for j in 0..c {
             // Radial wall after cell j (to j + 1).
             if !passage(id(k, j), id(k, (j + 1) % c)) {
-                walls.extend(ray_band(
+                walls.push(ray_band(
                     step * f64::from(j + 1),
                     r_of(k),
                     r_of(k + 1),
@@ -207,7 +189,7 @@ pub fn holes(spec: &Spec, min_gap: i32) -> Result<Vec<Shape>, String> {
                 passage(id(k, j), id(k - 1, j / ratio))
             };
             if !inner_open {
-                walls.extend(arc_band(
+                walls.push(arc_band(
                     r_of(k),
                     step * f64::from(j),
                     step * f64::from(j + 1),
@@ -217,8 +199,8 @@ pub fn holes(spec: &Spec, min_gap: i32) -> Result<Vec<Shape>, String> {
         }
     }
     // The outer wall: the rim's inner edge.
-    walls.extend(arc_band(r_of(n.len()), 0.0, tau / 2.0, wall));
-    walls.extend(arc_band(r_of(n.len()), tau / 2.0, tau, wall));
+    walls.push(arc_band(r_of(n.len()), 0.0, tau / 2.0, wall));
+    walls.push(arc_band(r_of(n.len()), tau / 2.0, tau, wall));
     let walls = boolean(&walls, &[], Bool::Union).map_err(geometry)?;
     // Closed by a hair: where a band's chord meets another band's side the
     // union leaves voids of a few dozen µm², which aren't passages.
@@ -229,20 +211,8 @@ pub fn holes(spec: &Spec, min_gap: i32) -> Result<Vec<Shape>, String> {
     )
     .map_err(geometry)?;
     // To the outer wall's centre line: its outer half is the rim's.
-    let window = disc_n(f64::from(spec.radius));
+    let window = crate::tidy::circle(f64::from(spec.radius));
     boolean(&[window], &walls, Bool::Difference).map_err(geometry)
-}
-
-/// A fine disc (256-gon) of radius `r` about the origin.
-fn disc_n(r: f64) -> Shape {
-    vec![
-        (0..256)
-            .map(|k| {
-                let a = core::f64::consts::TAU * f64::from(k) / 256.0;
-                pt(r * libm::cos(a), r * libm::sin(a))
-            })
-            .collect(),
-    ]
 }
 
 #[cfg(test)]
@@ -263,7 +233,7 @@ mod tests {
         assert_eq!(h.len(), 1, "{}", h.len());
         // The walls with the rim are one piece: the disc less the holes,
         // inside a wider ring, is connected.
-        let rim = disc_n(95_000.0);
+        let rim = crate::tidy::circle(95_000.0);
         let wood = boolean(&[rim], &h, Bool::Difference).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(wood.len(), 1);
         // Too many rings for the room is said.
@@ -290,7 +260,7 @@ mod tests {
                         seed,
                     };
                     let h = holes(&spec, gap).unwrap_or_else(|e| unreachable!("{e}"));
-                    let rim = disc_n(f64::from(radius) + 18_000.0);
+                    let rim = crate::tidy::circle(f64::from(radius) + 18_000.0);
                     let wood = boolean(&[rim], &h, Bool::Difference)
                         .unwrap_or_else(|e| unreachable!("{e}"));
                     let narrow = ll_core::validate::min_gap(&wood, gap, 10)

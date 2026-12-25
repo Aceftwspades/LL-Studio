@@ -8,5 +8,6 @@ pub mod compose;
 pub mod finalize;
 pub mod flatten;
 pub mod geom;
+mod moved;
 pub mod ops;
 pub mod validate;

@@ -28,5 +28,5 @@ Status: complete, 2026-11-22 (owner-reported specs; M0 T10).
 ## Benchmarks (M0 T10)
 | Bench | Kind | What | Result |
 |---|---|---|---|
-| `ll-core/benches/gate.rs` `inset_lace_100` | gungraun gate (CI, > 10% fails) | integer inset of a 260 mm layer with 100 hexagonal holes | 3,308,955 instructions (Linux, valgrind; cloud container) |
-| `ll-core/benches/budget.rs` `inset_lace_2000_holes` | criterion budget | the same with 2,000 holes | 9.1 ms median on the **cloud container** (indicative only; re-measure on this machine at M1 exit) |
+| `ll-core/benches/gate.rs` `inset_lace_100` | gungraun gate (CI, > 10% fails) | `ll_core::ops::offset` of a 260 mm layer with 100 hexagonal holes, −1 mm, tidied (until M12 the library's bare outline: 3,308,955 instructions) | the perf job of the next pull request records it |
+| `ll-core/benches/budget.rs` `inset_lace_2000_holes` | criterion budget | the same with 2,000 holes | 22 ms median on the **cloud container** (25 Dec 2026; best 17 ms, where M11's `offset` took 30. Indicative only; re-measure on this machine) |

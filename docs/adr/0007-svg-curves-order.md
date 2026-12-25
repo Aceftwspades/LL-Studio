@@ -14,3 +14,8 @@
   4. **Order:** the SVG element order **is** the cut order (front sheet first; holes before outlines; release cuts last). LightBurn optimisation must stay off, which the "Cut it" panel states.
   5. **Engrave fill:** colour 00 relies on LightBurn layer 00 being set to **Fill**. The owner sets up layers himself (no template, 2026-11-22). The SVG still writes `fill` for viewers, but the app never assumes it, and the "Cut it" panel reminds once.
 - **Consequences:** the M1 biarc refit is worth building, because arcs are the primary output. The T3 writer and linter follow points 1–4. The "Cut it" reminder carries point 5. Node counts stay low, which also helps GRBL streaming.
+
+## Update (2026-12-25): arcs are fitted through the wobble
+- **Where lines cross, points are rounded to a 10 µm grid,** so a smooth curve's points lie a few µm to either side of it, and now and then it bends the other way. The fitting used to stop there: a guilloche layer came out as 2,678 short pieces.
+- **Now an arc is the one that passes nearest to all the points of its run,** through the first and the last, whichever way single sides bend. It's accepted as before: checked as written, within the tolerance + 1 µm of every point and twice the tolerance + 1 µm of every side. The same layer is 733 pieces.
+- **Curves are drawn finely enough for it.** Arcs with a fixed number of sides had facets up to 60 µm deep, which no arc within tolerance fits. `ll_gen::sides` gives each curve as many sides as keep it within 5 µm.

@@ -156,15 +156,15 @@ Layer index grows toward the **front**; `i+1` is in front of `i`.
 |---|---|---|---|---|---|---|---|
 | S1 | ResolveProfiles | stack | profile content, measured board thickness, grain axis | `ResolvedSetup`: per layer role and **op class (inner / release)** kerf_top/kerf_bottom, **per machine axis (x/y)**, char_halo, w_e, g_e, neck k/p/L0 and **grain factor a**, rho_max, halo; profile issues (unsupported op, LED current) | inline | ✓ | — |
 | S2 | Arrange | layer × band | S1, band params, scope seed, **LOD** | noded arrangement + faces | interactive | **pin** | per band |
-| S3 | Compose | layer | S2 of its bands, layer params, LOD | `LayerGeom` (C0–C4) | interactive | **pin** | per step |
+| S3 | Compose | layer | S2 of its bands, layer params, LOD; **S3(i+1)** only for a layer that bridges loose pieces or has a back texture (both keep behind the wood in front) | `LayerGeom` (C0–C4) | interactive | **pin** | per step |
 | S4 | Clean | layer | S3, S1, LOD | cleaned geometry (suspect zones only) + Info issues | interactive | **pin** | per suspect tile |
-| S5 | Cover | layer | **S7(j) for every j > i**, assembly, gap per layer pair, viewing angle θ, LOD | **U_i** = ⋃_{j>i} M_j (reveal) and **H_i** = ⋃_{j>i} erode(M_j, d_ij·tanθ) (hidden area; = U_i when glued). H_i is computed **non-recursively** from each S7(j): eroding a union over-estimates the hidden area | interactive | ✓ | per layer |
-| S6 | Construct | layer | S4(i), **S5(i)** (U_i for spokes, **H_i for labels and pins**), S1, `MakeOptions`, LOD | rims, spokes, labels, registration pins, jig, tabs, tagged **`exact`**; **validated, never cleaned**; Hard issues at failed features | interactive | ✓ | per feature |
-| S7 | Finalize | layer | S3, **S6 feature content** (ADR-0008), S1, LOD | **M_i, the written geometry**: refit/simplify/snap (per ADR-0007) for generated contours; **`exact` construction features are only snapped**; pass-through at coarse LOD | interactive | **pin** | per contour batch |
-| S8 | Reveal | layer | S7(i), S5(i) | V_i = M_i \ U_i | background | ✓ | per tile |
+| S5 | Cover | layer | S3(i), S6(i), **S7(j) for every j > i** with its depth d_ij (the gaps and sheets between; 0 when glued) | an issue for each spacer, pin and number of layer i that isn't on its wood, or not out of sight. Hidden is what ⋃_{j>i} erode(M_j, d_ij·tan θ) covers, θ = 30° to the side. Each M_j on its own: eroding a union over-estimates the hidden area. Worked out **round the features only**: grown by d_ij·tan θ, less M_j, and what's open of that grown back, so a layer's lace is never eroded | background | ✓ | per layer |
+| S6 | Construct | layer | the outline, and what goes on this layer (`MakeOptions`, assembly) | where spacers, registration pins and the number go, tagged **`exact`**. It follows from the outline alone, so no edit of a pattern moves them; **validated (S5), never cleaned** | interactive | ✓ | per feature |
+| S7 | Finalize | layer | S3, S6, LOD | **M_i, the written geometry**: refit/simplify/snap (per ADR-0007) for generated contours; **`exact` construction features are only snapped**; pass-through at coarse LOD | interactive | **pin** | per contour batch |
+| S8 | Reveal | layer | S7(i), **S8(i+1)**, the outline | what the layers from the front to this one leave open: O_i = O_{i+1} \ M_i, and O of the front = the front window. What layer i covers of O_{i+1} is what shows of it: a note if that's under 5 % of the window | background | ✓ | per layer |
 | S9 | ValidateQuick | layer | S7, S1, analytic reveal per operator | issues (interactive budget) | interactive | ✗ | per check |
 | S10 | ValidateFull | layer × tile | **standard key formula** with the clipped S7/S8 **tile content hash** as its upstream input, plus S1 key, layer role, validator params, halo | width/gap, reveal, neck (grain-aware), density issues | background | ✓ (tile) | per tile |
-| S10b | ValidateLayer | layer | S7, S1, LOD = Full | whole-layer checks: **connectivity** (single sheet), duplicates, open paths, label-in-hidden-area, fit features, glue-grain alignment | background | ✓ | per check |
+| S10b | ValidateLayer | layer | S7, S1, LOD = Full | whole-layer checks: **connectivity** (single sheet), duplicates, open paths, fit features, glue-grain alignment | background | ✓ | per check |
 | S11 | Glue | layer pair (i, i+1) | S7(i), S7(i+1) (S1 not needed: the squeeze, reach and share are constants in its key) | glue zones + issues | background | ✓ | per pair |
 | S12 | Nest | stack | all S7, stock (with grain axis), S1 | sheets (rotation 0/180° only on grain-directional stock, so grain angles are known before nesting) + fit issues | background | ✓ | per iteration |
 | S13 | Export | stack | S12, S7, **the complete Full-LOD issue set** (below), acks, adapter | file bytes (via `ll-export`) + **writer/linter issues on the final bytes** | background | ✗ | per file |
@@ -176,24 +176,21 @@ Layer index grows toward the **front**; `i+1` is in front of `i`.
   - The stage key is computed **from that same struct**, with upstream outputs replaced by their keys. A stage cannot reach the `Document` any other way.
   - The **key-completeness property test** mutates each model field F and asserts that the key changes for **every stage whose `Inputs` (transitively) contain F, and no others**. Fields tagged `#[non_geometric]` (paint colour, project name) change no key.
 - **Acyclic by construction.**
-  - S2–S4 of a layer depend only on its own params, profiles, seed and LOD.
-  - S5 reads only front layers' S7, and S6–S8 read S5, so the dependency always points forward. Labels and pins use H_i (front coverage), never their own layer's geometry.
+  - S2, S4 and S6 of a layer depend only on its own params, the outline, profiles, seed and LOD. S3 may read the S3 of the layer in front.
+  - S5 and S8 read only layers in front, and nothing that's cut reads S5 or S8 back: they only make issues.
   - Composer operators are parameterised by layer index only.
   - A unit test asserts the stage DAG has no cycle [D].
 - **Export gate (S13):**
-  - **Runs only when:** S13 runs only at **Full LOD**, when the **complete Full-LOD issue set for the current rev** is in. That set is S1 ∪ S4 ∪ S6 ∪ S9 ∪ S10 (all tiles) ∪ S10b ∪ S11 (all pairs) ∪ S12. It also needs zero Hard issues, every Advisory acked, and a project format that is not newer than the app (§10).
+  - **Runs only when:** S13 runs only at **Full LOD**, when the **complete Full-LOD issue set for the current rev** is in. That set is S1 ∪ S3 ∪ S4 ∪ S5 ∪ S8 ∪ S9 ∪ S10 (all tiles) ∪ S10b ∪ S11 (all pairs) ∪ S12. It also needs zero Hard issues, every Advisory acked, and a project format that is not newer than the app (§10).
   - **Final-bytes check:** after writing, the linter runs on the final bytes; any Hard result discards the files.
   - **When blocked:** S13 returns `ExportBlocked { reasons }`, which the UI turns into the "why" message.
   - **Inputs:** it never reads results loaded from disk (§10).
   - **Version data** goes only into `exports.ron` and the assembly-sheet footer, **never into SVG bytes**. The `exports.ron` hash covers the SVG bytes only, so a release doesn't trigger false "geometry changed" banners.
 - **Tile reuse:** S10's upstream input is a content hash of the clipped tile geometry (≈ 0.2 µs per key plus GB/s throughput [✓]), the sanctioned exception to "never hash geometry" [D]. Hashing runs in a worker (§5).
 - **Invalidation is derived, never hand-written** (`invalidate.rs`; `cargo xtask invalidation-report` prints it). For example, a band re-roll on layer i recomputes:
-  - S2(band) → S3–S4(i) → S6–S7(i) → S8(i);
-  - then **for every layer behind i, front to back**: S5 → S6 → S7 → S8 (their coverage changed, so their spokes, labels and pins move);
-  - S9 and S14 for every affected layer; in the background, S10 tiles, S10b, S11 pairs and S12.
-- **Serial chain cost:** the chain is serial, so a front-layer edit costs Σ over the layers behind of (S5 + S6 + S7).
-  - M1 measures it, and a **7-layer chain latency budget** is added to ENGINEERING §7.1 from that measurement.
-  - Early cutoff (skipping downstream work when the U_i content is unchanged) is allowed only through an ADR. **ADR-0008** adds the one cutoff so far: S7 is keyed on S6's feature *content*, so a cover change that moves no feature stops at that layer's S6. S5 is cached per (layer, front layer) erosion. Measured: a 7-layer front edit 0.36 s Coarse / 0.71 s Full, down from 1.0 / 2.5 s.
+  - S2(band) → S3–S4(i) → S7(i) → S9 and S14(i), and nothing of any other layer. The one exception: S3 of the layer behind, if that bridges loose pieces or has a back texture;
+  - at Full LOD, in the background: S10 tiles and S10b of layer i, S5 and S8 of layer i and of every layer behind it, its S11 pairs, and S12.
+- **No layer waits for another before it's written** (since M12; ADR-0008's update), so an edit costs its own layer, whichever it is. At Full LOD the S8s are the only chain left, one boolean a layer. The bench `chain` measures an edit to the front of seven (budget in ENGINEERING §7.1): 26 ms Coarse and 0.28 s Full, down from 1.0 and 2.5 s at M1.
 
 ## 5. Threads (ADR-0004)
 ```
@@ -236,6 +233,7 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
 - **The coordinator owns the cache; workers never touch it.**
   - The coordinator schedules a stage only when all inputs are present (topological order), passes the inputs as `Arc`s, and inserts the outputs.
   - The cache has no locks, so it can't be poisoned [✓ the round-15 deadlock is designed out].
+  - **Beside it, `ll_gen::recent` keeps the last few results of the slowest steps inside a pattern** (a reaction–diffusion field, a relief's land), so the layers of a piece share one instead of each making it. Each is a pure function of its key: nobody can tell a result that was kept from one made again. The shelf has a lock of its own, held only to find an entry, and a panic while one is made leaves it to be made again.
 - **Panics** [✓ behaviour verified]:
   - **Workers:** `catch_unwind` inside every `pool.spawn` closure; the panic comes back as `Msg::Done(job, Err(Panicked))`. A pool `panic_handler` logs as a backstop.
   - **Coordinator:** each message is handled inside `catch_unwind(AssertUnwindSafe(|| handle(&mut state, msg)))`. On panic:

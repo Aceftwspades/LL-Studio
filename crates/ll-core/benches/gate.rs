@@ -15,18 +15,14 @@
 mod common;
 
 use gungraun::{library_benchmark, library_benchmark_group, main};
-use i_overlay::mesh::int::outline::offset::IntOutlineOffset;
-use i_overlay::mesh::int::style::IntOutlineStyle;
 use std::hint::black_box;
 
-// Integer inset of a 100-hole lace layer by half a 2 mm wall (bevel joins):
-// the M1 face-inset hot path. (gungraun rejects doc comments here.)
+// Inset of a 100-hole lace layer by half a 2 mm wall. (gungraun rejects doc
+// comments here.)
 #[library_benchmark]
 fn inset_lace_100() -> usize {
     let layer = common::lace(260_000, 10, 10);
-    let out = black_box(&layer)
-        .outline(&IntOutlineStyle::new(-1_000))
-        .unwrap_or_default();
+    let out = ll_core::ops::offset(black_box(&[layer]), -1_000, 10).unwrap_or_default();
     black_box(out.len())
 }
 

@@ -39,6 +39,7 @@
 
 use crate::field::{Grid, region};
 use crate::lace::{circle, round};
+use crate::tidy::past;
 use crate::web::HOLE_MIN;
 use ll_core::arrange::faces::{Face, faces};
 use ll_core::arrange::snap::{Path, node};
@@ -141,6 +142,28 @@ pub fn potential(z: (f64, f64), c: (f64, f64)) -> (f64, f64) {
         scale *= 2.0;
     }
     (0.0, 0.0)
+}
+
+/// The potential G at z where it's at least `least`; where it's less, 0, as
+/// soon as that's certain. (An orbit still within 2 of the middle after n
+/// steps has G < 0.92/2ⁿ, |c| being at most 2, so a point in the set or close
+/// to it takes a dozen steps rather than [`ITER`].)
+fn potential_from(z: (f64, f64), c: (f64, f64), least: f64) -> f64 {
+    let (mut x, mut y) = z;
+    let mut scale = 1.0_f64;
+    for _ in 0..ITER {
+        let r2 = x * x + y * y;
+        if r2 > BAIL2 {
+            let g = 0.5 * libm::log(r2) / scale;
+            return if g < least { 0.0 } else { g };
+        }
+        if r2 <= 4.0 && scale * least > 0.92 {
+            return 0.0;
+        }
+        (x, y) = (x * x - y * y + c.0, 2.0 * x * y + c.1);
+        scale *= 2.0;
+    }
+    0.0
 }
 
 /// Where the plane sits on the piece.
@@ -322,18 +345,22 @@ fn grid_step(wall: i32, gap: i32) -> f64 {
 }
 
 /// G sampled finely over the box round {G ≤ t} inside radius `r` (found by
-/// a coarse pass); none if nothing there is that low.
+/// a coarse pass), to contour at levels from `least` to `t`; none if nothing
+/// there is that low.
 fn sample(
     view: &View,
-    t: f64,
+    (least, t): (f64, f64),
     r: f64,
     step: f64,
 ) -> Option<(Grid, impl Fn(f64, f64) -> f64 + Copy + '_)> {
+    // Its own value for a good way below the lowest level, so that the place
+    // where it passes that is found in a few looks.
+    let known = 0.1 * least;
     let f = move |x: f64, y: f64| {
-        if libm::hypot(x, y) > r {
+        if x * x + y * y > r * r {
             f64::MAX
         } else {
-            view.g((x, y))
+            potential_from(view.to_plane((x, y)), view.c, known)
         }
     };
     let coarse = 8.0 * step;
@@ -365,10 +392,10 @@ fn no_specks(shapes: Vec<Shape>, tol: i32) -> Vec<Shape> {
         .collect()
 }
 
-/// A window cleaned to the rules: opened by g/2 (+ 2·tol), closed by w/2,
-/// opened again; islands go with the hole.
+/// A window cleaned to the rules: opened by g/2 (and a little more:
+/// [`past`]), closed by w/2, opened again; islands go with the hole.
 fn clean(w: &[Shape], wall: i32, gap: i32, tol: i32) -> Result<Vec<Shape>, OpError> {
-    let (rg, rw) = (gap / 2 + 2 * tol, wall / 2);
+    let (rg, rw) = (gap / 2 + past(tol), wall / 2);
     let open = |s: &[Shape], r: i32| -> Result<Vec<Shape>, OpError> {
         offset(&no_specks(offset(s, -r, tol)?, tol), r, tol)
     };
@@ -395,7 +422,7 @@ pub fn window(
     tol: i32,
 ) -> Result<Vec<Shape>, OpError> {
     let step = grid_step(wall, gap);
-    let Some((grid, f)) = sample(view, level, r_win, step) else {
+    let Some((grid, f)) = sample(view, (level, level), r_win, step) else {
         return Ok(Vec::new());
     };
     let w = region(&grid.loops(level, Some(&f)), f64::from(tol))?;
@@ -418,7 +445,7 @@ pub fn set_holes(
     tol: i32,
 ) -> Result<Opened, OpError> {
     let step = grid_step(wall, gap);
-    let Some((grid, f)) = sample(view, SET_LEVEL, r_win, step) else {
+    let Some((grid, f)) = sample(view, (SET_LEVEL, SET_LEVEL), r_win, step) else {
         return Ok(Opened::default());
     };
     let k = region(&grid.loops(SET_LEVEL, Some(&f)), f64::from(tol))?;
@@ -573,7 +600,8 @@ pub fn web(
         }
     };
     push(disc(r_win, tol).remove(0), true, &mut paths);
-    if let Some((grid, f)) = sample(view, outer, r_win, step) {
+    let least = spec.levels.iter().copied().fold(outer, f64::min);
+    if let Some((grid, f)) = sample(view, (least, outer), r_win, step) {
         for &t in &spec.levels {
             for shape in region(&grid.loops(t, Some(&f)), f64::from(tol))? {
                 for ring in shape {
@@ -669,6 +697,36 @@ mod tests {
         // Far out, G ≈ log|z|.
         let far = potential((1000.0, 0.0), c).0;
         assert!((far - libm::log(1000.0)).abs() < 0.01, "{far}");
+    }
+
+    #[test]
+    fn stopping_early_tells_the_same_of_every_level() {
+        let mut rng = ll_model::rng::Rng::new(11);
+        let (mut under, mut over) = (0, 0);
+        for (name, x, y) in PRESETS {
+            let c = c_of((x, y));
+            for _ in 0..4_000 {
+                let z = (rng.range_f64(-2.2, 2.2), rng.range_f64(-2.2, 2.2));
+                let g = potential(z, c).0;
+                for least in [SET_LEVEL, 1e-4, 0.03, 0.6] {
+                    let quick = potential_from(z, c, least);
+                    if g < least {
+                        under += 1;
+                        assert!(quick <= 0.0, "{name} {z:?}: {quick}, not under {least}");
+                    } else {
+                        over += 1;
+                        assert!(
+                            (quick / g - 1.0).abs() < 1e-12,
+                            "{name} {z:?}: {quick}, {g}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            under > 10_000 && over > 10_000,
+            "{under} under, {over} over"
+        );
     }
 
     #[test]

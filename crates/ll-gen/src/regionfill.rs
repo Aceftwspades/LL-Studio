@@ -33,9 +33,9 @@ pub enum Pattern {
     Bricks,
     /// Hexagons.
     Honeycomb,
-    /// Squares turned 45°.
+    /// Diamonds, sharp at 60°, like a harlequin's.
     Diamonds,
-    /// Rows of crescents, like fish scales.
+    /// Rows of fish scales.
     Scales,
     /// Every other square of a grid.
     Checks,
@@ -124,21 +124,30 @@ fn string(r: f64, a: f64, b: f64, bend: f64) -> Vec<P> {
     let p = (r * libm::cos(a), r * libm::sin(a));
     let q = (r * libm::cos(b), r * libm::sin(b));
     let (dx, dy) = (q.0 - p.0, q.1 - p.1);
-    let pi = core::f64::consts::PI;
-    (0..=48)
+    let whole = core::f64::consts::TAU;
+    let n = crate::sides::of_curve(libm::hypot(dx, dy) * bend.abs() * whole * whole);
+    (0..=n)
         .map(|s| {
-            let t = f64::from(s) / 48.0;
-            let w = bend * libm::sin(2.0 * pi * t);
+            let t = f64::from(s) / f64::from(n);
+            let w = bend * libm::sin(whole * t);
             (p.0 + dx * t - dy * w, p.1 + dy * t + dx * w)
         })
         .collect()
 }
 
-/// A band `w` wide along a polyline (round joins and ends).
-fn band(line: &[P], w: f64) -> Vec<Shape> {
-    line.windows(2)
-        .flat_map(|s| crate::tidy::stroke(s[0], s[1], w))
-        .collect()
+/// A band `w` wide along a gently bent line, square at both ends.
+fn band(line: &[P], w: f64) -> Shape {
+    let side = |h: f64| {
+        let at = |k: usize| line[k.min(line.len() - 1)];
+        (0..line.len()).map(move |k| {
+            let (a, b) = (at(k.saturating_sub(1)), at(k + 1));
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let k_h = h / libm::hypot(dx, dy).max(1e-9);
+            (at(k).0 - dy * k_h, at(k).1 + dx * k_h)
+        })
+    };
+    let pts: Vec<P> = side(w / 2.0).chain(side(-w / 2.0).rev()).collect();
+    ring(&pts)
 }
 
 /// The pattern's holes over the square of half-side `r` round the origin,
@@ -158,7 +167,8 @@ fn holes_of(pattern: Pattern, r: f64, c: f64, g: f64, turn: f64) -> Vec<Shape> {
                 for i in -n - 1..=n + 1 {
                     let x = f64::from(i) * c + if j % 2 == 0 { 0.0 } else { c / 2.0 };
                     let y = f64::from(j) * h;
-                    out.push(poly(at((x, y)), (c - g) / 2.0, 20, 0.0));
+                    let rr = (c - g) / 2.0;
+                    out.push(poly(at((x, y)), rr, crate::sides::of_circle(rr), 0.0));
                 }
             }
         }
@@ -174,13 +184,16 @@ fn holes_of(pattern: Pattern, r: f64, c: f64, g: f64, turn: f64) -> Vec<Shape> {
             }
         }
         Pattern::Waves => {
+            // One wave every three cells, 0.15 of one high.
+            let (long, k) = (2.0 * (r + c), 2.0 * pi / (3.0 * c));
+            let m = crate::sides::of_curve(0.15 * c * k * k * long * long);
             for i in -n..=n {
                 let x0 = f64::from(i) * c;
                 let side = |dx: f64| -> Vec<P> {
-                    (0..=64)
+                    (0..=m)
                         .map(|s| {
-                            let y = -r - c + (2.0 * r + 2.0 * c) * f64::from(s) / 64.0;
-                            (x0 + dx + 0.15 * c * libm::sin(2.0 * pi * y / (3.0 * c)), y)
+                            let y = -r - c + long * f64::from(s) / f64::from(m);
+                            (x0 + dx + 0.15 * c * libm::sin(k * y), y)
                         })
                         .collect()
                 };
@@ -226,38 +239,58 @@ fn holes_of(pattern: Pattern, r: f64, c: f64, g: f64, turn: f64) -> Vec<Shape> {
             }
         }
         Pattern::Diamonds => {
-            for j in -n..=n {
-                for i in -n..=n {
-                    let (x, y) = (f64::from(i) * c, f64::from(j) * c);
-                    // Corners on the axes, tip to tip a cell apart.
-                    out.push(poly(at((x, y)), (c - g) / 2.0, 4, turn));
+            // Two triangles of equal sides back to back, each pair as big
+            // as a cell: `a` across the middle, `b` to the tips.
+            let b = c * (libm::sqrt(3.0) / 2.0).sqrt();
+            let a = b / libm::sqrt(3.0);
+            // Half a wall less all round.
+            let k = 1.0 - g / b;
+            for j in -n - 1..=n + 1 {
+                for i in -2 * n..=2 * n {
+                    if (i + j) % 2 != 0 {
+                        continue;
+                    }
+                    let (x, y) = (f64::from(i) * a, f64::from(j) * b);
+                    out.push(shape(&[
+                        (x + k * a, y),
+                        (x, y + k * b),
+                        (x - k * a, y),
+                        (x, y - k * b),
+                    ]));
                 }
             }
         }
         Pattern::Scales => {
-            // A crescent: a disc less the disc a little above it, rows half
-            // a cell apart, staggered.
-            let rr = 0.55 * c;
+            // Each scale is a half disc under the rims of the two above it,
+            // so they'd cover everything: in rows a radius apart, staggered,
+            // each as big as a cell. Less half a wall all round, `g` stays
+            // between them.
+            let (rr, h) = (c * core::f64::consts::FRAC_1_SQRT_2, g / 2.0);
+            let arc = |r: f64, a: f64, b: f64| {
+                let m = crate::sides::of_arc(r, b - a);
+                (0..=m).map(move |k| {
+                    let t = a + (b - a) * f64::from(k) / f64::from(m);
+                    (r * libm::cos(t), r * libm::sin(t))
+                })
+            };
+            // Its corners are h inside its own rim and h outside another's,
+            // its tip h outside both.
+            let s = 2.0 * h - rr;
+            let low = (s + (2.0 * (rr - h) * (rr - h) - s * s).max(0.0).sqrt()) / 2.0;
+            let corner = libm::atan2(low, low - s);
+            let from = libm::atan2(rr + low, rr + s - low);
+            let to = libm::acos(rr / (rr + h));
+            let left: Vec<P> = arc(rr + h, from, to)
+                .map(|p| (p.0 - rr, p.1 - rr))
+                .collect();
+            let mut scale: Vec<P> = arc(rr - h, corner, pi - corner).collect();
+            scale.extend(&left);
+            scale.extend(left.iter().rev().map(|p| (-p.0, p.1)));
             for j in -2 * n..=2 * n {
-                let off = if j % 2 == 0 { 0.0 } else { c / 2.0 };
+                let off = if j % 2 == 0 { 0.0 } else { rr };
                 for i in -n - 1..=n + 1 {
-                    let x = f64::from(i) * c + off;
-                    let y = f64::from(j) * c / 2.0;
-                    let lower: Vec<P> = (0..=16)
-                        .map(|k| {
-                            let t = pi * f64::from(k) / 16.0;
-                            (x + rr * libm::cos(t), y + rr * libm::sin(t))
-                        })
-                        .collect();
-                    let upper: Vec<P> = (0..=16)
-                        .rev()
-                        .map(|k| {
-                            let t = pi * f64::from(k) / 16.0;
-                            (x + rr * libm::cos(t), y + 0.45 * rr * libm::sin(t))
-                        })
-                        .collect();
-                    let mut pts = lower;
-                    pts.extend(upper.into_iter().skip(1));
+                    let (x, y) = (f64::from(i) * 2.0 * rr + off, f64::from(j) * rr);
+                    let pts: Vec<P> = scale.iter().map(|p| (p.0 + x, p.1 + y)).collect();
                     out.push(shape(&pts));
                 }
             }
@@ -284,6 +317,19 @@ fn holes_of(pattern: Pattern, r: f64, c: f64, g: f64, turn: f64) -> Vec<Shape> {
     out
 }
 
+/// The least and the greatest corner of a box round `shapes`.
+fn bounds(shapes: &[Shape]) -> (Point, Point) {
+    let (mut lo, mut hi) = (
+        Point::new(i32::MAX, i32::MAX),
+        Point::new(i32::MIN, i32::MIN),
+    );
+    for p in shapes.iter().flatten().flatten() {
+        lo = Point::new(lo.x.min(p.x), lo.y.min(p.y));
+        hi = Point::new(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    (lo, hi)
+}
+
 /// The holes the piece cuts in its window.
 ///
 /// # Errors
@@ -308,10 +354,8 @@ pub fn holes(spec: &Spec, min_gap: i32, grain: &Grain, tol: i32) -> Result<Vec<S
         let b = a + core::f64::consts::PI * (0.55 + 0.4 * rng.next());
         let bend = 0.12 * (2.0 * rng.next() - 1.0);
         // Past the rim at both ends, so a string meets it cleanly.
-        strings.extend(band(
-            &string(r + f64::from(bar), a, b, bend),
-            f64::from(bar),
-        ));
+        let line = string(r + f64::from(bar), a, b, bend);
+        strings.push(band(&line, f64::from(bar)));
     }
     let strings = boolean(&strings, &[], Bool::Union)?;
     let regions = boolean(&window, &strings, Bool::Difference)?;
@@ -330,7 +374,12 @@ pub fn holes(spec: &Spec, min_gap: i32, grain: &Grain, tol: i32) -> Result<Vec<S
         let first = (start * 8.0) as usize;
         let pattern = Pattern::ALL[(first + k) % Pattern::ALL.len()];
         let turn = core::f64::consts::PI * rng.next();
-        let cut = holes_of(pattern, r, cell, g, turn);
+        let mut cut = holes_of(pattern, r, cell, g, turn);
+        let (lo, hi) = bounds(&inner);
+        cut.retain(|s| {
+            let (a, b) = bounds(std::slice::from_ref(s));
+            a.x <= hi.x && b.x >= lo.x && a.y <= hi.y && b.y >= lo.y
+        });
         glass.extend(boolean(&cut, &inner, Bool::Intersect)?);
     }
     let stone = boolean(&window, &glass, Bool::Difference)?;
@@ -345,7 +394,11 @@ mod tests {
     #[test]
     fn every_pattern_cuts_and_the_wood_is_one_piece() {
         for p in Pattern::ALL {
-            assert!(holes_of(p, 50_000.0, 8_000.0, 3_000.0, 0.3).len() > 10);
+            let holes = holes_of(p, 50_000.0, 10_000.0, 3_250.0, 0.3);
+            assert!(holes.len() > 10);
+            // Half a wall wider all round, they still don't touch.
+            let grown = offset(&holes, 1_600, 10).unwrap_or_else(|e| unreachable!("{e}"));
+            assert_eq!(grown.len(), holes.len(), "{p:?}");
         }
         let spec = Spec {
             diameter: 200_000,

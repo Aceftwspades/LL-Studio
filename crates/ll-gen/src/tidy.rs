@@ -4,15 +4,17 @@
 //!
 //! - A ring of frame is added round the window, so the clean-up treats
 //!   the rim as wood that carries on.
-//! - Narrow gaps (under the profile's minimum) are filled by a closing and
-//!   parts thinner than the wood's grain-aware width rule cut back by
-//!   [`crate::landscape::open_land`], by turns until neither changes (at
-//!   most four rounds), then a last closing fills the notches the opening
-//!   leaves. Where that closing brings back a wall the opening took (two
-//!   holes nearly meeting), the wall is thickened to the wall rule and
-//!   the closing repeated (at most six times; wood only grows).
-//! - Outlines are thinned (Douglas–Peucker) to the arc tolerance after
-//!   each round, or the rounding piles up points.
+//! - Narrow gaps (under the profile's minimum) are filled by a closing,
+//!   then parts thinner than the wood's grain-aware width rule cut back by
+//!   [`crate::landscape::open_land`]. Once is enough: a closing and then an
+//!   opening leave nothing for a second turn of the two to change, and all
+//!   it would add is its rounding.
+//! - A last closing fills the notches the opening leaves. Where it brings
+//!   back a wall the opening took (two holes nearly meeting), the wall is
+//!   thickened to the wall rule and the closing repeated (at most six
+//!   times; wood only grows).
+//! - Outlines are thinned (Douglas–Peucker) to the arc tolerance, or the
+//!   rounding piles up points.
 //! - Only the wood joined to the rim (the largest piece, the frame being
 //!   in it) is kept; holes under [`HOLE_MIN`] are dropped.
 
@@ -96,20 +98,15 @@ pub fn holes(
         Bool::Difference,
     )?;
     let inside = boolean(&boolean(wood, &[], Bool::Union)?, &window, Bool::Intersect)?;
-    let mut wood = boolean(&inside, &frame, Bool::Union)?;
-    let half_gap = min_gap / 2 + 2 * tol;
-    for _ in 0..4 {
-        let closed = offset(&offset(&wood, half_gap, tol)?, -half_gap, tol)?;
-        let opened = crate::landscape::open_land(&closed, wall, grain, tol)?;
-        let next: Vec<Shape> = opened.iter().map(|p| thin(p, f64::from(tol))).collect();
-        let moved = total_area2(&boolean(&next, &wood, Bool::Difference)?)
-            + total_area2(&boolean(&wood, &next, Bool::Difference)?);
-        wood = next;
-        if moved == 0 {
-            break;
-        }
-    }
-    let closed = settle(&wood, wall, min_gap, grain, tol)?;
+    let drawn = boolean(&inside, &frame, Bool::Union)?;
+    let filled = close(&drawn, min_gap, tol)?;
+    let opened: Vec<Shape> = crate::landscape::open_land(&filled, wall, grain, tol)?
+        .iter()
+        .map(|p| thin(p, f64::from(tol)))
+        .collect();
+    // Closed and opened, the wood is what opening its closing would leave.
+    let closed = close(&opened, min_gap, tol)?;
+    let closed = thickened(closed, opened, wall, min_gap, grain, tol)?;
     let wood: Vec<Shape> = closed.iter().map(|p| thin(p, f64::from(tol))).collect();
     let mut pieces: Vec<(i64, Shape)> = wood
         .into_iter()
@@ -123,6 +120,20 @@ pub fn holes(
         .into_iter()
         .filter(|h| total_area2(std::slice::from_ref(h)) / 2 >= HOLE_MIN)
         .collect())
+}
+
+/// How far past half a limit (a gap's, a wall's) to open or close, µm, so
+/// the rounding of the arcs, to `tol`, never leaves what fails it. A quick
+/// look, at a coarser `tol`, goes no farther than the cut does, or it would
+/// lose walls and gaps that the cut keeps.
+pub(crate) fn past(tol: i32) -> i32 {
+    2 * tol.min(10)
+}
+
+/// `wood` with every gap too narrow for `min_gap` filled.
+fn close(wood: &[Shape], min_gap: i32, tol: i32) -> Result<Vec<Shape>, OpError> {
+    let half = min_gap / 2 + past(tol);
+    offset(&offset(wood, half, tol)?, -half, tol)
 }
 
 /// After an opening: a last closing fills the V-notches left between the
@@ -141,24 +152,41 @@ pub fn settle(
     grain: &Grain,
     tol: i32,
 ) -> Result<Vec<Shape>, OpError> {
-    let half_gap = min_gap / 2 + 2 * tol;
-    let mut closed = offset(&offset(wood, half_gap, tol)?, -half_gap, tol)?;
+    let closed = close(wood, min_gap, tol)?;
+    let opened = crate::landscape::open_land(&closed, wall, grain, tol)?;
+    thickened(closed, opened, wall, min_gap, grain, tol)
+}
+
+/// `closed` with the walls thickened that opening it (to `opened`) takes
+/// away, and the gaps that narrows filled in turn: see [`settle`].
+fn thickened(
+    mut closed: Vec<Shape>,
+    mut opened: Vec<Shape>,
+    wall: i32,
+    min_gap: i32,
+    grain: &Grain,
+    tol: i32,
+) -> Result<Vec<Shape>, OpError> {
+    // Only walls as big as the width check reports (half the width rule
+    // squared, halved), and none that are all sliver: the rounding between
+    // two passes runs on along a whole outline.
+    let w = grain.min_width.min(wall) / 2;
+    let least = i64::from(w) * i64::from(w) / 2;
     for _ in 0..6 {
-        let opened = crate::landscape::open_land(&closed, wall, grain, tol)?;
-        // Only walls as big as the width check reports (half the width
-        // rule squared, halved); the rest is rounding between two passes.
-        let w = grain.min_width.min(wall) / 2;
-        let least = i64::from(w) * i64::from(w) / 2;
-        let bridges: Vec<Shape> = boolean(&closed, &opened, Bool::Difference)?
-            .into_iter()
-            .filter(|b| total_area2(std::slice::from_ref(b)) / 2 >= least)
-            .collect();
+        let mut bridges = Vec::new();
+        for b in boolean(&closed, &opened, Bool::Difference)? {
+            let one = std::slice::from_ref(&b);
+            if total_area2(one) / 2 >= least && !offset(one, -2 * tol, tol)?.is_empty() {
+                bridges.push(b);
+            }
+        }
         if bridges.is_empty() {
             break;
         }
-        let thick = offset(&bridges, wall / 2 + 2 * tol, tol)?;
+        let thick = offset(&bridges, wall / 2 + past(tol), tol)?;
         let grown = boolean(&closed, &thick, Bool::Union)?;
-        closed = offset(&offset(&grown, half_gap, tol)?, -half_gap, tol)?;
+        closed = close(&grown, min_gap, tol)?;
+        opened = crate::landscape::open_land(&closed, wall, grain, tol)?;
     }
     Ok(closed)
 }

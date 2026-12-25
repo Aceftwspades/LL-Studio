@@ -1,6 +1,6 @@
 //! The 7-layer chain latency (ARCHITECTURE §4, ENGINEERING §7.1): an edit to
-//! the front layer of a 260 mm, 7-layer spaced stack recomposes the front
-//! and re-runs cover → construct → finalize for every layer behind it.
+//! the front layer of a 260 mm, 7-layer spaced stack makes that layer again
+//! and, at full detail, checks what shows of every layer behind it.
 //! Budgets are set from this measurement on the reference machine.
 
 use criterion::{Criterion, criterion_group, criterion_main};

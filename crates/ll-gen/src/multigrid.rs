@@ -11,7 +11,7 @@
 //! one piece.
 
 use crate::lace::{circle, round};
-use crate::web::HOLE_MIN;
+use crate::web::{HOLE_MIN, between};
 use ll_core::arrange::faces::{Face, faces};
 use ll_core::arrange::snap::{Path, node};
 use ll_core::arrange::{Opened, open_faces};
@@ -99,29 +99,9 @@ fn paths(spec: &Spec) -> Vec<Path> {
 
 /// The cells inside the rim.
 fn cells(spec: &Spec) -> Vec<Face> {
-    let hi = i64::from(spec.diameter / 2 - spec.rim);
-    faces(&node(&paths(spec)))
-        .into_iter()
-        .filter(|f| {
-            let (mut a, mut cx, mut cy) = (0.0, 0.0, 0.0);
-            for (p, q) in f.outer.iter().zip(f.outer.iter().cycle().skip(1)) {
-                let (px, py, qx, qy) = (
-                    f64::from(p.x),
-                    f64::from(p.y),
-                    f64::from(q.x),
-                    f64::from(q.y),
-                );
-                let k = px * qy - qx * py;
-                (a, cx, cy) = (a + k, cx + (px + qx) * k, cy + (py + qy) * k);
-            }
-            if a.abs() < 1.0 {
-                return false;
-            }
-            #[expect(clippy::cast_possible_truncation, reason = "a cell's centre, µm")]
-            let (x, y) = ((cx / (3.0 * a)) as i64, (cy / (3.0 * a)) as i64);
-            x * x + y * y < hi * hi
-        })
-        .collect()
+    let mut all = faces(&node(&paths(spec)));
+    all.retain(|f| between(f, 0, spec.diameter / 2 - spec.rim));
+    all
 }
 
 /// The opened cells (holes) and the cells left solid.

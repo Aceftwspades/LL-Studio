@@ -1267,7 +1267,7 @@ mod tests {
     }
 
     const EXPECTED_ORNAMENT: &str =
-        "19673376b736825d731392df4544d6be19aeab79d9fbdd1fc2cb7b8448ea3b2c";
+        "eefcddaba68513aa720559fa8029a30ca981c3300d15c786ece70566262c060c";
 
     #[test]
     fn the_file_uses_true_arcs() {
@@ -1285,10 +1285,9 @@ mod tests {
             .flat_map(|c| &c.segs)
             .filter(|s| matches!(s, ll_core::geom::Seg::Arc { .. }))
             .count();
-        // 143 arcs of 412 segments today: the lens flanks between the kerf
-        // offset's join points stay lines where an arc would bulge > 2·tol.
-        assert!(arcs * 3 > segs, "{arcs} arcs of {segs} segments");
-        assert!(segs < 450, "{segs} segments: refit should keep files small");
+        // 65 arcs of 69 segments today: its outlines are arcs all round.
+        assert!(arcs * 5 > segs * 4, "{arcs} arcs of {segs} segments");
+        assert!(segs < 100, "{segs} segments: refit should keep files small");
     }
 
     #[test]

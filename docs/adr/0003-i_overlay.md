@@ -1,7 +1,7 @@
 # ADR-0003: i_overlay integer API, pinned
 - **Status:** accepted, 2026-11-21; **API verified in M0 T9** (2026-11-21).
 - **Context:** determinism across OSes. Round 16 couldn't confirm the version or the integer offset API from web search (it found releases only up to 8.0.0). T9 settled it from the crate itself: **i_overlay 9.2.0 is published on crates.io and has a full integer outline API.**
-- **Decision:** use only the integer API, pinned with `=9.2.0` plus the committed `Cargo.lock`. The versions enter the engine fingerprint, and an upgrade regenerates goldens and needs a "Cut output" changelog line.
+- **Decision (offsets changed since: see the update at the end):** use only the integer API, pinned with `=9.2.0` plus the committed `Cargo.lock`. The versions enter the engine fingerprint, and an upgrade regenerates goldens and needs a "Cut output" changelog line.
 
 ## Verified API (T9: `crates/ll-core/tests/i_overlay_spike.rs`, 8 tests)
 | Need | Path / signature | Verified |
@@ -21,3 +21,10 @@
 - **Arc steps** are always computed with the integer formula above (ll-core `offset.rs` in M1). The float `Angle` helpers are not used in core crates.
 - **Buffer reuse** (ENGINEERING §7.2 [V]) is available through `outline_into` with a reusable `FlatContoursBuffer`.
 - **Bounds:** coordinates must be validated before calling i_overlay, which doesn't check them. `Um` construction already enforces the range.
+
+## Update (2026-12-25): offsets draw their own outline
+- **Only the integer booleans are used now.** `ll_core::ops::offset` draws each ring's moved outline itself (`crates/ll-core/src/moved.rs`) as one closed line that may cross itself, and i_overlay's boolean keeps what it winds round (`FillRule::Positive`). `IntOutlineOffset` and `ArcOptions` are no longer called.
+- **Why:** the library's outline puts two *spokes* at every corner that closes in: a line as long as the offset, in to the corner and out again. On a wall drawn as a few thousand short sides that's a few thousand spokes that all cross each other, and finding those crossings was three quarters of the time a folk paper-cut took, and more than half for most styles. Nearly all of them can be left out: where the moved sides cross, the crossing is the corner. The module's notes say when, and why the result is the same.
+- **Checked** against distances measured point by point, on 18,000 random shapes and the front layers of ten styles at ten distances: every edge is where it should be to within the arc tolerance and the tidying. A smaller set of the same runs with the tests (`offsets_are_where_measured_distances_say`).
+- **Determinism:** arcs and corners are IEEE `f64` arithmetic, `sqrt` and `libm`, rounded to whole µm, as in every pattern family. The library's float mode is still never used. The arc step is `2·atan2(√(2·r·t − t²), r − t)`, at most an eighth of a turn.
+- **Where offsets are slow now** the time is in the boolean itself: its number of sides, and the spokes that stay at corners sharper than a right angle.

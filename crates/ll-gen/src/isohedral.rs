@@ -356,33 +356,53 @@ impl Rng {
     }
 }
 
-/// Points along each edge's curve (both corners included).
-const STEPS: u32 = 32;
-
 /// A wave from p to q: offset sideways by amp·sin(πt)·Σ cₖ·sin(kπt), so
 /// it leaves both corners along the edge (no crossing at a sharp corner).
-/// `centred` keeps even k only, so a half turn about the midpoint maps
-/// the curve onto itself.
-fn wave(p: P, q: P, amp: f64, rng: &mut Rng, centred: bool) -> Vec<P> {
-    let ks: &[u32] = if centred { &[2, 4] } else { &[1, 2, 3] };
-    let cs: Vec<(u32, f64)> = ks
-        .iter()
-        .map(|&k| (k, (2.0 * rng.next() - 1.0) / f64::from(k)))
-        .collect();
-    let (dx, dy) = (q.0 - p.0, q.1 - p.1);
-    let (nx, ny) = (-dy, dx);
-    (0..=STEPS)
-        .map(|s| {
-            let t = f64::from(s) / f64::from(STEPS);
-            let pi = core::f64::consts::PI;
-            let w = amp
-                * libm::sin(pi * t)
-                * cs.iter()
-                    .map(|&(k, c)| c * libm::sin(f64::from(k) * pi * t))
-                    .sum::<f64>();
-            (p.0 + dx * t + nx * w, p.1 + dy * t + ny * w)
-        })
-        .collect()
+struct Wave {
+    p: P,
+    q: P,
+    amp: f64,
+    cs: Vec<(u32, f64)>,
+}
+
+impl Wave {
+    /// `centred` keeps even k only, so a half turn about the midpoint maps
+    /// the curve onto itself.
+    fn new(p: P, q: P, amp: f64, rng: &mut Rng, centred: bool) -> Self {
+        let ks: &[u32] = if centred { &[2, 4] } else { &[1, 2, 3] };
+        let cs = ks
+            .iter()
+            .map(|&k| (k, (2.0 * rng.next() - 1.0) / f64::from(k)))
+            .collect();
+        Self { p, q, amp, cs }
+    }
+
+    /// The sides it needs. (sin(πt)·sin(kπt) is half of cos((k − 1)πt) −
+    /// cos((k + 1)πt), so it bends by π²(k² + 1) at most.)
+    fn sides(&self) -> u32 {
+        let pi = core::f64::consts::PI;
+        let long = libm::hypot(self.q.0 - self.p.0, self.q.1 - self.p.1);
+        let bends = self.cs.iter();
+        let bends = bends.map(|&(k, c)| c.abs() * f64::from(k * k + 1));
+        crate::sides::of_curve(long * self.amp * pi * pi * bends.sum::<f64>())
+    }
+
+    /// `n` sides along it (both corners included).
+    fn points(&self, n: u32) -> Vec<P> {
+        let (p, q) = (self.p, self.q);
+        let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+        let (nx, ny) = (-dy, dx);
+        let pi = core::f64::consts::PI;
+        (0..=n)
+            .map(|s| {
+                let t = f64::from(s) / f64::from(n);
+                let waves = self.cs.iter();
+                let waves = waves.map(|&(k, c)| c * libm::sin(f64::from(k) * pi * t));
+                let w = self.amp * libm::sin(pi * t) * waves.sum::<f64>();
+                (p.0 + dx * t + nx * w, p.1 + dy * t + ny * w)
+            })
+            .collect()
+    }
 }
 
 /// The tile's outline (corners counter-clockwise, y up) and its neighbour
@@ -392,18 +412,25 @@ fn tile(kind: Kind, a: f64, bend: f64, seed: u64) -> (Vec<P>, Vec<Iso>) {
     let c = &ty.corners;
     let n = c.len();
     let mut rng = Rng(seed ^ 0x1505_4ED2_A1B0_0000);
-    let mut curves: Vec<Option<Vec<P>>> = vec![None; n];
     // Free edges first, then images (an image's source always comes
     // earlier in this pass or is free).
+    let mut waves = Vec::new();
     for (e, rule) in ty.rules.iter().enumerate() {
         let (p, q) = (c[e], c[(e + 1) % n]);
-        curves[e] = match rule {
-            Rule::Free => Some(wave(p, q, bend, &mut rng, false)),
-            Rule::Centred => Some(wave(p, q, bend, &mut rng, true)),
-            Rule::Straight => Some(wave(p, q, 0.0, &mut rng, false)),
+        waves.push(match rule {
+            Rule::Free => Some(Wave::new(p, q, bend, &mut rng, false)),
+            Rule::Centred => Some(Wave::new(p, q, bend, &mut rng, true)),
+            Rule::Straight => Some(Wave::new(p, q, 0.0, &mut rng, false)),
             _ => None,
-        };
+        });
     }
+    // As many sides to each edge, so their points' mean is the tile's middle.
+    let sides = waves.iter().flatten().map(Wave::sides).max().unwrap_or(1);
+    let sides = sides.max(8);
+    let mut curves: Vec<Option<Vec<P>>> = waves
+        .into_iter()
+        .map(|w| w.map(|w| w.points(sides)))
+        .collect();
     for _ in 0..n {
         for (e, rule) in ty.rules.iter().enumerate() {
             if curves[e].is_some() {
@@ -430,8 +457,9 @@ fn tile(kind: Kind, a: f64, bend: f64, seed: u64) -> (Vec<P>, Vec<Iso>) {
         }
     }
     let mut ring = Vec::new();
-    for curve in curves.into_iter().flatten() {
-        ring.extend(curve.iter().take(usize::try_from(STEPS).unwrap_or(0)));
+    for mut curve in curves.into_iter().flatten() {
+        curve.pop();
+        ring.extend(curve);
     }
     let maps = ty
         .pairs

@@ -2,15 +2,16 @@
 //! hexagonal holes), integer µm, generated without trig so it is identical on
 //! every platform.
 
-use i_overlay::i_float::int::point::IntPoint;
+use ll_core::geom::Point;
+use ll_core::ops::Shape;
 
-/// One shape: CCW outer square, CW hexagonal holes.
-pub(crate) fn lace(side_um: i32, cols: i32, rows: i32) -> Vec<Vec<IntPoint<i32>>> {
+/// One shape: a square with hexagonal holes.
+pub(crate) fn lace(side_um: i32, cols: i32, rows: i32) -> Shape {
     let outer = vec![
-        IntPoint::new(0, 0),
-        IntPoint::new(side_um, 0),
-        IntPoint::new(side_um, side_um),
-        IntPoint::new(0, side_um),
+        Point::new(0, 0),
+        Point::new(side_um, 0),
+        Point::new(side_um, side_um),
+        Point::new(0, side_um),
     ];
     let pitch_x = side_um / (cols + 1);
     let pitch_y = side_um / (rows + 1);
@@ -20,14 +21,14 @@ pub(crate) fn lace(side_um: i32, cols: i32, rows: i32) -> Vec<Vec<IntPoint<i32>>
     for j in 1..=rows {
         for i in 1..=cols {
             let (cx, cy) = (i * pitch_x, j * pitch_y);
-            // Clockwise hexagon (a hole).
+            // Wound the other way round, as a hole is.
             shape.push(vec![
-                IntPoint::new(cx + r, cy),
-                IntPoint::new(cx + r / 2, cy - h),
-                IntPoint::new(cx - r / 2, cy - h),
-                IntPoint::new(cx - r, cy),
-                IntPoint::new(cx - r / 2, cy + h),
-                IntPoint::new(cx + r / 2, cy + h),
+                Point::new(cx + r, cy),
+                Point::new(cx + r / 2, cy - h),
+                Point::new(cx - r / 2, cy - h),
+                Point::new(cx - r, cy),
+                Point::new(cx - r / 2, cy + h),
+                Point::new(cx + r / 2, cy + h),
             ]);
         }
     }
@@ -39,7 +40,6 @@ pub(crate) fn lace(side_um: i32, cols: i32, rows: i32) -> Vec<Vec<IntPoint<i32>>
 /// at many points: the degenerate case snap rounding must keep as one vertex).
 pub(crate) fn lattice(side_um: i32, n: i32) -> Vec<ll_core::arrange::snap::Path> {
     use ll_core::arrange::snap::Path;
-    use ll_core::geom::Point;
     let pitch = side_um / (n + 1);
     let mut paths = Vec::new();
     let mut id = 0u32;
@@ -65,7 +65,6 @@ pub(crate) fn lattice(side_um: i32, n: i32) -> Vec<ll_core::arrange::snap::Path>
 /// bounding square). Integer output, so noding sees exact input.
 pub(crate) fn voronoi(side_um: i32, n: usize, seed: u64) -> Vec<ll_core::arrange::snap::Path> {
     use ll_core::arrange::snap::Path;
-    use ll_core::geom::Point;
     use spade::{DelaunayTriangulation, Point2, Triangulation};
     let mut rng = ll_model::rng::Rng::new(seed);
     let s = f64::from(side_um);

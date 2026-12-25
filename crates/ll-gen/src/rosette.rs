@@ -198,36 +198,11 @@ fn polar(r: f64, a: f64) -> Point {
     Point::new(round(r * libm::cos(a)), round(r * libm::sin(a)))
 }
 
-/// Points on the circle through `a`, `m`, `b`, from `a` to `b` via `m`
-/// (`steps` segments); a straight line if they're collinear.
-fn arc3(a: (f64, f64), m: (f64, f64), b: (f64, f64), steps: u32) -> Vec<Point> {
-    let d = 2.0 * (a.0 * (m.1 - b.1) + m.0 * (b.1 - a.1) + b.0 * (a.1 - m.1));
-    let pt = |p: (f64, f64)| Point::new(round(p.0), round(p.1));
-    if d.abs() < 1e-6 {
-        return vec![pt(a), pt(b)];
-    }
-    let sq = |p: (f64, f64)| p.0 * p.0 + p.1 * p.1;
-    let cx = (sq(a) * (m.1 - b.1) + sq(m) * (b.1 - a.1) + sq(b) * (a.1 - m.1)) / d;
-    let cy = (sq(a) * (b.0 - m.0) + sq(m) * (a.0 - b.0) + sq(b) * (m.0 - a.0)) / d;
-    let r = libm::hypot(a.0 - cx, a.1 - cy);
-    let ang = |p: (f64, f64)| libm::atan2(p.1 - cy, p.0 - cx);
-    let wrap = |x: f64| {
-        let t = core::f64::consts::TAU;
-        x - t * libm::floor(x / t)
-    };
-    let (t0, tm, tb) = (ang(a), ang(m), ang(b));
-    // Go the way that passes through m.
-    let (ccw_m, ccw_b) = (wrap(tm - t0), wrap(tb - t0));
-    let sweep = if ccw_m < ccw_b {
-        ccw_b
-    } else {
-        ccw_b - core::f64::consts::TAU
-    };
-    (0..=steps)
-        .map(|i| {
-            let t = t0 + sweep * f64::from(i) / f64::from(steps);
-            pt((cx + r * libm::cos(t), cy + r * libm::sin(t)))
-        })
+/// The arc from `a` to `b` by way of `m`.
+fn arc3(a: (f64, f64), m: (f64, f64), b: (f64, f64)) -> Vec<Point> {
+    let arc = crate::sides::arc_through(a, m, b);
+    arc.into_iter()
+        .map(|p| Point::new(round(p.0), round(p.1)))
         .collect()
 }
 
@@ -518,7 +493,7 @@ fn band_paths(m: Motif, (ra, rb): (f64, f64), n: u32, phase: f64, source: &mut u
                     let e = OVER / rs;
                     let p = |r: f64, a: f64| (r * libm::cos(a), r * libm::sin(a));
                     push(
-                        arc3(p(rs, a - e), p(rm, a + w / 2.0), p(rs, a + w + e), 24),
+                        arc3(p(rs, a - e), p(rm, a + w / 2.0), p(rs, a + w + e)),
                         false,
                         &mut out,
                     );
@@ -549,7 +524,6 @@ fn band_paths(m: Motif, (ra, rb): (f64, f64), n: u32, phase: f64, source: &mut u
                             p(ia, a),
                             p(mid_r, mid_a + dir * w * 0.12),
                             p(ob, a + dir * w),
-                            32,
                         ),
                         false,
                         &mut out,

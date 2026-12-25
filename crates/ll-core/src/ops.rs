@@ -2,20 +2,17 @@
 //!
 //! A [`Shape`] is one outer contour plus its holes. The outer contour has a
 //! positive [`area2`] (clockwise on screen, y down) and the holes negative;
-//! i_overlay reads the same sign convention. Only the integer API is used, and
-//! round-join arc steps are computed from integers.
+//! i_overlay reads the same sign convention. Only its integer booleans are
+//! used; an offset's outline is drawn here ([`offset`]).
 
 use crate::flatten::{Polyline, area2};
 use crate::geom::Point;
+use crate::moved::moved;
 use i_overlay::core::fill_rule::FillRule;
+use i_overlay::core::overlay::{Overlay, ShapeType};
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::core::single::SingleIntOverlay;
-use i_overlay::i_float::int::angle::Angle;
 use i_overlay::i_float::int::point::IntPoint;
-use i_overlay::mesh::int::arc::ArcOptions;
-use i_overlay::mesh::int::outline::offset::IntOutlineOffset;
-use i_overlay::mesh::int::style::{IntLineJoin, IntOutlineStyle};
-use i_overlay::mesh::math::MathMode;
 use i_overlay::string::clip::{ClipRule, IntClip};
 
 /// One outer contour and its holes.
@@ -55,28 +52,6 @@ fn check_range(shapes: &[Shape], margin: i64) -> Result<(), OpError> {
         i64::from(p.x).abs() + margin <= MAX_COORD && i64::from(p.y).abs() + margin <= MAX_COORD
     });
     if ok { Ok(()) } else { Err(OpError::OutOfRange) }
-}
-
-fn isqrt(n: i64) -> i64 {
-    if n < 2 {
-        return n.max(0);
-    }
-    let mut x = n;
-    let mut y = (x + 1) / 2;
-    while y < x {
-        x = y;
-        y = (x + n / x) / 2;
-    }
-    x
-}
-
-/// Round-join arc step for radius `r` and chord tolerance `tol` (µm), from
-/// integers: `2·atan2(√(2·r·tol − tol²), r − tol)` (ADR-0003).
-pub fn arc_step(r: i64, tol: i64) -> Angle {
-    let tol = tol.clamp(1, r.max(1));
-    let y = isqrt(2 * r * tol - tol * tol);
-    let half = Angle::atan2(y, r - tol).unwrap_or(ArcOptions::MAX_STEP);
-    Angle::from_bits(half.bits().saturating_mul(2))
 }
 
 /// How far an outline may move when it's tidied ([`tidied`]), µm: a fifth of
@@ -209,47 +184,33 @@ fn unbent(ring: Polyline, slack: f64) -> Polyline {
 /// Offsets shapes by `delta` µm (positive grows material, negative shrinks it)
 /// with round joins flattened to `tol` µm. Shrinking can split or remove shapes.
 ///
-/// The outline is [`tidied`] before and after.
-///
-/// i_overlay moves each side out along its own normal, rounded to whole µm,
-/// and at a corner it takes for an inner one (where the offset folds back
-/// over itself) joins the two sides with spokes, in to the corner and out
-/// again. Where spokes nearly coincide, as beside a side a few µm long or
-/// at a corner that barely turns, rounding the points where lines cross
-/// them can set them crossed, and a sliver back toward the corner comes out
-/// as a ring of its own: a speck of hole inside grown wood, or an island of
-/// wood a shrink should have taken. A closing or opening would blow it up
-/// to a disc of radius `delta` (a knob of wood in a hole, a bite out of a
-/// wall), so such rings are dropped ([`drop_strays`]).
+/// The outline is [`tidied`] before and after, and drawn moved by [`moved`]:
+/// a closed line round everything the offset covers, which can cross itself.
+/// i_overlay keeps what it winds round. That's rounded to whole µm, and where
+/// two of its sides nearly coincide, rounding the points where others cross
+/// them can set them crossed, and a sliver comes out as a ring of its own: a
+/// speck of hole inside grown wood, or an island of wood a shrink should have
+/// taken. A closing or opening would blow it up to a disc of radius `delta`
+/// (a knob of wood in a hole, a bite out of a wall), so such rings are
+/// dropped ([`drop_strays`]).
 pub fn offset(shapes: &[Shape], delta: i32, tol: i32) -> Result<Vec<Shape>, OpError> {
     check_range(shapes, i64::from(delta).abs())?;
     if delta == 0 {
         return Ok(shapes.to_vec());
     }
-    let shapes = &tidied(shapes.to_vec(), tol);
-    let style = IntOutlineStyle::new(delta)
-        .math(MathMode::Integer)
-        .line_join(IntLineJoin::Round(ArcOptions {
-            max_step: arc_step(i64::from(delta).abs(), i64::from(tol)),
-            rotation_precision: 32,
-        }));
+    let shapes = tidied(shapes.to_vec(), tol);
+    // Grown shapes merge where they meet. Each shrinks on its own.
+    let apart = if delta > 0 { shapes.len().max(1) } else { 1 };
     let mut out = Vec::new();
-    for s in shapes {
-        let result = from_int(to_int(s).outline(&style).map_err(|_| OpError::OutOfRange)?);
-        if delta > 0 {
-            out.extend(result);
-        } else {
-            // Each shape shrinks on its own, so its strays are judged by
-            // its own boundary.
-            out.extend(drop_strays(std::slice::from_ref(s), delta, tol, result));
+    let mut line = Vec::new();
+    for some in shapes.chunks(apart) {
+        let mut lines = Overlay::new(some.iter().flatten().map(Vec::len).sum());
+        for ring in some.iter().flatten() {
+            moved(ring, delta, tol, slack(tol), &mut line);
+            lines.add_contour(&line, ShapeType::Subject);
         }
-    }
-    if delta > 0 {
-        // Shapes grown into each other must merge into one.
-        if shapes.len() > 1 {
-            out = boolean(&out, &[], Bool::Union)?;
-        }
-        out = drop_strays(shapes, delta, tol, out);
+        let result = from_int(lines.overlay(OverlayRule::Subject, FillRule::Positive));
+        out.extend(drop_strays(some, delta, tol, result));
     }
     Ok(tidied(out, tol))
 }
@@ -320,7 +281,7 @@ fn drop_strays(shapes: &[Shape], delta: i32, tol: i32, mut res: Vec<Shape>) -> V
 }
 
 /// The squared distance (µm²) from `p` to the side from `a` to `b`.
-fn dist2_to_side(p: Point, a: Point, b: Point) -> f64 {
+pub(crate) fn dist2_to_side(p: Point, a: Point, b: Point) -> f64 {
     let (dx, dy) = (f64::from(b.x - a.x), f64::from(b.y - a.y));
     let (px, py) = (f64::from(p.x - a.x), f64::from(p.y - a.y));
     let t = ((px * dx + py * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);

@@ -192,34 +192,58 @@ pub const TAN_VIEW_PPM: i64 = 577_350;
 /// below this it is flattening noise, not a feature you can see.
 const HIDDEN_SLACK: i64 = 250_000;
 
-/// One term of the hidden area: `cover` eroded by `depth`·tan 30°.
-pub fn erode_for_view(cover: &[Shape], depth: i32, tol: i32) -> Result<Vec<Shape>, OpError> {
-    let erode = i32::try_from(i64::from(depth) * TAN_VIEW_PPM / 1_000_000)
+/// What of `features` shows past `cover`, the wood of a layer `depth` µm in
+/// front of them, looking at up to 30° from straight on: every place with no
+/// wood right in front of it, or less than `depth`·tan 30° to one side.
+///
+/// (So a place is hidden if a circle of that radius round it is all wood.
+/// The circles of all the places in `features` make up `features` grown by
+/// it. What's open in there, grown back, shows.)
+fn seen_past(
+    features: &[Shape],
+    cover: &[Shape],
+    depth: i32,
+    tol: i32,
+) -> Result<Vec<Shape>, OpError> {
+    let by = i32::try_from(i64::from(depth) * TAN_VIEW_PPM / 1_000_000)
         .map_err(|_| OpError::OutOfRange)?;
-    offset(cover, -erode, tol)
+    let open = boolean(&offset(features, by, tol)?, cover, Bool::Difference)?;
+    if open.is_empty() {
+        return Ok(open);
+    }
+    boolean(features, &offset(&open, by, tol)?, Bool::Intersect)
 }
 
-/// The hidden area behind a layer, H = ⋃ⱼ erode(Mⱼ, dⱼ·tan θ) (ARCHITECTURE
-/// S5): each layer in front, eroded by its distance `dⱼ` µm times tan 30°.
-/// Eroding each before the union matters: eroding the union over-estimates it.
-pub fn hidden_area(covers: &[(&[Shape], i32)], tol: i32) -> Result<Vec<Shape>, OpError> {
-    let mut parts = Vec::new();
-    for (cover, depth) in covers {
-        parts.extend(erode_for_view(cover, *depth, tol)?);
+/// Advisory: what's put on a layer to build the piece with (`features`: its
+/// spacers, pins and number) must be on the layer's own wood, and out of
+/// sight behind one of the `covers`: the wood of each layer in front, the
+/// nearest first, and how far in front it is, µm. One finding for each that
+/// isn't.
+pub fn hidden(
+    features: &[Shape],
+    layer: &[Shape],
+    covers: &[(&[Shape], i32)],
+    tol: i32,
+) -> Result<Vec<Finding>, OpError> {
+    if features.is_empty() {
+        return Ok(Vec::new());
     }
-    if covers.len() > 1 {
-        boolean(&parts, &[], Bool::Union)
-    } else {
-        Ok(parts)
+    let mut seen = features.to_vec();
+    for &(cover, depth) in covers {
+        // (Nearly always it's the nearest that hides them all.)
+        if seen.is_empty() {
+            break;
+        }
+        seen = seen_past(&seen, cover, depth, tol)?;
     }
-}
-
-/// Advisory: each feature must lie inside `area` (a hidden area already
-/// intersected with its layer). One finding per feature that pokes out.
-pub fn outside(features: &[Shape], area: &[Shape]) -> Result<Vec<Finding>, OpError> {
+    let off_the_wood = boolean(features, layer, Bool::Difference)?;
     let mut out = Vec::new();
+    if seen.is_empty() && off_the_wood.is_empty() {
+        return Ok(out);
+    }
+    let wrong = boolean(&seen, &off_the_wood, Bool::Union)?;
     for f in features {
-        let exposed = boolean(std::slice::from_ref(f), area, Bool::Difference)?;
+        let exposed = boolean(std::slice::from_ref(f), &wrong, Bool::Intersect)?;
         let a = total_area2(&exposed) / 2;
         if a >= HIDDEN_SLACK {
             out.push(Finding {
@@ -432,24 +456,6 @@ pub fn glue_coverage(zone: &[Shape], front: &[Shape]) -> Result<Vec<Finding>, Op
     }
     out.sort_by_key(|f| (f.code.tag(), f.at.y, f.at.x));
     Ok(out)
-}
-
-/// Advisory: hidden construction features (spacers, labels, pins) on a layer
-/// must sit inside its hidden area behind one `cover` at `depth` µm, and on
-/// the layer's own material (not over a hole).
-pub fn hidden(
-    features: &[Shape],
-    layer: &[Shape],
-    cover: &[Shape],
-    depth: i32,
-    tol: i32,
-) -> Result<Vec<Finding>, OpError> {
-    let area = boolean(
-        &hidden_area(&[(cover, depth)], tol)?,
-        layer,
-        Bool::Intersect,
-    )?;
-    outside(features, &area)
 }
 
 #[cfg(test)]
@@ -712,36 +718,85 @@ mod tests {
     }
 
     #[test]
-    fn hidden_area_erodes_each_cover_before_the_union() {
-        // Two touching 10 mm bands: eroded separately they leave a seam; eroded
-        // as a union they wouldn't.
+    fn each_layer_in_front_hides_on_its_own() {
+        // Two 10 mm bands side by side, 6 mm in front: each hides what's
+        // 3.46 mm or more inside it, so not the seam between them.
         let a = [rect(0, 0, 10_000, 50_000)];
         let b = [rect(10_000, 0, 10_000, 50_000)];
-        let h = hidden_area(&[(&a, 3_464), (&b, 3_464)], 10).unwrap();
-        assert_eq!(h.len(), 2, "two strips with a gap between");
-        // Deeper covers erode more.
-        let near = total_area2(&hidden_area(&[(&a, 1_000)], 10).unwrap());
-        let far = total_area2(&hidden_area(&[(&a, 6_000)], 10).unwrap());
-        assert!(far < near);
+        let both = [rect(0, 0, 20_000, 50_000)];
+        let label = [rect(8_000, 20_000, 4_000, 4_000)];
+        let behind = |covers: &[(&[Shape], i32)]| hidden(&label, &both, covers, 10).unwrap();
+        assert_eq!(behind(&[(&a, 6_000), (&b, 6_000)]).len(), 1);
+        assert!(behind(&[(&both, 6_000)]).is_empty());
+        // One layer of the several that hides it is enough, near or far.
+        assert!(behind(&[(&a, 3_000), (&both, 9_000)]).is_empty());
+        assert!(behind(&[(&both, 3_000), (&a, 9_000)]).is_empty());
+        // Two halves may be hidden by different ones.
+        let halves = [rect(4_000, 20_000, 2_000, 4_000)];
+        let halves = [halves[0].clone(), rect(14_000, 20_000, 2_000, 4_000)];
+        assert!(
+            hidden(&halves, &both, &[(&a, 6_000), (&b, 6_000)], 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(hidden(&halves, &both, &[(&a, 6_000)], 10).unwrap().len(), 1);
+        // Nothing in front: it's all on show.
+        let shows = behind(&[]);
+        assert_eq!((shows.len(), shows[0].area), (1, 16_000_000));
     }
 
     #[test]
-    fn hidden_features_must_sit_under_the_eroded_cover() {
+    fn whats_seen_past_a_layer_is_what_its_wood_shrunk_doesnt_hide() {
+        // A plate of 7 mm round holes on a 15 mm grid, and 8 mm squares put
+        // here and there behind it.
+        let hole = |x: i32, y: i32| -> Shape {
+            let ring = (0..48).map(|k| {
+                let (s, c) = libm::sincos(-f64::from(k) * core::f64::consts::TAU / 48.0);
+                #[expect(clippy::cast_possible_truncation, reason = "3.5 mm")]
+                let p = Point::new(
+                    x + libm::round(3_500.0 * c) as i32,
+                    y + libm::round(3_500.0 * s) as i32,
+                );
+                p
+            });
+            vec![ring.collect()]
+        };
+        let holes: Vec<Shape> = (0..36)
+            .map(|k| hole(10_000 + k % 6 * 15_000, 10_000 + k / 6 * 15_000))
+            .collect();
+        let plate = boolean(&[rect(0, 0, 95_000, 95_000)], &holes, Bool::Difference).unwrap();
+        for depth in [0, 3_000, 6_000, 9_000] {
+            let left = offset(&plate, -depth * 577 / 1_000, 10).unwrap();
+            for k in 0..20 {
+                let spot = [rect(1_000 + k * 4_100, 2_000 + k * 3_300, 8_000, 8_000)];
+                let shrunk = boolean(&spot, &left, Bool::Difference).unwrap();
+                let got = seen_past(&spot, &plate, depth, 10).unwrap();
+                let less = |a: &[Shape], b: &[Shape]| {
+                    total_area2(&boolean(a, b, Bool::Difference).unwrap()) / 2
+                };
+                let off = less(&shrunk, &got) + less(&got, &shrunk);
+                assert!(off < 200_000, "spot {k}, {depth} behind: {off} µm² apart");
+            }
+        }
+    }
+
+    #[test]
+    fn whats_hidden_must_sit_well_inside_the_wood_in_front() {
         let layer = [rect(0, 0, 100_000, 100_000)];
         // A 20 mm frame band at the left edge of the layer in front.
         let cover = [rect(0, 0, 20_000, 100_000)];
         let spacer = |x| rect(x, 40_000, 8_000, 8_000);
         // Depth 6 mm erodes the band by 3.46 mm: 3.46–16.54 mm stays hidden.
-        let ok = hidden(&[spacer(6_000)], &layer, &cover, 6_000, 10).unwrap();
+        let ok = hidden(&[spacer(6_000)], &layer, &[(&cover, 6_000)], 10).unwrap();
         assert!(ok.is_empty(), "{ok:?}");
-        let shows = hidden(&[spacer(10_000)], &layer, &cover, 6_000, 10).unwrap();
+        let shows = hidden(&[spacer(10_000)], &layer, &[(&cover, 6_000)], 10).unwrap();
         assert_eq!(shows.len(), 1);
         assert_eq!(shows[0].code, IssueCode::FeatureVisible);
         // Flush against the band's inner edge is hidden face-on but not at 30°.
-        let flush = hidden(&[spacer(12_000)], &layer, &cover, 0, 10).unwrap();
+        let flush = hidden(&[spacer(12_000)], &layer, &[(&cover, 0)], 10).unwrap();
         assert!(flush.is_empty());
         assert_eq!(
-            hidden(&[spacer(12_000)], &layer, &cover, 6_000, 10)
+            hidden(&[spacer(12_000)], &layer, &[(&cover, 6_000)], 10)
                 .unwrap()
                 .len(),
             1
@@ -754,7 +809,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            hidden(&[spacer(6_000)], &holed, &cover, 6_000, 10)
+            hidden(&[spacer(6_000)], &holed, &[(&cover, 6_000)], 10)
                 .unwrap()
                 .len(),
             1

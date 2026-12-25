@@ -207,7 +207,7 @@ pub fn fractal(
     tol: i32,
 ) -> (Vec<Contour>, Vec<ll_core::ops::Shape>, u32) {
     let depth = spec.depth_used(min_gap);
-    let rc = spec.corner.max(min_gap / 2 + 2 * tol);
+    let rc = spec.corner.max(min_gap / 2 + crate::tidy::past(tol));
     let inset = spec.inset
         + match spec.kind {
             Kind::Carpet => 0,

@@ -14,8 +14,6 @@ use ll_core::ops::{Bool, OpError, Shape, boolean};
 
 /// Inter SemiBold.
 const FONT: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.otf");
-/// Steps per curve segment.
-const STEPS: u32 = 8;
 
 /// Text laid out on a baseline: shapes with x along the baseline from 0 and
 /// y **up** from it (font units turned to µm), and the advance width.
@@ -50,6 +48,11 @@ impl Pen {
     }
 }
 
+/// How far a − 2b + c is from nothing: what a Bézier curve bends by at `b`.
+fn bent(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> f64 {
+    libm::hypot(a.0 - 2.0 * b.0 + c.0, a.1 - 2.0 * b.1 + c.1)
+}
+
 impl ttf_parser::OutlineBuilder for Pen {
     fn move_to(&mut self, x: f32, y: f32) {
         self.close();
@@ -62,8 +65,9 @@ impl ttf_parser::OutlineBuilder for Pen {
     }
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
         let (a, b, c) = (self.last, self.pt(x1, y1), self.pt(x, y));
-        for k in 1..=STEPS {
-            let t = f64::from(k) / f64::from(STEPS);
+        let n = crate::sides::of_curve(2.0 * bent(a, b, c));
+        for k in 1..=n {
+            let t = f64::from(k) / f64::from(n);
             let u = 1.0 - t;
             self.push((
                 u * u * a.0 + 2.0 * u * t * b.0 + t * t * c.0,
@@ -73,8 +77,9 @@ impl ttf_parser::OutlineBuilder for Pen {
     }
     fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
         let (a, b, c, d) = (self.last, self.pt(x1, y1), self.pt(x2, y2), self.pt(x, y));
-        for k in 1..=STEPS {
-            let t = f64::from(k) / f64::from(STEPS);
+        let n = crate::sides::of_curve(6.0 * bent(a, b, c).max(bent(b, c, d)));
+        for k in 1..=n {
+            let t = f64::from(k) / f64::from(n);
             let u = 1.0 - t;
             self.push((
                 u * u * u * a.0 + 3.0 * u * u * t * b.0 + 3.0 * u * t * t * c.0 + t * t * t * d.0,

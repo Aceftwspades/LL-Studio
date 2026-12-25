@@ -5,7 +5,9 @@
 //!   circle; U feeds V (U + 2V → 3V), U is fed in at rate `f`, V removed
 //!   at `k`, both diffuse (V half as fast), for 6,000 steps from a dozen
 //!   seeded 6 × 6 drops of V. Plain arithmetic, so the same seed grows the same
-//!   pattern on every platform.
+//!   pattern on every platform. It takes a third of a second and doesn't
+//!   depend on sizes or walls, so the layers of a piece share it, and so
+//!   does its next look.
 //! - **Presets:** `coral` (branching fronds), `spots` (dividing dots) and
 //!   `labyrinth` (winding stripes), each a classic (f, k) pair.
 //! - **Lace:** the field is sampled smoothly (bilinear) and the cells where
@@ -17,9 +19,11 @@
 
 use crate::chladni::{SADDLE_CLEAR, cells, grid_step, open_and_bridge};
 use crate::field::{Grid, clear_of};
+use crate::recent::Recent;
 use ll_core::arrange::Opened;
 use ll_core::ops::{OpError, Shape};
 use ll_model::rng::Rng;
+use std::sync::Arc;
 
 /// Grid cells along each side.
 const N: usize = 96;
@@ -85,12 +89,35 @@ pub struct Spec {
     pub seed: u64,
 }
 
+/// The patterns grown last (74 kB each).
+static GROWN: Recent<(Preset, u64), Arc<Vec<f64>>> = Recent::new(24);
+
+/// A row of the grid with a cell more at either end.
+type Row = [f64; N + 2];
+
+/// Zero flux at the edges: a neighbour off the grid is the cell itself, so
+/// the border round the grid copies the cells along its edge.
+fn border(g: &mut [Row]) {
+    for row in g.iter_mut() {
+        (row[0], row[N + 1]) = (row[1], row[N]);
+    }
+    (g[0], g[N + 1]) = (g[1], g[N]);
+}
+
+/// What spreads into cell `x` of the middle row from its neighbours.
+#[inline]
+fn lap([up, here, down]: [&Row; 3], x: usize) -> f64 {
+    0.2 * (here[x + 1] + here[x - 1] + down[x] + up[x])
+        + 0.05 * (down[x + 1] + down[x - 1] + up[x + 1] + up[x - 1])
+        - here[x]
+}
+
 /// V after the simulation, row by row, N × N.
 fn grow(preset: Preset, seed: u64) -> Vec<f64> {
     let (f, k) = preset.rates();
     let (du, dv) = (1.0, 0.5);
-    let mut u = vec![1.0; N * N];
-    let mut v = vec![0.0; N * N];
+    let mut u = vec![[1.0; N + 2]; N + 2];
+    let mut v = vec![[0.0; N + 2]; N + 2];
     let mut rng = Rng::new(seed);
     // A few drops of V, 6 × 6 cells each (smaller ones die out).
     for _ in 0..12 {
@@ -101,41 +128,32 @@ fn grow(preset: Preset, seed: u64) -> Vec<f64> {
         );
         for y in cy..cy + 6 {
             for x in cx..cx + 6 {
-                v[y * N + x] = 1.0;
+                v[y + 1][x + 1] = 1.0;
             }
         }
     }
-    let at = |g: &[f64], x: usize, y: usize, dx: isize, dy: isize| {
-        // Zero flux at the edges: a neighbour off the grid is the cell.
-        let xx = x.saturating_add_signed(dx).min(N - 1);
-        let yy = y.saturating_add_signed(dy).min(N - 1);
-        g[yy * N + xx]
-    };
-    let lap = |g: &[f64], x: usize, y: usize| {
-        let c = g[y * N + x];
-        0.2 * (at(g, x, y, 1, 0) + at(g, x, y, -1, 0) + at(g, x, y, 0, 1) + at(g, x, y, 0, -1))
-            + 0.05
-                * (at(g, x, y, 1, 1)
-                    + at(g, x, y, -1, 1)
-                    + at(g, x, y, 1, -1)
-                    + at(g, x, y, -1, -1))
-            - c
-    };
     let (mut u2, mut v2) = (u.clone(), v.clone());
     for _ in 0..STEPS {
-        for y in 0..N {
-            for x in 0..N {
-                let i = y * N + x;
-                let (a, b) = (u[i], v[i]);
+        border(&mut u);
+        border(&mut v);
+        for y in 1..=N {
+            let us = [&u[y - 1], &u[y], &u[y + 1]];
+            let vs = [&v[y - 1], &v[y], &v[y + 1]];
+            let (u_new, v_new) = (&mut u2[y], &mut v2[y]);
+            for x in 1..=N {
+                let (a, b) = (us[1][x], vs[1][x]);
                 let r = a * b * b;
-                u2[i] = (a + du * lap(&u, x, y) - r + f * (1.0 - a)).clamp(0.0, 1.0);
-                v2[i] = (b + dv * lap(&v, x, y) + r - (k + f) * b).clamp(0.0, 1.0);
+                u_new[x] = (a + du * lap(us, x) - r + f * (1.0 - a)).clamp(0.0, 1.0);
+                v_new[x] = (b + dv * lap(vs, x) + r - (k + f) * b).clamp(0.0, 1.0);
             }
         }
         std::mem::swap(&mut u, &mut u2);
         std::mem::swap(&mut v, &mut v2);
     }
-    v
+    v[1..=N]
+        .iter()
+        .flat_map(|row| row[1..=N].iter().copied())
+        .collect()
 }
 
 /// The lace's holes (opened cells) and cells left solid. `cover` is the
@@ -145,7 +163,9 @@ fn grow(preset: Preset, seed: u64) -> Vec<f64> {
 /// A geometry failure.
 pub fn lace(spec: &Spec, gap: i32, tol: i32, cover: Option<&[Shape]>) -> Result<Opened, OpError> {
     let r = f64::from(spec.diameter / 2 - spec.rim);
-    let v = grow(spec.preset, spec.seed);
+    let v = GROWN.get((spec.preset, spec.seed), || {
+        Arc::new(grow(spec.preset, spec.seed))
+    });
     // V at (x, y) µm, bilinear over the grid spanning the pattern circle.
     #[expect(clippy::cast_precision_loss, reason = "a small grid")]
     let cell = 2.0 * r / (N - 1) as f64;

@@ -69,8 +69,6 @@ pub struct Wave {
 const HANG: (i32, i32) = (4_000, 12_000);
 /// Sizes are this far over the wood's minimums, µm.
 const MARGIN: i32 = 50;
-/// Points on a bar's round end.
-const CAP_STEPS: u32 = 8;
 
 #[expect(clippy::cast_possible_truncation, reason = "within the piece, µm")]
 fn pt(x: f64, y: f64) -> Point {
@@ -85,8 +83,9 @@ fn capsule(a: (f64, f64), b: (f64, f64), w: f64) -> Shape {
     let r = w / 2.0;
     let mut pts = Vec::new();
     for (c, from) in [(b, ang - PI / 2.0), (a, ang + PI / 2.0)] {
-        for k in 0..=CAP_STEPS {
-            let t = from + PI * f64::from(k) / f64::from(CAP_STEPS);
+        let n = crate::sides::of_arc(r, PI);
+        for k in 0..=n {
+            let t = from + PI * f64::from(k) / f64::from(n);
             pts.push(pt(c.0 + r * libm::cos(t), c.1 + r * libm::sin(t)));
         }
     }
@@ -95,10 +94,11 @@ fn capsule(a: (f64, f64), b: (f64, f64), w: f64) -> Shape {
 }
 
 /// A circle as a polygon, counter-clockwise.
-fn disc(c: (f64, f64), r: f64, steps: u32) -> Shape {
-    let pts = (0..steps)
+fn disc(c: (f64, f64), r: f64) -> Shape {
+    let n = crate::sides::of_circle(r);
+    let pts = (0..n)
         .map(|k| {
-            let t = 2.0 * core::f64::consts::PI * f64::from(k) / f64::from(steps);
+            let t = 2.0 * core::f64::consts::PI * f64::from(k) / f64::from(n);
             pt(c.0 + r * libm::cos(t), c.1 + r * libm::sin(t))
         })
         .collect();
@@ -187,7 +187,7 @@ pub fn wave(spec: &WaveSpec, levels: &[f32]) -> Result<Wave, String> {
                 }
             }
             for x in [tab / 2.0, w - tab / 2.0] {
-                pieces.push(disc((x, cy), tab / 2.0, 32));
+                pieces.push(disc((x, cy), tab / 2.0));
                 holes.push((pt(x, cy), HANG.0));
             }
         }
@@ -220,8 +220,8 @@ pub fn wave(spec: &WaveSpec, levels: &[f32]) -> Result<Wave, String> {
             let bw = (pitch * 0.6).max(wmin).min(pitch - gmin);
             let lv = shaped(&resample(levels, n), spec.gamma);
             // The ring: a disc less its centre.
-            let outer = disc((0.0, 0.0), rr + base / 2.0, 128);
-            let inner = disc((0.0, 0.0), rr - base / 2.0, 128);
+            let outer = disc((0.0, 0.0), rr + base / 2.0);
+            let inner = disc((0.0, 0.0), rr - base / 2.0);
             pieces.push(
                 boolean(&[outer], &[inner], Bool::Difference)
                     .map_err(e)?

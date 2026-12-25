@@ -142,7 +142,8 @@ impl IssueCode {
             IssueCode::ThinWall | IssueCode::ThinBridge | IssueCode::NarrowGap => {
                 StageId::ValidateFull
             }
-            IssueCode::FeatureFailed | IssueCode::FeatureVisible => StageId::Construct,
+            IssueCode::FeatureFailed => StageId::Compose,
+            IssueCode::FeatureVisible => StageId::Cover,
             IssueCode::SheetsDontFit => StageId::Nest,
             IssueCode::UnsupportedOperation => StageId::ResolveProfiles,
             IssueCode::FaceFilled => StageId::Clean,

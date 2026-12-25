@@ -23,8 +23,10 @@
 
 use crate::family::Grain;
 use crate::field::Grid;
+use crate::recent::Recent;
 use ll_core::geom::Contour;
 use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// A topographic layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -437,77 +439,150 @@ fn outlines(shapes: &[Shape], r: f64) -> Vec<Contour> {
         .collect()
 }
 
-/// Every layer's land up to `top` (index 0 the window, k the land above
-/// level k), each cleaned and a step inside the one below.
-fn lands(
-    spec: &Spec,
-    heights: Option<&Heights>,
-    top: u32,
+/// A relief's land, made level by level from the back as it's asked for:
+/// each level is fitted inside the one below.
+struct Lands {
+    spec: Spec,
     min_gap: i32,
-    grain: &Grain,
+    grain: Grain,
     tol: i32,
-) -> Result<Vec<Vec<Shape>>, OpError> {
-    let r = f64::from(spec.diameter / 2 - spec.rim);
-    let t = heights.map_or_else(|| Ground::Noise(Noise::new(spec.seed)), Ground::Heights);
-    let step = (r / 120.0).max(400.0);
-    let grid = Grid::sample((-r, -r), (r, r), step, |x, y| -t.height(x / r, y / r));
-    // The window's lowest and highest ground, from the samples.
-    let (mut lo, mut hi) = (f64::MAX, f64::MIN);
-    let n = 48;
-    for j in 0..=n {
-        for i in 0..=n {
-            let (u, v) = (
-                2.0 * f64::from(i) / f64::from(n) - 1.0,
-                2.0 * f64::from(j) / f64::from(n) - 1.0,
-            );
-            if u * u + v * v <= 1.0 {
-                let h = t.height(u, v);
-                lo = lo.min(h);
-                hi = hi.max(h);
+    /// The ground's depth (so the land is what's under a level).
+    grid: Grid,
+    /// The window's lowest and highest ground.
+    lo: f64,
+    hi: f64,
+    window: Vec<Shape>,
+    frame: Vec<Shape>,
+    /// Index 0 the window, k the land above level k.
+    made: Vec<Arc<Vec<Shape>>>,
+}
+
+/// What a relief's land is made from: its spec (but for the level), its
+/// ground, the gap, the wood and the tolerance.
+type LandKey = (Spec, Option<Heights>, i32, Grain, i32);
+
+/// The reliefs asked for last. Every layer needs the land of all the ones
+/// behind it, so they share it.
+static LANDS: Recent<LandKey, Result<Arc<Mutex<Lands>>, OpError>> = Recent::new(12);
+
+impl Lands {
+    fn new(
+        spec: &Spec,
+        heights: Option<&Heights>,
+        min_gap: i32,
+        grain: &Grain,
+        tol: i32,
+    ) -> Result<Self, OpError> {
+        let r = f64::from(spec.diameter / 2 - spec.rim);
+        let t = heights.map_or_else(|| Ground::Noise(Noise::new(spec.seed)), Ground::Heights);
+        let step = (r / 120.0).max(400.0);
+        let grid = Grid::sample((-r, -r), (r, r), step, |x, y| -t.height(x / r, y / r));
+        // The window's lowest and highest ground, from the samples.
+        let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+        let n = 48;
+        for j in 0..=n {
+            for i in 0..=n {
+                let (u, v) = (
+                    2.0 * f64::from(i) / f64::from(n) - 1.0,
+                    2.0 * f64::from(j) / f64::from(n) - 1.0,
+                );
+                if u * u + v * v <= 1.0 {
+                    let h = t.height(u, v);
+                    lo = lo.min(h);
+                    hi = hi.max(h);
+                }
             }
         }
+        let window = vec![crate::tidy::circle(r)];
+        // A ring of frame round the window, as the shared clean-up adds: land
+        // reaching the edge joins the rim (which every layer keeps) rather
+        // than leaving a sliver of sea along it.
+        let outer = vec![crate::tidy::circle(
+            r + 4.0 * f64::from(spec.wall + min_gap),
+        )];
+        let frame = boolean(&outer, &window, Bool::Difference)?;
+        Ok(Self {
+            spec: *spec,
+            min_gap,
+            grain: *grain,
+            tol,
+            grid,
+            lo,
+            hi,
+            window,
+            frame,
+            made: vec![Arc::new(outer)],
+        })
     }
-    let levels = spec.levels.max(1);
-    let window = vec![crate::tidy::circle(r)];
-    // A ring of frame round the window, as the shared clean-up adds: land
-    // reaching the edge joins the rim (which every layer keeps) rather
-    // than leaving a sliver of sea along it.
-    let outer = vec![crate::tidy::circle(
-        r + 4.0 * f64::from(spec.wall + min_gap),
-    )];
-    let frame = boolean(&outer, &window, Bool::Difference)?;
-    let half_gap = min_gap / 2 + 2 * tol;
-    // Specks under four walls square aren't worth a piece.
-    let least = 4 * i64::from(spec.wall) * i64::from(spec.wall);
-    let mut out = vec![outer];
-    for k in 1..=top.min(levels) {
-        let h = lo + (hi - lo) * f64::from(k) / f64::from(levels + 1);
-        let raw = crate::field::region(&grid.loops(-h, None), f64::from(tol))?;
-        let below = out.last().cloned().unwrap_or_default();
-        let inside = offset(&below, -STEP_IN, tol)?;
+
+    /// The land above level `k` (0 the window's), or none past the last.
+    fn level(&mut self, k: u32) -> Result<Option<Arc<Vec<Shape>>>, OpError> {
+        let levels = self.spec.levels.max(1);
+        if k > levels {
+            return Ok(None);
+        }
+        let at = usize::try_from(k).unwrap_or(0);
+        while self.made.len() <= at {
+            let next = u32::try_from(self.made.len()).unwrap_or(k);
+            let land = self.make(next, levels)?;
+            self.made.push(Arc::new(land));
+        }
+        Ok(self.made.get(at).cloned())
+    }
+
+    /// The land above level `k`, cleaned and a step inside the one below.
+    fn make(&self, k: u32, levels: u32) -> Result<Vec<Shape>, OpError> {
+        let (tol, wall) = (self.tol, self.spec.wall);
+        let half_gap = self.min_gap / 2 + crate::tidy::past(tol);
+        // Specks under four walls square aren't worth a piece.
+        let least = 4 * i64::from(wall) * i64::from(wall);
+        let h = self.lo + (self.hi - self.lo) * f64::from(k) / f64::from(levels + 1);
+        let raw = crate::field::region(&self.grid.loops(-h, None), f64::from(tol))?;
+        let below = self.made.last().map_or(&[][..], |l| l.as_slice());
+        let inside = offset(below, -STEP_IN, tol)?;
         let mut land = boolean(
             &boolean(
-                &boolean(&raw, &window, Bool::Intersect)?,
+                &boolean(&raw, &self.window, Bool::Intersect)?,
                 &inside,
                 Bool::Intersect,
             )?,
-            &frame,
+            &self.frame,
             Bool::Union,
         )?;
         // Close narrow channels, open thin necks (the opening last), then
         // fit inside the layer below again.
         land = offset(&offset(&land, half_gap, tol)?, -half_gap, tol)?;
-        land = crate::landscape::open_land(&land, spec.wall, grain, tol)?;
+        land = crate::landscape::open_land(&land, wall, &self.grain, tol)?;
         land = boolean(
             &boolean(&land, &inside, Bool::Intersect)?,
-            &frame,
+            &self.frame,
             Bool::Union,
         )?;
-        land = crate::landscape::open_land(&land, spec.wall, grain, tol)?;
+        land = crate::landscape::open_land(&land, wall, &self.grain, tol)?;
         // Fill the notches the opening leaves (as the drawn styles do).
-        land = crate::tidy::settle(&land, spec.wall, min_gap, grain, tol)?;
+        land = crate::tidy::settle(&land, wall, self.min_gap, &self.grain, tol)?;
         land.retain(|p| total_area2(std::slice::from_ref(p)) / 2 >= least);
-        out.push(land);
+        Ok(land)
+    }
+}
+
+/// The land above each of the levels `k`, those there are.
+fn lands<const L: usize>(
+    spec: &Spec,
+    heights: Option<&Heights>,
+    levels: [u32; L],
+    min_gap: i32,
+    grain: &Grain,
+    tol: i32,
+) -> Result<[Option<Arc<Vec<Shape>>>; L], OpError> {
+    let every = Spec { level: 0, ..*spec };
+    let relief = LANDS.get((every, heights.cloned(), min_gap, *grain, tol), || {
+        Lands::new(&every, heights, min_gap, grain, tol).map(|l| Arc::new(Mutex::new(l)))
+    })?;
+    let mut relief = relief.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut out = core::array::from_fn(|_| None);
+    for (land, k) in out.iter_mut().zip(levels) {
+        *land = relief.level(k)?;
     }
     Ok(out)
 }
@@ -525,16 +600,11 @@ pub fn layer(
     tol: i32,
 ) -> Result<(Vec<Shape>, Vec<Contour>), OpError> {
     let k = spec.level.clamp(1, spec.levels.max(1));
-    let lands = lands(spec, heights, k + 1, min_gap, grain, tol)?;
+    let [own, above] = lands(spec, heights, [k, k + 1], min_gap, grain, tol)?;
     let r = f64::from(spec.diameter / 2 - spec.rim);
     let window = vec![crate::tidy::circle(r)];
-    let idx = usize::try_from(k).unwrap_or(1);
-    let own = lands.get(idx).cloned().unwrap_or_default();
-    let holes = boolean(&window, &own, Bool::Difference)?;
-    let guides = lands
-        .get(idx + 1)
-        .map(|l| outlines(l, r))
-        .unwrap_or_default();
+    let holes = boolean(&window, &own.unwrap_or_default(), Bool::Difference)?;
+    let guides = above.map(|l| outlines(&l, r)).unwrap_or_default();
     Ok((holes, guides))
 }
 
@@ -551,11 +621,8 @@ pub fn guides(
 ) -> Result<Vec<Contour>, OpError> {
     let k = spec.level.clamp(1, spec.levels.max(1));
     let r = f64::from(spec.diameter / 2 - spec.rim);
-    let lands = lands(spec, heights, k, min_gap, grain, tol)?;
-    Ok(lands
-        .get(usize::try_from(k).unwrap_or(1))
-        .map(|l| outlines(l, r))
-        .unwrap_or_default())
+    let [land] = lands(spec, heights, [k], min_gap, grain, tol)?;
+    Ok(land.map(|l| outlines(&l, r)).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -575,8 +642,17 @@ mod tests {
 
     #[test]
     fn each_layer_rests_on_the_one_below() {
-        let l = lands(&spec(6), None, 6, 2_500, &Grain::PLY, 10)
-            .unwrap_or_else(|e| unreachable!("{e}"));
+        let l = lands(
+            &spec(6),
+            None,
+            [0, 1, 2, 3, 4, 5, 6, 7],
+            2_500,
+            &Grain::PLY,
+            10,
+        )
+        .unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(l[7].is_none(), "nothing above the last level");
+        let l: Vec<_> = l.into_iter().flatten().collect();
         assert_eq!(l.len(), 7);
         let area = |s: &[Shape]| total_area2(s);
         for k in 1..l.len() {
@@ -594,13 +670,23 @@ mod tests {
             assert!(area(&out) < area(&mine) / 1_000 + 1, "level {k} overhangs");
         }
         assert!(!l[1].is_empty() && area(&l[1]) > 0, "there is land");
-        // The same seed, the same layer; the guides are the next layer's
-        // outline.
-        let (h, g) =
+        // The same seed, the same land, whichever layer asks for it first.
+        let mut fresh = Lands::new(&spec(0), None, 2_500, &Grain::PLY, 10)
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        for k in [5, 2, 6] {
+            let again = fresh.level(k).unwrap_or_else(|e| unreachable!("{e}"));
+            assert_eq!(
+                again.as_deref(),
+                usize::try_from(k).ok().and_then(|i| l.get(i)).map(|l| &**l),
+                "level {k}"
+            );
+        }
+        // The guides are the next layer's outline.
+        let (_, g) =
             layer(&spec(2), None, 2_500, &Grain::PLY, 10).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(
-            (h.clone(), g.clone()),
-            layer(&spec(2), None, 2_500, &Grain::PLY, 10).unwrap_or_else(|e| unreachable!("{e}"))
+            g,
+            guides(&spec(3), None, 2_500, &Grain::PLY, 10).unwrap_or_else(|e| unreachable!("{e}"))
         );
         assert!(!g.is_empty());
     }
