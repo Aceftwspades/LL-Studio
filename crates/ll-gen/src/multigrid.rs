@@ -1,6 +1,6 @@
 //! **Quasicrystal multigrids** (PLAN M8): de Bruijn's n-grids as lace.
-//! `n` families of evenly spaced parallel lines, the k-th at k·180°/n,
-//! each shifted by its own offset; their crossings are the quasiperiodic
+//! `n` families of evenly spaced parallel lines, the k-th at k·180°/n
+//! (the whole grid turned, if asked), each shifted by its own offset; their crossings are the quasiperiodic
 //! tilings (5 gives the Penrose rhombs' grid, 7, 8 and 12 others), never
 //! repeating, with an n-fold (2n-fold) feel.
 //!
@@ -35,6 +35,8 @@ pub struct Spec {
     pub wall: i32,
     /// Cell corner radius, µm.
     pub corner: i32,
+    /// Rotation, millidegrees.
+    pub turn_mdeg: i32,
     /// The offsets' seed; 0 for the symmetric grid (every family offset
     /// alike, the pattern n-fold symmetric about the centre).
     pub seed: u64,
@@ -58,9 +60,10 @@ fn paths(spec: &Spec) -> Vec<Path> {
     let reach = r + s;
     #[expect(clippy::cast_possible_truncation, reason = "a few dozen lines")]
     let count = (reach / s).ceil() as i32 + 1;
+    let turn = (f64::from(spec.turn_mdeg) / 1_000.0).to_radians();
     let mut source = 100;
     for k in 0..n {
-        let a = core::f64::consts::PI * f64::from(k) / f64::from(n);
+        let a = core::f64::consts::PI * f64::from(k) / f64::from(n) + turn;
         let (c, si) = (libm::cos(a), libm::sin(a));
         // Symmetric: every family offset by half a spacing. Turning the grid
         // by 180°/n carries each family onto the next, the last onto the
@@ -142,6 +145,7 @@ mod tests {
             spacing: 22_000,
             wall: 2_500,
             corner: 1_500,
+            turn_mdeg: 0,
             seed: 0,
         };
         let o = lace(&spec, 2_500, 10).unwrap_or_else(|e| unreachable!("{e}"));

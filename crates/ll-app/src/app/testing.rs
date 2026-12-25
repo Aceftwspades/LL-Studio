@@ -52,6 +52,31 @@ pub(super) fn until(h: &mut Window, what: &str, f: impl Fn(&App) -> bool) {
     panic!("{what}: {}", h.state().notices.last());
 }
 
+/// A window tall enough for both panels, with a piece made from `recipe`.
+pub(super) fn piece_window(recipe: Recipe) -> Window {
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1440.0, 1500.0))
+        .build_eframe(|cc| {
+            let mut app = App::new(&cc.egui_ctx);
+            let doc = super::made_document(recipe, false, Wood::PLY).unwrap();
+            app.open_piece(Opening::made(doc));
+            app
+        });
+    h.run_steps(4);
+    h
+}
+
+/// Types `n` into the number called `label`.
+pub(super) fn type_in(h: &mut Window, label: &str, n: &str) {
+    h.get_by_role_and_label(egui::Role::SpinButton, label)
+        .click();
+    h.run_steps(2);
+    h.event(egui::Event::Text(n.to_owned()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+}
+
 pub(super) fn small() -> Document {
     new_document(3, 160, Style::Lace, false, Wood::PLY)
 }

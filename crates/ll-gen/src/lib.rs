@@ -3,6 +3,7 @@
 //! See `docs/ARCHITECTURE.md` §1 for this crate's responsibilities.
 
 pub mod chladni;
+pub mod choice;
 pub mod curve;
 pub mod deco;
 pub mod dotfield;

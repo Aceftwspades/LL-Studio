@@ -1,22 +1,27 @@
 //! The Piece section (M11): the open piece's style, shape, size, layer
 //! count, assembly and light, changed live. A piece made from a style is
-//! rebuilt from its recipe as you drag ([`Edit::Remake`], one undo step),
-//! also after it's saved and opened again (the project keeps the recipe);
-//! what you chose in Make (frame, combs, LEDs, …) and the gap depths
-//! stay. A piece made by one of Home's other windows, or by an LL Studio
-//! that didn't keep the recipe, keeps its pattern: its assembly still
-//! changes here, and its layers in the Layers panel.
+//! made again from its recipe as you drag ([`Edit::Remake`], one undo
+//! step), also after it's saved and opened again (the project keeps the
+//! recipe). What you changed in its layers by hand stays
+//! ([`ll_model::again`]), and so do the gap depths and what you chose in
+//! Make (frame, combs, LEDs, …). A piece made by one of Home's other
+//! windows, or by an LL Studio that didn't keep the recipe, keeps its
+//! pattern: its assembly still changes here, and its layers in the Layers
+//! panel.
 
+use super::notices::Do;
 use super::{App, Style, um};
-use crate::controls::Controls;
+use crate::controls::{Controls, known_by};
 use eframe::egui;
 use egui::{ComboBox, DragValue, Ui};
 use ll_engine::coordinator::Msg;
 use ll_engine::document::GestureId;
 use ll_gen::texture::Kind;
 use ll_gen::words;
-use ll_model::edit::Edit;
-use ll_model::project::Assembly;
+use ll_model::again::Keep;
+use ll_model::edit::{Applied, Edit, apply};
+use ll_model::ids::LayerId;
+use ll_model::project::{Assembly, Piece};
 use ll_model::recipe::{Fill, Recipe};
 use std::sync::Arc;
 
@@ -40,7 +45,11 @@ impl App {
         if self.newer_only("change") {
             return;
         }
-        self.notices.changed();
+        // Undo takes back a whole drag, whatever was said along the way.
+        if self.gesture.is_none() || self.gesture != self.changed_in {
+            self.notices.changed();
+        }
+        self.changed_in = self.gesture;
         if std::mem::take(&mut self.work.export_waits) {
             self.tell("Not exported: the piece changed first.");
         }
@@ -52,54 +61,90 @@ impl App {
         });
     }
 
-    /// Makes the open piece again from `recipe`, keeping its Make options,
-    /// gap depths and assembly.
-    pub(super) fn rebuild(&mut self, recipe: Recipe) {
-        let now = Arc::clone(&self.doc.project.piece);
-        let Some(mut piece) = ll_gen::style::make(&recipe, self.wood()) else {
-            return;
+    /// The open piece's recipe. One of a style this version doesn't know
+    /// isn't followed: the piece keeps its pattern as it is.
+    pub(super) fn recipe(&self) -> Option<Arc<Recipe>> {
+        let r = self.doc.project.recipe.as_ref()?;
+        Style::from_id(&r.style).map(|_| Arc::clone(r))
+    }
+
+    /// The change that makes the open piece again from `recipe`, and the
+    /// piece it leads to; `None` if it can't be made.
+    pub(super) fn remade(&self, recipe: &Recipe, keep: Keep) -> Option<(Edit, Arc<Piece>)> {
+        let edit = Edit::Remake {
+            piece: Arc::new(ll_gen::style::make(recipe, self.wood())?),
+            recipe: Arc::new(recipe.clone()),
+            name: self.name_after(recipe),
+            keep,
         };
-        let backlit = piece.make.backlit;
-        piece.make = now.make.clone();
-        piece.make.backlit = backlit;
-        let n = piece.layers.len();
-        piece
-            .make
-            .printed_layers
-            .retain(|l| usize::try_from(l.layer).is_ok_and(|k| k < n));
-        piece
-            .make
-            .led_rings
-            .retain(|r| usize::try_from(r.gap).is_ok_and(|k| k + 1 < n));
-        if now.gaps.len() + 1 == n {
-            piece.gaps.clone_from(&now.gaps);
+        let next = match apply(&self.doc.project, &edit).ok()? {
+            Applied::Changed(p) => Arc::clone(&p.piece),
+            Applied::NoOp => Arc::clone(&self.doc.project.piece),
+        };
+        Some((edit, next))
+    }
+
+    /// Makes the open piece again from `recipe`, with what `keep` says of
+    /// what you changed by hand.
+    pub(super) fn rebuild(&mut self, recipe: &Recipe, keep: Keep) {
+        if let Some((edit, next)) = self.remade(recipe, keep) {
+            self.send_remade(edit, &next);
         }
-        piece.assembly = now.assembly;
+    }
+
+    /// Sends `edit`, which leads to the piece `next`.
+    pub(super) fn send_remade(&mut self, edit: Edit, next: &Piece) {
+        let ids = |p: &Piece| -> Vec<LayerId> { p.layers.iter().map(|l| l.id).collect() };
+        let (was, now) = (ids(&self.doc.project.piece), ids(next));
         // The front stays selected through a change of layer count.
-        self.selected = if self.selected + 1 >= now.layers.len() {
-            n.saturating_sub(1)
+        let front = self.selected + 1 >= was.len();
+        let last = now.len().saturating_sub(1);
+        self.selected = if front { last } else { self.selected.min(last) };
+        // What's hidden stays hidden while they're the same layers.
+        if was != now {
+            self.hidden.clear();
+            self.solo = None;
+        }
+        self.send_edit(edit);
+    }
+
+    /// Makes the piece again from `m`, changed in the Piece section; `anew`
+    /// when the number of layers was asked for, and the stack is the
+    /// style's own again.
+    pub(super) fn change_piece(&mut self, m: &Recipe, anew: bool) {
+        let p = &self.doc.project;
+        let another = p.recipe.as_ref().is_some_and(|r| r.style != m.style);
+        let (keep, gone) = if another {
+            self.hidden.clear();
+            self.solo = None;
+            let gone = p.made.is_some();
+            (
+                Keep::NOTHING,
+                gone.then_some("What you'd changed in the layers went with the old style."),
+            )
+        } else if anew {
+            let keep = Keep {
+                stack: false,
+                ..Keep::YOURS
+            };
+            (
+                keep,
+                p.own_stack().then_some(
+                    "The layers you'd added, moved or taken out are as the style makes them again.",
+                ),
+            )
         } else {
-            self.selected.min(n.saturating_sub(1))
+            (Keep::YOURS, None)
         };
-        self.hidden.clear();
-        self.solo = None;
-        let name = self.name_after(&recipe);
-        self.send_edit(Edit::Remake {
-            piece: Arc::new(piece),
-            recipe: Arc::new(recipe),
-            name,
-        });
+        self.rebuild(m, keep);
+        if let Some(words) = gone {
+            self.offer(words, Do::Undo);
+        }
     }
 
     /// The Piece section: what the whole piece is.
     pub(super) fn piece_section(&mut self, ui: &mut Ui) {
-        // A style this version doesn't know keeps its pattern as it is.
-        let old = self
-            .doc
-            .project
-            .recipe
-            .clone()
-            .filter(|r| Style::from_id(&r.style).is_some());
+        let old = self.recipe();
         let mut next = old.as_deref().cloned();
         let mut again = false;
         if let Some(m) = next.as_mut() {
@@ -114,14 +159,15 @@ impl App {
         if let Some(m) = next
             && (again || old.as_deref() != Some(&m))
         {
-            self.rebuild(m);
+            self.change_piece(&m, again);
         }
     }
 
     /// The recipe's rows; changes go into `m`. Whether to make the piece
     /// again even if they change nothing in it.
     fn recipe_rows(&mut self, ui: &mut Ui, m: &mut Recipe) -> bool {
-        const REBUILD: &str = "Changing it makes the pattern again, as one undo step. Changes of your own to the layers' patterns go with it, and come back with Undo";
+        const STYLE: &str = "Another style makes every layer anew. What you changed in them by hand goes, and comes back with Undo";
+        const LAYERS: &str = "What you changed in a layer by hand stays. Layers you added, moved or took out go back to the style's own";
         let style = Style::from_id(&m.style).unwrap_or(Style::Lace);
         let ornament = style == Style::Ornament;
         if !ornament && m.photo.is_none() {
@@ -147,9 +193,12 @@ impl App {
                         }
                     });
                 });
-                r.response.labelled_by(id).on_hover_text(REBUILD);
-                if let Some(st) = to {
+                r.response.labelled_by(id).on_hover_text(STYLE);
+                if let Some(st) = to.filter(|st| *st != style) {
                     st.id().clone_into(&mut m.style);
+                    // Those were this one's.
+                    m.choices.clear();
+                    m.kept.clear();
                 }
             });
         }
@@ -184,7 +233,7 @@ impl App {
         if range.start() < range.end() {
             let now = i64::try_from(self.doc.project.piece.layers.len()).unwrap_or(0);
             let range = (i64::from(*range.start()), i64::from(*range.end()));
-            if let Some(to) = self.count_row(ui, ("Layers", REBUILD), now, range, "") {
+            if let Some(to) = self.count_row(ui, ("Layers", LAYERS), now, range, "") {
                 m.layers = u32::try_from(to).map_or(m.layers, |n| n + more);
                 again = true;
             }
@@ -296,34 +345,37 @@ fn regions_rows(ui: &mut Ui, m: &mut Recipe) {
     ui.label(crate::theme::strong("Regions")).on_hover_text(
         "The shapes in the SVG with an id: each can have a pattern of its own on one layer, with a window in the layers in front of it. Where two overlap, the later one wins",
     );
-    for name in &names {
-        let at = m.fills.iter().position(|f| f.region == *name);
-        let mut fill = at.map_or_else(
-            || Fill {
-                region: name.clone(),
-                family: String::new(),
-                layer: m.layers,
-            },
-            |k| m.fills[k].clone(),
-        );
-        ui.row(name, |ui, id| {
-            region_pick(ui, id, name, &mut fill.family);
-            if !fill.family.is_empty() {
-                let v = DragValue::new(&mut fill.layer)
-                    .range(1..=m.layers)
-                    .prefix("on layer ");
-                ui.num(v).labelled_by(id);
+    // The drawing's names for them may be any words, the panel's own too.
+    known_by(ui, "regions", |ui| {
+        for name in &names {
+            let at = m.fills.iter().position(|f| f.region == *name);
+            let mut fill = at.map_or_else(
+                || Fill {
+                    region: name.clone(),
+                    family: String::new(),
+                    layer: m.layers,
+                },
+                |k| m.fills[k].clone(),
+            );
+            ui.row(name, |ui, id| {
+                region_pick(ui, id, name, &mut fill.family);
+                if !fill.family.is_empty() {
+                    let v = DragValue::new(&mut fill.layer)
+                        .range(1..=m.layers)
+                        .prefix("on layer ");
+                    ui.num(v).labelled_by(id);
+                }
+            });
+            match at {
+                Some(k) if fill.family.is_empty() => {
+                    m.fills.remove(k);
+                }
+                Some(k) => m.fills[k] = fill,
+                None if !fill.family.is_empty() => m.fills.push(fill),
+                None => {}
             }
-        });
-        match at {
-            Some(k) if fill.family.is_empty() => {
-                m.fills.remove(k);
-            }
-            Some(k) => m.fills[k] = fill,
-            None if !fill.family.is_empty() => m.fills.push(fill),
-            None => {}
         }
-    }
+    });
 }
 
 /// A pick of the pattern (or none) that fills a region.
@@ -365,19 +417,62 @@ const REGION_FAMILIES: [&str; 15] = [
 mod tests {
     use super::*;
     use crate::app::new_document;
+    use crate::app::testing::{piece_window, type_in, until};
     use egui::Role;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
     use ll_gen::recipe::Wood;
+    use ll_model::project::ParamKey;
 
-    /// Types `n` into the number called `label`.
-    fn type_in(h: &mut Harness<'_, App>, label: &str, n: &str) {
-        h.get_by_role_and_label(Role::SpinButton, label).click();
-        h.run_steps(2);
-        h.event(egui::Event::Text(n.to_owned()));
-        h.run_steps(2);
-        h.key_press(egui::Key::Enter);
-        h.run_steps(2);
+    /// What you change by hand stays through every change to the piece it
+    /// can stay through, and it says so when it can't.
+    #[test]
+    fn what_you_changed_by_hand_outlives_the_recipe() {
+        let recipe = Recipe::new(Style::Lace.id(), 4, um(200_000));
+        let mut h = piece_window(recipe);
+        until(&mut h, "its settings", |a| a.eval.is_some());
+        type_in(&mut h, "Corner radius", "3");
+        let round = |a: &App| -> Vec<Option<i64>> {
+            let key = ParamKey("corner".to_owned());
+            let layers = a.doc.project.piece.layers.iter();
+            layers
+                .map(|l| l.bands[0].params.get(&key)?.number())
+                .collect()
+        };
+        until(&mut h, "rounder", |a| round(a).last() == Some(&Some(3_000)));
+        // Another size (it grows with the piece), another number of layers,
+        // other choices.
+        type_in(&mut h, "Size", "240");
+        until(&mut h, "bigger", |a| {
+            a.doc.project.piece.outline.size().0 == 240_000
+        });
+        assert_eq!(round(h.state()).last(), Some(&Some(3_600)));
+        type_in(&mut h, "Layers", "6");
+        until(&mut h, "six", |a| a.doc.project.piece.layers.len() == 6);
+        assert_eq!(round(h.state()).last(), Some(&Some(3_600)));
+        assert!(round(h.state())[..5].iter().all(Option::is_none));
+        type_in(&mut h, "Cells", "13");
+        until(&mut h, "other cells", |a| {
+            let r = a.doc.project.recipe.as_ref().unwrap();
+            r.choices.len() == 1
+        });
+        assert_eq!(round(h.state()).last(), Some(&Some(3_600)));
+        assert!(!h.state().notices.last().contains("went with"));
+        // Another style is another piece: it says what went, with a way back.
+        let was = Arc::clone(&h.state().doc.project);
+        let next = Recipe {
+            style: Style::Vortex.id().to_owned(),
+            ..(**was.recipe.as_ref().unwrap()).clone()
+        };
+        h.state_mut().change_piece(&next, false);
+        until(&mut h, "a vortex", |a| {
+            a.doc.project.piece.layers[5].bands[0].family == "vortex"
+        });
+        assert!(h.state().doc.project.made.is_none());
+        let said = h.state().notices.last();
+        assert!(said.contains("went with the old style"), "{said}");
+        h.get_all_by_label("Undo").last().unwrap().click();
+        until(&mut h, "back", |a| a.doc.project == was);
     }
 
     #[test]

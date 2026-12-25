@@ -30,7 +30,9 @@ Status: v3, 2026-11-21, frozen after round 17. Round 16 added the "UI word" colu
 | **Issue: Hard / Advisory / Info** | **error ✕ / note to check ⚠ / info ⓘ** | a design finding: blocks export / needs acknowledgement / informational |
 | **ack** | **Cut as is** | acknowledging a note to check; survives undo |
 | **FixAction** | named fix (e.g. "Thicken bridge") | a one-click Edit that resolves an issue; previewed on hover or focus |
-| **re-roll / Shuffle** | **Re-roll band / Shuffle** | replace one scope's seed (band, element) / the whole piece's |
+| **choice** (`ll_gen::choice`) | a row under **Pattern** | something a style lets you choose for the whole piece (its rings, its window, its motifs); the recipe keeps it |
+| **re-roll / shuffle** | **Re-roll / Shuffle** | draw one layer's pattern again (a new seed) / draw every unlocked choice of the piece again |
+| **made** (`Project::made`) | "as the recipe made it" | the piece without what you changed by hand on its layers; an arrow puts a part of it back |
 | **sheet / stock** | sheet / wood | a physical board / its profile; stock kind is sheet (ply) or board (solid wood, width and grain axis required) |
 | **finish plan** (`FinishPlan`) | Paint & stain | per-layer paint or stain choices of a piece |
 | **paint group** (`PaintGroup`) | paint group | layers sharing one paint or stain; with the stock it forms the nest key |

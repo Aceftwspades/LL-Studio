@@ -28,6 +28,7 @@ enum Cmd {
     Discarded,
     Undo,
     Redo,
+    Shuffle,
     Design,
     Make,
     Files,
@@ -101,7 +102,7 @@ impl Cmd {
 }
 
 /// The commands: what they do, their names and a word more.
-const COMMANDS: [(Cmd, &str, &str); 41] = [
+const COMMANDS: [(Cmd, &str, &str); 42] = [
     (Cmd::NewPiece, "New piece…", ""),
     (Cmd::Open, "Open…", "a project"),
     (Cmd::Save, "Save", "the project"),
@@ -111,6 +112,11 @@ const COMMANDS: [(Cmd, &str, &str); 41] = [
     (Cmd::Home, "Home", "close this"),
     (Cmd::Undo, "Undo", ""),
     (Cmd::Redo, "Redo", ""),
+    (
+        Cmd::Shuffle,
+        "Shuffle",
+        "another draw of the pattern's unlocked parts",
+    ),
     (
         Cmd::Export,
         "Export sheets",
@@ -223,6 +229,7 @@ impl App {
             Cmd::Discarded => self.show_discarded(),
             Cmd::Undo => self.undo(),
             Cmd::Redo => self.redo(),
+            Cmd::Shuffle => self.shuffle(),
             Cmd::Export => self.export_sheets(),
             Cmd::Stack => self.show_view(View::Stack),
             Cmd::Exploded => self.show_view(View::Exploded),

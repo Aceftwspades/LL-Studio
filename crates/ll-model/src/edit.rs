@@ -3,19 +3,39 @@
 //! `apply` builds a new root and shares every untouched subtree. Non-undoable
 //! requests (save, export, acks, …) are `Intent`s, handled by the coordinator.
 
+use crate::again::{Keep, again};
 use crate::ids::{BandId, ElementPath, LayerId, PathSeg};
 use crate::profiles::LaserSoftware;
 use crate::project::{
     Assembly, Band, Layer, LayerRole, LockTarget, MakeOptions, Outline, ParamKey, ParamValue,
     Piece, Project, band_paths,
 };
-use crate::rng::scope_seed;
+use crate::rng::{Rng, scope_seed};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// The settings a band keeps when its family changes: the solid rim, the
 /// walls the wood needs, the hang hole (0 on a rectangle, which has its
 /// own) and the region of a drawn shape that it fills.
 pub const SHARED: [&str; 4] = ["rim", "wall", "hang_hole", "region"];
+
+/// The families whose layers are one drawing cut at several depths: their
+/// bands share a seed, and must go on sharing it, or a relief's layers
+/// wouldn't rest on each other.
+const ONE_DRAWING: [&str; 2] = ["topo", "reaction"];
+
+/// Which of your changes [`Edit::PutBack`] undoes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// All of them in the layer.
+    Layer,
+    /// One band's: its pattern, its settings and its draw.
+    Band(BandId),
+    /// Only a band's draw.
+    Draw(BandId),
+    /// One setting of a band.
+    Setting(BandId, ParamKey),
+}
 
 /// An undoable change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,7 +63,8 @@ pub enum Edit {
         /// Family name.
         family: String,
     },
-    /// Replace one band's seed (UI: Re-roll band).
+    /// Replace one band's seed (UI: Re-roll band), and that of every band
+    /// that's the same drawing (a relief's layers).
     RerollBand {
         /// Layer.
         layer: LayerId,
@@ -52,7 +73,8 @@ pub enum Edit {
         /// The new seed (chosen by the coordinator, so `apply` stays pure).
         seed: u64,
     },
-    /// Replace every unlocked band seed, derived from `salt` (UI: Shuffle).
+    /// Replace every unlocked band seed, derived from `salt` (UI: Shuffle,
+    /// for a piece that has no recipe to draw again).
     Shuffle {
         /// Salt chosen by the coordinator.
         salt: u64,
@@ -91,16 +113,26 @@ pub enum Edit {
     },
     /// Assembly.
     SetAssembly(Assembly),
-    /// Replace the whole piece and what it was made from (the app's live
-    /// Piece section makes it again at a new size or layer count): one undo
-    /// step, the recipe going back with the piece.
+    /// Make the piece again from another recipe (another size, more layers,
+    /// other choices), keeping what's yours in it ([`crate::again`]): one
+    /// undo step, the recipe going back with the piece.
     Remake {
-        /// The piece.
+        /// The piece as the recipe makes it.
         piece: Arc<Piece>,
         /// The recipe that made it.
         recipe: Arc<crate::recipe::Recipe>,
         /// Its name, when that goes with it (a piece named after its style).
         name: Option<String>,
+        /// What stays of the piece before.
+        keep: Keep,
+    },
+    /// Undo what you changed by hand in a layer: all of it, or a part.
+    /// Nothing for a layer that you added.
+    PutBack {
+        /// Layer.
+        layer: LayerId,
+        /// What of it.
+        part: Part,
     },
     /// Outline.
     SetOutline(Outline),
@@ -183,6 +215,52 @@ fn with_band(
     })
 }
 
+/// Gives a band another seed, and every band that's the same drawing with
+/// it.
+fn with_seed(p: &Project, layer: LayerId, band: BandId, seed: u64) -> Result<Project, EditError> {
+    let one = &p.piece.layers[layer_index(&p.piece, layer)?].bands;
+    let one = one
+        .iter()
+        .find(|b| b.id == band)
+        .ok_or(EditError::NoSuchBand(band))?;
+    let mut next = with_band(p, layer, band, |b| b.seed = seed)?;
+    for l in &p.piece.layers {
+        for b in l.bands.iter().filter(|b| same_drawing(b, one)) {
+            next = with_band(&next, l.id, b.id, |b| b.seed = seed)?;
+        }
+    }
+    Ok(next)
+}
+
+/// Whether two bands are one drawing, cut at several depths.
+fn same_drawing(a: &Band, b: &Band) -> bool {
+    ONE_DRAWING.contains(&a.family.as_str()) && a.family == b.family && a.seed == b.seed
+}
+
+/// The bands that a shuffle leaves as they are: those whose seed is locked,
+/// and what's the same drawing as one of those.
+pub(crate) fn locked_bands(piece: &Piece) -> BTreeSet<(LayerId, BandId)> {
+    let all = || {
+        let layers = piece.layers.iter();
+        layers.flat_map(|l| l.bands.iter().map(move |b| (l.id, b)))
+    };
+    let locked: Vec<(LayerId, &Arc<Band>)> = all()
+        .filter(|(l, b)| {
+            let path = ElementPath::root()
+                .child(PathSeg::Layer(*l))
+                .child(PathSeg::Band(b.id));
+            piece.locks.contains(&LockTarget::Seed(path))
+        })
+        .collect();
+    all()
+        .filter(|(l, b)| {
+            let holds = |(k, x): &(LayerId, &Arc<Band>)| (*k, x.id) == (*l, b.id);
+            locked.iter().any(|x| holds(x) || same_drawing(x.1, b))
+        })
+        .map(|(l, b)| (l, b.id))
+        .collect()
+}
+
 fn with_piece(
     p: &Project,
     f: impl FnOnce(&mut Piece) -> Result<(), EditError>,
@@ -195,8 +273,56 @@ fn with_piece(
     })
 }
 
+/// `p` with `part` of a layer as it `was` made.
+fn put_back(
+    p: &Project,
+    layer: LayerId,
+    was: &Arc<Layer>,
+    part: &Part,
+) -> Result<Project, EditError> {
+    let made = |band: &BandId| was.bands.iter().find(|w| w.id == *band);
+    match part {
+        Part::Layer => {
+            let mut next = p.clone();
+            for w in &was.bands {
+                next = with_seed(&next, layer, w.id, w.seed)?;
+            }
+            with_piece(&next, |piece| {
+                let i = layer_index(piece, layer)?;
+                piece.layers[i] = Arc::clone(was);
+                Ok(())
+            })
+        }
+        Part::Band(band) => {
+            let w = made(band).ok_or(EditError::NoSuchBand(*band))?;
+            let next = with_seed(p, layer, *band, w.seed)?;
+            with_band(&next, layer, *band, |b| b.clone_from(w))
+        }
+        Part::Draw(band) => {
+            let w = made(band).ok_or(EditError::NoSuchBand(*band))?;
+            with_seed(p, layer, *band, w.seed)
+        }
+        Part::Setting(band, key) => with_band(p, layer, *band, |b| {
+            // The family's own, where the recipe says nothing (or it was
+            // another family's).
+            let w = made(band).filter(|w| w.family == b.family);
+            match w.and_then(|w| w.params.get(key)) {
+                Some(v) => b.params.insert(key.clone(), v.clone()),
+                None => b.params.remove(key),
+            };
+        }),
+    }
+}
+
 /// Applies an edit. Pure and deterministic.
 pub fn apply(p: &Arc<Project>, edit: &Edit) -> Result<Applied, EditError> {
+    apply_since(p, p, edit)
+}
+
+/// [`apply`] in the middle of a drag that began with the project `since`: a
+/// piece made again keeps what's yours in that one, so a size dragged up
+/// and back again is the piece it was, whatever was rounded on the way.
+pub fn apply_since(since: &Project, p: &Arc<Project>, edit: &Edit) -> Result<Applied, EditError> {
     let next = match edit {
         Edit::SetParam {
             layer,
@@ -216,20 +342,27 @@ pub fn apply(p: &Arc<Project>, edit: &Edit) -> Result<Applied, EditError> {
                 b.params.retain(|k, _| SHARED.contains(&k.0.as_str()));
             }
         })?,
-        Edit::RerollBand { layer, band, seed } => with_band(p, *layer, *band, |b| b.seed = *seed)?,
+        Edit::RerollBand { layer, band, seed } => with_seed(p, *layer, *band, *seed)?,
         Edit::Shuffle { salt } => {
+            let locked = locked_bands(&p.piece);
             let targets: Vec<(ElementPath, LayerId, BandId)> = band_paths(&p.piece)
                 .into_iter()
-                .filter(|(path, _)| !p.piece.locks.contains(&LockTarget::Seed(path.clone())))
                 .filter_map(|(path, band)| match path.segments().first() {
                     Some(PathSeg::Layer(l)) => Some((path.clone(), *l, band)),
                     _ => None,
                 })
+                .filter(|(_, l, b)| !locked.contains(&(*l, *b)))
                 .collect();
             let mut next = (**p).clone();
             for (path, layer, band) in targets {
-                let seed = scope_seed(*salt, &path).unwrap_or(*salt);
-                next = with_band(&next, layer, band, |b| b.seed = seed)?;
+                let own = scope_seed(*salt, &path).unwrap_or(*salt);
+                next = with_band(&next, layer, band, |b| {
+                    b.seed = if ONE_DRAWING.contains(&b.family.as_str()) {
+                        Rng::new(*salt ^ b.seed).next_u64()
+                    } else {
+                        own
+                    };
+                })?;
             }
             next
         }
@@ -295,12 +428,23 @@ pub fn apply(p: &Arc<Project>, edit: &Edit) -> Result<Applied, EditError> {
             piece,
             recipe,
             name,
-        } => Project {
-            piece: Arc::clone(piece),
-            recipe: Some(Arc::clone(recipe)),
-            name: name.as_ref().unwrap_or(&p.name).clone(),
-            ..(**p).clone()
-        },
+            keep,
+        } => {
+            let next = again(p, since, piece, *keep);
+            Project {
+                made: (next.layers != piece.layers).then(|| Arc::clone(piece)),
+                piece: Arc::new(next),
+                recipe: Some(Arc::clone(recipe)),
+                name: name.as_ref().unwrap_or(&p.name).clone(),
+                ..(**p).clone()
+            }
+        }
+        Edit::PutBack { layer, part } => {
+            let Some(was) = p.made_layer(*layer).cloned() else {
+                return Ok(Applied::NoOp);
+            };
+            put_back(p, *layer, &was, part)?
+        }
         Edit::MoveLayer { layer, index } => with_piece(p, |piece| {
             let i = layer_index(piece, *layer)?;
             if *index >= piece.layers.len() {
@@ -356,6 +500,13 @@ pub fn apply(p: &Arc<Project>, edit: &Edit) -> Result<Applied, EditError> {
             ..(**p).clone()
         },
     };
+    let mut next = next;
+    // From the first change to its layers on, the piece as it was made is
+    // kept, until it's the same again.
+    if !matches!(edit, Edit::Remake { .. }) && next.recipe.is_some() {
+        let made = p.made.as_ref().unwrap_or(&p.piece);
+        next.made = (made.layers != next.piece.layers).then(|| Arc::clone(made));
+    }
     Ok(if next == **p {
         Applied::NoOp
     } else {
@@ -368,7 +519,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::project::{Form, JobSetup};
     use crate::units::Um;
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     /// A 3-layer test project with one band per layer.
     pub(crate) fn sample() -> Arc<Project> {
@@ -406,6 +557,7 @@ pub(crate) mod tests {
                 next_id: 100,
             }),
             recipe: None,
+            made: None,
             setup: Arc::new(JobSetup {
                 machine: "a20".into(),
                 stock_by_layer: BTreeMap::new(),
@@ -484,6 +636,67 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_shuffled_relief_is_still_one_relief() {
+        let mut p = sample();
+        for k in 0..3 {
+            let topo = Edit::SetFamily {
+                layer: LayerId::new(k),
+                band: BandId::new(10 + k),
+                family: "topo".into(),
+            };
+            let seed = Edit::RerollBand {
+                layer: LayerId::new(k),
+                band: BandId::new(10 + k),
+                seed: 21,
+            };
+            p = changed(apply(&changed(apply(&p, &topo)), &seed));
+        }
+        // Every layer is drawn with one seed: which one, or none if not.
+        let one = |p: &Project| {
+            let mut seeds = p.piece.layers.iter().map(|l| l.bands[0].seed);
+            let first = seeds.next()?;
+            seeds.all(|s| s == first).then_some(first)
+        };
+        assert_eq!(one(&p), Some(21));
+        let shuffle = Edit::Shuffle { salt: 7 };
+        let q = changed(apply(&p, &shuffle));
+        assert!(one(&q).is_some_and(|s| s != 21));
+        // So one layer locked holds them all.
+        let lock = Edit::SetLock {
+            target: LockTarget::Seed(
+                ElementPath::root()
+                    .child(PathSeg::Layer(LayerId::new(1)))
+                    .child(PathSeg::Band(BandId::new(11))),
+            ),
+            locked: true,
+        };
+        let locked = changed(apply(&p, &lock));
+        assert_eq!(apply(&locked, &shuffle).unwrap(), Applied::NoOp);
+        // And one drawn again draws them all, forth and back.
+        let size = crate::units::Um::new_checked(200_000).unwrap();
+        let from = Arc::new(Project {
+            recipe: Some(Arc::new(crate::recipe::Recipe::new("topo", 3, size))),
+            ..(*p).clone()
+        });
+        let again = Edit::RerollBand {
+            layer: LayerId::new(2),
+            band: BandId::new(12),
+            seed: 5,
+        };
+        let r = changed(apply(&from, &again));
+        assert_eq!(one(&r), Some(5));
+        for part in [
+            Part::Layer,
+            Part::Band(BandId::new(10)),
+            Part::Draw(BandId::new(10)),
+        ] {
+            let layer = LayerId::new(0);
+            let back = changed(apply(&r, &Edit::PutBack { layer, part }));
+            assert_eq!((&back.piece, &back.made), (&from.piece, &None));
+        }
+    }
+
+    #[test]
     fn layers_add_move_remove_with_fresh_ids() {
         let p = sample();
         let q = changed(apply(
@@ -558,6 +771,7 @@ pub(crate) mod tests {
             piece,
             recipe: Arc::new(crate::recipe::Recipe::new("lace", layers, size)),
             name: None,
+            keep: Keep::NOTHING,
         }
     }
 

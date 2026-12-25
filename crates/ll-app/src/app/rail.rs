@@ -213,27 +213,27 @@ mod tests {
         // Wide: both are there.
         let h = editor(vec2(1440.0, 900.0));
         assert!(h.query_by_label("Style").is_some());
-        assert!(h.query_by_label("Pattern").is_some());
+        assert!(h.query_by_label("Duplicate").is_some());
         // Middling: the right one is a strip.
         let mut h = editor(vec2(1_000.0, 700.0));
         assert!(h.query_by_label("Style").is_some());
-        assert!(h.query_by_label("Pattern").is_none());
+        assert!(h.query_by_label("Duplicate").is_none());
         h.get_by_label("Layer 1 · Back").click();
         h.run_steps(4);
-        assert!(h.query_by_label("Pattern").is_some());
+        assert!(h.query_by_label("Duplicate").is_some());
         assert_eq!(h.state().selected, 0);
         // Esc folds it away; so does a click on the canvas.
         h.key_press(Key::Escape);
         h.run_steps(3);
-        assert!(h.query_by_label("Pattern").is_none());
+        assert!(h.query_by_label("Duplicate").is_none());
         h.get_by_label("Show the layers").click();
         h.run_steps(3);
-        assert!(h.query_by_label("Pattern").is_some());
+        assert!(h.query_by_label("Duplicate").is_some());
         let canvas = egui::pos2(420.0, 350.0);
         h.drag_at(canvas);
         h.drop_at(canvas);
         h.run_steps(3);
-        assert!(h.query_by_label("Pattern").is_none());
+        assert!(h.query_by_label("Duplicate").is_none());
     }
 
     #[test]
@@ -241,7 +241,7 @@ mod tests {
         let size = vec2(800.0, 500.0);
         let all = Rect::from_min_size(egui::Pos2::ZERO, size);
         let mut h = editor(size);
-        assert!(h.query_by_label("Style").is_none() && h.query_by_label("Pattern").is_none());
+        assert!(h.query_by_label("Style").is_none() && h.query_by_label("Duplicate").is_none());
         for (name, inside, view) in [
             ("Design", "Style", View::Stack),
             ("Make", "Marks and tabs", View::Stack),
@@ -268,7 +268,7 @@ mod tests {
         h.get_by_label("No errors or notes").click();
         h.run_steps(3);
         assert_eq!(h.state().unfolded, Some(Side::Right));
-        for name in ["Undo", "Shuffle", "Preferences", "Stack", "Cut it", "Save"] {
+        for name in ["Undo", "Preferences", "Stack", "Cut it", "Save"] {
             let at = h.get_by_label(name).rect();
             assert!(all.contains_rect(at), "{name}: {at:?}");
         }

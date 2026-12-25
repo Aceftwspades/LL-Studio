@@ -208,3 +208,13 @@ says why it matters and what to report. Remove an item once it's answered.
     at once. Make and save two or three pieces, and try the ⋯ on their
     cards (Duplicate, Rename…, Show in folder). Say which styles' pictures
     don't make you want to try them: those want another draw.
+31. **Pattern and Shuffle (M12 D).** On the next Mac build, make a piece in
+    a style you like and look under Design → Pattern. Drag each setting:
+    say whether the piece keeps up, and which names don't tell you what
+    they do. Press Shuffle twenty times: say how many of the twenty you'd
+    want to cut, and which were ugly (their settings are in the notice).
+    Lock one or two settings and shuffle on. Then change something on a
+    layer yourself (another pattern, a wider rim), and change Size, Layers
+    and Pattern: your change should stay, with a dot by the layer's name
+    and arrows that put it back. Say if anything of yours went without a
+    word.

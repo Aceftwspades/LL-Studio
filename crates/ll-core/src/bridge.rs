@@ -847,14 +847,14 @@ mod tests {
 
     #[test]
     fn a_point_of_wood_between_two_overlapping_holes_is_rounded() {
-        // Two overlapping squares, turned 45°: the hole has two notches,
-        // and the wood comes to a right-angled point in each.
+        // Two overlapping diamonds, twice as high as they're wide: the hole
+        // has two notches, and the wood comes to a point of 53° in each.
         let sheet = vec![square(-50_000, -50_000, 100_000)];
         let diamond = |cx: i32| -> Shape {
             vec![vec![
-                Point::new(cx, -20_000),
+                Point::new(cx, -40_000),
                 Point::new(cx + 20_000, 0),
-                Point::new(cx, 20_000),
+                Point::new(cx, 40_000),
                 Point::new(cx - 20_000, 0),
             ]]
         };
@@ -865,17 +865,16 @@ mod tests {
             }
         }
         let round = round_points(&holes, 2_500, 1_270, 6_000_000, 10).unwrap();
-        let m = boolean(&sheet, &round, Bool::Difference).unwrap();
-        // The grain check (1.5 × a 2.2 mm wall along x) no longer flags the
-        // points.
-        let grain = crate::validate::min_width_grain(&m, 2_200, 1_500, true, 10).unwrap();
-        assert!(grain.is_empty(), "{grain:?}");
+        // The points are thin walls to the check for 2.2 mm, in ply and in
+        // solid wood (1.5 × as much along x), until they're rounded.
         let before = boolean(&sheet, &holes, Bool::Difference).unwrap();
-        assert!(
-            !crate::validate::min_width_grain(&before, 2_200, 1_500, true, 10)
-                .unwrap()
-                .is_empty()
-        );
+        let after = boolean(&sheet, &round, Bool::Difference).unwrap();
+        for grain in [1_000, 1_500] {
+            let thin =
+                |m: &[Shape]| crate::validate::min_width_grain(m, 2_200, grain, true, 10).unwrap();
+            assert_eq!(thin(&before).len(), 2, "{grain}");
+            assert_eq!(thin(&after), [], "{grain}");
+        }
         // Barely any hole lost.
         assert!(total_area2(&round) * 100 > total_area2(&holes) * 99);
     }

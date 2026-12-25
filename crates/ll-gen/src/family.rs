@@ -99,6 +99,30 @@ pub const FAMILIES: [&str; 42] = [
     "solid",
 ];
 
+/// The families whose pattern is drawn by chance: another seed is another
+/// drawing. The others are the same whatever the seed.
+const BY_CHANCE: [&str; 13] = [
+    "topo",
+    "kolam",
+    "texture",
+    "regionfill",
+    "isohedral",
+    "growth",
+    "reaction",
+    "multigrid",
+    "maze",
+    "landscape",
+    "voronoi",
+    "dotfield",
+    "truchet",
+];
+
+/// Whether another seed gives `family` another drawing.
+#[must_use]
+pub fn by_chance(family: &str) -> bool {
+    BY_CHANCE.contains(&family)
+}
+
 /// A setting a family read while it drew a band.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Setting {
@@ -109,6 +133,9 @@ pub struct Setting {
     /// A number's least and most (a length's in µm); `None` for a name.
     pub range: Option<(i64, i64)>,
 }
+
+/// The least there is of a pattern between its window and its rim, µm.
+const LEAST: i32 = 6_001;
 
 /// A band's settings as a family reads them; with a recorder, every
 /// setting read, for [`settings`].
@@ -174,6 +201,31 @@ impl Params<'_> {
         }
     }
 
+    /// The length a band gives for `key`, or `default`: not read yet.
+    fn given(&self, key: &str, default: i32) -> i32 {
+        match self.0.get(&ParamKey(key.to_owned())) {
+            Some(ParamValue::Len(v)) => v.get(),
+            _ => default,
+        }
+    }
+
+    /// How wide the window in the middle of a pattern is that reaches `inner`
+    /// from there: no wider than leaves [`LEAST`] of the pattern round it
+    /// and the `hub` it has.
+    fn window(&self, inner: i32, hub: i32) -> Result<i32, FamilyError> {
+        let most = inner - hub.max(0) - LEAST;
+        if most < 0 {
+            return Err(bad("rim", "leaves no room for the pattern"));
+        }
+        self.len("centre_hole", 0, (0, 2 * most + 1))
+    }
+
+    /// How wide the ring round that window is, as far as there's room.
+    fn hub(&self, inner: i32, default: i32) -> Result<i32, FamilyError> {
+        let most = inner - self.given("centre_hole", 0) / 2 - LEAST;
+        self.len("hub", default, (0, most))
+    }
+
     fn int(&self, key: &str, default: i64, range: (i64, i64)) -> Result<i32, FamilyError> {
         let v = match self.0.get(&ParamKey(key.to_owned())) {
             None => default,
@@ -214,7 +266,7 @@ fn one_of(names: &[&str]) -> String {
     format!("must be one of: {}", names.join(", "))
 }
 
-fn scaled(v: i32, num: i32, den: i32) -> i32 {
+pub(crate) fn scaled(v: i32, num: i32, den: i32) -> i32 {
     i32::try_from(i64::from(v) * i64::from(num) / i64::from(den)).unwrap_or(v)
 }
 
@@ -501,13 +553,10 @@ fn drawn(
                 corner: p.len("corner", base.corner, (0, 20_000))?,
                 two_colour,
                 corner_bridges,
-                centre_hole: p.len("centre_hole", 0, any)?,
+                centre_hole: p.window(d / 2 - rim, 0)?,
                 hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
                 seed: band.seed,
             };
-            if spec.centre_hole / 2 + 6_000 >= d / 2 - rim {
-                return Err(bad("centre_hole", "leaves no room for the pattern"));
-            }
             let (c, opened) = crate::truchet::truchet(&spec, ctx.min_gap, ctx.tol)
                 .map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
@@ -535,12 +584,9 @@ fn drawn(
                 )?,
                 wall: p.len("wall", base.wall, (500, 20_000))?,
                 corner: p.len("corner", base.corner, (0, 20_000))?,
-                centre_hole: p.len("centre_hole", 0, any)?,
+                centre_hole: p.window(d / 2 - rim, 0)?,
                 hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
             };
-            if spec.centre_hole / 2 + 6_000 >= d / 2 - rim {
-                return Err(bad("centre_hole", "leaves no room for the pattern"));
-            }
             let (c, opened) = crate::penrose::penrose(&spec, ctx.min_gap, ctx.tol)
                 .map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
@@ -574,12 +620,9 @@ fn drawn(
                 frame_wall: 0,
                 corner: p.len("corner", base.corner, (0, 20_000))?,
                 turn_mdeg: p.int("turn", 0, (-360_000, 360_000))?,
-                centre_hole: p.len("centre_hole", 0, any)?,
+                centre_hole: p.window(d / 2 - rim, 0)?,
                 hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
             };
-            if spec.centre_hole / 2 + 6_000 >= d / 2 - rim {
-                return Err(bad("centre_hole", "leaves no room for the pattern"));
-            }
             // The frame lines 1.8 × the infill's wall unless set.
             let spec = crate::kumiko::KumikoSpec {
                 frame_wall: p.len("frame_wall", spec.wall * 9 / 5, (spec.wall, 30_000))?,
@@ -722,7 +765,7 @@ fn drawn(
                 },
                 wave: p.len("wave", base.wave, (0, 40_000))?,
                 wavelength: p.len("wavelength", base.wavelength, (10_000, 400_000))?,
-                spokes: p.count("spokes", base.spokes, (12, 240))?,
+                spokes: p.count("spokes", base.spokes, (6, 240))?,
                 span: p.len("span", base.span, (20_000, 120_000))?,
                 corner: p.len("corner", base.corner, (0, 20_000))?,
                 hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
@@ -750,14 +793,11 @@ fn drawn(
                 dot: p.len("dot", base.dot, (2_800, 40_000))?,
                 dot_edge: p.len("dot_edge", base.dot_edge, (2_800, 40_000))?,
                 wall: p.len("wall", base.wall, (500, 20_000))?,
-                centre_hole: p.len("centre_hole", 0, any)?,
-                hub: p.len("hub", base.hub, (0, d / 2))?,
+                centre_hole: p.window(d / 2 - rim, p.given("hub", base.hub))?,
+                hub: p.hub(d / 2 - rim, base.hub)?,
                 hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
                 seed: band.seed,
             };
-            if spec.centre_hole / 2 + spec.hub + 6_000 >= d / 2 - rim {
-                return Err(bad("centre_hole", "leaves no room for the pattern"));
-            }
             Ok(contours(crate::dotfield::dotfield(&spec, ctx.min_gap)))
         }
         "julia" => {
@@ -938,7 +978,7 @@ fn drawn(
             let shape = crate::sdf::parse(&text).map_err(|e| bad("shape", &e.0))?;
             let rim = p.len("rim", scaled(12_000, d, 200_000).max(8_000), (1_000, d / 2))?;
             let wall = p.len("wall", 2_500, (500, 20_000))?;
-            let level = p.len("level", 0, (-60_000, 60_000))?;
+            let level = p.len("level", 0, (-120_000, 120_000))?;
             let hang_hole = p.len("hang_hole", 4_000.min(rim - 5_000).max(0), any)?;
             let holes = crate::sdf::windows(
                 &shape,
@@ -1044,8 +1084,8 @@ fn drawn(
                 q: p.count("q", base.q, (2, 40))?,
                 scale_milli: p.count("scale", base.scale_milli, (200, 5_000))?,
                 turn_mdeg: p.int("turn", 0, (-360_000, 360_000))?,
-                centre_hole: p.len("centre_hole", 0, any)?,
-                hub: p.len("hub", base.hub, (0, d / 2))?,
+                centre_hole: p.window(d / 2 - rim, p.given("hub", base.hub))?,
+                hub: p.hub(d / 2 - rim, base.hub)?,
                 wall: p.len("wall", base.wall, (500, 20_000))?,
                 open_milli: p.count("open", base.open_milli, (100, 1_000))?,
                 min_hole: p
@@ -1054,9 +1094,6 @@ fn drawn(
                     .max(2_800),
                 hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
             };
-            if spec.centre_hole / 2 + spec.hub + 6_000 >= d / 2 - rim {
-                return Err(bad("centre_hole", "leaves no room for the pattern"));
-            }
             crate::doyle::doyle(&spec).map(contours).ok_or_else(|| {
                 FamilyError::Geometry(format!("no ({}, {}) Doyle spiral", spec.p, spec.q))
             })
@@ -1071,8 +1108,8 @@ fn drawn(
             let spec = crate::packing::PackingSpec {
                 diameter: d,
                 rim,
-                centre_hole: p.len("centre_hole", 0, any)?,
-                hub: p.len("hub", base.hub, (0, d / 2))?,
+                centre_hole: p.window(d / 2 - rim, p.given("hub", base.hub))?,
+                hub: p.hub(d / 2 - rim, base.hub)?,
                 circles: p.count("circles", base.circles, (3, 12))?,
                 depth: p.count("depth", base.depth, (0, 12))?,
                 // Never under the minimum gap, nor under 6 mm² (2.8 mm).
@@ -1084,9 +1121,6 @@ fn drawn(
                 turn_mdeg: p.int("turn", 0, (-360_000, 360_000))?,
                 hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
             };
-            if spec.centre_hole / 2 + spec.hub + 6_000 >= d / 2 - rim {
-                return Err(bad("centre_hole", "leaves no room for the pattern"));
-            }
             Ok(contours(crate::packing::packing(&spec)))
         }
         "voronoi" | "sunflower" => {
@@ -1111,15 +1145,12 @@ fn drawn(
                 )?,
                 wall: p.len("wall", base.wall, (500, 20_000))?,
                 corner: p.len("corner", base.corner, (0, 20_000))?,
-                centre_hole: p.len("centre_hole", 0, any)?,
+                centre_hole: p.window(d / 2 - rim, 0)?,
                 hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
                 seed: band.seed,
                 sunflower: band.family == "sunflower",
                 turn: p.int("turn", 0, (-360_000, 360_000))?,
             };
-            if spec.centre_hole / 2 + 6_000 >= d / 2 - rim {
-                return Err(bad("centre_hole", "leaves no room for the pattern"));
-            }
             let (c, opened) = crate::voronoi::voronoi(&spec, ctx.min_gap, ctx.tol)
                 .map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
@@ -1158,12 +1189,9 @@ fn drawn(
                 angle_mdeg: p.int("angle", i64::from(tiling.classic_mdeg()), (10_000, 85_000))?,
                 wall: p.len("wall", base.wall, (500, 20_000))?,
                 corner: p.len("corner", base.corner, (0, 20_000))?,
-                centre_hole: p.len("centre_hole", 0, any)?,
+                centre_hole: p.window(d / 2 - rim, 0)?,
                 hang_hole: p.len("hang_hole", base.hang_hole.min(rim - 5_000).max(0), any)?,
             };
-            if spec.centre_hole / 2 + 6_000 >= d / 2 - rim {
-                return Err(bad("centre_hole", "leaves no room for the pattern"));
-            }
             let (c, opened) = crate::islamic::islamic(&spec, ctx.min_gap, ctx.tol)
                 .map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
@@ -1343,6 +1371,7 @@ fn drawn(
                 spacing: p.len("spacing", scaled(22_000, d, 200_000), (6_000, d / 2))?,
                 wall: p.len("wall", 2_500, (500, 20_000))?,
                 corner: p.len("corner", 1_500, (0, 20_000))?.max(ctx.min_gap / 2),
+                turn_mdeg: p.int("turn", 0, (-360_000, 360_000))?,
                 seed: band.seed,
             };
             let opened = crate::multigrid::lace(&spec, ctx.min_gap, ctx.tol)
@@ -1790,6 +1819,23 @@ mod tests {
             // About half of the pattern's circle.
             let r = d / 2 - 12;
             assert!(cut > r * r, "{d} mm: {cut} mm² cut");
+        }
+    }
+
+    /// The dice beside a pattern is only there where it does something.
+    #[test]
+    fn another_seed_is_another_drawing_where_chance_draws_it() {
+        for family in FAMILIES {
+            let draw = |seed: u64| {
+                let b = Band {
+                    seed,
+                    ..band(family, &[])
+                };
+                holes(&b, &circle(200), &CTX).ok()
+            };
+            let (a, b) = (draw(3), draw(4));
+            assert_eq!(a.is_some(), family != "photo", "{family}");
+            assert_eq!(a != b, by_chance(family), "{family}");
         }
     }
 

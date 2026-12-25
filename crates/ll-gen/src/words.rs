@@ -442,7 +442,7 @@ const ROSETTE: &[(&str, &str)] = &[
     ("lissajous", "Figure eights"),
 ];
 
-const KUMIKO: &[(&str, &str)] = &[
+pub(crate) const KUMIKO: &[(&str, &str)] = &[
     ("asanoha", "Asanoha (hemp leaf)"),
     ("goma", "Goma (sesame)"),
     ("mitsukude", "Mitsukude (three legs)"),
@@ -489,7 +489,32 @@ const TILINGS: &[(&str, &str)] = &[
     ),
 ];
 
-const JULIA: &[(&str, &str)] = &[
+pub(crate) const MOIRE: &[(&str, &str)] = &[
+    ("lines", "Straight"),
+    ("rings", "Rings"),
+    ("spokes", "Spokes"),
+    ("waves", "Waves"),
+];
+
+pub(crate) const FRACTAL: &[(&str, &str)] = &[("carpet", "Carpet"), ("triangle", "Triangle")];
+
+pub(crate) const REACTION: &[(&str, &str)] = &[
+    ("coral", "Coral"),
+    ("spots", "Spots"),
+    ("labyrinth", "Labyrinth"),
+];
+
+pub(crate) const PLANTS: &[(&str, &str)] = &[("tree", "Tree"), ("fern", "Fern"), ("bush", "Bush")];
+
+pub(crate) const FOLK: &[(&str, &str)] = &[
+    ("lowicz", "Łowicz (Poland)"),
+    ("kurpie", "Kurpie (Poland)"),
+    ("jianzhi", "Jianzhi (China)"),
+    ("picado", "Papel picado (Mexico)"),
+    ("scherenschnitte", "Scherenschnitte (the Alps)"),
+];
+
+pub(crate) const JULIA: &[(&str, &str)] = &[
     ("rabbit", "Rabbit"),
     ("basilica", "Basilica"),
     ("airplane", "Airplane"),
@@ -518,20 +543,11 @@ pub fn choices(family: &str, key: &str) -> &'static [(&'static str, &'static str
         ("truchet", "fill") => &[("all", "Every area"), ("two-colour", "Every other area")],
         ("truchet", "bridges") => &[("grid", "Along the grid"), ("corners", "At corners only")],
         ("flower", "fill") => &[("petals", "Petals only"), ("all", "Everything big enough")],
-        ("moire", "form") => &[
-            ("lines", "Straight"),
-            ("rings", "Rings"),
-            ("spokes", "Spokes"),
-            ("waves", "Waves"),
-        ],
-        ("fractal", "kind") => &[("carpet", "Carpet"), ("triangle", "Triangle")],
+        ("moire", "form") => MOIRE,
+        ("fractal", "kind") => FRACTAL,
         ("curve", "kind") => &[("hilbert", "Hilbert curve"), ("gosper", "Gosper curve")],
-        ("reaction", "preset") => &[
-            ("coral", "Coral"),
-            ("spots", "Spots"),
-            ("labyrinth", "Labyrinth"),
-        ],
-        ("lsystem", "preset") => &[("tree", "Tree"), ("fern", "Fern"), ("bush", "Bush")],
+        ("reaction", "preset") => REACTION,
+        ("lsystem", "preset") => PLANTS,
         ("texture", "kind") => &[
             ("stipple", "Stipple"),
             ("halftone", "Halftone"),
@@ -555,13 +571,7 @@ pub fn choices(family: &str, key: &str) -> &'static [(&'static str, &'static str
             ("p4g", "Quarter turns, mirrored (p4g)"),
             ("p6", "Sixth turns (p6)"),
         ],
-        ("shape", "folk") => &[
-            ("lowicz", "Łowicz (Poland)"),
-            ("kurpie", "Kurpie (Poland)"),
-            ("jianzhi", "Jianzhi (China)"),
-            ("picado", "Papel picado (Mexico)"),
-            ("scherenschnitte", "Scherenschnitte (the Alps)"),
-        ],
+        ("shape", "folk") => FOLK,
         _ => &[],
     }
 }

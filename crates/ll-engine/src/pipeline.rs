@@ -17,7 +17,7 @@
 
 use crate::cache::Cache;
 use crate::key::{Lod, StageInputs, StageKey, stage_key};
-use crate::places::{hang_hole, places};
+use crate::places::{self, hang_hole, places};
 use ll_core::compose::cut_holes;
 use ll_core::flatten::{area2, flatten};
 use ll_core::geom::{Contour, Point};
@@ -616,10 +616,34 @@ fn rect_hang_hole(h: i32) -> Contour {
     disc(Point::new(0, -(h / 2 - SPACER.1)), RECT_HANG_HOLE / 2)
 }
 
+/// The holes of a `dots` band on a piece that isn't round, from its
+/// `settings`: along the rim ([`places::rim_dots`]).
+fn rim_dots(outline: &Outline, settings: &[ll_gen::family::Setting]) -> Vec<Contour> {
+    use ll_model::project::ParamValue;
+    let number = |key: &str| {
+        let s = settings.iter().find(|s| s.key.0 == key)?;
+        match s.value {
+            ParamValue::Len(v) => Some(v.get()),
+            ParamValue::Int(v) => i32::try_from(v).ok(),
+            _ => None,
+        }
+    };
+    let (Some(inset), Some(dot), Some(count)) = (number("inset"), number("dot"), number("count"))
+    else {
+        return Vec::new();
+    };
+    places::rim_dots(outline, inset, dot, u32::try_from(count).unwrap_or(0))
+        .into_iter()
+        .map(|c| disc(c, dot / 2))
+        .collect()
+}
+
 /// What one band puts in a silhouette layer.
 enum Fill {
     /// The family's holes.
     Lace(Vec<Shape>),
+    /// Holes in the frame, cut as they are.
+    Rim(Vec<Shape>),
     /// The region left fully open (a window onto the layers behind).
     Window,
     /// The region left solid.
@@ -745,9 +769,18 @@ fn clip_to(
 /// Whether hole `one` wraps round walls no wider than `wall`: `grown` by half
 /// a wall, it has swallowed them, and shrinking it back doesn't bring them
 /// back. A thin tip of wood reaching into a hole goes too, but that's less
-/// than half a wall's square.
+/// than half a wall's square, and unlike a short bar it holds nothing: with
+/// the bar gone, what hung from it is an island.
 fn has_own_walls(one: &[Shape], grown: &[Shape], wall: i32, t: i32) -> Result<bool, EvalError> {
     let closed = ll_core::ops::offset(grown, -(wall / 2), t)?;
+    let speck = i64::from(wall) * i64::from(wall);
+    let islands = |s: &[Shape]| {
+        let inner = s.iter().flat_map(|s| s.iter().skip(1));
+        inner.filter(|r| area2(r).abs() / 2 >= speck).count()
+    };
+    if islands(&closed) > islands(one) {
+        return Ok(true);
+    }
     let lost = boolean(&closed, one, Bool::Difference)?;
     let thick = ll_core::ops::offset(&lost, -(wall / 4), t)?;
     let least = i64::from(wall) * i64::from(wall) / 2;
@@ -875,6 +908,10 @@ fn compose_silhouette(
     }
     let rmin = g / 2 + 2 * t;
     let mut opened: Vec<Shape> = Vec::new();
+    let mut rim: Vec<Shape> = hang
+        .map(|c| ring_of(&disc(c, RECT_HANG_HOLE / 2)))
+        .into_iter()
+        .collect();
     let mut lines: Vec<Vec<Point>> = Vec::new();
     let mut engrave: Vec<Shape> = Vec::new();
     // Overlapping regions: a later one wins over an earlier (an eye over a
@@ -923,16 +960,13 @@ fn compose_silhouette(
             }
             // Rounded by g/2 so no corner of the window is a narrow gap.
             Fill::Window => opened.extend(off(&off(&area, -rmin)?, rmin)?),
+            Fill::Rim(holes) => rim.extend(holes),
             Fill::Solid => {}
         }
     }
     let mut material = boolean(&body, &opened, Bool::Difference)?;
-    if let Some(c) = hang {
-        material = boolean(
-            &material,
-            &[ring_of(&disc(c, RECT_HANG_HOLE / 2))],
-            Bool::Difference,
-        )?;
+    if !rim.is_empty() {
+        material = boolean(&material, &rim, Bool::Difference)?;
     }
     // Only on wood that's left; what's too short to see goes.
     let score = clip_lines(&lines, &material)?
@@ -1104,8 +1138,15 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
         });
     }
     let mut read = Vec::with_capacity(i.bands.len());
+    let round = matches!(i.outline, Outline::Circle { .. });
     let mut draw = |b: &Band| {
-        let (drawn, settings) = holes_and_settings(b, &i.outline, &ctx);
+        let (mut drawn, settings) = holes_and_settings(b, &i.outline, &ctx);
+        if let Ok(h) = &mut drawn
+            && b.family == "dots"
+            && !round
+        {
+            h.contours = rim_dots(&i.outline, &settings);
+        }
         read.push(BandRead {
             band: b.id,
             family: b.family.clone(),
@@ -1140,7 +1181,11 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
                             shapes.push(vec![p]);
                         }
                         solid.extend(h.solid);
-                        Fill::Lace(shapes)
+                        if b.family == "dots" {
+                            Fill::Rim(shapes)
+                        } else {
+                            Fill::Lace(shapes)
+                        }
                     }
                     Err(e) => {
                         failures.push(e);
@@ -1633,13 +1678,13 @@ impl Canon for ValidateLayerIn {
 }
 
 /// Whether `layer` of `piece` may be islands: a glued piece whose layer is
-/// all topographic bands.
+/// topographic, with nothing else but dots in its rim or a texture.
 fn islands(piece: &Piece, layer: usize) -> bool {
     piece.assembly == ll_model::project::Assembly::Glued
-        && piece
-            .layers
-            .get(layer)
-            .is_some_and(|l| !l.bands.is_empty() && l.bands.iter().all(|b| b.family == "topo"))
+        && piece.layers.get(layer).is_some_and(|l| {
+            let mut of = l.bands.iter().map(|b| b.family.as_str());
+            of.clone().any(|f| f == "topo") && of.all(|f| matches!(f, "topo" | "dots" | "texture"))
+        })
 }
 
 impl StageInputs for ValidateLayerIn {
@@ -2638,44 +2683,28 @@ pub(crate) mod tests {
 
     #[test]
     fn bridging_layers_read_the_front_unless_they_step_a_nested_tunnel() {
-        use ll_gen::recipe::{Wood, chladni_mandala, ripple_mandala, shape_mandala};
-        let reads = |plan: &[ll_gen::recipe::LayerPlan]| -> Vec<bool> {
-            plan.windows(2)
-                .map(|w| reads_front(&w[0].1, &w[1].1))
+        use ll_gen::recipe::{Wood, chladni_piece, mandala_piece, ripple_piece, shape_piece};
+        let reads = |p: &Piece| -> Vec<bool> {
+            p.layers
+                .windows(2)
+                .map(|w| reads_front(&w[0].bands, &w[1].bands))
                 .collect()
         };
+        let (d, gap, wood) = (200_000, 6_000, Wood::PLY);
         // Ripples and shape tunnels open wider toward the front: nothing
         // behind can hide, so no layer waits.
-        assert!(
-            reads(&ripple_mandala(5, Wood::PLY, 10, 6))
-                .iter()
-                .all(|r| !r)
-        );
-        assert!(
-            reads(&shape_mandala(5, Wood::PLY, 10, None, 5_000))
-                .iter()
-                .all(|r| !r)
-        );
+        assert_eq!(reads(&ripple_piece(5, d, gap, wood, 6)), [false; 4]);
+        let tunnel = shape_piece(5, d, gap, wood, None);
+        assert_eq!(reads(&tunnel), [false; 4]);
         // Chladni layers are different figures: every one reads the front.
-        assert!(reads(&chladni_mandala(5, Wood::PLY, 10)).iter().all(|r| *r));
+        assert_eq!(reads(&chladni_piece(5, d, gap, wood)), [true; 4]);
         // A shape tunnel turned round (windows shrinking toward the front)
         // reads it too.
-        let mut back_to_front = shape_mandala(5, Wood::PLY, 10, None, 5_000);
-        let levels: Vec<_> = back_to_front
-            .iter()
-            .map(|(_, b)| Arc::clone(&b[0]))
-            .collect();
-        for (k, (_, b)) in back_to_front.iter_mut().enumerate() {
-            b[0] = Arc::clone(&levels[levels.len() - 1 - k]);
-        }
-        assert!(reads(&back_to_front).iter().all(|r| *r));
+        let mut back_to_front = tunnel;
+        back_to_front.layers.reverse();
+        assert_eq!(reads(&back_to_front), [true; 4]);
         // Families that don't bridge never wait.
-        let lace = ll_gen::recipe::mandala_piece(4, 200_000, 6_000, Wood::PLY);
-        assert!(
-            lace.layers
-                .windows(2)
-                .all(|w| !reads_front(&w[0].bands, &w[1].bands))
-        );
+        assert_eq!(reads(&mandala_piece(4, d, gap, wood)), [false; 3]);
     }
 
     #[test]

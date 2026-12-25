@@ -8,10 +8,15 @@
 //! A piece made another way (imported layers, a street map) has none, and a
 //! file from an LL Studio that didn't keep it opens without one.
 
-use crate::project::Region;
+use crate::project::{ParamValue, Region};
 use crate::units::Um;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+/// What was chosen about a style's pattern as a whole, by key
+/// (`ll_gen::choice`): only what isn't the style's own.
+pub type Choices = BTreeMap<String, ParamValue>;
 
 /// Serde helper: a choice left off.
 #[expect(
@@ -53,6 +58,12 @@ pub struct Recipe {
     /// A photo's light and shade (`ll_gen::topo::Heights::encode`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub photo: Option<Arc<str>>,
+    /// What was chosen about the style's pattern.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub choices: Choices,
+    /// The choices, by key, that stay when the others are drawn again.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub kept: BTreeSet<String>,
 }
 
 impl Recipe {
@@ -70,6 +81,8 @@ impl Recipe {
             shape: None,
             fills: Vec::new(),
             photo: None,
+            choices: Choices::new(),
+            kept: BTreeSet::new(),
         }
     }
 }
@@ -134,6 +147,12 @@ mod tests {
                 layer: 2,
             }],
             photo: Some("2 2 0 1 2 3".into()),
+            choices: Choices::from([
+                ("folds".to_owned(), ParamValue::Int(10)),
+                ("cell".to_owned(), ParamValue::Len(um(9_000))),
+                ("motifs".to_owned(), ParamValue::Text("petals".into())),
+            ]),
+            kept: BTreeSet::from(["cell".to_owned()]),
             ..Recipe::new("photo", 7, um(200_000))
         };
         let text = ron::to_string(&full).unwrap();

@@ -75,6 +75,37 @@ fn boxed<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
+/// Lays `add` out in a part of `ui` whose controls are known by `name`
+/// alone. egui otherwise counts what came before them, so something that
+/// appears above a control takes the drag or the typing away from it.
+pub(crate) fn known_by<R>(
+    ui: &mut Ui,
+    name: impl std::hash::Hash + std::fmt::Debug,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    #[cfg(debug_assertions)]
+    known_once(ui, &name);
+    let id = ui.scope_id().with(name);
+    ui.scope_builder(UiBuilder::new().scope_id(id), add).inner
+}
+
+/// Two parts known by one name would take each other's clicks.
+#[cfg(debug_assertions)]
+fn known_once(ui: &Ui, name: &(impl std::hash::Hash + std::fmt::Debug)) {
+    let id = ui.scope_id().with(name);
+    let pass = ui.ctx().cumulative_pass_nr();
+    let first = ui.data_mut(|d| {
+        let key = Id::unique("known by name");
+        let (at, seen) = d.get_temp_mut_or_default::<(u64, std::collections::BTreeSet<u64>)>(key);
+        if *at != pass {
+            *at = pass;
+            seen.clear();
+        }
+        seen.insert(id.value())
+    });
+    debug_assert!(first, "two parts of a panel are known by {name:?}");
+}
+
 /// On or off, with its words beside it.
 pub(crate) struct Check<'a> {
     on: &'a mut bool,
@@ -592,6 +623,9 @@ pub(crate) trait Controls {
     ) -> bool;
     /// A label on the left and its controls on the right, the lefts lined
     /// up from row to row. `add` is given the label's id to name them by.
+    /// The controls are known by the label, whatever comes and goes above
+    /// them: one that's being dragged or typed in stays so. No two rows of
+    /// one `Ui` can have the same label.
     fn row<R>(&mut self, label: &str, add: impl FnOnce(&mut Ui, Id) -> R) -> R;
     /// A part of a panel under a name that folds it away.
     fn section<R>(&mut self, name: &str, open: bool, add: impl FnOnce(&mut Ui) -> R) -> Option<R>;
@@ -709,27 +743,29 @@ impl Controls for Ui {
     }
 
     fn row<R>(&mut self, label: &str, add: impl FnOnce(&mut Ui, Id) -> R) -> R {
-        self.horizontal_top(|ui| {
-            let size = vec2(LABEL, ui.spacing().interact_size.y);
-            let left = Layout::left_to_right(Align::Center);
-            let id = ui
-                .allocate_ui_with_layout(size, left, |ui| {
-                    ui.set_min_size(size);
-                    let words = RichText::new(label).color(colors(ui).secondary);
-                    ui.add(Label::new(words).truncate()).id
+        known_by(self, ("row", label), |ui| {
+            ui.horizontal_top(|ui| {
+                let size = vec2(LABEL, ui.spacing().interact_size.y);
+                let left = Layout::left_to_right(Align::Center);
+                let id = ui
+                    .allocate_ui_with_layout(size, left, |ui| {
+                        ui.set_min_size(size);
+                        let words = RichText::new(label).color(colors(ui).secondary);
+                        ui.add(Label::new(words).truncate()).id
+                    })
+                    .inner;
+                let room = vec2(ui.available_width(), size.y);
+                ui.allocate_ui_with_layout(room, left.with_main_wrap(true), |ui| {
+                    // A list or a text box alone takes the whole of its side.
+                    ui.spacing_mut().combo_width = room.x;
+                    ui.spacing_mut().text_edit_width = room.x;
+                    ui.spacing_mut().interact_size.x = 72.0;
+                    add(ui, id)
                 })
-                .inner;
-            let room = vec2(ui.available_width(), size.y);
-            ui.allocate_ui_with_layout(room, left.with_main_wrap(true), |ui| {
-                // A list or a text box alone takes the whole of its side.
-                ui.spacing_mut().combo_width = room.x;
-                ui.spacing_mut().text_edit_width = room.x;
-                ui.spacing_mut().interact_size.x = 72.0;
-                add(ui, id)
+                .inner
             })
             .inner
         })
-        .inner
     }
 
     fn section<R>(&mut self, name: &str, open: bool, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
@@ -773,9 +809,11 @@ impl Controls for Ui {
             }
         }
         let got = state.show_body_unindented(self, |ui| {
-            let got = add(ui);
-            ui.add_space(6.0);
-            got
+            known_by(ui, ("in", name), |ui| {
+                let got = add(ui);
+                ui.add_space(6.0);
+                got
+            })
         });
         got.map(|r| r.inner)
     }

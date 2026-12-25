@@ -9,12 +9,15 @@
 //! - **all layers** share an 18 mm rim, wide enough to hide the spacers from
 //!   a 30° view across a 6 mm gap, with the hang hole in it at the top.
 
+use crate::choice::{self, Choice, Chosen};
+use crate::family::scaled;
 use crate::flower::FlowerSpec;
 use crate::lace::round;
 use ll_model::ids::{BandId, LayerId};
 use ll_model::project::{
     Assembly, Band, Form, Layer, LayerRole, MakeOptions, Outline, ParamKey, ParamValue, Piece,
 };
+use ll_model::recipe::Choices;
 use ll_model::units::Um;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -26,25 +29,40 @@ pub const MANDALA_WALL: i32 = 2_500;
 /// Solid ring around each layer's window, µm.
 const HUB_RING: i32 = 6_000;
 
+/// The first band's id.
+const FIRST_BAND: u32 = 100;
+
 fn len(v: i32) -> ParamValue {
     ParamValue::Len(Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO))
 }
 
-fn band_seeded(id: u32, family: &str, params: Vec<(&str, ParamValue)>, seed: u64) -> Arc<Band> {
-    let mut b = (*band(id, family, params)).clone();
-    b.seed = seed;
-    Arc::new(b)
+fn int(v: impl Into<i64>) -> ParamValue {
+    ParamValue::Int(v.into())
 }
 
-fn band(id: u32, family: &str, params: Vec<(&str, ParamValue)>) -> Arc<Band> {
+fn text(v: &str) -> ParamValue {
+    ParamValue::Text(v.to_owned())
+}
+
+/// `v` thousandths of `of`.
+fn part(of: i32, v: i32) -> i32 {
+    i32::try_from(i64::from(of) * i64::from(v) / 1_000).unwrap_or(of)
+}
+
+fn band(
+    id: u32,
+    family: &str,
+    settings: impl IntoIterator<Item = (&'static str, ParamValue)>,
+    seed: u64,
+) -> Arc<Band> {
     Arc::new(Band {
         id: BandId::new(id),
         family: family.to_owned(),
-        params: params
+        params: settings
             .into_iter()
             .map(|(k, v)| (ParamKey(k.to_owned()), v))
             .collect::<BTreeMap<_, _>>(),
-        seed: 0,
+        seed,
     })
 }
 
@@ -81,6 +99,62 @@ impl Wood {
 /// One layer of a recipe: its role and bands.
 pub type LayerPlan = (LayerRole, Vec<Arc<Band>>);
 
+/// The one band a layer is cut from: its pattern family, its settings and
+/// its seed.
+type Cut = (&'static str, Vec<(&'static str, ParamValue)>, u64);
+
+/// `n` layers, the back one first, each cut from the band `of` gives it.
+fn stack(n: u32, of: impl Fn(u32) -> Cut) -> Vec<LayerPlan> {
+    (0..n)
+        .map(|i| {
+            let role = if i == 0 {
+                LayerRole::Back
+            } else if i + 1 == n {
+                LayerRole::Front
+            } else {
+                LayerRole::Body
+            };
+            let (family, settings, seed) = of(i);
+            (role, vec![band(FIRST_BAND + i, family, settings, seed)])
+        })
+        .collect()
+}
+
+/// How far forward layer `i` of `n` is: 0 at the back, 1 at the front.
+fn up(i: u32, n: u32) -> f64 {
+    f64::from(i) / f64::from((n - 1).max(1))
+}
+
+/// The same among those in front of the back layer: 0 just over it, 1 at
+/// the front (and for the only one).
+fn forward(i: u32, n: u32) -> f64 {
+    if n > 2 {
+        f64::from(i.saturating_sub(1)) / f64::from(n - 2)
+    } else {
+        1.0
+    }
+}
+
+/// How wide a layer's window is, as a share of the pattern's radius: as
+/// chosen on the deepest layer that has one (`t` 0), and in front (`t` 1)
+/// `grow` more than the style's own, whatever was chosen.
+fn opening(pick: Chosen<'_>, window: &Choice, grow: f64, t: f64) -> f64 {
+    let (own, w) = (Chosen::OWN.share(window), pick.share(window));
+    w + (grow + (own - w)) * t
+}
+
+fn rim() -> (&'static str, ParamValue) {
+    ("rim", len(MANDALA_RIM))
+}
+
+fn wall(wood: Wood) -> (&'static str, ParamValue) {
+    ("wall", len(wood.wall))
+}
+
+fn hang() -> (&'static str, ParamValue) {
+    ("hang_hole", len(HANG_HOLE))
+}
+
 /// The densest Flower of Life (1–4 rings) whose petals still open on a
 /// piece of `diameter` with this rim, wall and minimum gap (µm); `None` if
 /// none does.
@@ -97,145 +171,139 @@ pub fn flower_generations(diameter: i32, rim: i32, wall: i32, min_gap: i32) -> O
     })
 }
 
-/// A spaced mandala of `layers` (2–9) layers on a round piece of `diameter`
-/// µm, back first. Band ids start at `first_id`.
-pub fn spaced_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
-    let (min_gap, wall) = (wood.min_gap, wood.wall);
-    let n = layers.clamp(2, 9);
-    let inner = diameter / 2 - MANDALA_RIM;
-    let hang = ("hang_hole", len(4_000));
-    let mut out = Vec::new();
-    // Back: the densest Flower of Life whose petals still open; if none
-    // does (thick hardwood walls on a small piece), a web around a small hub.
-    let generations = flower_generations(diameter, MANDALA_RIM, wall, min_gap);
-    let back = match generations {
-        Some(g) => band(
-            first_id,
-            "flower",
-            vec![
-                ("generations", ParamValue::Int(i64::from(g))),
-                ("rim", len(MANDALA_RIM)),
-                ("wall", len(wall)),
-                hang.clone(),
-            ],
-        ),
-        None => {
-            let hub = inner / 5;
-            let spokes = round(
-                2.0 * core::f64::consts::PI * f64::from(hub) / (9_000.0 + 2.0 * f64::from(wall)),
-            )
-            .clamp(6, 48);
-            band(
-                first_id,
-                "web",
-                vec![
-                    ("rim", len(MANDALA_RIM)),
+/// A plain layer, whole but for its hang hole: what the others are seen
+/// against.
+fn plain() -> Cut {
+    ("solid", vec![rim(), hang()], 0)
+}
+
+/// What the mandalas have at the very back: the style's own is the densest
+/// Flower of Life whose petals still open, or if none does (thick hardwood
+/// walls on a small piece), a web round a small hub.
+fn back(d: i32, wood: Wood, name: &str) -> Cut {
+    let inner = d / 2 - MANDALA_RIM;
+    let cells = |family, share: f64, least: i32, more: Vec<(&'static str, ParamValue)>| {
+        let size = round(f64::from(d) * share).max(least);
+        let key = if family == "islamic" { "edge" } else { "cell" };
+        let mut s = vec![rim(), wall(wood), hang(), (key, len(size))];
+        s.extend(more);
+        (family, s, 0)
+    };
+    match name {
+        "stars" => cells("islamic", 0.075, 9_000, vec![("tiling", text("octagon"))]),
+        "sunflower" => cells("sunflower", 0.05, 8_000 + wood.wall, vec![]),
+        "rosette" => {
+            let motifs = if inner < 60_000 {
+                "petals,scallop"
+            } else {
+                "petals,zigzag,scallop"
+            };
+            let s = vec![rim(), wall(wood), hang(), ("motifs", text(motifs))];
+            ("rosette", s, 0)
+        }
+        "hemp" => {
+            let edge = part(
+                crate::kumiko::Pattern::Asanoha.default_edge(),
+                wood.wall.max(MANDALA_WALL) * 1_000 / MANDALA_WALL,
+            );
+            let edge = edge.min(d);
+            let s = vec![rim(), wall(wood), hang(), ("edge", len(edge))];
+            ("kumiko", s, 0)
+        }
+        "circles" => ("apollonian", vec![rim(), wall(wood), hang()], 0),
+        "plain" => plain(),
+        _ => match flower_generations(d, MANDALA_RIM, wood.wall, wood.min_gap) {
+            Some(g) => {
+                let s = vec![("generations", int(g)), rim(), wall(wood), hang()];
+                ("flower", s, 0)
+            }
+            None => {
+                let hub = inner / 5;
+                let spokes = round(
+                    2.0 * core::f64::consts::PI * f64::from(hub)
+                        / (9_000.0 + 2.0 * f64::from(wood.wall)),
+                )
+                .clamp(6, 48);
+                let s = vec![
+                    rim(),
                     ("hub", len(hub)),
                     ("centre_hole", len(0)),
-                    ("spokes", ParamValue::Int(i64::from(spokes))),
-                    (
-                        "rings",
-                        ParamValue::Int(i64::from(((inner - hub) / 25_000).clamp(1, 3))),
-                    ),
-                    ("twist", ParamValue::Int(0)),
-                    ("wall", len(wall)),
-                    hang.clone(),
-                ],
-            )
+                    ("spokes", int(spokes)),
+                    ("rings", int(((inner - hub) / 25_000).clamp(1, 3))),
+                    ("twist", int(0)),
+                    wall(wood),
+                    hang(),
+                ];
+                ("web", s, 0)
+            }
+        },
+    }
+}
+
+/// A **spaced mandala** of `layers` (2–9) layers on a round piece of
+/// `d` µm: a back, then twisted webs round windows that grow toward the
+/// front, 25 % → 75 % of the inner radius.
+pub(crate) fn lace(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let inner = d / 2 - MANDALA_RIM;
+    let one_way = pick.name(&choice::LACE_WAY) == "one";
+    stack(n, |i| {
+        if i == 0 {
+            return back(d, wood, &pick.name(&choice::BACK));
         }
-    };
-    out.push((LayerRole::Back, vec![back]));
-    // Front layers: windows from 25% to 75% of the inner radius.
-    for i in 1..n {
-        let t = if n > 2 {
-            f64::from(i - 1) / f64::from(n - 2)
-        } else {
-            1.0
-        };
-        let window = round(f64::from(inner) * (0.25 + 0.5 * t));
+        let share = opening(pick, &choice::LACE_WINDOW, 0.5, forward(i, n));
+        let window = round(f64::from(inner) * share);
         let hub = window + HUB_RING;
         let annulus = inner - hub;
         // About 9 mm of hub circumference per spoke: cells stay cuttable.
-        let spokes = round(2.0 * core::f64::consts::PI * f64::from(hub) / 9_000.0).clamp(8, 72);
-        let rings = (annulus / 22_000).clamp(0, 4);
-        let sign = if i % 2 == 0 { 1 } else { -1 };
+        let cell = f64::from(pick.number(&choice::LACE_CELL));
+        let spokes = round(2.0 * core::f64::consts::PI * f64::from(hub) / cell).clamp(8, 96);
+        let rings = (annulus / pick.number(&choice::LACE_RINGS)).clamp(0, 6);
+        let sign = if i % 2 == 0 || one_way { 1 } else { -1 };
         // Twist skews the cells by atan(r·Δθ/Δr); keep the skew ≤ 40° so they
         // stay wide enough to open: Δθ ≤ tan 40° · annulus / r_mid.
         let r_mid = f64::from(hub + inner) / 2.0;
         let max_deg = (0.839 * f64::from(annulus) / r_mid).to_degrees();
         let want = 20.0 + 6.0 * f64::from(i);
-        let twist = sign * round(want.min(max_deg) * 1000.0);
-        let role = if i + 1 == n {
-            LayerRole::Front
-        } else {
-            LayerRole::Body
-        };
-        out.push((
-            role,
-            vec![band(
-                first_id + i,
-                "web",
-                vec![
-                    ("rim", len(MANDALA_RIM)),
-                    ("hub", len(hub)),
-                    ("centre_hole", len(2 * window)),
-                    ("spokes", ParamValue::Int(i64::from(spokes))),
-                    ("rings", ParamValue::Int(i64::from(rings))),
-                    ("twist", ParamValue::Int(i64::from(twist))),
-                    ("wall", len(wall)),
-                    hang.clone(),
-                ],
-            )],
-        ));
-    }
-    out
+        let lean = want.min(max_deg) * 1000.0 * pick.share(&choice::LACE_TWIST);
+        let s = vec![
+            rim(),
+            ("hub", len(hub)),
+            ("centre_hole", len(2 * window)),
+            ("spokes", int(spokes)),
+            ("rings", int(rings)),
+            ("twist", int(sign * round(lean))),
+            wall(wood),
+            hang(),
+        ];
+        ("web", s, 0)
+    })
 }
 
-/// A spaced **vortex**: a Flower of Life back, then frames whose polygon
-/// windows grow toward the front (35% → 90% of the inner radius) and turn a
-/// further `step_mdeg` each layer, so the windows spiral into the piece.
-pub fn spaced_vortex(
-    layers: u32,
-    diameter: i32,
-    sides: u32,
-    step_mdeg: i32,
-    wood: Wood,
-    first_id: u32,
-) -> Vec<LayerPlan> {
+/// A spaced **vortex**: a back, then frames whose polygon windows grow
+/// toward the front (35 % → 90 % of the inner radius), each turned a step
+/// further than the one in front of it, so the windows spiral into the
+/// piece.
+pub(crate) fn vortex(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
-    let mut out = spaced_mandala(2, diameter, wood, first_id);
-    out.truncate(1); // keep the Flower of Life back
-    let inner = diameter / 2 - MANDALA_RIM;
-    for i in 1..n {
-        let t = if n > 2 {
-            f64::from(i - 1) / f64::from(n - 2)
-        } else {
-            1.0
-        };
-        let window = round(f64::from(inner) * (0.35 + 0.55 * t));
-        let role = if i + 1 == n {
-            LayerRole::Front
-        } else {
-            LayerRole::Body
-        };
+    let inner = d / 2 - MANDALA_RIM;
+    stack(n, |i| {
+        if i == 0 {
+            return back(d, wood, &pick.name(&choice::BACK));
+        }
+        let share = opening(pick, &choice::VORTEX_WINDOW, 0.55, forward(i, n));
         // Rotation counts down toward the front, so the back turns furthest.
-        let rotation = step_mdeg * i32::try_from(n - 1 - i).unwrap_or(0);
-        out.push((
-            role,
-            vec![band(
-                first_id + i,
-                "vortex",
-                vec![
-                    ("sides", ParamValue::Int(i64::from(sides))),
-                    ("window", len(window)),
-                    ("rotation", ParamValue::Int(i64::from(rotation))),
-                    ("rim", len(MANDALA_RIM)),
-                    ("hang_hole", len(4_000)),
-                ],
-            )],
-        ));
-    }
-    out
+        let turns = i32::try_from(n - 1 - i).unwrap_or(0);
+        let s = vec![
+            ("sides", int(pick.number(&choice::VORTEX_SIDES))),
+            // 5 mm is the least a window can be.
+            ("window", len(round(f64::from(inner) * share).max(5_000))),
+            ("rotation", int(pick.number(&choice::VORTEX_STEP) * turns)),
+            rim(),
+            hang(),
+        ];
+        ("vortex", s, 0)
+    })
 }
 
 /// Wall of the aligned mandala's webs, µm: a shared spoke leaves a 2.5 mm
@@ -246,227 +314,192 @@ pub const ALIGNED_WALL: i32 = 6_000;
 /// a web with straight spokes, and one set of spokes is shared by all layers
 /// (odd layers add one between each pair), so each layer has glue lines
 /// across its whole face, not only at the rim. Windows grow toward the front
-/// as in [`spaced_mandala`]; the back has no window.
-pub fn aligned_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
-    let wall = ALIGNED_WALL.max(wood.wall);
+/// as in [`lace`]; the back has no window.
+pub(crate) fn aligned(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
-    let inner = diameter / 2 - MANDALA_RIM;
+    let inner = d / 2 - MANDALA_RIM;
     // Shared spokes about every 30 mm at the rim circle (reach 35 mm).
-    let shared = round(f64::from(inner) / 9_500.0).clamp(8, 24);
-    let hang = ("hang_hole", len(4_000));
-    let mut out = Vec::new();
-    for i in 0..n {
+    let shared =
+        round(f64::from(inner) / 9_500.0 * pick.share(&choice::ALIGNED_SPOKES)).clamp(8, 24);
+    stack(n, |i| {
         let window = if i == 0 {
             0
         } else {
-            let t = if n > 2 {
-                f64::from(i - 1) / f64::from(n - 2)
-            } else {
-                1.0
-            };
-            round(f64::from(inner) * (0.25 + 0.5 * t))
+            let share = opening(pick, &choice::ALIGNED_WINDOW, 0.5, forward(i, n));
+            round(f64::from(inner) * share)
         };
         let hub = if i == 0 { inner / 6 } else { window + HUB_RING };
-        let annulus = inner - hub;
-        let spokes = if i % 2 == 0 { shared * 2 } else { shared };
-        let rings = (annulus / 30_000).clamp(0, 3);
-        let role = match i {
-            0 => LayerRole::Back,
-            _ if i + 1 == n => LayerRole::Front,
-            _ => LayerRole::Body,
-        };
-        out.push((
-            role,
-            vec![band(
-                first_id + i,
-                "web",
-                vec![
-                    ("rim", len(MANDALA_RIM)),
-                    ("hub", len(hub)),
-                    ("centre_hole", len(2 * window)),
-                    ("spokes", ParamValue::Int(i64::from(spokes))),
-                    ("rings", ParamValue::Int(i64::from(rings))),
-                    ("twist", ParamValue::Int(0)),
-                    ("wall", len(wall)),
-                    ("corner", len(2_000)),
-                    hang.clone(),
-                ],
-            )],
-        ));
-    }
-    out
+        let rings = ((inner - hub) / pick.number(&choice::ALIGNED_RINGS)).clamp(0, 5);
+        let s = vec![
+            rim(),
+            ("hub", len(hub)),
+            ("centre_hole", len(2 * window)),
+            ("spokes", int(if i % 2 == 0 { shared * 2 } else { shared })),
+            ("rings", int(rings)),
+            ("twist", int(0)),
+            ("wall", len(ALIGNED_WALL.max(wood.wall))),
+            ("corner", len(2_000)),
+            hang(),
+        ];
+        ("web", s, 0)
+    })
 }
 
-/// A **rosette** mandala (PLAN §3.2 composer): a Flower of Life back, then
-/// banded rosettes around windows that grow toward the front. Each layer's
-/// bands follow the proportion rules (geometric heights, folds doubling
-/// outward); the motifs rotate through petals, zigzag, scallop and spokes
-/// from layer to layer, and each layer turns half a wedge (π/n) from its
-/// neighbour so the petals interleave.
-pub fn rosette_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
-    banded_mandala(
-        &["petals", "zigzag", "scallop", "spokes"],
-        layers,
-        diameter,
-        wood,
-        first_id,
-    )
+/// A **rosette** mandala (PLAN §3.2 composer): a back, then banded rosettes
+/// around windows that grow toward the front. Each layer's bands follow the
+/// proportion rules (geometric heights, folds doubling outward); the motifs
+/// rotate through petals, zigzag, scallop and spokes from layer to layer,
+/// and each layer turns half a wedge (π/n) from its neighbour so the petals
+/// interleave.
+pub(crate) fn rosette(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    banded(layers, d, wood, pick, &choice::ROSETTE_MOTIFS)
 }
 
 /// A **guilloché** mandala (PLAN §4, M3a): the rosette mandala's layers
 /// with crossing curve bands, the motifs rotating through wave, lattice,
 /// loops, braid and spiral from layer to layer.
-pub fn guilloche_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
-    banded_mandala(
-        &["wave", "lattice", "loops", "braid", "spiral"],
-        layers,
-        diameter,
-        wood,
-        first_id,
-    )
+pub(crate) fn guilloche(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    banded(layers, d, wood, pick, &choice::GUILLOCHE_MOTIFS)
 }
 
-/// A Flower of Life back, then banded rosettes around growing windows, the
-/// motifs taken in turn from `order`.
-fn banded_mandala(
-    order: &[&str],
-    layers: u32,
-    diameter: i32,
-    wood: Wood,
-    first_id: u32,
-) -> Vec<LayerPlan> {
+/// A back, then banded rosettes around growing windows, the motifs taken in
+/// turn from what `motifs` says.
+fn banded(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>, motifs: &Choice) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
-    let mut out = spaced_mandala(2, diameter, wood, first_id);
-    out.truncate(1); // the Flower of Life back
-    let inner = diameter / 2 - MANDALA_RIM;
-    let folds = 12_u32;
-    for i in 1..n {
-        let t = if n > 2 {
-            f64::from(i - 1) / f64::from(n - 2)
-        } else {
-            1.0
-        };
-        let window = round(f64::from(inner) * (0.2 + 0.5 * t));
+    let inner = d / 2 - MANDALA_RIM;
+    let order = pick.name(motifs);
+    let order: Vec<&str> = order.split(',').collect();
+    let folds = pick.number(&choice::FOLDS);
+    let half_wedge = if pick.name(&choice::OFFSET) == "line" {
+        0
+    } else {
+        180_000 / folds
+    };
+    stack(n, |i| {
+        if i == 0 {
+            return back(d, wood, &pick.name(&choice::BACK));
+        }
+        let share = opening(pick, &choice::BANDED_WINDOW, 0.5, forward(i, n));
+        let window = round(f64::from(inner) * share);
         let hub = window + HUB_RING;
-        let annulus = inner - hub;
-        let bands = usize::try_from((annulus / 24_000).clamp(1, 3)).unwrap_or(1);
+        let bands = usize::try_from(((inner - hub) / 24_000).clamp(1, 3)).unwrap_or(1);
         let k = usize::try_from(i).unwrap_or(0);
         let motifs: Vec<&str> = (0..bands).map(|b| order[(k + b) % order.len()]).collect();
-        let role = if i + 1 == n {
-            LayerRole::Front
-        } else {
-            LayerRole::Body
-        };
-        let half_wedge = i32::try_from(180_000 / folds).unwrap_or(15_000);
-        out.push((
-            role,
-            vec![band(
-                first_id + i,
-                "rosette",
-                vec![
-                    ("rim", len(MANDALA_RIM)),
-                    ("hub", len(hub)),
-                    ("centre_hole", len(2 * window)),
-                    ("motifs", ParamValue::Text(motifs.join(","))),
-                    ("folds", ParamValue::Int(i64::from(folds))),
-                    (
-                        "phase",
-                        ParamValue::Int(i64::from(half_wedge * i32::try_from(i % 2).unwrap_or(0))),
-                    ),
-                    ("wall", len(wood.wall)),
-                    ("hang_hole", len(4_000)),
-                ],
-            )],
-        ));
-    }
-    out
+        let phase = half_wedge * i32::try_from(i % 2).unwrap_or(0);
+        let s = vec![
+            rim(),
+            ("hub", len(hub)),
+            ("centre_hole", len(2 * window)),
+            ("motifs", text(&motifs.join(","))),
+            ("folds", int(folds)),
+            ("phase", int(phase)),
+            wall(wood),
+            hang(),
+        ];
+        ("rosette", s, 0)
+    })
 }
 
-/// An **Islamic star** mandala (PLAN §4, M2b): a Flower of Life back, then
-/// Hankin star lace around windows that grow toward the front, the tiling
-/// changing layer to layer (octagon stars, hexagon stars, square stars,
-/// Cairo pentagons).
-pub fn islamic_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+/// An **Islamic star** mandala (PLAN §4, M2b): a back, then Hankin star
+/// lace around windows that grow toward the front, the tiling changing layer
+/// to layer (octagon stars, hexagon stars, square stars, Cairo pentagons).
+pub(crate) fn islamic(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
-    let mut out = spaced_mandala(2, diameter, wood, first_id);
-    out.truncate(1);
-    let inner = diameter / 2 - MANDALA_RIM;
-    let tilings = ["octagon", "hex", "square", "cairo"];
-    for i in 1..n {
-        let t = if n > 2 {
-            f64::from(i - 1) / f64::from(n - 2)
-        } else {
-            1.0
-        };
-        let window = round(f64::from(inner) * (0.15 + 0.55 * t));
-        let role = if i + 1 == n {
-            LayerRole::Front
-        } else {
-            LayerRole::Body
-        };
-        // Smaller stars toward the back (finer detail deeper in).
-        let edge = round(f64::from(diameter) * (0.07 + 0.03 * t)).max(9_000);
-        out.push((
-            role,
-            vec![band(
-                first_id + i,
-                "islamic",
-                vec![
-                    (
-                        "tiling",
-                        ParamValue::Text(
-                            tilings[usize::try_from(i - 1).unwrap_or(0) % tilings.len()].to_owned(),
-                        ),
-                    ),
-                    ("rim", len(MANDALA_RIM)),
-                    ("edge", len(edge)),
-                    ("centre_hole", len(2 * window)),
-                    ("wall", len(wood.wall)),
-                    ("hang_hole", len(4_000)),
-                ],
-            )],
-        ));
-    }
-    out
+    let inner = d / 2 - MANDALA_RIM;
+    let tilings = pick.name(&choice::STARS);
+    let tilings: Vec<&str> = tilings.split(',').collect();
+    let sharper = pick.number(&choice::STAR_ANGLE);
+    stack(n, |i| {
+        if i == 0 {
+            return back(d, wood, &pick.name(&choice::BACK));
+        }
+        let t = forward(i, n);
+        let share = opening(pick, &choice::STAR_WINDOW, 0.55, t);
+        let window = round(f64::from(inner) * share);
+        let name = tilings[usize::try_from(i - 1).unwrap_or(0) % tilings.len()];
+        let tiling = crate::islamic::Tiling::parse(name);
+        // Smaller stars toward the back (finer detail deeper in). The
+        // style's own tilings share one edge; the others have theirs, for
+        // stars of a similar size.
+        let own = pick.is_own(&choice::STARS);
+        let tenths = tiling
+            .filter(|_| !own)
+            .map_or(10, crate::islamic::Tiling::edge_tenths);
+        let edge = f64::from(d) * (0.07 + 0.03 * t) * pick.share(&choice::STAR_SIZE);
+        let edge = round(edge * f64::from(tenths) / 10.0).max(9_000 * tenths / 10);
+        let mut s = vec![
+            ("tiling", text(name)),
+            rim(),
+            ("edge", len(edge)),
+            ("centre_hole", len(2 * window)),
+            wall(wood),
+            hang(),
+        ];
+        if let Some(t) = tiling.filter(|_| sharper != 0) {
+            s.push((
+                "angle",
+                int((t.classic_mdeg() + sharper).clamp(10_000, 85_000)),
+            ));
+        }
+        ("islamic", s, 0)
+    })
 }
 
-/// A **Voronoi** mandala (PLAN §4, M2b): a Flower of Life back, then
-/// organic Voronoi lace around windows that grow toward the front, each layer
-/// with its own seed, the cells finer toward the front.
-pub fn voronoi_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+/// A **Voronoi** mandala (PLAN §4, M2b): a back, then organic Voronoi lace
+/// around windows that grow toward the front, each layer with its own seed,
+/// the cells finer toward the front.
+pub(crate) fn voronoi(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    cellular(layers, d, wood, pick, |i, s| {
+        ("voronoi", s, pick.seed(i, u64::from(i)))
+    })
+}
+
+/// A **sunflower** mandala (PLAN §4's phyllotaxis, M3a): the Voronoi
+/// mandala's windows and cells, on a sunflower's spiral, each layer's
+/// spiral turned a golden angle on from the one behind it so they never
+/// line up.
+pub(crate) fn sunflower(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    let step = if pick.is_own(&choice::SUNFLOWER_TURN) {
+        137_507.764
+    } else {
+        f64::from(pick.number(&choice::SUNFLOWER_TURN))
+    };
+    cellular(layers, d, wood, pick, |i, mut s| {
+        // In millidegrees, kept within a turn.
+        #[expect(clippy::cast_possible_truncation, reason = "within a turn")]
+        let turn = libm::fmod(f64::from(i) * step, 360_000.0) as i64;
+        s.push(("turn", int(turn)));
+        ("sunflower", s, 0)
+    })
+}
+
+/// A back, then cells round windows that grow toward the front, finer
+/// toward the front, `of` giving each layer its family.
+fn cellular(
+    layers: u32,
+    d: i32,
+    wood: Wood,
+    pick: Chosen<'_>,
+    of: impl Fn(u32, Vec<(&'static str, ParamValue)>) -> Cut,
+) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
-    let mut out = spaced_mandala(2, diameter, wood, first_id);
-    out.truncate(1);
-    let inner = diameter / 2 - MANDALA_RIM;
-    for i in 1..n {
-        let t = if n > 2 {
-            f64::from(i - 1) / f64::from(n - 2)
-        } else {
-            1.0
-        };
-        let window = round(f64::from(inner) * (0.15 + 0.55 * t));
-        let role = if i + 1 == n {
-            LayerRole::Front
-        } else {
-            LayerRole::Body
-        };
-        let cell = round(f64::from(diameter) * (0.075 - 0.03 * t)).max(8_000 + wood.wall);
-        let mut b = (*band(
-            first_id + i,
-            "voronoi",
-            vec![
-                ("rim", len(MANDALA_RIM)),
-                ("cell", len(cell)),
-                ("centre_hole", len(2 * window)),
-                ("wall", len(wood.wall)),
-                ("hang_hole", len(4_000)),
-            ],
-        ))
-        .clone();
-        b.seed = u64::from(i);
-        out.push((role, vec![Arc::new(b)]));
-    }
-    out
+    let inner = d / 2 - MANDALA_RIM;
+    stack(n, |i| {
+        if i == 0 {
+            return back(d, wood, &pick.name(&choice::BACK));
+        }
+        let t = forward(i, n);
+        let window = round(f64::from(inner) * opening(pick, &choice::VORONOI_WINDOW, 0.55, t));
+        let cell = f64::from(d) * (0.075 - 0.03 * t) * pick.share(&choice::VORONOI_CELLS);
+        let s = vec![
+            rim(),
+            ("cell", len(round(cell).max(8_000 + wood.wall))),
+            ("centre_hole", len(2 * window)),
+            wall(wood),
+            hang(),
+        ];
+        of(i, s)
+    })
 }
 
 /// An **Apollonian** mandala (PLAN §4 circle packings, M3a): a disc
@@ -474,52 +507,34 @@ pub fn voronoi_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) ->
 /// round windows that grow toward the front, each a Steiner chain filled a
 /// generation less deeply than the layer behind, and each turned a little
 /// from it so no two chains line up.
-pub fn apollonian_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+pub(crate) fn apollonian(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
-    let inner = diameter / 2 - MANDALA_RIM;
-    let hang = ("hang_hole", len(4_000));
-    let mut out = vec![(
-        LayerRole::Back,
-        vec![band(
-            first_id,
-            "apollonian",
-            vec![
-                ("rim", len(MANDALA_RIM)),
-                ("wall", len(wood.wall)),
-                hang.clone(),
-            ],
-        )],
-    )];
-    for i in 1..n {
-        let t = if n > 2 {
-            f64::from(i - 1) / f64::from(n - 2)
+    let inner = d / 2 - MANDALA_RIM;
+    // The front has room for a ring of circles round its window, on the
+    // smallest rectangle too.
+    let room = f64::from(inner - HUB_RING - wood.wall - 4_000) / f64::from(inner);
+    let grow = (room - Chosen::OWN.share(&choice::PACKING_WINDOW)).min(0.5);
+    stack(n, |i| {
+        let mut s = vec![rim(), wall(wood), hang()];
+        if i == 0 {
+            if !pick.is_own(&choice::PACKING_BACK) {
+                return back(d, wood, &pick.name(&choice::PACKING_BACK));
+            }
+            if !pick.is_own(&choice::PACKING_CIRCLES) {
+                s.push(("circles", int(pick.number(&choice::PACKING_CIRCLES))));
+            }
         } else {
-            1.0
-        };
-        let window = round(f64::from(inner) * (0.2 + 0.5 * t));
-        let role = if i + 1 == n {
-            LayerRole::Front
-        } else {
-            LayerRole::Body
-        };
-        out.push((
-            role,
-            vec![band(
-                first_id + i,
-                "apollonian",
-                vec![
-                    ("rim", len(MANDALA_RIM)),
-                    ("centre_hole", len(2 * window)),
-                    ("hub", len(HUB_RING)),
-                    ("depth", ParamValue::Int(i64::from(2 + n - 1 - i))),
-                    ("turn", ParamValue::Int(i64::from(i) * 11_000)),
-                    ("wall", len(wood.wall)),
-                    hang.clone(),
-                ],
-            )],
-        ));
-    }
-    out
+            let share = opening(pick, &choice::PACKING_WINDOW, grow, forward(i, n));
+            let turn = i64::from(i) * i64::from(pick.number(&choice::PACKING_TURN));
+            s.extend([
+                ("centre_hole", len(2 * round(f64::from(inner) * share))),
+                ("hub", len(HUB_RING)),
+                ("depth", int(2 + n - 1 - i)),
+                ("turn", int(turn % 360_000)),
+            ]);
+        }
+        ("apollonian", s, 0)
+    })
 }
 
 /// A **kumiko** piece (PLAN §4, M3a): the front layer the whole pattern,
@@ -527,43 +542,27 @@ pub fn apollonian_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32)
 /// alone (the triangle, hexagon or square grid), lined up with the front's,
 /// so glued the frame stands deeper than the infill as real kumiko's does.
 /// The lattice edge grows with the wall past 2.5 mm, so the smallest cells
-/// still open.
-pub fn kumiko_mandala(
-    layers: u32,
-    wood: Wood,
-    first_id: u32,
-    pattern: crate::kumiko::Pattern,
-) -> Vec<LayerPlan> {
+/// still open; bigger ones by choice are no bigger than the window.
+pub(crate) fn kumiko(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
+    let pattern = crate::kumiko::Pattern::parse(&pick.name(&choice::KUMIKO))
+        .unwrap_or(crate::kumiko::Pattern::Asanoha);
     let edge =
         i32::try_from(i64::from(pattern.default_edge()) * i64::from(wood.wall.max(2_500)) / 2_500)
             .unwrap_or(i32::MAX);
-    (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            (
-                role,
-                vec![band(
-                    first_id + i,
-                    "kumiko",
-                    vec![
-                        ("pattern", ParamValue::Text(pattern.name().to_owned())),
-                        ("edge", len(edge)),
-                        ("frame", ParamValue::Int(i64::from(i + 1 < n))),
-                        ("rim", len(MANDALA_RIM)),
-                        ("wall", len(wood.wall)),
-                        ("hang_hole", len(4_000)),
-                    ],
-                )],
-            )
-        })
-        .collect()
+    let most = edge.max(d - 2 * MANDALA_RIM).min(d);
+    let edge = part(edge, pick.number(&choice::KUMIKO_CELLS)).min(most);
+    stack(n, |i| {
+        let s = vec![
+            ("pattern", text(pattern.name())),
+            ("edge", len(edge)),
+            ("frame", int(i + 1 < n)),
+            rim(),
+            wall(wood),
+            hang(),
+        ];
+        ("kumiko", s, 0)
+    })
 }
 
 /// A **moiré** stack (PLAN §3.2's pitch/rotation offset, §4's moiré
@@ -573,75 +572,67 @@ pub fn kumiko_mandala(
 /// beat at 79 mm), `rings` centred a pitch and a half apart (hyperbolic
 /// fringes), `spokes` three more per layer (three lobes). Bars are the
 /// wood's wall, slots 3 mm or half a millimetre over the minimum gap.
-pub fn moire_mandala(
-    layers: u32,
-    wood: Wood,
-    first_id: u32,
-    form: crate::moire::Form,
-) -> Vec<LayerPlan> {
+pub(crate) fn moire(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    use crate::moire::Form;
+    /// The fewest spokes a layer has.
+    const FEWEST: i64 = 8;
     let n = layers.clamp(2, 4);
+    let form = Form::parse(&pick.name(&choice::MOIRE)).unwrap_or(Form::Lines);
     // Waves need wider slots to swing in: 5 mm, or 2.5 mm over the gap.
-    let slot = if form == crate::moire::Form::Waves {
+    let slot = if form == Form::Waves {
         (wood.min_gap + 2_500).max(5_000)
     } else {
         (wood.min_gap + 500).max(3_000)
     };
-    let pitch = wood.wall + slot;
-    (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
+    let wider = pick.number(&choice::MOIRE_PITCH);
+    let (bar, pitch) = (part(wood.wall, wider), part(wood.wall + slot, wider));
+    let turn = match form {
+        Form::Lines => i64::from(pick.number(&choice::MOIRE_TURN)),
+        Form::Waves => 0,
+        Form::Rings | Form::Spokes => 4_000,
+    };
+    let lobes = if form == Form::Spokes {
+        i64::from(pick.number(&choice::MOIRE_LOBES))
+    } else {
+        3
+    };
+    // The front has about as many however many more it has than the back.
+    // The middle's solid where they'd be too close: half the radius at
+    // most, with fewer lobes on a piece too small for all of them.
+    let steps = i64::from(n - 1);
+    let half = f64::from(d / 2 - MANDALA_RIM) * core::f64::consts::PI;
+    let most = i64::from(round(half / f64::from(bar + 3_000)));
+    let lobes = lobes.min((most - FEWEST) / steps).max(1);
+    let spokes = i64::from(60_000 / wider) - (lobes - 3).max(0) * steps;
+    let spokes = spokes.min(most - lobes * steps).max(FEWEST);
+    // Never so far apart that a layer's rings leave the piece.
+    let apart = (pitch * 3 / 4).min(d / 4 / i32::try_from(steps).unwrap_or(1));
+    stack(n, |i| {
+        let k = i64::from(i);
+        // Ring centres a pitch and a half apart, waves a quarter wavelength
+        // (15 mm) on per layer, not turned; both symmetric about the
+        // piece's centre.
+        let off = 2 * k - i64::from(n - 1);
+        let shift = off
+            * if form == Form::Waves {
+                7_500
             } else {
-                LayerRole::Body
+                i64::from(apart)
             };
-            let k = i64::from(i);
-            // Ring centres a pitch and a half apart, symmetric about the
-            // piece's centre; waves a quarter wavelength (15 mm) on per
-            // layer, not turned.
-            let shift = if form == crate::moire::Form::Waves {
-                k * 15_000
-            } else {
-                (2 * k - i64::from(n - 1)) * i64::from(pitch) * 3 / 4
-            };
-            let angle = if form == crate::moire::Form::Waves {
-                0
-            } else {
-                4_000 * k
-            };
-            (
-                role,
-                vec![band(
-                    first_id + i,
-                    "moire",
-                    vec![
-                        ("form", ParamValue::Text(form.name().to_owned())),
-                        ("pitch", len(pitch)),
-                        ("wall", len(wood.wall)),
-                        ("angle", ParamValue::Int(angle)),
-                        ("shift", len(i32::try_from(shift.abs()).unwrap_or(0))),
-                        ("shift_left", ParamValue::Int(i64::from(shift < 0))),
-                        ("spokes", ParamValue::Int(60 + 3 * k)),
-                        ("rim", len(MANDALA_RIM)),
-                        ("hang_hole", len(4_000)),
-                    ],
-                )],
-            )
-        })
-        .collect()
+        let s = vec![
+            ("form", text(form.name())),
+            ("pitch", len(pitch)),
+            ("wall", len(bar)),
+            ("angle", int(turn * k)),
+            ("shift", len(i32::try_from(shift.abs()).unwrap_or(0))),
+            ("shift_left", int(shift < 0)),
+            ("spokes", int(spokes + lobes * k)),
+            rim(),
+            hang(),
+        ];
+        ("moire", s, 0)
+    })
 }
-
-/// A plain layer, whole but for its hang hole: what the others are seen
-/// against.
-fn plain(id: u32) -> Arc<Band> {
-    let params = vec![("rim", len(MANDALA_RIM)), ("hang_hole", len(HANG_HOLE))];
-    band(id, "solid", params)
-}
-
-/// How much smaller a fractal's holes are on each layer back, all round, µm:
-/// a ledge to every layer.
-const FRACTAL_STEP: i32 = 1_500;
 
 /// A **fractal** piece (PLAN §4, M3a): the same Sierpinski carpet or
 /// triangle on every layer over a plain back, the front as fine as the wood
@@ -649,59 +640,40 @@ const FRACTAL_STEP: i32 = 1_500;
 /// one layer deep, the next larger ones two, and the one in the middle goes
 /// all the way down, every hole a little smaller on each layer back: steps
 /// you look down into.
-pub fn fractal_mandala(
-    layers: u32,
-    diameter: i32,
-    wood: Wood,
-    first_id: u32,
-    kind: crate::fractal::Kind,
-) -> Vec<LayerPlan> {
+pub(crate) fn fractal(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    use crate::fractal::{FractalSpec, Kind};
     let n = layers.clamp(2, 6);
+    let kind = Kind::parse(&pick.name(&choice::FRACTAL)).unwrap_or(Kind::Carpet);
     // How many levels there's room for.
-    let finest = crate::fractal::FractalSpec {
-        diameter,
+    let finest = FractalSpec {
+        diameter: d,
         rim: MANDALA_RIM,
         kind,
         wall: wood.wall,
-        ..crate::fractal::FractalSpec::carpet_260()
+        ..FractalSpec::carpet_260()
     }
     .depth_used(wood.min_gap)
     .max(1);
-    (0..n)
-        .map(|i| {
-            if i == 0 {
-                return (LayerRole::Back, vec![plain(first_id)]);
-            }
-            let role = if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            // One level just over the back, all of them in front.
-            let t = if n > 2 {
-                f64::from(i - 1) / f64::from(n - 2)
-            } else {
-                1.0
-            };
-            let depth = 1 + round(t * f64::from(finest - 1));
-            let back = i32::try_from(n - 1 - i).unwrap_or(0);
-            (
-                role,
-                vec![band(
-                    first_id + i,
-                    "fractal",
-                    vec![
-                        ("kind", ParamValue::Text(kind.name().to_owned())),
-                        ("depth", ParamValue::Int(i64::from(depth))),
-                        ("inset", len(back * FRACTAL_STEP)),
-                        ("rim", len(MANDALA_RIM)),
-                        ("wall", len(wood.wall)),
-                        ("hang_hole", len(HANG_HOLE)),
-                    ],
-                )],
-            )
-        })
-        .collect()
+    stack(n, |i| {
+        if i == 0 {
+            return plain();
+        }
+        // One level just over the back, all of them in front.
+        let depth = 1 + round(forward(i, n) * f64::from(finest - 1));
+        let back = i32::try_from(n - 1 - i).unwrap_or(0);
+        let mut s = vec![
+            ("kind", text(kind.name())),
+            ("depth", int(depth)),
+            ("inset", len(back * pick.number(&choice::FRACTAL_STEP))),
+            rim(),
+            wall(wood),
+            hang(),
+        ];
+        if !pick.is_own(&choice::FRACTAL_TURN) {
+            s.push(("turn", int(pick.number(&choice::FRACTAL_TURN))));
+        }
+        ("fractal", s, 0)
+    })
 }
 
 /// An **op-art** piece (PLAN §4's domain-warp operator, M3a, after
@@ -709,76 +681,37 @@ pub fn fractal_mandala(
 /// bulge, the front opening the even squares and the back the odd. From the
 /// front it reads as one checkerboard bulging toward you, half its squares
 /// recessed by the spacer gap: stain the layers apart for the full effect.
-pub fn opart_mandala(wood: Wood, first_id: u32) -> Vec<LayerPlan> {
-    [(LayerRole::Back, 1), (LayerRole::Front, 0)]
-        .into_iter()
-        .enumerate()
-        .map(|(i, (role, parity))| {
-            (
-                role,
-                vec![band(
-                    first_id + u32::try_from(i).unwrap_or(0),
-                    "checker",
-                    vec![
-                        ("parity", ParamValue::Int(parity)),
-                        ("rim", len(MANDALA_RIM)),
-                        ("wall", len(wood.wall)),
-                        ("hang_hole", len(4_000)),
-                    ],
-                )],
-            )
-        })
-        .collect()
-}
-
-/// An op-art piece as a whole piece (spacer gap `gap` µm).
-pub fn opart_piece(diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(opart_mandala(wood, 100), diameter, gap)
-}
-
-/// A fractal piece as a whole piece (spacer gap `gap` µm).
-pub fn fractal_piece(
-    layers: u32,
-    diameter: i32,
-    gap: i32,
-    wood: Wood,
-    kind: crate::fractal::Kind,
-) -> Piece {
-    piece_from(
-        fractal_mandala(layers, diameter, wood, 100, kind),
-        diameter,
-        gap,
-    )
-}
-
-/// A moiré stack as a whole piece (spacer gap `gap` µm).
-pub fn moire_piece(
-    layers: u32,
-    diameter: i32,
-    gap: i32,
-    wood: Wood,
-    form: crate::moire::Form,
-) -> Piece {
-    piece_from(moire_mandala(layers, wood, 100, form), diameter, gap)
-}
-
-/// A kumiko piece as a whole piece (spacer gap `gap` µm).
-pub fn kumiko_piece(
-    layers: u32,
-    diameter: i32,
-    gap: i32,
-    wood: Wood,
-    pattern: crate::kumiko::Pattern,
-) -> Piece {
-    piece_from(kumiko_mandala(layers, wood, 100, pattern), diameter, gap)
+pub(crate) fn opart(d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    let base = crate::opart::CheckerSpec::vega_260();
+    let (squares, bulge, width) = (
+        pick.number(&choice::SQUARES),
+        pick.number(&choice::BULGE),
+        pick.number(&choice::BULGE_WIDTH),
+    );
+    stack(2, |i| {
+        let mut s = vec![("parity", int(1 - i64::from(i))), rim(), wall(wood), hang()];
+        if squares != 1_000 {
+            let own = scaled(base.pitch, d, 260_000).max(10_000);
+            s.push(("pitch", len(part(own, squares).max(8_000))));
+        }
+        if bulge != 1_000 {
+            s.push(("bulge", int(part(base.bulge_milli, bulge))));
+        }
+        if width != 1_000 {
+            let own = scaled(base.sigma, d, 260_000);
+            s.push(("sigma", len(part(own, width).max(5_000))));
+        }
+        ("checker", s, 0)
+    })
 }
 
 /// How far a Doyle spiral turns from the front layer to the one over the
-/// back, millidegrees: each bowl leans a little, the way the spiral winds.
-/// Past 3.5° in all, the smallest bowls' steps would go under the ones above
-/// them (a step is 0.6·(r − half a wall) in all, the lean the bowl's
-/// distance from the middle times the angle, and r is 0.17 of that).
-const DOYLE_LEAN: u32 = 3_000;
+/// back, millidegrees, for each hundredth its bowls close by: a bowl leans
+/// a little, the way the spiral winds. Past 3.5° in all, the smallest bowls'
+/// steps would go under the ones above them (a step is 0.6·(r − half a
+/// wall) in all, the lean the bowl's distance from the middle times the
+/// angle, and r is 0.17 of that).
+const DOYLE_LEAN: f64 = 50.0;
 
 /// The bowl in a Doyle spiral's middle, across, µm: it fits inside the
 /// smallest circles worth cutting, whatever the piece's size.
@@ -788,75 +721,69 @@ const DOYLE_EYE: i32 = 20_000;
 /// (8 arms one way, 13 the other) on every layer over a plain back, its
 /// circles smaller on each layer back, so every one is a stepped bowl,
 /// growing outward from the middle.
-pub fn doyle_mandala(layers: u32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+pub(crate) fn doyle(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    use crate::doyle::Spiral;
     let n = layers.clamp(2, 9);
-    (0..n)
-        .map(|i| {
-            if i == 0 {
-                return (LayerRole::Back, vec![plain(first_id)]);
-            }
-            let role = if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            // Whole in front, 2/5 of that by the back: even steps.
-            let back = n - 1 - i;
-            let open = 1_000 - 600 * back / (n - 1);
-            let eye = i64::from(DOYLE_EYE) * i64::from(open) / 1_000;
-            let params = vec![
-                ("p", ParamValue::Int(8)),
-                ("q", ParamValue::Int(13)),
-                ("open", ParamValue::Int(i64::from(open))),
-                (
-                    "turn",
-                    ParamValue::Int(i64::from(DOYLE_LEAN * back / (n - 1))),
-                ),
-                ("centre_hole", len(i32::try_from(eye).unwrap_or(0))),
-                ("hub", len(3_500)),
-                ("rim", len(MANDALA_RIM)),
-                ("wall", len(wood.wall)),
-                ("hang_hole", len(HANG_HOLE)),
-            ];
-            (role, vec![band(first_id + i, "doyle", params)])
-        })
-        .collect()
+    let arms = pick.name(&choice::ARMS);
+    let (p, q) = arms
+        .split_once(',')
+        .and_then(|(p, q)| Some((p.parse::<u32>().ok()?, q.parse::<u32>().ok()?)))
+        .unwrap_or((8, 13));
+    let close = u32::try_from(pick.number(&choice::BOWLS)).unwrap_or(600);
+    // Fewer arms make bigger circles for their distance, which can lean
+    // more.
+    let r = |p, q| Spiral::solve(p, q).map_or(0.17, |s| s.r);
+    let more = if (p, q) == (8, 13) {
+        1.0
+    } else {
+        r(p, q) / r(8, 13)
+    };
+    let lean = round(f64::from(close) / 10.0 * DOYLE_LEAN * more.min(1.5));
+    let lean = u32::try_from(lean).unwrap_or(0);
+    stack(n, |i| {
+        if i == 0 {
+            return plain();
+        }
+        // Whole in front, 2/5 of that by the back: even steps.
+        let back = n - 1 - i;
+        let open = 1_000 - close * back / (n - 1);
+        let eye = i64::from(DOYLE_EYE) * i64::from(open) / 1_000;
+        let s = vec![
+            ("p", int(p)),
+            ("q", int(q)),
+            ("open", int(open)),
+            ("turn", int(lean * back / (n - 1))),
+            ("centre_hole", len(i32::try_from(eye).unwrap_or(0))),
+            ("hub", len(3_500)),
+            rim(),
+            wall(wood),
+            hang(),
+        ];
+        ("doyle", s, 0)
+    })
 }
 
 /// A **bokeh** piece (PLAN §4's dot fields, M3a): a Poisson-disc dot field
 /// on every layer, fine at the back and large at the front, a different
 /// field each, so the front's dots open onto the finer ones behind.
-pub fn bokeh_mandala(layers: u32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+pub(crate) fn bokeh(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 6);
-    (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let t = f64::from(i) / f64::from(n - 1);
-            // Centre dots 4 → 14 mm back to front, the rim's 3 → 6 mm.
-            let dot = round(4_000.0 + 10_000.0 * t);
-            let edge = round(3_000.0 + 3_000.0 * t);
-            let mut b = (*band(
-                first_id + i,
-                "dotfield",
-                vec![
-                    ("dot", len(dot)),
-                    ("dot_edge", len(edge)),
-                    ("rim", len(MANDALA_RIM)),
-                    ("wall", len(wood.wall)),
-                    ("hang_hole", len(4_000)),
-                ],
-            ))
-            .clone();
-            b.seed = u64::from(i) + 1;
-            (role, vec![Arc::new(b)])
-        })
-        .collect()
+    let k = pick.share(&choice::DOTS);
+    stack(n, |i| {
+        let t = up(i, n);
+        // Centre dots 4 → 14 mm back to front, the rim's 3 → 6 mm.
+        let s = vec![
+            ("dot", len(round((4_000.0 + 10_000.0 * t) * k).max(3_000))),
+            (
+                "dot_edge",
+                len(round((3_000.0 + 3_000.0 * t) * k).max(3_000)),
+            ),
+            rim(),
+            wall(wood),
+            hang(),
+        ];
+        ("dotfield", s, pick.seed(i, u64::from(i) + 1))
+    })
 }
 
 /// A **Julia** tunnel (PLAN §4's escape-time fractals on the iso-field
@@ -865,51 +792,40 @@ pub fn bokeh_mandala(layers: u32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
 /// fills the piece and the deepest keeps a mean 4 mm clear of the set; the
 /// back cuts the set's own interior components. Looking in, each step down
 /// is one band of the escape-time colouring, down to the set itself (with
-/// two layers, the one window is the set's outline). `c` is
-/// a preset's name or "x,y"; none if c's set isn't connected (or the piece
-/// is too small to keep the deepest window clear of it).
-pub fn julia_mandala(
-    layers: u32,
-    diameter: i32,
-    wood: Wood,
-    first_id: u32,
-    c: &str,
-) -> Option<Vec<LayerPlan>> {
+/// two layers, the one window is the set's outline). The set is a preset's
+/// name or "x,y"; none if it isn't connected (or the piece is too small to
+/// keep the deepest window clear of it).
+pub(crate) fn julia(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Option<Vec<LayerPlan>> {
     let n = layers.clamp(2, 12);
-    let cz = crate::julia::parse_c(c)?;
-    let r_win = f64::from(diameter / 2 - MANDALA_RIM);
-    let plan = crate::julia::plan(cz, usize::try_from(n - 1).ok()?, r_win, 4_000.0)?;
+    let c = pick.name(&choice::JULIA);
+    let c = c.trim();
+    let r_win = f64::from(d / 2 - MANDALA_RIM);
+    let plan = crate::julia::plan(
+        crate::julia::parse_c(c)?,
+        usize::try_from(n - 1).ok()?,
+        r_win,
+        4_000.0,
+    )?;
     let scale = round(plan.unit);
-    let layers = (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let mut params = vec![
-                ("c", ParamValue::Text(c.trim().to_owned())),
-                ("scale", len(scale)),
-                ("rim", len(MANDALA_RIM)),
-                ("wall", len(wood.wall)),
-                ("hang_hole", len(4_000)),
-            ];
-            if i == 0 {
-                params.push(("form", ParamValue::Text("set".to_owned())));
-            } else {
-                // Layer 1 has the deepest window, the front the largest.
-                let t = plan.levels[usize::try_from(n - 1 - i).unwrap_or(0)];
-                #[expect(clippy::cast_possible_truncation, reason = "G ≤ 2, in billionths")]
-                let level = libm::round(t * 1.0e9) as i64;
-                params.push(("form", ParamValue::Text("window".to_owned())));
-                params.push(("level", ParamValue::Int(level.max(1))));
-            }
-            (role, vec![band(first_id + i, "julia", params)])
-        })
-        .collect();
-    Some(layers)
+    Some(stack(n, |i| {
+        let mut s = vec![
+            ("c", text(c)),
+            ("scale", len(scale)),
+            rim(),
+            wall(wood),
+            hang(),
+        ];
+        if i == 0 {
+            s.push(("form", text("set")));
+        } else {
+            // Layer 1 has the deepest window, the front the largest.
+            let t = plan.levels[usize::try_from(n - 1 - i).unwrap_or(0)];
+            #[expect(clippy::cast_possible_truncation, reason = "G ≤ 2, in billionths")]
+            let level = libm::round(t * 1.0e9) as i64;
+            s.extend([("form", text("window")), ("level", int(level.max(1)))]);
+        }
+        ("julia", s, 0)
+    }))
 }
 
 /// Chladni modes for a stack, front (coarsest) to back (finest).
@@ -925,6 +841,29 @@ pub const CHLADNI_SERIES: [(u32, u32, i32); 9] = [
     (4, 11, 1),
 ];
 
+/// `n` figures drawn by chance, front (coarsest) to back (finest), no two
+/// the same: of the modes about as fine as [`CHLADNI_SERIES`]'s in each
+/// place.
+fn chladni_modes(n: u32, seed: u64) -> Vec<(u32, u32, i32)> {
+    let mut rng = ll_model::rng::Rng::new(seed);
+    let mut out: Vec<(u32, u32, i32)> = Vec::new();
+    for k in 0..n {
+        // A mode's fineness: its waves along both edges, squared.
+        let from = 14 + 14 * k;
+        let near: Vec<(u32, u32)> = (1..=11)
+            .flat_map(|b| (1..b).map(move |a| (a, b)))
+            .filter(|(a, b)| (from..from + 22).contains(&(a * a + b * b)))
+            .filter(|m| out.iter().all(|(a, b, _)| (*a, *b) != *m))
+            .collect();
+        let many = u64::try_from(near.len()).unwrap_or(0);
+        let at = usize::try_from(rng.below(many.max(1))).unwrap_or(0);
+        let (a, b) = near.get(at).copied().unwrap_or((1, 4));
+        let sign = if rng.below(2) == 0 { -1 } else { 1 };
+        out.push((a, b, sign));
+    }
+    out
+}
+
 /// A **Chladni** stack (PLAN §4's field patterns, M3b): a different
 /// Chladni figure on every layer, the nodal lines as wood, the coarsest
 /// mode at the front and finer ones behind, so the front's big cells open
@@ -932,282 +871,675 @@ pub const CHLADNI_SERIES: [(u32, u32, i32); 9] = [
 /// and harder. Each layer is turned 20° on from the one in front (most of
 /// the modes share a diagonal nodal line, which would otherwise stack into
 /// one bold stripe). Loose nodal rings are bridged.
-pub fn chladni_mandala(layers: u32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
+pub(crate) fn chladni(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
-    (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let (a, b, sign) = CHLADNI_SERIES[usize::try_from(n - 1 - i).unwrap_or(0)];
-            (
-                role,
-                vec![band(
-                    first_id + i,
-                    "chladni",
-                    vec![
-                        ("n", ParamValue::Int(i64::from(a))),
-                        ("m", ParamValue::Int(i64::from(b))),
-                        ("sign", ParamValue::Int(i64::from(sign))),
-                        ("turn", ParamValue::Int(20_000 * i64::from(n - 1 - i))),
-                        ("rim", len(MANDALA_RIM)),
-                        ("wall", len(wood.wall)),
-                        ("hang_hole", len(4_000)),
-                    ],
-                )],
-            )
-        })
-        .collect()
-}
-
-/// A Chladni stack as a whole piece (spacer gap `gap` µm).
-pub fn chladni_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(chladni_mandala(layers, wood, 100), diameter, gap)
+    let modes = match pick.seed(0, 0) {
+        0 => CHLADNI_SERIES.to_vec(),
+        seed => chladni_modes(n, seed),
+    };
+    let turn = i64::from(pick.number(&choice::CHLADNI_TURN));
+    stack(n, |i| {
+        let (a, b, sign) = modes[usize::try_from(n - 1 - i).unwrap_or(0)];
+        let s = vec![
+            ("n", int(a)),
+            ("m", int(b)),
+            ("sign", int(sign)),
+            ("turn", int(turn * i64::from(n - 1 - i) % 360_000)),
+            rim(),
+            wall(wood),
+            hang(),
+        ];
+        ("chladni", s, 0)
+    })
 }
 
 /// A **ripple** stack (PLAN §4's wave interference on the iso-field stack,
-/// M3b): the same interference field from `sources` point sources on every
+/// M3b): the same interference field from its point sources on every
 /// layer, each cutting the crests down to its own level, from 0.6 at the
 /// back (the crests' peaks) to 0 at the front (half the field), so the
 /// holes nest and the stack steps down into every crest like contour
 /// lines.
-pub fn ripple_mandala(layers: u32, wood: Wood, first_id: u32, sources: u32) -> Vec<LayerPlan> {
+pub(crate) fn ripple(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
-    (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let level = round(600.0 * (1.0 - f64::from(i) / f64::from(n - 1)));
-            (
-                role,
-                vec![band(
-                    first_id + i,
-                    "interference",
-                    vec![
-                        ("sources", ParamValue::Int(i64::from(sources.clamp(1, 12)))),
-                        ("level", ParamValue::Int(i64::from(level))),
-                        ("rim", len(MANDALA_RIM)),
-                        ("wall", len(wood.wall)),
-                        ("hang_hole", len(4_000)),
-                    ],
-                )],
-            )
-        })
-        .collect()
+    let base = crate::chladni::WaveSpec::ripple_200();
+    let (waves, spread) = (pick.number(&choice::WAVES), pick.number(&choice::SPREAD));
+    stack(n, |i| {
+        let level = round(600.0 * (1.0 - up(i, n)));
+        let mut s = vec![
+            ("sources", int(pick.number(&choice::DROPS))),
+            ("level", int(level)),
+            rim(),
+            wall(wood),
+            hang(),
+        ];
+        if waves != 1_000 {
+            let own = scaled(base.wavelength, d, 200_000).max(8_000);
+            s.push(("wavelength", len(part(own, waves).max(8_000))));
+        }
+        if spread != 1_000 {
+            s.push(("spread", len(part(scaled(base.spread, d, 200_000), spread))));
+        }
+        ("interference", s, 0)
+    })
 }
 
 /// A **shape** tunnel (PLAN §4's SDF graph and its iso-level windows, M3b):
-/// one shape (`expr`, see [`crate::sdf`]; none for the default, scaled to
-/// the piece) on every layer, each window the shape grown by `step` µm
-/// more than the one behind it, from the shape itself on the layer in
+/// one shape (an expression, see [`crate::sdf`]; none for the default,
+/// scaled to the piece) on every layer, each window the shape grown by a
+/// step more than the one behind it, from the shape itself on the layer in
 /// front of the back; the back cuts the shape shrunk by a step. Separate
 /// parts at the back merge toward the front.
-pub fn shape_mandala(
-    layers: u32,
-    wood: Wood,
-    first_id: u32,
-    expr: Option<&str>,
-    step: i32,
-) -> Vec<LayerPlan> {
+pub(crate) fn shape(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
-    (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let level = step * (i32::try_from(i).unwrap_or(0) - 1);
-            let mut params = vec![
-                ("level", len(level)),
-                ("rim", len(MANDALA_RIM)),
-                ("wall", len(wood.wall)),
-                ("hang_hole", len(4_000)),
-            ];
-            if let Some(e) = expr {
-                params.push(("shape", ParamValue::Text(e.trim().to_owned())));
-            }
-            (role, vec![band(first_id + i, "shape", params)])
-        })
-        .collect()
+    // The style's own for words that draw nothing.
+    let expr = Some(pick.name(&choice::SHAPE))
+        .filter(|e| !e.trim().is_empty() && choice::SHAPE.problem(e).is_none());
+    let step = pick.number(&choice::SHAPE_STEP);
+    stack(n, |i| {
+        let level = step * (i32::try_from(i).unwrap_or(0) - 1);
+        let mut s = vec![("level", len(level)), rim(), wall(wood), hang()];
+        if let Some(expr) = &expr {
+            s.push(("shape", text(expr.trim())));
+        }
+        ("shape", s, 0)
+    })
 }
 
-/// A **folk paper-cut** tunnel ([`crate::folk`]): the preset `name`'s
-/// shape on every layer, as cut on the back and grown evenly toward the
-/// front, `grow` µm more on the front. The motifs are a few mm across, so
-/// [`shape_mandala`]'s 5 mm steps would shrink them away at the back and
-/// merge them at the front. None for an unknown preset.
-pub fn folk_mandala(
-    layers: u32,
-    wood: Wood,
-    first_id: u32,
-    name: &str,
-    grow: i32,
-) -> Option<Vec<LayerPlan>> {
-    crate::folk::preset(name)?;
-    let mut plans = shape_mandala(layers, wood, first_id, None, 0);
-    let last = i32::try_from(plans.len().saturating_sub(1))
-        .unwrap_or(1)
-        .max(1);
-    for (i, (_, bands)) in plans.iter_mut().enumerate() {
+/// A **folk paper-cut** tunnel ([`crate::folk`]): the motif's shape on
+/// every layer, as cut on the back and grown evenly toward the front. The
+/// motifs are a few mm across, so [`shape`]'s 5 mm steps would shrink them
+/// away at the back and merge them at the front.
+pub(crate) fn folk(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let name = pick.name(&choice::FOLK);
+    let grow = pick.number(&choice::FOLK_GROW);
+    let last = i32::try_from(n - 1).unwrap_or(1).max(1);
+    stack(n, |i| {
         let level = grow * i32::try_from(i).unwrap_or(0) / last;
-        for b in bands {
-            let b = std::sync::Arc::make_mut(b);
-            b.params.insert(
-                ParamKey("folk".to_owned()),
-                ParamValue::Text(name.to_owned()),
-            );
-            b.params.insert(ParamKey("level".to_owned()), len(level));
-        }
-    }
-    Some(plans)
-}
-
-/// A folk paper-cut tunnel as a whole piece (spacer gap `gap` µm), the
-/// front grown 3 mm; none for an unknown preset.
-pub fn folk_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, name: &str) -> Option<Piece> {
-    Some(piece_from(
-        folk_mandala(layers, wood, 100, name, 3_000)?,
-        diameter,
-        gap,
-    ))
-}
-
-/// A shape tunnel as a whole piece (spacer gap `gap` µm), 5 mm a step.
-pub fn shape_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, expr: Option<&str>) -> Piece {
-    piece_from(shape_mandala(layers, wood, 100, expr, 5_000), diameter, gap)
-}
-
-/// A ripple stack as a whole piece (spacer gap `gap` µm).
-pub fn ripple_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, sources: u32) -> Piece {
-    piece_from(ripple_mandala(layers, wood, 100, sources), diameter, gap)
-}
-
-/// A Julia tunnel as a whole piece (spacer gap `gap` µm); none as for
-/// [`julia_mandala`].
-pub fn julia_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, c: &str) -> Option<Piece> {
-    Some(piece_from(
-        julia_mandala(layers, diameter, wood, 100, c)?,
-        diameter,
-        gap,
-    ))
-}
-
-/// A bokeh piece as a whole piece (spacer gap `gap` µm).
-pub fn bokeh_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(bokeh_mandala(layers, wood, 100), diameter, gap)
-}
-
-/// A Doyle mandala as a whole piece (spacer gap `gap` µm).
-pub fn doyle_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(doyle_mandala(layers, wood, 100), diameter, gap)
-}
-
-/// An Apollonian mandala as a whole piece (spacer gap `gap` µm).
-pub fn apollonian_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(
-        apollonian_mandala(layers, diameter, wood, 100),
-        diameter,
-        gap,
-    )
-}
-
-/// A Voronoi mandala as a whole piece (spacer gap `gap` µm).
-pub fn voronoi_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(voronoi_mandala(layers, diameter, wood, 100), diameter, gap)
-}
-
-/// A sunflower mandala (PLAN §4's phyllotaxis, M3a): the Voronoi
-/// mandala's windows and cells, on a sunflower's spiral, each layer's
-/// spiral turned a golden angle on from the one behind it so they never
-/// line up.
-pub fn sunflower_mandala(layers: u32, diameter: i32, wood: Wood, first_id: u32) -> Vec<LayerPlan> {
-    let mut out = voronoi_mandala(layers, diameter, wood, first_id);
-    for (i, (_, bands)) in out.iter_mut().enumerate().skip(1) {
-        for b in bands.iter_mut() {
-            let mut band = (**b).clone();
-            band.family = "sunflower".to_owned();
-            // 137.508° per layer, in millidegrees, kept within a turn.
-            let k = f64::from(u32::try_from(i).unwrap_or(0));
-            #[expect(clippy::cast_possible_truncation, reason = "within a turn")]
-            let turn = libm::fmod(k * 137_507.764, 360_000.0) as i64;
-            band.params
-                .insert(ParamKey("turn".into()), ParamValue::Int(turn));
-            band.seed = 0;
-            *b = Arc::new(band);
-        }
-    }
-    out
-}
-
-/// A sunflower mandala as a whole piece (spacer gap `gap` µm).
-pub fn sunflower_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(
-        sunflower_mandala(layers, diameter, wood, 100),
-        diameter,
-        gap,
-    )
-}
-
-/// An Islamic star mandala as a whole piece (spacer gap `gap` µm).
-pub fn islamic_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(islamic_mandala(layers, diameter, wood, 100), diameter, gap)
-}
-
-/// A rosette mandala as a whole piece (spacer gap `gap` µm).
-pub fn rosette_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(rosette_mandala(layers, diameter, wood, 100), diameter, gap)
-}
-
-/// A guilloché mandala as a whole piece (spacer gap `gap` µm).
-pub fn guilloche_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(
-        guilloche_mandala(layers, diameter, wood, 100),
-        diameter,
-        gap,
-    )
+        let s = vec![
+            ("folk", text(&name)),
+            ("level", len(level)),
+            rim(),
+            wall(wood),
+            hang(),
+        ];
+        ("shape", s, 0)
+    })
 }
 
 /// A rosette **ornament**: one layer, a hang hole at the top, with more
 /// bands as the size allows (scallops under 90 mm; petals and scallops up
 /// to 130 mm; petals, zigzag and scallops above).
-pub fn ornament_piece(diameter: i32, wood: Wood) -> Piece {
-    let motifs = if diameter < 90_000 {
+pub(crate) fn ornament(d: i32, wood: Wood, pick: Chosen<'_>) -> Piece {
+    let chosen = pick.name(&choice::ORNAMENT_MOTIFS);
+    let motifs = if !chosen.is_empty() {
+        chosen.as_str()
+    } else if d < 90_000 {
         "scallop"
-    } else if diameter < 130_000 {
+    } else if d < 130_000 {
         "petals,scallop"
     } else {
         "petals,zigzag,scallop"
     };
-    let mut p = piece_from(
-        vec![(
-            LayerRole::Front,
-            vec![band(
-                100,
-                "rosette",
-                vec![
-                    ("motifs", ParamValue::Text(motifs.to_owned())),
-                    ("wall", len(wood.wall)),
-                ],
-            )],
-        )],
-        diameter,
-        0,
-    );
+    let mut s = vec![("motifs", text(motifs)), wall(wood)];
+    if !pick.is_own(&choice::ORNAMENT_FOLDS) {
+        s.push(("folds", int(pick.number(&choice::ORNAMENT_FOLDS))));
+    }
+    let rosette = band(FIRST_BAND, "rosette", s, 0);
+    let mut p = piece_from(vec![(LayerRole::Front, vec![rosette])], d, 0);
     p.form = Form::Ornament;
     p.assembly = Assembly::Glued;
     p
+}
+
+/// An **organic growth stack** ([`crate::growth`]), 2–9 layers deep: a plain
+/// backer, then leaf venations grown in from the rim, fine cells at the back
+/// and coarse in front, each from its own seed and its roots turned.
+pub(crate) fn growth(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let veins = i64::from(pick.number(&choice::VEINS));
+    stack(n, |i| {
+        let seed = pick.seed(i, 17 + u64::from(i) * 7_919);
+        if i == 0 {
+            return ("growth", vec![rim(), ("spacing", len(0))], seed);
+        }
+        #[expect(clippy::cast_possible_truncation, reason = "µm")]
+        let spacing = (6_000.0 + 5_000.0 * up(i, n)).round() as i32;
+        let s = vec![
+            rim(),
+            (
+                "spacing",
+                len(part(spacing, pick.number(&choice::VEIN_CELLS))),
+            ),
+            ("roots", int(veins + i64::from(i % 3))),
+            ("turn", int(i64::from(i) * 37_000)),
+            wall(wood),
+        ];
+        ("growth", s, seed)
+    })
+}
+
+/// A **hyperbolic tiling stack** ([`crate::hyperbolic`]), 2–9 layers deep: a
+/// plain backer, then {p, q} tilings of the Poincaré disc, the biggest tiles
+/// in front ({6,4}, then {8,3}, {5,4}, {4,5}, {7,3}, {3,7}, {4,6}, {5,5}
+/// going back), each turned half a tile's corner.
+pub(crate) fn hyperbolic(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    const FRONT_TO_BACK: [(u32, u32); 8] = [
+        (6, 4),
+        (8, 3),
+        (5, 4),
+        (4, 5),
+        (7, 3),
+        (3, 7),
+        (4, 6),
+        (5, 5),
+    ];
+    let n = layers.clamp(2, 9);
+    let front = pick.name(&choice::TILES);
+    let first = FRONT_TO_BACK
+        .iter()
+        .position(|(p, q)| format!("{p},{q}") == front)
+        .unwrap_or(0);
+    let same = pick.name(&choice::TILES_BEHIND) == "same";
+    stack(n, |i| {
+        if i == 0 {
+            return ("hyperbolic", vec![rim(), ("p", int(0))], 0);
+        }
+        let behind = usize::try_from(n - 1 - i).unwrap_or(0);
+        let (p, q) = FRONT_TO_BACK[(first + if same { 0 } else { behind }) % 8];
+        let s = vec![
+            rim(),
+            ("p", int(p)),
+            ("q", int(q)),
+            ("turn", int(i64::from(i) * 180_000 / i64::from(p) % 360_000)),
+            wall(wood),
+        ];
+        ("hyperbolic", s, 0)
+    })
+}
+
+/// A **photo stack** ([`crate::photo`]), 2–9 layers deep: a plain backer,
+/// then layers cut from `photo`'s brightness (a [`crate::topo::Heights`]),
+/// each opening an equal share more of the picture's dark parts than the
+/// layer behind it, so bright areas stand at the front and shadows go deep.
+fn photo(layers: u32, wood: Wood, photo: &crate::topo::Heights) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let levels = crate::photo::levels(photo, n);
+    let picture = photo.encode();
+    stack(n, |i| {
+        if i == 0 {
+            return ("photo", vec![rim(), ("level", int(0))], 0);
+        }
+        let level = levels
+            .get(usize::try_from(i - 1).unwrap_or(0))
+            .copied()
+            .unwrap_or(500);
+        let s = vec![
+            rim(),
+            ("level", int(level)),
+            ("photo", text(&picture)),
+            wall(wood),
+        ];
+        ("photo", s, 0)
+    })
+}
+
+/// A **topographic relief** ([`crate::topo`]), 2–9 layers deep, made to be
+/// glued: a backer scored with the first level's outline, then each layer
+/// the land above its contour level of one seeded island terrain, every
+/// layer a step inside the one below and scored with the outline of the
+/// layer above (so its islands go back in place). A layer may be several
+/// pieces, each resting on the one below. `heights` (a heightmap's text,
+/// [`crate::topo::Heights::encode`]) is real ground in the island's place.
+pub(crate) fn topo(
+    layers: u32,
+    wood: Wood,
+    heights: Option<&str>,
+    pick: Chosen<'_>,
+) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    stack(n, |i| {
+        let mut s = vec![rim(), ("level", int(i)), ("levels", int(n - 1)), wall(wood)];
+        if let Some(h) = heights {
+            s.push(("heights", text(h)));
+        }
+        // One terrain for every layer.
+        ("topo", s, pick.seed(0, 97))
+    })
+}
+
+/// A **kolam stack** ([`crate::kolam`]), 2–9 layers deep: a plain backer,
+/// then single-line kolams on diamond grids of dots, 3 a side in front and
+/// one more on each layer going back (as many as the piece holds at 22 mm a
+/// dot), each woven from its own seed and turned.
+pub(crate) fn kolam(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let most = u32::try_from(d / 22_000).unwrap_or(3).max(3);
+    stack(n, |i| {
+        let seed = pick.seed(i, 71 + u64::from(i) * 6_421);
+        if i == 0 {
+            return ("kolam", vec![rim(), ("dots", int(0))], seed);
+        }
+        let dots = (pick.count(&choice::KOLAM_DOTS) + (n - 1 - i)).min(most);
+        let mirrors = i64::from(pick.number(&choice::LOOPS)) + 50 * i64::from(i % 3);
+        let s = vec![
+            rim(),
+            ("dots", int(dots)),
+            ("mirrors", int(mirrors)),
+            (
+                "turn",
+                int(i64::from(i) * i64::from(pick.number(&choice::KOLAM_TURN)) % 360_000),
+            ),
+            wall(wood),
+        ];
+        ("kolam", s, seed)
+    })
+}
+
+/// A **region fill stack** ([`crate::regionfill`]), 2–9 layers deep: a plain
+/// backer, then on each layer a few strings cutting the window into regions,
+/// each filled with its own pattern, the patterns coarse in front and fine
+/// at the back.
+pub(crate) fn regionfill(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let strings = i64::from(pick.number(&choice::STRINGS));
+    stack(n, |i| {
+        let seed = pick.seed(i, 41 + u64::from(i) * 15_485_863);
+        if i == 0 {
+            return ("regionfill", vec![rim(), ("strings", int(0))], seed);
+        }
+        #[expect(clippy::cast_possible_truncation, reason = "µm")]
+        let cell = (6_500.0 + 6_000.0 * up(i, n)).round() as i32;
+        let s = vec![
+            rim(),
+            ("strings", int(strings + i64::from(i % 3))),
+            ("cell", len(part(cell, pick.number(&choice::FILL_CELLS)))),
+            wall(wood),
+        ];
+        ("regionfill", s, seed)
+    })
+}
+
+/// An **isohedral tessellation stack** ([`crate::isohedral`]), 2–9 layers
+/// deep: a plain backer, then one tiling per layer, each in its own
+/// wallpaper group (p4, p3, pgg, p6, p2, cm, p31m, pg from the front), the
+/// tiles largest in front, each layer's edges bent by its own seed and
+/// turned.
+pub(crate) fn isohedral(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    const FRONT_TO_BACK: [&str; 8] = ["p4", "p3", "pgg", "p6", "p2", "cm", "p31m", "pg"];
+    let n = layers.clamp(2, 9);
+    let front = pick.name(&choice::SYMMETRY);
+    let first = FRONT_TO_BACK.iter().position(|g| *g == front).unwrap_or(0);
+    stack(n, |i| {
+        let seed = pick.seed(i, 29 + u64::from(i) * 104_729);
+        if i == 0 {
+            return ("isohedral", vec![rim(), ("size", len(0))], seed);
+        }
+        #[expect(clippy::cast_possible_truncation, reason = "µm")]
+        let size = (f64::from(d) * (0.08 + 0.05 * up(i, n))).round() as i32;
+        let size = part(size.max(14_000), pick.number(&choice::TILE_SIZE)).max(14_000);
+        let group = FRONT_TO_BACK[(first + usize::try_from(n - 1 - i).unwrap_or(0)) % 8];
+        let mut s = vec![
+            rim(),
+            ("group", text(group)),
+            ("size", len(size)),
+            ("turn", int(i64::from(i) * 23_000)),
+            wall(wood),
+        ];
+        if !pick.is_own(&choice::BEND) {
+            s.push(("bend", int(pick.number(&choice::BEND))));
+        }
+        ("isohedral", s, seed)
+    })
+}
+
+/// An **art deco sunburst stack** ([`crate::deco`]), 2–9 layers deep: a
+/// plain backer, then sunbursts, more rays toward the back and fewer, wider
+/// ones in front, the sun growing and the tier ring moving out toward the
+/// front, each turned half a ray.
+pub(crate) fn deco(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    stack(n, |i| {
+        if i == 0 {
+            return ("deco", vec![rim(), ("rays", int(0))], 0);
+        }
+        let rays = i64::from(pick.number(&choice::RAYS)) + 2 * i64::from(n - 1 - i);
+        let grown = |c: &Choice| f64::from(pick.number(c)) + 160.0 * up(i, n);
+        #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
+        let (sun, tier) = (
+            grown(&choice::SUN).round() as i64,
+            grown(&choice::TIER).round() as i64,
+        );
+        let s = vec![
+            rim(),
+            ("rays", int(rays)),
+            ("sun", int(sun)),
+            ("tier", int(tier)),
+            ("turn", int(i64::from(i) * 90_000 / rays)),
+            wall(wood),
+        ];
+        ("deco", s, 0)
+    })
+}
+
+/// A **rose window stack** ([`crate::tracery`]), 2–9 layers deep: a plain
+/// backer, then Gothic rose windows, fine at the back (more lancets, a
+/// smaller central oculus) and coarse in front, each turned half a lancet.
+pub(crate) fn tracery(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    stack(n, |i| {
+        if i == 0 {
+            return ("tracery", vec![rim(), ("lancets", int(0))], 0);
+        }
+        // Two more for each layer behind the front.
+        let lancets = i64::from(pick.number(&choice::LIGHTS)) + 2 * i64::from(n - 1 - i);
+        let centre =
+            f64::from(pick.number(&choice::OCULUS)) + 140.0 * f64::from(i) / f64::from(n - 1);
+        #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
+        let centre = centre.round() as i64;
+        let mut s = vec![
+            rim(),
+            ("lancets", int(lancets)),
+            ("centre", int(centre)),
+            ("turn", int(i64::from(i) * 180_000 / lancets)),
+            wall(wood),
+        ];
+        if !pick.is_own(&choice::FOILS) {
+            s.push(("foils", int(pick.number(&choice::FOILS))));
+        }
+        ("tracery", s, 0)
+    })
+}
+
+/// A **Celtic knot stack** ([`crate::knot`]), 2–9 layers deep: a plain
+/// backer, then Turk's-head knots, their inner edges reaching 25 % of the
+/// way to the centre at the back and 65 % in front so each layer's open
+/// middle shows the knots behind, the lobes growing by one a layer and each
+/// knot turned half a lobe.
+pub(crate) fn knot(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let strand = pick.number(&choice::STRAND);
+    stack(n, |i| {
+        if i == 0 {
+            return ("knot", vec![rim(), ("lobes", int(0))], 0);
+        }
+        let window = f64::from(pick.number(&choice::KNOT_WINDOW));
+        let own = f64::from(Chosen::OWN.number(&choice::KNOT_WINDOW));
+        #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
+        let inner = (window + (400.0 + own - window) * forward(i, n)).round() as i64;
+        let lobes = i64::from(pick.number(&choice::LOBES)) + i64::from(i);
+        let mut s = vec![
+            rim(),
+            ("lobes", int(lobes)),
+            ("inner", int(inner)),
+            ("turn", int(i64::from(i) * 180_000 / lobes)),
+            wall(wood),
+        ];
+        if strand != 1_000 {
+            let own = (wood.wall * 12 / 5).max(5_000);
+            s.push(("strand", len(part(own, strand).max(wood.wall))));
+        }
+        ("knot", s, 0)
+    })
+}
+
+/// An **L-system wreath stack** ([`crate::lsystem`]), 2–9 layers deep: a
+/// plain backer, then wreaths of plants growing in from the rim, reaching
+/// deepest at the back and least in front so each layer shows the one
+/// behind, each turned half a plant against the one behind it.
+pub(crate) fn lsystem(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let plant = pick.name(&choice::PLANT);
+    let copies = i64::from(pick.number(&choice::PLANTS));
+    stack(n, |i| {
+        if i == 0 {
+            return ("lsystem", vec![rim(), ("copies", int(0))], 0);
+        }
+        let reach = f64::from(pick.number(&choice::REACH)) - 380.0 * forward(i, n);
+        #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
+        let reach = reach.round() as i64;
+        let s = vec![
+            rim(),
+            ("preset", text(&plant)),
+            ("copies", int(copies)),
+            ("turn", int(i64::from(i) * 180_000 / copies)),
+            ("reach", int(reach)),
+            wall(wood),
+        ];
+        ("lsystem", s, 0)
+    })
+}
+
+/// A **reaction–diffusion stack** ([`crate::reaction`]), 2–9 layers deep:
+/// one grown pattern, cut at a level falling from the back (small holes) to
+/// the front (wide), so the windows nest.
+pub(crate) fn reaction(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let pattern = pick.name(&choice::REACTION);
+    stack(n, |i| {
+        #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
+        let level = (320.0 - 200.0 * up(i, n)).round() as i64;
+        let s = vec![
+            rim(),
+            ("preset", text(&pattern)),
+            ("level", int(level)),
+            wall(wood),
+        ];
+        // One pattern for every layer.
+        ("reaction", s, pick.seed(0, 11))
+    })
+}
+
+/// A **quasicrystal stack** ([`crate::multigrid`]), 2–9 layers deep: de
+/// Bruijn multigrids, fine at the back and coarse in front, the families
+/// going 5, 7, 8, 12 as the layers come forward, each symmetric about the
+/// centre.
+pub(crate) fn multigrid(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let points = pick.name(&choice::GRIDS);
+    let points: Vec<i64> = points.split(',').filter_map(|p| p.parse().ok()).collect();
+    let last = points.len().saturating_sub(1);
+    stack(n, |i| {
+        let t = up(i, n);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_precision_loss,
+            clippy::cast_sign_loss,
+            reason = "an index, µm"
+        )]
+        let (k, spacing) = (
+            ((t * last as f64).round() as usize).min(last),
+            (f64::from(d) * (0.06 + 0.1 * t)).round() as i32,
+        );
+        let mut s = vec![
+            rim(),
+            ("n", int(points.get(k).copied().unwrap_or(5))),
+            (
+                "spacing",
+                len(part(spacing, pick.number(&choice::GRID_CELLS)).max(6_000)),
+            ),
+            wall(wood),
+        ];
+        if !pick.is_own(&choice::GRID_TURN) {
+            let turn = i64::from(i) * i64::from(pick.number(&choice::GRID_TURN));
+            s.push(("turn", int(turn % 360_000)));
+        }
+        ("multigrid", s, 0)
+    })
+}
+
+/// A **maze stack** ([`crate::maze`]), 2–9 layers deep: a plain backer, then
+/// theta mazes coarse in front of fine (the front with the fewest rings),
+/// each carved from its own seed.
+pub(crate) fn maze(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+    let n = layers.clamp(2, 9);
+    let centre = (d * 6 / 100).max(6_000);
+    // The most rings that keep a passage and a wall in each, a little over.
+    let room = d / 2 - MANDALA_RIM - centre;
+    let ring_min = wood.wall * 3 / 2 + wood.min_gap + 1_000;
+    let most = u32::try_from((room / ring_min.max(1)).max(2)).unwrap_or(2);
+    let most = f64::from(most) * pick.share(&choice::MAZE_RINGS);
+    stack(n, |i| {
+        // Back to front: the finest maze first, the coarsest in front.
+        let rings = if i == 0 {
+            0
+        } else {
+            let t = f64::from(i - 1) / f64::from((n - 2).max(1));
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a few rings"
+            )]
+            let r = (most - t * most * 0.55).round().max(2.0) as u32;
+            r
+        };
+        let s = vec![
+            rim(),
+            ("rings", int(rings)),
+            ("centre", len(centre)),
+            wall(wood),
+        ];
+        ("maze", s, pick.seed(i, 1 + u64::from(i) * 7_919))
+    })
+}
+
+/// A landscape scene's choices ([`landscape_piece`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scene {
+    /// Straight-sided ridges.
+    pub faceted: bool,
+    /// A sun (or moon) cut through the sky at the focal point, setting
+    /// behind the farthest ridge.
+    pub sun: bool,
+    /// Pines on the nearest ridges, in odd groups.
+    pub trees: bool,
+    /// The skylines' and trees' seed.
+    pub seed: u64,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self::chosen(Chosen::OWN)
+    }
+}
+
+impl Scene {
+    pub(crate) fn chosen(pick: Chosen<'_>) -> Self {
+        Self {
+            faceted: pick.name(&choice::RIDGES) == "faceted",
+            sun: pick.name(&choice::SKY) == "sun",
+            trees: pick.name(&choice::TREES) == "trees",
+            seed: pick.seed(0, 1),
+        }
+    }
+}
+
+/// A **landscape scene** ([`crate::landscape`]) `w` × `h` µm (a circle
+/// `w` across when `h` is 0), `layers` deep (2–9: a plain sky at the back,
+/// ridges in front, the nearest lowest), spaced `gap` µm, seeded `seed`;
+/// made as `scene` says.
+pub fn landscape_piece(layers: u32, w: i32, h: i32, gap: i32, wood: Wood, scene: Scene) -> Piece {
+    let Scene {
+        faceted,
+        sun,
+        trees,
+        seed,
+    } = scene;
+    let n = layers.clamp(2, 9);
+    let height = if h > 0 { h } else { w } - 2 * MANDALA_RIM;
+    let mut plan = crate::landscape::plan(n, height, MANDALA_RIM, wood.wall, faceted, seed);
+    if !trees {
+        for s in plan.iter_mut().flatten() {
+            s.trees = 0;
+            s.cabin = 0;
+        }
+    }
+    let sky = || -> Cut {
+        let mut s = vec![("backdrop", int(1)), rim(), wall(wood)];
+        if trees {
+            // Birds, if the scene has life in it: 3 or 5.
+            s.extend([
+                ("birds", int(if seed % 2 == 0 { 3 } else { 5 })),
+                ("bird", len(height * 12 / 100)),
+            ]);
+        }
+        if sun {
+            // On the focal point, a third of the way down, so the farthest
+            // ridge's dip half hides it.
+            let focal = plan.iter().flatten().next().map_or(500, |s| s.focal);
+            s.extend([
+                ("sun", len(height * 9 / 100)),
+                ("sun_x", int(focal)),
+                ("sun_y", int(330)),
+            ]);
+        }
+        ("landscape", s, seed)
+    };
+    let layers = stack(u32::try_from(plan.len()).unwrap_or(n), |i| {
+        let Some(s) = plan
+            .get(usize::try_from(i).unwrap_or(0))
+            .and_then(Option::as_ref)
+        else {
+            return sky();
+        };
+        let ridge = vec![
+            ("rim", len(s.rim)),
+            ("horizon", int(s.horizon)),
+            ("amp", len(s.amp)),
+            ("hills", int(s.hills)),
+            ("octaves", int(s.octaves)),
+            ("lean", int(s.lean)),
+            ("focal", int(s.focal)),
+            ("dip", len(s.dip)),
+            ("faceted", int(s.faceted)),
+            ("ridged", int(s.ridged)),
+            ("trees", int(s.trees)),
+            ("tree", len(s.tree)),
+            ("cabin", len(s.cabin)),
+            ("wall", len(s.wall)),
+        ];
+        ("landscape", ridge, s.seed)
+    });
+    let mut p = piece_from(layers, w, gap);
+    if h > 0 {
+        let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
+        p.outline = Outline::RoundedRect {
+            w: um(w),
+            h: um(h),
+            r: um(6_000),
+        };
+        without_hang_holes(&mut p);
+    }
+    p
+}
+
+/// A round piece of `plan`'s layers, spaced `gap` µm.
+pub(crate) fn piece_from(plan: Vec<LayerPlan>, diameter: i32, gap: i32) -> Piece {
+    let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
+    let mut piece = Piece {
+        form: Form::ShadowBox,
+        assembly: Assembly::Spaced { gap: um(gap) },
+        gaps: Vec::new(),
+        outline: Outline::Circle {
+            diameter: um(diameter),
+        },
+        layers: plan
+            .into_iter()
+            .enumerate()
+            .map(|(i, (role, bands))| {
+                Arc::new(Layer {
+                    id: LayerId::new(u32::try_from(i + 1).unwrap_or(0)),
+                    role,
+                    bands,
+                })
+            })
+            .collect(),
+        make: MakeOptions::default(),
+        locks: std::collections::BTreeSet::new(),
+        next_id: 200,
+    };
+    with_hang_holes(&mut piece);
+    piece
 }
 
 /// A hang hole's size, µm.
@@ -1277,7 +1609,7 @@ const FIT_TOL: i32 = 20;
 pub fn with_through_dots(piece: &mut Piece) {
     for layer in &mut piece.layers {
         let mut l = (**layer).clone();
-        l.bands.push(band(piece.next_id, "dots", Vec::new()));
+        l.bands.push(band(piece.next_id, "dots", [], 0));
         piece.next_id += 1;
         *layer = Arc::new(l);
     }
@@ -1299,11 +1631,8 @@ pub fn with_regions(piece: &mut Piece, regions: &[(String, String, usize)]) {
                 continue;
             }
             let fam = if j == at { family.as_str() } else { "window" };
-            l.bands.push(band(
-                piece.next_id,
-                fam,
-                vec![("region", ParamValue::Text(name.clone()))],
-            ));
+            l.bands
+                .push(band(piece.next_id, fam, [("region", text(name))], 0));
             piece.next_id += 1;
         }
         *layer = Arc::new(l);
@@ -1326,108 +1655,6 @@ pub fn backlit(piece: &mut Piece) {
     }
 }
 
-/// An aligned mandala as a whole piece (gap `gap` µm; set the assembly to
-/// glued for the glued stack).
-pub fn aligned_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(aligned_mandala(layers, diameter, wood, 100), diameter, gap)
-}
-
-/// A spaced mandala as a whole piece: `layers` layers on a round outline of
-/// `diameter` µm with spacer gap `gap` µm.
-pub fn mandala_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(spaced_mandala(layers, diameter, wood, 100), diameter, gap)
-}
-
-/// A spaced vortex as a whole piece (hexagon windows, 6° per layer).
-pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(
-        spaced_vortex(layers, diameter, 6, 6_000, wood, 100),
-        diameter,
-        gap,
-    )
-}
-
-/// An **organic growth stack** ([`crate::growth`]) `diameter` µm across,
-/// `layers` deep (2–9): a plain backer, then leaf venations grown in from
-/// the rim, fine cells at the back and coarse in front, each from its own
-/// seed and its roots turned.
-pub fn growth_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    let n = layers.clamp(2, 9);
-    let plans: Vec<LayerPlan> = (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let t = f64::from(i) / f64::from(n - 1);
-            #[expect(clippy::cast_possible_truncation, reason = "µm")]
-            let spacing = (6_000.0 + 5_000.0 * t).round() as i32;
-            let params = if i == 0 {
-                vec![("rim", len(MANDALA_RIM)), ("spacing", len(0))]
-            } else {
-                vec![
-                    ("rim", len(MANDALA_RIM)),
-                    ("spacing", len(spacing)),
-                    ("roots", ParamValue::Int(5 + i64::from(i % 3))),
-                    ("turn", ParamValue::Int(i64::from(i) * 37_000)),
-                    ("wall", len(wood.wall)),
-                ]
-            };
-            let mut b = (*band(100 + i, "growth", params)).clone();
-            b.seed = 17 + u64::from(i) * 7_919;
-            (role, vec![Arc::new(b)])
-        })
-        .collect();
-    piece_from(plans, diameter, gap)
-}
-
-/// A **hyperbolic tiling stack** ([`crate::hyperbolic`]) `diameter` µm
-/// across, `layers` deep (2–9): a plain backer, then {p, q} tilings of
-/// the Poincaré disc, the biggest tiles in front ({6,4}, then {8,3},
-/// {5,4}, {4,5}, {7,3}, {3,7}, {4,6}, {5,5} going back), each turned
-/// half a tile's corner.
-pub fn hyperbolic_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    const FRONT_TO_BACK: [(i64, i64); 8] = [
-        (6, 4),
-        (8, 3),
-        (5, 4),
-        (4, 5),
-        (7, 3),
-        (3, 7),
-        (4, 6),
-        (5, 5),
-    ];
-    let n = layers.clamp(2, 9);
-    let plans: Vec<LayerPlan> = (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let params = if i == 0 {
-                vec![("rim", len(MANDALA_RIM)), ("p", ParamValue::Int(0))]
-            } else {
-                let (p, q) = FRONT_TO_BACK[usize::try_from(n - 1 - i).unwrap_or(0) % 8];
-                vec![
-                    ("rim", len(MANDALA_RIM)),
-                    ("p", ParamValue::Int(p)),
-                    ("q", ParamValue::Int(q)),
-                    ("turn", ParamValue::Int(i64::from(i) * 180_000 / p)),
-                    ("wall", len(wood.wall)),
-                ]
-            };
-            (role, vec![band(100 + i, "hyperbolic", params)])
-        })
-        .collect();
-    piece_from(plans, diameter, gap)
-}
-
 /// `piece` with an **engrave texture** ([`crate::texture`]) on its back
 /// layer: `kind` toned by `tone`, as fine as the laser's spot allows
 /// (1.5 mm spacing, 0.5 mm stipple dots). The engine keeps it to what the
@@ -1440,27 +1667,173 @@ pub fn with_texture(
 ) -> Piece {
     let id = piece.next_id;
     if let Some(back) = piece.layers.first_mut() {
-        let mut b = (*band(
-            id,
-            "texture",
-            vec![
-                ("kind", ParamValue::Text(kind.name().to_owned())),
-                ("tone", ParamValue::Text(tone.name().to_owned())),
-            ],
-        ))
-        .clone();
-        b.seed = 61;
-        Arc::make_mut(back).bands.push(Arc::new(b));
+        let s = [("kind", text(kind.name())), ("tone", text(tone.name()))];
+        Arc::make_mut(back).bands.push(band(id, "texture", s, 61));
         piece.next_id += 1;
     }
     piece
 }
 
-/// A **photo stack** ([`crate::photo`]) `diameter` µm across, `layers`
-/// deep (2–9): a plain backer, then layers cut from `photo`'s brightness
-/// (a [`crate::topo::Heights`]), each opening an equal share more of the
-/// picture's dark parts than the layer behind it, so bright areas stand
-/// at the front and shadows go deep.
+// ---- Whole pieces, each style's own (spacer gap `gap` µm) ----
+
+/// `value` for one choice, the style's own for the rest.
+fn one(c: &Choice, value: ParamValue) -> Choices {
+    Choices::from([(c.key.to_owned(), value)])
+}
+
+/// A spaced mandala: `layers` layers on a round outline of `diameter` µm
+/// with spacer gap `gap` µm.
+pub fn mandala_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(lace(layers, diameter, wood, Chosen::OWN), diameter, gap)
+}
+
+/// A spaced vortex (hexagon windows, 6° per layer).
+pub fn vortex_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(vortex(layers, diameter, wood, Chosen::OWN), diameter, gap)
+}
+
+/// An aligned mandala (set the assembly to glued for the glued stack).
+pub fn aligned_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(aligned(layers, diameter, wood, Chosen::OWN), diameter, gap)
+}
+
+/// A rosette mandala.
+pub fn rosette_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(rosette(layers, diameter, wood, Chosen::OWN), diameter, gap)
+}
+
+/// A guilloché mandala.
+pub fn guilloche_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    let plan = guilloche(layers, diameter, wood, Chosen::OWN);
+    piece_from(plan, diameter, gap)
+}
+
+/// An Islamic star mandala.
+pub fn islamic_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(islamic(layers, diameter, wood, Chosen::OWN), diameter, gap)
+}
+
+/// A Voronoi mandala.
+pub fn voronoi_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(voronoi(layers, diameter, wood, Chosen::OWN), diameter, gap)
+}
+
+/// A sunflower mandala.
+pub fn sunflower_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    let plan = sunflower(layers, diameter, wood, Chosen::OWN);
+    piece_from(plan, diameter, gap)
+}
+
+/// An Apollonian mandala.
+pub fn apollonian_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    let plan = apollonian(layers, diameter, wood, Chosen::OWN);
+    piece_from(plan, diameter, gap)
+}
+
+/// A Doyle mandala.
+pub fn doyle_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(doyle(layers, wood, Chosen::OWN), diameter, gap)
+}
+
+/// A bokeh piece.
+pub fn bokeh_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(bokeh(layers, wood, Chosen::OWN), diameter, gap)
+}
+
+/// A kumiko piece of `pattern`.
+pub fn kumiko_piece(
+    layers: u32,
+    diameter: i32,
+    gap: i32,
+    wood: Wood,
+    pattern: crate::kumiko::Pattern,
+) -> Piece {
+    let made = one(&choice::KUMIKO, text(pattern.name()));
+    let plan = kumiko(layers, diameter, wood, Chosen(&made));
+    piece_from(plan, diameter, gap)
+}
+
+/// A moiré stack of `form`.
+pub fn moire_piece(
+    layers: u32,
+    diameter: i32,
+    gap: i32,
+    wood: Wood,
+    form: crate::moire::Form,
+) -> Piece {
+    let made = one(&choice::MOIRE, text(form.name()));
+    let plan = moire(layers, diameter, wood, Chosen(&made));
+    piece_from(plan, diameter, gap)
+}
+
+/// A fractal piece of `kind`.
+pub fn fractal_piece(
+    layers: u32,
+    diameter: i32,
+    gap: i32,
+    wood: Wood,
+    kind: crate::fractal::Kind,
+) -> Piece {
+    let made = one(&choice::FRACTAL, text(kind.name()));
+    let plan = fractal(layers, diameter, wood, Chosen(&made));
+    piece_from(plan, diameter, gap)
+}
+
+/// An op-art piece.
+pub fn opart_piece(diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(opart(diameter, wood, Chosen::OWN), diameter, gap)
+}
+
+/// A Julia tunnel down to `c`, a preset's name or "x,y"; none as for
+/// [`crate::julia::plan`].
+pub fn julia_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, c: &str) -> Option<Piece> {
+    let made = one(&choice::JULIA, text(c));
+    let plan = julia(layers, diameter, wood, Chosen(&made))?;
+    Some(piece_from(plan, diameter, gap))
+}
+
+/// A Chladni stack.
+pub fn chladni_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(chladni(layers, wood, Chosen::OWN), diameter, gap)
+}
+
+/// A ripple stack from `sources` drops.
+pub fn ripple_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, sources: u32) -> Piece {
+    let made = one(&choice::DROPS, int(sources));
+    piece_from(ripple(layers, diameter, wood, Chosen(&made)), diameter, gap)
+}
+
+/// A tunnel down to the shape `expr` ([`crate::sdf`]; none for the
+/// default), 5 mm a step.
+pub fn shape_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, expr: Option<&str>) -> Piece {
+    let made = one(&choice::SHAPE, text(expr.unwrap_or_default()));
+    piece_from(shape(layers, wood, Chosen(&made)), diameter, gap)
+}
+
+/// A folk paper-cut tunnel, the front grown 3 mm; none for an unknown
+/// preset.
+pub fn folk_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, name: &str) -> Option<Piece> {
+    crate::folk::preset(name)?;
+    let made = one(&choice::FOLK, text(name));
+    Some(piece_from(folk(layers, wood, Chosen(&made)), diameter, gap))
+}
+
+/// A rosette ornament: one layer.
+pub fn ornament_piece(diameter: i32, wood: Wood) -> Piece {
+    ornament(diameter, wood, Chosen::OWN)
+}
+
+/// An organic growth stack.
+pub fn growth_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(growth(layers, wood, Chosen::OWN), diameter, gap)
+}
+
+/// A hyperbolic tiling stack.
+pub fn hyperbolic_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
+    piece_from(hyperbolic(layers, wood, Chosen::OWN), diameter, gap)
+}
+
+/// A photo stack: `photo`'s light and shade.
 pub fn photo_piece(
     layers: u32,
     diameter: i32,
@@ -1468,44 +1841,10 @@ pub fn photo_piece(
     wood: Wood,
     photo: &crate::topo::Heights,
 ) -> Piece {
-    let n = layers.clamp(2, 9);
-    let levels = crate::photo::levels(photo, n);
-    let text = photo.encode();
-    let plans: Vec<LayerPlan> = (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let params = if i == 0 {
-                vec![("rim", len(MANDALA_RIM)), ("level", ParamValue::Int(0))]
-            } else {
-                let level = levels
-                    .get(usize::try_from(i - 1).unwrap_or(0))
-                    .copied()
-                    .unwrap_or(500);
-                vec![
-                    ("rim", len(MANDALA_RIM)),
-                    ("level", ParamValue::Int(i64::from(level))),
-                    ("photo", ParamValue::Text(text.clone())),
-                    ("wall", len(wood.wall)),
-                ]
-            };
-            (role, vec![band(100 + i, "photo", params)])
-        })
-        .collect();
-    piece_from(plans, diameter, gap)
+    piece_from(self::photo(layers, wood, photo), diameter, gap)
 }
 
-/// A **topographic relief** ([`crate::topo`]) `diameter` µm across,
-/// `layers` deep (2–9), **glued**: a backer scored with the first level's
-/// outline, then each layer the land above its contour level of one
-/// seeded island terrain, every layer a step inside the one below and
-/// scored with the outline of the layer above (so its islands go back in
-/// place). A layer may be several pieces, each resting on the one below.
+/// A topographic relief, **glued**.
 pub fn topo_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
     topo_piece_from(layers, diameter, gap, wood, None)
 }
@@ -1520,272 +1859,44 @@ pub fn topo_piece_from(
     wood: Wood,
     heights: Option<&str>,
 ) -> Piece {
-    let n = layers.clamp(2, 9);
-    let levels = i64::from(n - 1);
-    let plans: Vec<LayerPlan> = (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let mut params = vec![
-                ("rim", len(MANDALA_RIM)),
-                ("level", ParamValue::Int(i64::from(i))),
-                ("levels", ParamValue::Int(levels)),
-                ("wall", len(wood.wall)),
-            ];
-            if let Some(h) = heights {
-                params.push(("heights", ParamValue::Text(h.to_owned())));
-            }
-            let mut b = (*band(100 + i, "topo", params)).clone();
-            // One terrain for every layer.
-            b.seed = 97;
-            (role, vec![Arc::new(b)])
-        })
-        .collect();
-    let mut p = piece_from(plans, diameter, gap);
+    let plan = topo(layers, wood, heights, Chosen::OWN);
+    let mut p = piece_from(plan, diameter, gap);
     p.assembly = Assembly::Glued;
     p
 }
 
-/// A **kolam stack** ([`crate::kolam`]) `diameter` µm across, `layers`
-/// deep (2–9): a plain backer, then single-line kolams on diamond grids of
-/// dots, 3 a side in front and one more on each layer going back (as many
-/// as the piece holds at 22 mm a dot), each woven from its own seed and
-/// turned.
+/// A kolam stack.
 pub fn kolam_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    let n = layers.clamp(2, 9);
-    let most = u32::try_from(diameter / 22_000).unwrap_or(3).max(3);
-    let plans: Vec<LayerPlan> = (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let params = if i == 0 {
-                vec![("rim", len(MANDALA_RIM)), ("dots", ParamValue::Int(0))]
-            } else {
-                let dots = (3 + (n - 1 - i)).min(most);
-                vec![
-                    ("rim", len(MANDALA_RIM)),
-                    ("dots", ParamValue::Int(i64::from(dots))),
-                    ("mirrors", ParamValue::Int(250 + 50 * i64::from(i % 3))),
-                    ("turn", ParamValue::Int(i64::from(i) * 15_000)),
-                    ("wall", len(wood.wall)),
-                ]
-            };
-            let mut b = (*band(100 + i, "kolam", params)).clone();
-            b.seed = 71 + u64::from(i) * 6_421;
-            (role, vec![Arc::new(b)])
-        })
-        .collect();
-    piece_from(plans, diameter, gap)
+    piece_from(kolam(layers, diameter, wood, Chosen::OWN), diameter, gap)
 }
 
-/// A **region fill stack** ([`crate::regionfill`]) `diameter` µm across,
-/// `layers` deep (2–9): a plain backer, then on each layer a few strings
-/// cutting the window into regions, each filled with its own pattern, the
-/// patterns coarse in front and fine at the back.
+/// A region fill stack.
 pub fn regionfill_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    let n = layers.clamp(2, 9);
-    let plans: Vec<LayerPlan> = (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let t = f64::from(i) / f64::from(n - 1);
-            #[expect(clippy::cast_possible_truncation, reason = "µm")]
-            let cell = (6_500.0 + 6_000.0 * t).round() as i32;
-            let params = if i == 0 {
-                vec![("rim", len(MANDALA_RIM)), ("strings", ParamValue::Int(0))]
-            } else {
-                vec![
-                    ("rim", len(MANDALA_RIM)),
-                    ("strings", ParamValue::Int(2 + i64::from(i % 3))),
-                    ("cell", len(cell)),
-                    ("wall", len(wood.wall)),
-                ]
-            };
-            let mut b = (*band(100 + i, "regionfill", params)).clone();
-            b.seed = 41 + u64::from(i) * 15_485_863;
-            (role, vec![Arc::new(b)])
-        })
-        .collect();
-    piece_from(plans, diameter, gap)
+    piece_from(regionfill(layers, wood, Chosen::OWN), diameter, gap)
 }
 
-/// An **isohedral tessellation stack** ([`crate::isohedral`])
-/// `diameter` µm across, `layers` deep (2–9): a plain backer, then one
-/// tiling per layer, each in its own wallpaper group (p4, p3, pgg, p6,
-/// p2, cm, p31m, pg from the front), the tiles largest in front, each
-/// layer's edges bent by its own seed and turned.
+/// An isohedral tessellation stack.
 pub fn isohedral_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    const FRONT_TO_BACK: [&str; 8] = ["p4", "p3", "pgg", "p6", "p2", "cm", "p31m", "pg"];
-    let n = layers.clamp(2, 9);
-    let plans: Vec<LayerPlan> = (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let t = f64::from(i) / f64::from(n - 1);
-            #[expect(clippy::cast_possible_truncation, reason = "µm")]
-            let size = (f64::from(diameter) * (0.08 + 0.05 * t)).round() as i32;
-            let params = if i == 0 {
-                vec![("rim", len(MANDALA_RIM)), ("size", len(0))]
-            } else {
-                let group = FRONT_TO_BACK[usize::try_from(n - 1 - i).unwrap_or(0) % 8];
-                vec![
-                    ("rim", len(MANDALA_RIM)),
-                    ("group", ParamValue::Text(group.to_owned())),
-                    ("size", len(size.max(14_000))),
-                    ("turn", ParamValue::Int(i64::from(i) * 23_000)),
-                    ("wall", len(wood.wall)),
-                ]
-            };
-            let mut b = (*band(100 + i, "isohedral", params)).clone();
-            b.seed = 29 + u64::from(i) * 104_729;
-            (role, vec![Arc::new(b)])
-        })
-        .collect();
-    piece_from(plans, diameter, gap)
+    let plan = isohedral(layers, diameter, wood, Chosen::OWN);
+    piece_from(plan, diameter, gap)
 }
 
-/// An **art deco sunburst stack** ([`crate::deco`]) `diameter` µm
-/// across, `layers` deep (2–9): a plain backer, then sunbursts, more rays
-/// toward the back and fewer, wider ones in front, the sun growing and the
-/// tier ring moving out toward the front, each turned half a ray.
+/// An art deco sunburst stack.
 pub fn deco_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    let n = layers.clamp(2, 9);
-    let plans: Vec<LayerPlan> = (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let t = f64::from(i) / f64::from(n - 1);
-            let rays = 6 + 2 * i64::from(n - 1 - i);
-            #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
-            let (sun, tier) = (
-                (140.0 + 160.0 * t).round() as i64,
-                (520.0 + 160.0 * t).round() as i64,
-            );
-            let params = if i == 0 {
-                vec![("rim", len(MANDALA_RIM)), ("rays", ParamValue::Int(0))]
-            } else {
-                vec![
-                    ("rim", len(MANDALA_RIM)),
-                    ("rays", ParamValue::Int(rays)),
-                    ("sun", ParamValue::Int(sun)),
-                    ("tier", ParamValue::Int(tier)),
-                    ("turn", ParamValue::Int(i64::from(i) * 90_000 / rays)),
-                    ("wall", len(wood.wall)),
-                ]
-            };
-            (role, vec![band(100 + i, "deco", params)])
-        })
-        .collect();
-    piece_from(plans, diameter, gap)
+    piece_from(deco(layers, wood, Chosen::OWN), diameter, gap)
 }
 
-/// A **rose window stack** ([`crate::tracery`]) `diameter` µm across,
-/// `layers` deep (2–9): a plain backer, then Gothic rose windows, fine at
-/// the back (more lancets, a smaller central oculus) and coarse in front,
-/// each turned half a lancet.
+/// A rose window stack.
 pub fn tracery_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    let n = layers.clamp(2, 9);
-    let plans: Vec<LayerPlan> = (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            // Front 6 lancets, two more for each layer behind it.
-            let lancets = 6 + 2 * i64::from(n - 1 - i);
-            #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
-            let centre = (180.0 + 140.0 * f64::from(i) / f64::from(n - 1)).round() as i64;
-            let params = if i == 0 {
-                vec![("rim", len(MANDALA_RIM)), ("lancets", ParamValue::Int(0))]
-            } else {
-                vec![
-                    ("rim", len(MANDALA_RIM)),
-                    ("lancets", ParamValue::Int(lancets)),
-                    ("centre", ParamValue::Int(centre)),
-                    ("turn", ParamValue::Int(i64::from(i) * 180_000 / lancets)),
-                    ("wall", len(wood.wall)),
-                ]
-            };
-            (role, vec![band(100 + i, "tracery", params)])
-        })
-        .collect();
-    piece_from(plans, diameter, gap)
+    piece_from(tracery(layers, wood, Chosen::OWN), diameter, gap)
 }
 
-/// A **Celtic knot stack** ([`crate::knot`]) `diameter` µm across,
-/// `layers` deep (2–9): a plain backer, then Turk's-head knots, their
-/// inner edges reaching 25 % of the way to the centre at the back and 65 %
-/// in front so each layer's open middle shows the knots behind, the lobes
-/// growing by one a layer and each knot turned half a lobe.
+/// A Celtic knot stack.
 pub fn knot_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    let n = layers.clamp(2, 9);
-    let plans: Vec<LayerPlan> = (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let t = if n > 2 {
-                f64::from(i.saturating_sub(1)) / f64::from(n - 2)
-            } else {
-                1.0
-            };
-            #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
-            let inner = (250.0 + 400.0 * t).round() as i64;
-            let lobes = 8 + i64::from(i);
-            let params = if i == 0 {
-                vec![("rim", len(MANDALA_RIM)), ("lobes", ParamValue::Int(0))]
-            } else {
-                vec![
-                    ("rim", len(MANDALA_RIM)),
-                    ("lobes", ParamValue::Int(lobes)),
-                    ("inner", ParamValue::Int(inner)),
-                    ("turn", ParamValue::Int(i64::from(i) * 180_000 / lobes)),
-                    ("wall", len(wood.wall)),
-                ]
-            };
-            (role, vec![band(100 + i, "knot", params)])
-        })
-        .collect();
-    piece_from(plans, diameter, gap)
+    piece_from(knot(layers, wood, Chosen::OWN), diameter, gap)
 }
 
-/// An **L-system wreath stack** ([`crate::lsystem`]) `diameter` µm
-/// across, `layers` deep (2–9): a plain backer, then wreaths of `preset`
-/// plants growing in from the rim, reaching deepest at the back and least
-/// in front so each layer shows the one behind, each turned half a plant
-/// against the one behind it.
+/// An L-system wreath stack of `preset` plants.
 pub fn lsystem_piece(
     layers: u32,
     diameter: i32,
@@ -1793,49 +1904,11 @@ pub fn lsystem_piece(
     wood: Wood,
     preset: crate::lsystem::Preset,
 ) -> Piece {
-    let n = layers.clamp(2, 9);
-    let copies = 6_u32;
-    let plans: Vec<LayerPlan> = (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let t = if n > 2 {
-                f64::from(i.saturating_sub(1)) / f64::from(n - 2)
-            } else {
-                1.0
-            };
-            #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
-            let reach = (820.0 - 380.0 * t).round() as i64;
-            let params = if i == 0 {
-                vec![("rim", len(MANDALA_RIM)), ("copies", ParamValue::Int(0))]
-            } else {
-                vec![
-                    ("rim", len(MANDALA_RIM)),
-                    ("preset", ParamValue::Text(preset.name().to_owned())),
-                    ("copies", ParamValue::Int(i64::from(copies))),
-                    (
-                        "turn",
-                        ParamValue::Int(i64::from(i) * 180_000 / i64::from(copies)),
-                    ),
-                    ("reach", ParamValue::Int(reach)),
-                    ("wall", len(wood.wall)),
-                ]
-            };
-            (role, vec![band(100 + i, "lsystem", params)])
-        })
-        .collect();
-    piece_from(plans, diameter, gap)
+    let made = one(&choice::PLANT, text(preset.name()));
+    piece_from(lsystem(layers, wood, Chosen(&made)), diameter, gap)
 }
 
-/// A **reaction–diffusion stack** ([`crate::reaction`]) `diameter` µm
-/// across, `layers` deep (2–9): one grown pattern (`preset`), cut at a
-/// level falling from the back (small holes) to the front (wide), so the
-/// windows nest.
+/// A reaction–diffusion stack of `preset`.
 pub fn reaction_piece(
     layers: u32,
     diameter: i32,
@@ -1843,287 +1916,19 @@ pub fn reaction_piece(
     wood: Wood,
     preset: crate::reaction::Preset,
 ) -> Piece {
-    let n = layers.clamp(2, 9);
-    let plans: Vec<LayerPlan> = (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let t = f64::from(i) / f64::from((n - 1).max(1));
-            #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
-            let level = (320.0 - 200.0 * t).round() as i64;
-            let mut b = (*band(
-                100 + i,
-                "reaction",
-                vec![
-                    ("rim", len(MANDALA_RIM)),
-                    ("preset", ParamValue::Text(preset.name().to_owned())),
-                    ("level", ParamValue::Int(level)),
-                    ("wall", len(wood.wall)),
-                ],
-            ))
-            .clone();
-            b.seed = 11;
-            (role, vec![Arc::new(b)])
-        })
-        .collect();
-    piece_from(plans, diameter, gap)
+    let made = one(&choice::REACTION, text(preset.name()));
+    piece_from(reaction(layers, wood, Chosen(&made)), diameter, gap)
 }
 
-/// A **quasicrystal stack** ([`crate::multigrid`]) `diameter` µm across,
-/// `layers` deep (2–9): de Bruijn multigrids, fine at the back and coarse
-/// in front, the families going 5, 7, 8, 12 as the layers come forward,
-/// each symmetric about the centre.
+/// A quasicrystal stack.
 pub fn multigrid_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    let n = layers.clamp(2, 9);
-    let families = [5_u32, 7, 8, 12];
-    let plans: Vec<LayerPlan> = (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            // 0 at the back, 1 at the front.
-            let t = f64::from(i) / f64::from((n - 1).max(1));
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "an index, µm"
-            )]
-            let (k, spacing) = (
-                ((t * 3.0).round() as usize).min(3),
-                (f64::from(diameter) * (0.06 + 0.1 * t)).round() as i32,
-            );
-            (
-                role,
-                vec![band(
-                    100 + i,
-                    "multigrid",
-                    vec![
-                        ("rim", len(MANDALA_RIM)),
-                        ("n", ParamValue::Int(i64::from(families[k]))),
-                        ("spacing", len(spacing)),
-                        ("wall", len(wood.wall)),
-                    ],
-                )],
-            )
-        })
-        .collect();
-    piece_from(plans, diameter, gap)
+    let plan = multigrid(layers, diameter, wood, Chosen::OWN);
+    piece_from(plan, diameter, gap)
 }
 
-/// A **maze stack** ([`crate::maze`]) `diameter` µm across, `layers` deep
-/// (2–9): a plain backer, then theta mazes coarse in front of fine (the
-/// front with the fewest rings), each carved from its own seed.
+/// A maze stack.
 pub fn maze_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    let n = layers.clamp(2, 9);
-    let rim = MANDALA_RIM;
-    let centre = (diameter * 6 / 100).max(6_000);
-    // The most rings that keep a passage and a wall in each, a little over.
-    let room = diameter / 2 - rim - centre;
-    let ring_min = wood.wall * 3 / 2 + wood.min_gap + 1_000;
-    let most = u32::try_from((room / ring_min.max(1)).max(2)).unwrap_or(2);
-    let plans: Vec<LayerPlan> = (0..n)
-        .map(|i| {
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            // Back to front: the finest maze first, the coarsest in front.
-            let rings = if i == 0 {
-                0
-            } else {
-                let t = f64::from(i - 1) / f64::from((n - 2).max(1));
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "a few rings"
-                )]
-                let r = (f64::from(most) - t * f64::from(most) * 0.55)
-                    .round()
-                    .max(2.0) as u32;
-                r
-            };
-            let mut b = (*band(
-                100 + i,
-                "maze",
-                vec![
-                    ("rim", len(rim)),
-                    ("rings", ParamValue::Int(i64::from(rings))),
-                    ("centre", len(centre)),
-                    ("wall", len(wood.wall)),
-                ],
-            ))
-            .clone();
-            b.seed = 1 + u64::from(i) * 7_919;
-            (role, vec![Arc::new(b)])
-        })
-        .collect();
-    piece_from(plans, diameter, gap)
-}
-
-/// A landscape scene's choices ([`landscape_piece`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Scene {
-    /// Straight-sided ridges.
-    pub faceted: bool,
-    /// A sun (or moon) cut through the sky at the focal point, setting
-    /// behind the farthest ridge.
-    pub sun: bool,
-    /// Pines on the nearest ridges, in odd groups.
-    pub trees: bool,
-    /// The skylines' and trees' seed.
-    pub seed: u64,
-}
-
-impl Default for Scene {
-    fn default() -> Self {
-        Self {
-            faceted: false,
-            sun: true,
-            trees: true,
-            seed: 1,
-        }
-    }
-}
-
-/// A **landscape scene** ([`crate::landscape`]) `w` × `h` µm (a circle
-/// `w` across when `h` is 0), `layers` deep (2–9: a plain sky at the back,
-/// ridges in front, the nearest lowest), spaced `gap` µm, seeded `seed`;
-/// made as `scene` says.
-pub fn landscape_piece(layers: u32, w: i32, h: i32, gap: i32, wood: Wood, scene: Scene) -> Piece {
-    let Scene {
-        faceted,
-        sun,
-        trees,
-        seed,
-    } = scene;
-    let n = layers.clamp(2, 9);
-    let rim = MANDALA_RIM;
-    let height = if h > 0 { h } else { w } - 2 * rim;
-    let mut plan = crate::landscape::plan(n, height, rim, wood.wall, faceted, seed);
-    if !trees {
-        for s in plan.iter_mut().flatten() {
-            s.trees = 0;
-            s.cabin = 0;
-        }
-    }
-    let plans: Vec<LayerPlan> = plan
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let i = u32::try_from(i).unwrap_or(0);
-            let role = if i == 0 {
-                LayerRole::Back
-            } else if i + 1 == n {
-                LayerRole::Front
-            } else {
-                LayerRole::Body
-            };
-            let b = match s {
-                None => {
-                    let mut params = vec![
-                        ("backdrop", ParamValue::Int(1)),
-                        ("rim", len(rim)),
-                        ("wall", len(wood.wall)),
-                    ];
-                    if trees {
-                        // Birds, if the scene has life in it: 3 or 5.
-                        params.extend([
-                            ("birds", ParamValue::Int(if seed % 2 == 0 { 3 } else { 5 })),
-                            ("bird", len(height * 12 / 100)),
-                        ]);
-                    }
-                    if sun {
-                        // On the focal point, a third of the way down, so
-                        // the farthest ridge's dip half hides it.
-                        let focal = plan.iter().flatten().next().map_or(500, |s| s.focal);
-                        params.extend([
-                            ("sun", len(height * 9 / 100)),
-                            ("sun_x", ParamValue::Int(i64::from(focal))),
-                            ("sun_y", ParamValue::Int(330)),
-                        ]);
-                    }
-                    band_seeded(100 + i, "landscape", params, seed)
-                }
-                Some(s) => {
-                    let mut b = (*band(
-                        100 + i,
-                        "landscape",
-                        vec![
-                            ("rim", len(s.rim)),
-                            ("horizon", ParamValue::Int(i64::from(s.horizon))),
-                            ("amp", len(s.amp)),
-                            ("hills", ParamValue::Int(i64::from(s.hills))),
-                            ("octaves", ParamValue::Int(i64::from(s.octaves))),
-                            ("lean", ParamValue::Int(i64::from(s.lean))),
-                            ("focal", ParamValue::Int(i64::from(s.focal))),
-                            ("dip", len(s.dip)),
-                            ("faceted", ParamValue::Int(i64::from(s.faceted))),
-                            ("ridged", ParamValue::Int(i64::from(s.ridged))),
-                            ("trees", ParamValue::Int(i64::from(s.trees))),
-                            ("tree", len(s.tree)),
-                            ("cabin", len(s.cabin)),
-                            ("wall", len(s.wall)),
-                        ],
-                    ))
-                    .clone();
-                    b.seed = s.seed;
-                    Arc::new(b)
-                }
-            };
-            (role, vec![b])
-        })
-        .collect();
-    let mut p = piece_from(plans, w, gap);
-    if h > 0 {
-        let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
-        p.outline = Outline::RoundedRect {
-            w: um(w),
-            h: um(h),
-            r: um(6_000),
-        };
-        without_hang_holes(&mut p);
-    }
-    p
-}
-
-fn piece_from(plan: Vec<LayerPlan>, diameter: i32, gap: i32) -> Piece {
-    let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
-    let mut piece = Piece {
-        form: Form::ShadowBox,
-        assembly: Assembly::Spaced { gap: um(gap) },
-        gaps: Vec::new(),
-        outline: Outline::Circle {
-            diameter: um(diameter),
-        },
-        layers: plan
-            .into_iter()
-            .enumerate()
-            .map(|(i, (role, bands))| {
-                Arc::new(Layer {
-                    id: LayerId::new(u32::try_from(i + 1).unwrap_or(0)),
-                    role,
-                    bands,
-                })
-            })
-            .collect(),
-        make: MakeOptions::default(),
-        locks: std::collections::BTreeSet::new(),
-        next_id: 200,
-    };
-    with_hang_holes(&mut piece);
-    piece
+    piece_from(maze(layers, diameter, wood, Chosen::OWN), diameter, gap)
 }
 
 #[cfg(test)]
@@ -2138,7 +1943,7 @@ mod tests {
             Some(ParamValue::Int(v)) => *v,
             _ => -1,
         };
-        let plan = chladni_mandala(5, Wood::PLY, 10);
+        let plan = chladni(5, Wood::PLY, Chosen::OWN);
         assert_eq!(plan.len(), 5);
         // The front carries the series' first (coarsest) mode.
         let front = &plan[4].1[0];
@@ -2147,7 +1952,7 @@ mod tests {
             (1, 4, 0)
         );
         assert_eq!(int(&plan[0].1[0], "turn"), 80_000);
-        let ripple = ripple_mandala(4, Wood::PLY, 10, 6);
+        let ripple = ripple(4, 200_000, Wood::PLY, Chosen::OWN);
         let levels: Vec<i64> = ripple.iter().map(|(_, b)| int(&b[0], "level")).collect();
         assert_eq!(levels, vec![600, 400, 200, 0]);
         // The holes nest: each layer's inside the one in front.
@@ -2184,7 +1989,11 @@ mod tests {
             Some(ParamValue::Int(v)) => *v,
             _ => -1,
         };
-        let plan = julia_mandala(6, 200_000, Wood::PLY, 10, "rabbit").unwrap();
+        let tunnel = |n: u32, c: &str| {
+            let made = one(&choice::JULIA, ParamValue::Text(c.to_owned()));
+            julia(n, 200_000, Wood::PLY, Chosen(&made))
+        };
+        let plan = tunnel(6, "rabbit").unwrap();
         assert_eq!(plan.len(), 6);
         assert_eq!(text(&plan[0].1[0], "form"), "set");
         // Windows grow toward the front.
@@ -2205,14 +2014,14 @@ mod tests {
         assert!(areas[0] > 0, "the rabbit's components open");
         assert!(areas[1..].windows(2).all(|w| w[0] < w[1]), "{areas:?}");
         // Two layers: the set's outline over its components.
-        let two = julia_mandala(2, 200_000, Wood::PLY, 10, "rabbit").unwrap();
+        let two = tunnel(2, "rabbit").unwrap();
         assert_eq!(level(&two[1].1[0]), levels[0]);
-        assert!(julia_mandala(5, 200_000, Wood::PLY, 10, "0.285,0.01").is_none());
+        assert!(tunnel(5, "0.285,0.01").is_none());
     }
 
     #[test]
     fn aligned_layers_share_straight_spokes() {
-        let plan = aligned_mandala(7, 260_000, Wood::PLY, 10);
+        let plan = aligned(7, 260_000, Wood::PLY, Chosen::OWN);
         let int = |b: &Band, k: &str| match b.params.get(&ParamKey(k.into())) {
             Some(ParamValue::Int(v)) => *v,
             _ => -1,
@@ -2257,7 +2066,7 @@ mod tests {
 
     #[test]
     fn a_seven_layer_260mm_mandala_has_a_flower_back_and_growing_windows() {
-        let plan = spaced_mandala(7, 260_000, Wood::PLY, 10);
+        let plan = lace(7, 260_000, Wood::PLY, Chosen::OWN);
         assert_eq!(plan.len(), 7);
         assert_eq!(plan[0].0, LayerRole::Back);
         assert_eq!(plan[6].0, LayerRole::Front);

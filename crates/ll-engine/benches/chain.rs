@@ -182,6 +182,7 @@ fn warm_coordinator() -> Coordinator {
         name: "Bench".into(),
         piece: Arc::new(stack(30_000)),
         recipe: None,
+        made: None,
         setup: Arc::new(JobSetup {
             machine: "atomstack-a20-pro".into(),
             stock_by_layer: std::collections::BTreeMap::new(),

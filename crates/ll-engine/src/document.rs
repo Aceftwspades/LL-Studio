@@ -8,7 +8,7 @@
 //! - Acks and history live in the `Document`, outside undo: Ctrl+Z never changes
 //!   checks; `ack`/`unack` are the only way.
 
-use ll_model::edit::{Applied, Edit, EditError, apply};
+use ll_model::edit::{Applied, Edit, EditError, apply_since};
 use ll_model::ids::ModelRev;
 use ll_model::issue::IssueId;
 use ll_model::project::{Ack, Document, Project};
@@ -115,11 +115,14 @@ impl Timeline {
     /// Applies an edit. Edits with the same `gesture` as the open gesture
     /// coalesce into its undo step.
     pub fn edit(&mut self, seq: u64, edit: &Edit, gesture: Option<GestureId>) -> EditAck {
-        let outcome = match apply(&self.doc.project, edit) {
+        let continuing = gesture.is_some() && gesture == self.open_gesture;
+        // What the gesture began with, or what's there now.
+        let began = self.past.back().filter(|_| continuing);
+        let since = began.unwrap_or(&self.doc.project);
+        let outcome = match apply_since(since, &self.doc.project, edit) {
             Err(e) => EditOutcome::Rejected(e),
             Ok(Applied::NoOp) => EditOutcome::NoOp,
             Ok(Applied::Changed(root)) => {
-                let continuing = gesture.is_some() && gesture == self.open_gesture;
                 if !continuing {
                     self.push_past(Arc::clone(&self.doc.project));
                     self.open_gesture = gesture;
@@ -209,6 +212,54 @@ mod tests {
         revs.push(t.redo().unwrap());
         assert!(revs.windows(2).all(|w| w[0] < w[1]), "{revs:?}");
         assert_eq!(folds_now(&t), &ParamValue::Int(14));
+    }
+
+    /// Dragged through forty sizes and back to where it was, a piece with a
+    /// change of yours is what it was, to the µm.
+    #[test]
+    fn a_drag_of_the_size_leaves_no_trace() {
+        use ll_gen::recipe::Wood;
+        use ll_model::again::Keep;
+        use ll_model::recipe::Recipe;
+        use ll_model::units::Um;
+        let at = |mm: i64| -> Edit {
+            let size = Um::new_checked(mm * 1_000).unwrap();
+            let recipe = Recipe::new("lace", 4, size);
+            Edit::Remake {
+                piece: Arc::new(ll_gen::style::make(&recipe, Wood::PLY).unwrap()),
+                recipe: Arc::new(recipe),
+                name: None,
+                keep: Keep::YOURS,
+            }
+        };
+        let mut t = timeline();
+        t.edit(1, &at(200), None);
+        let front = Arc::clone(t.document().project.piece.layers.last().unwrap());
+        let hub = ParamKey("hub".into());
+        let yours = Edit::SetParam {
+            layer: front.id,
+            band: front.bands[0].id,
+            key: hub.clone(),
+            value: ParamValue::Len(Um::new_checked(61_237).unwrap()),
+        };
+        t.edit(2, &yours, None);
+        let was = Arc::clone(&t.document().project);
+        let g = GestureId(7);
+        let sizes = (1..=20)
+            .map(|k| 200 + 3 * k)
+            .chain((0..20).rev().map(|k| 200 + 3 * k));
+        for (seq, mm) in (3..).zip(sizes) {
+            t.edit(seq, &at(mm), Some(g));
+            let now = t.document().project.piece.layers.last().unwrap();
+            // It goes along with the size, as the web's own hub does.
+            let hub = now.bands[0].params[&hub].number().unwrap();
+            let want = mm * 61_237 / 200;
+            assert!((hub - want).abs() < 3_000, "{mm}: {hub}, not {want}");
+        }
+        t.gesture_end(g);
+        assert_eq!(t.document().project.piece, was.piece);
+        t.undo();
+        assert_eq!(t.document().project, was);
     }
 
     #[test]

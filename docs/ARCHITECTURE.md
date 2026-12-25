@@ -80,7 +80,12 @@ pub struct Document { pub project: Arc<Project>,               // the undoable r
                       pub history: History }                     // NOT undoable: shuffle/variation results, starred entries
 pub struct History { pub entries: Vec<HistoryEntry>, pub cap: u16 /* 100, starred never evicted */ }
 pub struct HistoryEntry { pub id: HistoryId, pub piece: Arc<Piece>, pub starred: bool, pub label: HistoryLabel }
-pub struct Project { pub format: FormatVersion, pub name: String, pub piece: Arc<Piece>, pub setup: Arc<JobSetup> }
+pub struct Project { pub format: FormatVersion, pub name: String, pub piece: Arc<Piece>, pub setup: Arc<JobSetup>,
+                     pub recipe: Option<Arc<Recipe>>,           // what the piece was made from, if from a style
+                     pub made: Option<Arc<Piece>> }             // the piece as the recipe made it, from your first change to a layer on
+pub struct Recipe { pub style: String, pub layers: u32, pub size: Um, /* shape, light, dots, texture, fills, photo */
+                    pub choices: BTreeMap<String, ParamValue>,  // what you chose under Pattern; what's not there is the style's own
+                    pub kept: BTreeSet<String> }                // the choices Shuffle and Variations leave alone
 pub struct JobSetup { pub machine: MachineRef, pub stock_by_layer: BTreeMap<LayerId, StockRef>,   // nest key = (StockRef, PaintGroup)
                       pub printer: Option<PrinterRef>, pub laser_software: LaserSoftware }
 pub struct Piece { pub form: Form, pub assembly: Assembly, pub outline: Outline, pub grain_axis: GrainAxis /* piece X relative to stock grain */,
@@ -100,7 +105,7 @@ pub struct Issue { pub id: IssueId, pub severity: Severity, pub code: IssueCode,
 pub enum Severity { Hard /* blocks export */, Advisory /* needs ack */, Info /* shown, no ack */ }
 pub struct FixAction { pub id: FixId, pub label: FixLabel, pub edit: Edit, pub base_rev: ModelRev } // rejected if the model moved on
 ```
-- **Edits (undoable, change `project`):** `SetParam`, `SetFamily`, `RerollBand`, `Shuffle` (every unlocked seed), `PickVariation(VarId)`, `RestoreHistory(HistoryId)`, `SetLock(LockTarget, bool)`, `AddLayer`, `RemoveLayer(LayerId)`, `MoveLayer`, `SetAssembly`, `SetMake(MakeOptions)`, `SetStock(LayerId, StockRef)`, `SetMachine`, `SetLaserSoftware`, `SetGrainAxis`, `SetOutline`, `SetFinish`, `ApplyFix(FixAction)`, `Rename`.
+- **Edits (undoable, change `project`):** `SetParam`, `SetFamily`, `RerollBand` (a relief's bands together), `Shuffle` (every unlocked seed, for a piece without a recipe), `Remake { piece, recipe, name, keep }` (another size, more layers, other choices, a shuffle), `PutBack { layer, part }`, `PickVariation(VarId)`, `RestoreHistory(HistoryId)`, `SetLock(LockTarget, bool)`, `AddLayer`, `RemoveLayer(LayerId)`, `MoveLayer`, `SetAssembly`, `SetMake(MakeOptions)`, `SetStock(LayerId, StockRef)`, `SetMachine`, `SetLaserSoftware`, `SetGrainAxis`, `SetOutline`, `SetFinish`, `ApplyFix(FixAction)`, `Rename`.
 - **Intents (not undoable):**
   - **Files:** `Open(path)`, `Save`, `SaveAs(path)`, `Close`, `Export(ExportOptions)`.
   - **Work control:** `Cancel(Scope)`, `RequestVariations`, `ViewChange`.
@@ -245,9 +250,15 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
   - Roots share structure, so the cost is the changed parameters plus `Arc` bumps.
   - Imported blobs are shared, never copied.
   - **Acks and history live in `Document`, outside the ring.** Ctrl+Z never changes checks; `Unack` reverses a check.
+- **A piece is made again from its recipe, around what you changed** (`ll_model::again`, `Edit::Remake`):
+  - `Project::made` is the piece as the recipe made it. It's set by the first edit of a layer and dropped when the layers are as made again, so most projects have none. What differs from it is yours.
+  - At another size, a length you set grows as the style's own does between the two sizes; one the style doesn't give grows with the piece; `SHARED` settings (rim, wall, hang hole) don't.
+  - A drag of the size is one gesture, and each step of it starts from the project the drag began with (`edit::apply_since`), so going there and back leaves no trace.
+  - `PutBack` puts a layer, a band, its draw or one setting back to `made`.
+- **Choices** (`ll_gen::choice`): each style has a list of them (`Style::choices`), with a unit, limits, and what a draw may give. The recipe keeps only what was chosen; the style's code spreads it over the layers. A choice carries what holds the layers together: windows that nest, one ground for a relief.
 - **Shuffle and locks:**
-  - `Shuffle` replaces every seed whose `LockTarget::Seed` isn't set.
-  - Variations vary the unlocked parameters of the open Pattern section plus their seeds.
+  - Shuffle draws the choices that aren't in `Recipe::kept` (`choice::others`), makes the piece, and draws again while it equals the one there is. `LockTarget::Seed` keeps a layer as it is.
+  - Variations use the same draw, a step or two for each choice instead of a leap.
   - Each variation carries the list of values it changed, for the UI tooltip.
 - **Fix preview:**
   - **Computing it:** `PreviewFix` runs the fix **at coarse LOD on a scratch root** that is never committed.

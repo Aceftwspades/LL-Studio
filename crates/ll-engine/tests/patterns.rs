@@ -3,6 +3,9 @@
 //! (`ll_gen::style::Style`), in layers: on a round piece, a rectangle and a
 //! drawn shape. It must draw something, and nothing may be too thin, too
 //! narrow or loose; and a piece must hang by one hole through all its layers.
+//! Then draws of each style's choices (`ll_gen::choice`), as Shuffle makes
+//! them: a few with every test run, and many (`--ignored`) in every size, on
+//! every wood.
 
 #![expect(
     clippy::expect_used,
@@ -14,6 +17,7 @@ use ll_core::geom::Point;
 use ll_core::ops::{Bool, boolean, clip_lines, total_area2};
 use ll_engine::key::Lod;
 use ll_engine::pipeline::{Evaluation, Evaluator, ProfilesIn};
+use ll_gen::choice::{self, Leap};
 use ll_gen::recipe::Wood;
 use ll_gen::style::Style;
 use ll_model::edit::{Applied, Edit, apply};
@@ -21,6 +25,7 @@ use ll_model::issue::Severity;
 use ll_model::profiles::LaserSoftware;
 use ll_model::project::{JobSetup, Piece, Project};
 use ll_model::recipe::{Recipe, Shape};
+use ll_model::rng::Rng;
 use ll_model::units::Um;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -71,6 +76,7 @@ fn project(piece: Piece) -> Arc<Project> {
         name: "Any pattern".into(),
         piece: Arc::new(piece),
         recipe: None,
+        made: None,
         setup: Arc::new(JobSetup {
             machine: ll_export::builtins::DEFAULT_MACHINE.into(),
             stock_by_layer: BTreeMap::new(),
@@ -102,10 +108,14 @@ fn problems(kind: &str, base: &Arc<Project>, family: &str) -> Vec<String> {
 }
 
 fn evaluated(piece: &Piece) -> Evaluation {
+    evaluated_on("ply-3mm-20w", piece)
+}
+
+fn evaluated_on(material: &str, piece: &Piece) -> Evaluation {
     let b = ll_export::builtins::builtins().expect("built-in profiles");
-    let ply = b.material("ply-3mm-20w").expect("the default wood");
+    let wood = b.material(material).expect("a built-in wood");
     Evaluator::new(1 << 28)
-        .evaluate(piece, &ProfilesIn::new(ply, 3_000), Lod::Full)
+        .evaluate(piece, &ProfilesIn::new(wood, 3_000), Lod::Full)
         .expect("evaluates")
 }
 
@@ -241,6 +251,35 @@ fn stepped_styles_step_down() {
     });
 }
 
+/// A ring of dots goes through every layer's rim at the same places, in every
+/// shape: also where the pattern fills the shape (a landscape) and where the
+/// layers are islands (a relief).
+#[test]
+fn a_ring_of_dots_goes_round_every_shape() {
+    let styles = [Style::Lace, Style::Landscape, Style::Topo, Style::Knot];
+    let jobs: Vec<(&str, Style)> = ["round", "rectangle", "drawn"]
+        .into_iter()
+        .flat_map(|k| styles.map(|s| (k, s)))
+        .collect();
+    none_wrong(2, &jobs, |(kind, style)| {
+        let what = format!("{kind} {} with dots", style.id());
+        let mut r = recipe(kind, style.id(), 4);
+        r.dots = true;
+        let e = evaluated(&ll_gen::style::make(&r, Wood::PLY).expect("made"));
+        let mut out = faults(&what, &e);
+        // Holes through all the layers: the dots and the hang hole.
+        let there = |h: &Point, k: usize| small_holes(&e, k).iter().any(|p| p.dist2(*h) < 100);
+        let through = small_holes(&e, 0)
+            .iter()
+            .filter(|h| (1..e.layers.len()).all(|k| there(h, k)))
+            .count();
+        if through < 13 {
+            out.push(format!("{what}: {through} holes go through it"));
+        }
+        out
+    });
+}
+
 /// What a pattern scores or engraves is there on a drawn shape too (a knot's
 /// overs and unders, a texture), all of it on the wood and nothing outside.
 #[test]
@@ -296,4 +335,123 @@ fn every_style_works_on_a_rectangle() {
 #[test]
 fn every_style_works_in_a_drawn_shape() {
     none_wrong(1, &Style::ALL, |s| style_problems("drawn", *s));
+}
+
+/// A rectangle's pattern is as wide as it is: the smallest is 90 mm.
+#[test]
+fn every_style_fits_the_smallest_rectangle() {
+    let woods = ["ply-3mm-20w", "oak-3mm-20w"];
+    let styles = Style::ALL.into_iter().filter(|s| *s != Style::Photo);
+    let jobs: Vec<_> = styles
+        .flat_map(|s| woods.map(|material| (material, s)))
+        .collect();
+    none_wrong(2, &jobs, |(material, style)| {
+        let b = ll_export::builtins::builtins().expect("built-in profiles");
+        let m = b.material(material).expect("a built-in wood");
+        let wood = Wood::of(m.min_width.get(), m.min_gap.get(), m.grain_factor_milli);
+        let layers = (*style.layers().end()).min(4);
+        let mut r = recipe("rectangle", style.id(), layers);
+        r.size = mm(if *style == Style::Ornament { 60 } else { 120 });
+        let piece = ll_gen::style::make(&r, wood).expect("every style is made at every size");
+        let what = format!("{material} {}", style.id());
+        faults(&what, &evaluated_on(material, &piece))
+    });
+}
+
+/// How big the pieces are, in steps of 10 mm, and the most layers they have.
+type Within = (core::ops::RangeInclusive<u32>, u32);
+
+/// Draw number `k` of `style`'s choices on `material`, on a piece whose size,
+/// layers and kind are drawn with them: the same one every time. What's wrong
+/// with it.
+fn draw_problems(material: &str, (sizes, most): &Within, style: Style, k: u64) -> Vec<String> {
+    let b = ll_export::builtins::builtins().expect("built-in profiles");
+    let m = b.material(material).expect("a built-in wood");
+    let wood = Wood::of(m.min_width.get(), m.min_gap.get(), m.grain_factor_milli);
+    let id = style.id();
+    let nth = Style::ALL.iter().position(|s| *s == style).unwrap_or(0);
+    let mut rng = Rng::new(64 * k + u64::try_from(nth).expect("a few dozen styles"));
+    let mut among = |from: u32, to: u32| -> u32 {
+        let more = rng.below(u64::from(to - from) + 1);
+        from + u32::try_from(more).expect("no more than `to`")
+    };
+    let kind = match among(0, 4) {
+        3 => "rectangle",
+        4 => "drawn",
+        _ => "round",
+    };
+    let layers = style.layers();
+    let least = (*layers.start()).max(2).min(*layers.end());
+    let n = among(least, (*layers.end()).min(*most).max(least));
+    let ornament = style == Style::Ornament;
+    let size = 10
+        * match ornament {
+            true => among(6, 15),
+            false => among(*sizes.start(), *sizes.end()),
+        };
+    let mut own = recipe(kind, id, n);
+    own.size = mm(size.into());
+    own.dots = !ornament && among(0, 5) == 0;
+    let (lit, more) = style.wooden_layers(true);
+    if more > 0 && lit.contains(&n) && among(0, 3) == 0 {
+        own.backlit = true;
+        own.layers += more;
+    }
+    let what = format!(
+        "{material} {id} {k}: {kind}, {size} mm, {} layers{}{}",
+        own.layers,
+        if own.backlit { ", backlit" } else { "" },
+        if own.dots { ", dots" } else { "" },
+    );
+    let Some(r) = choice::others(&own, Leap::All, 1, rng.next_u64(), wood).pop() else {
+        return vec![format!("{what}: there's nothing else to draw")];
+    };
+    let what = format!("{what}, {}", choice::differs(&own, &r).join(", "));
+    let piece = ll_gen::style::make(&r, wood).expect("every draw is made");
+    let e = evaluated_on(material, &piece);
+    let mut out = faults(&what, &e);
+    let open = open(&piece, &e, piece.layers.len() - 1);
+    // On the smallest pieces, thick walls leave little to see.
+    let roomy = piece.outline.pattern_diameter() >= 180_000 && wood == Wood::PLY;
+    if roomy && open < 30 {
+        out.push(format!("{what}: {open} thousandths of its front are open"));
+    }
+    out
+}
+
+/// Draws `from..to` of every style's choices.
+fn draws(from: u64, to: u64) -> Vec<(Style, u64)> {
+    let styles = Style::ALL.into_iter().filter(|s| *s != Style::Photo);
+    (from..to)
+        .flat_map(|k| styles.clone().map(move |s| (s, k)))
+        .collect()
+}
+
+/// Whatever Shuffle comes up with can be cut as it is.
+#[test]
+fn draws_of_every_styles_choices_cut_clean() {
+    let within = (12..=18, 4);
+    none_wrong(2, &draws(0, 2), |(s, k)| {
+        draw_problems("ply-3mm-20w", &within, *s, *k)
+    });
+}
+
+#[test]
+#[ignore = "840 draws on ply: some 15 minutes in release; run with --ignored"]
+fn many_draws_cut_clean_on_ply() {
+    let within = (12..=29, 9);
+    none_wrong(3, &draws(2, 26), |(s, k)| {
+        draw_problems("ply-3mm-20w", &within, *s, *k)
+    });
+}
+
+#[test]
+#[ignore = "840 draws on three hardwoods: some 15 minutes in release; run with --ignored"]
+fn many_draws_cut_clean_on_hardwood() {
+    let within = (12..=29, 9);
+    for wood in ["basswood-3mm-20w", "walnut-3mm-20w", "oak-3mm-20w"] {
+        none_wrong(3, &draws(26, 34), |(s, k)| {
+            draw_problems(wood, &within, *s, *k)
+        });
+    }
 }

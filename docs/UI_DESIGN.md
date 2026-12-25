@@ -58,20 +58,23 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 | **error ✕ / note to check ⚠ / info ⓘ** | Hard / Advisory / Info |
 | **Accept** (cut it as it is: acknowledges a note) | OK / acknowledge |
 | **Show the place** | Go |
-| **Shuffle** (whole piece) · **Re-roll band** | re-seed |
+| **Shuffle** (the whole piece) · **Re-roll** (one layer's pattern) · **Roll** (a drawing's number) | seed, re-seed, randomise |
 | **Bulb & fitting** | Light (lamp-shade section) |
 | "Arranging pieces… 62%" | NFP progress |
 
 ### 3.2 Project window (≥ 1440 pt)
 ```
-┌ ⌂  Project ▾  Lotus Mandala          Design  Make  Export               ↶  ↷  ⚂  ⌕  ⚙ ┐
+┌ ⌂  Project ▾  Lotus Mandala          Design  Make  Export                  ↶  ↷  ⌕  ⚙ ┐
 │ ▾ Piece              │                                        │ LAYERS          ↑ ↓ ⧉ 🗑 │
 │   Style  Mandala ▾   │                                        │ ▦ 7 Front      ⚠1  🔒 ◎ 👁 │
 │   Shape  ○ ▯ ⌂       │                                        │   Petals                 │
 │   Size   260 mm      │                CANVAS                  │ ▦ 6 …                    │
 │   Layers 7           │                                        ├──────────────────────────┤
-│   Assembly Spaced    │                                        │ LAYER 7 · FRONT          │
-│   …                  │                                        │   Pattern  Mandala ▾  ⚂  │
+│   Assembly Spaced  … │                                        │ LAYER 7 · FRONT          │
+│ ▾ Pattern            │                                        │   Pattern  Web ▾      ↺  │
+│   Rings  22 mm    🔓 │                                        │   Centre   84 mm      ↺  │
+│   Window 25 %     🔒 │                                        │   …                      │
+│   ⚂ Shuffle          │                                        │                          │
 │ ▾ Wood and finish    │   ┌──────────────────────────────────┐ │   its settings, by name  │
 │   Wood  Ply 3 mm ▾   │   │ Stack Exploded 3D Sheets Cut it  │ ├──────────────────────────┤
 │   Sheet 12 in ▾      │   │ − 100% +  Fit                    │ │ CHECKS   1 note          │
@@ -98,7 +101,6 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 - **Top-bar icons, each with a tooltip:**
   - ⌂: Home, on every page
   - ↶/↷: undo/redo
-  - ⚂: Shuffle
   - ⌕: palette
   - **?**: Help menu (§9; *not built*)
   - **⚙**: Preferences (Ctrl ,)
@@ -285,11 +287,23 @@ One window (`app/new_piece.rs`), two halves: the styles as pictures on the left,
 - **Its name** is its style's ("Celtic knot", "Celtic knot 2"), never "Untitled". It follows the style while that is changed under Design, until the piece has a file or a name somebody typed.
 
 ### 4.3 Explore
-- **Bands live in the Inspector:** selecting a layer lists its bands, e.g. "Band 3 · Petals ◂▸ · [⟳ Re-roll band] · 🔒". Each parameter row also has a 🔒, shown on hover or focus and always visible when locked.
-- **Shuffle (R)** (`Edit::Shuffle`) replaces every unlocked seed and shows a "Shuffled · Undo" toast.
+- **Pattern** (Design, between Piece and Wood and finish; `app/pattern.rs`): what makes the style what it is, for the whole piece: one to six rows a style (`ll_gen::choice`), each with what it does on hover, its limits, and a lock.
+  - What's drawn by chance has a **Roll**: a number and dice. The number is the drawing.
+  - A name's list can end in words of your own (a Julia set's two numbers, a shape's formula). They count once they can be drawn; until then the row says what's wrong with them.
+  - A choice that means nothing for the others (the number of circles in a back that has none) isn't shown.
+- **Shuffle**, a button at the foot of that section with its name on it (and in the palette): draws a new value for every choice that isn't locked, on the wood's own terms.
+  - **It always shows a change, or says why it can't.** What it draws is made and compared with the piece; what would look the same is drawn again. When nothing can change the notice says so: everything's locked, a photo, a piece with nothing drawn by chance.
+  - The notice names what's new, at most four of them ("Shuffled: Rings 18 mm, Lean 75 %, Window 40 %"), with Undo.
+  - One place only: it used to be an icon in the top bar, far from what it changes.
+- **The style's own**, beside it, puts every choice back.
+- **What you changed by hand** on a layer survives all of this, and shows:
+  - a dot after the layer's name in the list, "Changed by you" or "Added by you" on hover;
+  - an arrow (↺) at the end of each setting you've changed, of the pattern, and of the layer's name: it puts that much back. No arrow, no change: the rows keep their full width.
+  - What can't survive (another style; layers added, moved or taken out when the number of layers changes) goes with a notice that says so and has Undo.
+- **Re-roll**, the dice beside a layer's pattern: a new draw of that layer, only on patterns that chance draws. A relief's layers are one drawing and are drawn again together.
 - **Variations (V):**
   - a 3×3 grid replaces the canvas;
-  - it varies the **unlocked parameters of the open Pattern section** (folds, band motifs) plus their seeds;
+  - it varies the **unlocked choices of the Pattern section**, a step or two each (`ll_gen::choice::others`);
   - it fills progressively at coarse detail;
   - each cell's tooltip names the changed values ("Folds 12→10 · Band 2 motif");
   - pick with click/Enter (`Edit::PickVariation`), leave with Esc.
@@ -622,9 +636,12 @@ Every interactive control reads a ViewModel or ShellState field and emits an Edi
 | Design | every parameter row | `document.project.piece`, `pending` | `Edit::SetParam` (gesture-coalesced) |
 | Design | Family ▾ / Source ▾ | piece | `Edit::SetFamily`, `Edit::SetParam(source)` |
 | Design | 🔒 on a row or band | `piece.locks` | `Edit::SetLock` |
-| Design | Shuffle / Variations / history thumb / ☆ | `variations`, `history_thumbs` | `Edit::Shuffle`, `Intent::RequestVariations`, `Edit::PickVariation`, `Edit::RestoreHistory`, `Intent::Star` |
+| Design · Pattern | each choice / Roll / own words / The style's own | `recipe.choices` | `Edit::Remake` (gesture-coalesced) |
+| Design · Pattern | 🔒 on a choice | `recipe.kept` | `Edit::Remake` |
+| Design · Pattern | Shuffle / Variations / history thumb / ☆ | `variations`, `history_thumbs` | `Edit::Remake`, `Intent::RequestVariations`, `Edit::PickVariation`, `Edit::RestoreHistory`, `Intent::Star` |
 | Right list | layer row / add / remove / drag | `layers`, `items` | `Selection` (UI-local), `Edit::{AddLayer, RemoveLayer, MoveLayer}` |
-| Inspector | band row, [Re-roll band], named fix, [Go to] | `selection`, `issues`, `fix_preview` | `Edit::RerollBand`, `Intent::PreviewFix` (hover/focus), `Edit::ApplyFix`, UI-local zoom |
+| Inspector | ↺ on a setting, the pattern, the layer | `project.made` | `Edit::PutBack` |
+| Inspector | band row, [Re-roll], named fix, [Go to] | `selection`, `issues`, `fix_preview` | `Edit::RerollBand`, `Intent::PreviewFix` (hover/focus), `Edit::ApplyFix`, UI-local zoom |
 | Issue drawer | [Cut as is] / [Undo check] | `issues`, `document.acks` | `Intent::Ack`, `Intent::Unack` |
 | Canvas toolbar | mode / fit / zoom | UI-local view state | `Intent::ViewChange` (no model change) |
 | Status bar | laser / board chips, [Cancel] | `estimates`, `jobs` | opens Job setup, `Intent::Cancel(scope)` |

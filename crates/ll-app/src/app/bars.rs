@@ -1,18 +1,17 @@
 //! The bars above and below the open piece (UI_DESIGN §3.2): where you are,
-//! what it's called and whether it's saved; the three workspaces; undo,
-//! redo and Shuffle; and at the bottom, what the checks found.
+//! what it's called and whether it's saved; the three workspaces; undo and
+//! redo; and at the bottom, what the checks found.
 
 use super::rail::Side;
 use super::window::Window;
 use super::{App, View, Workspace, document};
+use crate::controls;
 use crate::controls::{Controls, IconButton, Tone, keys_of};
 use crate::icon::Icon;
 use crate::theme::{self, colors};
-use crate::{controls, io};
 use eframe::egui;
 use egui::{Align, Button, Layout, Rect, RichText, UiBuilder, vec2};
 use ll_engine::key::Lod;
-use ll_model::edit::Edit;
 use ll_model::issue::Severity;
 use ll_model::words::count;
 
@@ -170,20 +169,11 @@ impl App {
         }
     }
 
-    /// Right to left: Preferences, the commands, Shuffle, Redo and Undo.
+    /// Right to left: Preferences, the commands, Redo and Undo.
     fn tools(&mut self, ui: &mut egui::Ui) {
         self.app_buttons(ui);
         let (undo, redo) = document::undo_words(ui.ctx());
         ui.separator();
-        if ui
-            .add(IconButton::new(Icon::SHUFFLE, "Shuffle"))
-            .on_hover_text("Shuffle: new seeds for every unlocked layer's pattern. The same settings, a different draw (lock a layer in Layers to keep it)")
-            .clicked()
-        {
-            self.send_edit(Edit::Shuffle {
-                salt: io::now_ms(),
-            });
-        }
         let (back, forth) = self.steps;
         if ui
             .add_enabled(forth > 0, IconButton::new(Icon::ARROW_U_UP_RIGHT, "Redo"))

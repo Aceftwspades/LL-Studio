@@ -13,8 +13,11 @@
 //!
 //! One that would come too near another (at a point, or where the shape is
 //! narrow) moves along the line until it doesn't.
+//!
+//! A ring of dots ([`rim_dots`]) fills what's left of the line, on a
+//! rectangle too.
 
-use crate::pipeline::{SPACER, silhouette_inset};
+use crate::pipeline::{SPACER, label_centre, pin_centres, silhouette_inset, spacer_centres};
 use ll_core::flatten::area2;
 use ll_core::geom::Point;
 use ll_model::project::Outline;
@@ -74,6 +77,81 @@ pub(crate) fn hang_hole(outline: &Outline, inset: i32) -> Option<Point> {
         .filter(|y| cy - y >= f64::from(h) / 30.0)
         .map(|y| point(cx, y))
         .or_else(|| track.end(true))
+}
+
+/// Where a ring of dots, `dot` µm across, goes on an `outline` that isn't
+/// round: `inset` µm inside its edge, as close as `count` of them all the way
+/// round would be, and clear of all else that's there. Between two of those
+/// they're spread evenly.
+pub(crate) fn rim_dots(outline: &Outline, inset: i32, dot: i32, count: u32) -> Vec<Point> {
+    /// Looked at every so many µm along the line.
+    const EVERY: f64 = 500.0;
+    let Some(ring) = silhouette_inset(outline, inset) else {
+        return Vec::new();
+    };
+    let track = Track::new(ring);
+    let mut taken: Vec<Point> = spacer_centres(outline);
+    taken.extend(pin_centres(outline));
+    taken.extend(label_centre(outline));
+    taken.extend(match outline {
+        Outline::Silhouette { .. } => hang_hole(outline, SPACER.1),
+        _ => Some(Point::new(0, SPACER.1 - outline.size().1 / 2)),
+    });
+    let far = |p: Point, from: &[Point], d: i32| {
+        let least = i64::from(d) * i64::from(d);
+        from.iter().all(|q| p.dist2(*q) >= least)
+    };
+    let free = |s: f64| far(track.at(s), &taken, CLEAR);
+    // From a place that's taken, all the way round to it again.
+    let Some(start) = taken.first().map(|p| track.nearest(*p)) else {
+        return Vec::new();
+    };
+    // Where it turns from taken to free, or back, between `a` and `b`.
+    let turn = |mut a: f64, mut b: f64| {
+        let first = free(a);
+        for _ in 0..12 {
+            let m = f64::midpoint(a, b);
+            if free(m) == first {
+                a = m;
+            } else {
+                b = m;
+            }
+        }
+        if first { a } else { b }
+    };
+    let step = track.length / f64::from(count.max(1));
+    let mut out: Vec<Point> = Vec::new();
+    let mut from: Option<f64> = None;
+    let mut s = start;
+    while s < start + track.length {
+        let next = (s + EVERY).min(start + track.length);
+        match (from, free(next)) {
+            (None, true) => from = Some(turn(s, next)),
+            (Some(a), false) => {
+                let span = turn(s, next) - a;
+                let gaps = libm::floor(span / step);
+                let mut k = 0.0;
+                while k <= gaps {
+                    let along = if gaps > 0.0 {
+                        span * k / gaps
+                    } else {
+                        span / 2.0
+                    };
+                    let p = track.at(a + along);
+                    // Where the shape is narrow, one from its other side may
+                    // be there already.
+                    if far(p, &out, 2 * dot) {
+                        out.push(p);
+                    }
+                    k += 1.0;
+                }
+                from = None;
+            }
+            _ => {}
+        }
+        s = next;
+    }
+    out
 }
 
 /// The centre of `ring`'s area.
@@ -321,6 +399,52 @@ mod tests {
             // The number's at the bottom.
             let (_, h) = o.size();
             assert!(p.label.unwrap().y > h / 5, "{:?}", p.label);
+        }
+    }
+
+    #[test]
+    fn dots_go_round_the_rim_clear_of_everything_in_it() {
+        let um = |v: i64| Um::new_checked(v).unwrap();
+        let rect = |w: i64, h: i64| Outline::RoundedRect {
+            w: um(w),
+            h: um(h),
+            r: um(10_000),
+        };
+        for (o, least) in [
+            (rect(150_000, 200_000), 20),
+            (rect(90_000, 120_000), 8),
+            (rect(220_000, 290_000), 20),
+            (shape(&FIR, 200.0), 12),
+            (shape(&heart(), 200.0), 16),
+            (shape(&heart(), 120.0), 8),
+        ] {
+            let dots = rim_dots(&o, 9_000, 4_000, 24);
+            assert!((least..=24).contains(&dots.len()), "{} dots", dots.len());
+            let mut else_there = spacer_centres(&o);
+            else_there.extend(pin_centres(&o));
+            else_there.extend(label_centre(&o));
+            let least = |d: i32| i64::from(d) * i64::from(d);
+            for (k, p) in dots.iter().enumerate() {
+                for q in &else_there {
+                    assert!(p.dist2(*q) >= least(CLEAR - 5), "{p:?} and {q:?}");
+                }
+                for q in &dots[..k] {
+                    assert!(p.dist2(*q) >= least(8_000), "{p:?} and {q:?}");
+                }
+            }
+            // Along a rectangle's top, those on the left mirror those on
+            // the right (the pins aren't opposite each other).
+            if let Outline::RoundedRect { h, .. } = o {
+                let top = |p: &&Point| p.y < 10_000 - h.get() / 2;
+                assert!(dots.iter().filter(top).count() >= 2);
+                for p in dots.iter().filter(top) {
+                    let twin = Point::new(-p.x, p.y);
+                    assert!(
+                        dots.iter().any(|q| q.dist2(twin) < 20 * 20),
+                        "{p:?} has no twin"
+                    );
+                }
+            }
         }
     }
 

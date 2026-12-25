@@ -5,9 +5,10 @@
 //! A recipe names its style by [`Style::id`]. The ids are in saved
 //! projects: never change one, and never give an old one to a new style.
 
+use crate::choice::Chosen;
 use crate::recipe::{self, Wood};
-use ll_model::project::{Outline, Piece, Region};
-use ll_model::recipe::Recipe;
+use ll_model::project::{Assembly, Outline, Piece, Region};
+use ll_model::recipe::{Choices, Recipe};
 use ll_model::units::Um;
 use std::sync::Arc;
 
@@ -352,59 +353,69 @@ fn scaled(r: &Recipe, size: i32) -> Option<Scaled> {
     Some((all(&s.points), k(s.w.get()), k(s.h.get()), regions))
 }
 
-/// A style's piece: `layers` layers in a circle `d` µm across; a landscape
-/// fills the whole piece, `scene` µm wide and high (round when the height is
-/// 0). `None` for a photo, which needs its picture.
-fn styled(style: Style, layers: u32, d: i32, scene: (i32, i32), wood: Wood) -> Option<Piece> {
-    let gap = GAP;
-    Some(match style {
-        Style::Vortex => recipe::vortex_piece(layers, d, gap, wood),
-        Style::Lace => recipe::mandala_piece(layers, d, gap, wood),
-        Style::Aligned => recipe::aligned_piece(layers, d, gap, wood),
-        Style::Rosette => recipe::rosette_piece(layers, d, gap, wood),
-        Style::Ornament => recipe::ornament_piece(d, wood),
-        Style::Islamic => recipe::islamic_piece(layers, d, gap, wood),
-        Style::Voronoi => recipe::voronoi_piece(layers, d, gap, wood),
-        Style::Sunflower => recipe::sunflower_piece(layers, d, gap, wood),
-        Style::Guilloche => recipe::guilloche_piece(layers, d, gap, wood),
-        Style::Apollonian => recipe::apollonian_piece(layers, d, gap, wood),
-        Style::Doyle => recipe::doyle_piece(layers, d, gap, wood),
-        Style::Bokeh => recipe::bokeh_piece(layers, d, gap, wood),
-        Style::Kumiko => {
-            recipe::kumiko_piece(layers, d, gap, wood, crate::kumiko::Pattern::Asanoha)
-        }
-        Style::Moire => recipe::moire_piece(layers, d, gap, wood, crate::moire::Form::Lines),
-        Style::Fractal => recipe::fractal_piece(layers, d, gap, wood, crate::fractal::Kind::Carpet),
-        Style::OpArt => recipe::opart_piece(d, gap, wood),
-        // The rabbit plans at every size the app offers.
-        Style::Julia => recipe::julia_piece(layers, d, gap, wood, "rabbit")
-            .unwrap_or_else(|| recipe::mandala_piece(layers, d, gap, wood)),
-        Style::Chladni => recipe::chladni_piece(layers, d, gap, wood),
-        Style::Ripple => recipe::ripple_piece(layers, d, gap, wood, 6),
-        Style::Shape => recipe::shape_piece(layers, d, gap, wood, None),
-        Style::Folk => recipe::folk_piece(layers, d, gap, wood, "lowicz")
-            .unwrap_or_else(|| recipe::shape_piece(layers, d, gap, wood, None)),
-        Style::Maze => recipe::maze_piece(layers, d, gap, wood),
-        Style::Quasicrystal => recipe::multigrid_piece(layers, d, gap, wood),
-        Style::Reaction => {
-            recipe::reaction_piece(layers, d, gap, wood, crate::reaction::Preset::Coral)
-        }
-        Style::Knot => recipe::knot_piece(layers, d, gap, wood),
-        Style::Tracery => recipe::tracery_piece(layers, d, gap, wood),
-        Style::Deco => recipe::deco_piece(layers, d, gap, wood),
-        Style::Hyperbolic => recipe::hyperbolic_piece(layers, d, gap, wood),
-        Style::Growth => recipe::growth_piece(layers, d, gap, wood),
-        Style::Isohedral => recipe::isohedral_piece(layers, d, gap, wood),
-        Style::RegionFill => recipe::regionfill_piece(layers, d, gap, wood),
-        Style::Kolam => recipe::kolam_piece(layers, d, gap, wood),
-        Style::Topo => recipe::topo_piece(layers, d, gap, wood),
-        Style::Lsystem => recipe::lsystem_piece(layers, d, gap, wood, crate::lsystem::Preset::Tree),
+/// A style's piece: `layers` layers in a circle `d` µm across, as `made`
+/// chose; a landscape fills the whole piece, `scene` µm wide and high (round
+/// when the height is 0). `None` for a photo, which needs its picture.
+fn styled(
+    style: Style,
+    layers: u32,
+    d: i32,
+    scene: (i32, i32),
+    wood: Wood,
+    made: &Choices,
+) -> Option<Piece> {
+    let pick = Chosen(made);
+    let plan = match style {
+        Style::Lace => recipe::lace(layers, d, wood, pick),
+        Style::Vortex => recipe::vortex(layers, d, wood, pick),
+        Style::Aligned => recipe::aligned(layers, d, wood, pick),
+        Style::Rosette => recipe::rosette(layers, d, wood, pick),
+        Style::Guilloche => recipe::guilloche(layers, d, wood, pick),
+        Style::Islamic => recipe::islamic(layers, d, wood, pick),
+        Style::Voronoi => recipe::voronoi(layers, d, wood, pick),
+        Style::Sunflower => recipe::sunflower(layers, d, wood, pick),
+        Style::Apollonian => recipe::apollonian(layers, d, wood, pick),
+        Style::Doyle => recipe::doyle(layers, wood, pick),
+        Style::Bokeh => recipe::bokeh(layers, wood, pick),
+        Style::Kumiko => recipe::kumiko(layers, d, wood, pick),
+        Style::Moire => recipe::moire(layers, d, wood, pick),
+        Style::Fractal => recipe::fractal(layers, d, wood, pick),
+        Style::OpArt => recipe::opart(d, wood, pick),
+        // The style's own set plans at every size the app offers; one of
+        // your own may not be in one piece.
+        Style::Julia => recipe::julia(layers, d, wood, pick)
+            .or_else(|| recipe::julia(layers, d, wood, Chosen::OWN))
+            .unwrap_or_else(|| recipe::lace(layers, d, wood, Chosen::OWN)),
+        Style::Chladni => recipe::chladni(layers, wood, pick),
+        Style::Ripple => recipe::ripple(layers, d, wood, pick),
+        Style::Shape => recipe::shape(layers, wood, pick),
+        Style::Folk => recipe::folk(layers, wood, pick),
+        Style::Maze => recipe::maze(layers, d, wood, pick),
+        Style::Quasicrystal => recipe::multigrid(layers, d, wood, pick),
+        Style::Reaction => recipe::reaction(layers, wood, pick),
+        Style::Knot => recipe::knot(layers, wood, pick),
+        Style::Tracery => recipe::tracery(layers, wood, pick),
+        Style::Deco => recipe::deco(layers, wood, pick),
+        Style::Hyperbolic => recipe::hyperbolic(layers, wood, pick),
+        Style::Growth => recipe::growth(layers, wood, pick),
+        Style::Isohedral => recipe::isohedral(layers, d, wood, pick),
+        Style::RegionFill => recipe::regionfill(layers, wood, pick),
+        Style::Kolam => recipe::kolam(layers, d, wood, pick),
+        Style::Topo => recipe::topo(layers, wood, None, pick),
+        Style::Lsystem => recipe::lsystem(layers, wood, pick),
+        Style::Ornament => return Some(recipe::ornament(d, wood, pick)),
         Style::Landscape => {
             let (w, h) = scene;
-            recipe::landscape_piece(layers, w, h, gap, wood, recipe::Scene::default())
+            let scene = recipe::Scene::chosen(pick);
+            return Some(recipe::landscape_piece(layers, w, h, GAP, wood, scene));
         }
         Style::Photo => return None,
-    })
+    };
+    let mut piece = recipe::piece_from(plan, d, GAP);
+    if style == Style::Topo {
+        piece.assembly = Assembly::Glued;
+    }
+    Some(piece)
 }
 
 /// The piece `r` describes, in `wood`: its style in its outline, then its
@@ -441,7 +452,7 @@ pub fn make(r: &Recipe, wood: Wood) -> Option<Piece> {
             None if r.rect => (d, size),
             None => (size, 0),
         };
-        let mut piece = styled(style, r.layers, d, scene, wood)?;
+        let mut piece = styled(style, r.layers, d, scene, wood, &r.choices)?;
         if let Some((points, w, h, regions)) = shape {
             // The frame hides the spacers on a layered piece (the
             // mandalas' rim).

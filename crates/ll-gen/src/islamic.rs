@@ -1,10 +1,11 @@
 //! `islamic`: Islamic star lace by the **Hankin method** (PLAN §4) on a
 //! tiling, clipped to a round piece.
 //!
-//! From the midpoint of every polygon edge two rays leave at the contact
-//! angle θ to the edge, one toward each end; the rays heading for the same
-//! corner meet, giving a star in every polygon, and the lines of neighbouring
-//! polygons cross at their shared edge midpoints. The strap lines become
+//! From the midpoint of every polygon edge (or where the circle inside the
+//! polygon touches it, if its edges are of several lengths) two rays leave at
+//! the contact angle θ to the edge, one toward each end; the rays heading for
+//! the same corner meet, giving a star in every polygon, and the lines of
+//! neighbouring polygons cross where they start. The strap lines become
 //! walls and the spaces between them holes, through the same arrangement and
 //! face filter as the web and rosette families, so every wall is `wall` wide.
 //!
@@ -188,6 +189,19 @@ impl Tiling {
             Self::ElongatedSquares => 12,
             Self::ElongatedTriangles => 16,
         }
+    }
+
+    /// Whether its tiles have edges of several lengths.
+    const fn uneven(self) -> bool {
+        matches!(
+            self,
+            Self::Deltoidal
+                | Self::Kisrhombille
+                | Self::Triakis
+                | Self::Tetrakis
+                | Self::Prismatic
+                | Self::Floret
+        )
     }
 
     /// The classic contact angle, millidegrees.
@@ -611,7 +625,7 @@ fn archimedean(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
     let s3 = libm::sqrt(3.0);
     let deg = |d: f64| d * PI / 180.0;
     let mut out = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut centres_seen = Places::default();
     let mut push = |p: Poly, out: &mut Vec<Poly>| {
         #[expect(clippy::cast_precision_loss, reason = "a polygon's vertex count")]
         let n = p.len() as f64;
@@ -619,7 +633,7 @@ fn archimedean(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
             p.iter().map(|v| v.0).sum::<f64>() / n,
             p.iter().map(|v| v.1).sum::<f64>() / n,
         );
-        if seen.insert((round(c.0 / 10.0), round(c.1 / 10.0), p.len())) {
+        if centres_seen.number(c) == out.len() {
             out.push(p);
         }
     };
@@ -773,6 +787,48 @@ fn archimedean(t: Tiling, a: f64, reach: f64) -> Vec<Poly> {
     out
 }
 
+/// Places that were worked out in more than one way, each known by a number.
+/// (Rounding them to a grid won't do to tell them: two results of one sum
+/// can fall either side of the line between two of its points, and a tile
+/// whose corners do goes missing.)
+#[derive(Default)]
+struct Places {
+    /// The places in each square, [`Places::NEAR`] and a hundred times that
+    /// across.
+    squares: std::collections::BTreeMap<(i32, i32), Vec<usize>>,
+    at: Vec<(f64, f64)>,
+}
+
+impl Places {
+    /// How far apart two of one place may be, µm.
+    const NEAR: f64 = 5.0;
+
+    /// The number of the place at `p`, a new one if nothing's there yet.
+    fn number(&mut self, p: (f64, f64)) -> usize {
+        let square = |x: f64, y: f64| {
+            let side = 100.0 * Self::NEAR;
+            (round(libm::floor(x / side)), round(libm::floor(y / side)))
+        };
+        let near = |q: &(f64, f64)| libm::hypot(q.0 - p.0, q.1 - p.1) < Self::NEAR;
+        let (from, to) = (
+            square(p.0 - Self::NEAR, p.1 - Self::NEAR),
+            square(p.0 + Self::NEAR, p.1 + Self::NEAR),
+        );
+        for x in from.0..=to.0 {
+            for y in from.1..=to.1 {
+                let here = self.squares.get(&(x, y)).into_iter().flatten();
+                if let Some(k) = here.copied().find(|k| near(&self.at[*k])) {
+                    return k;
+                }
+            }
+        }
+        self.at.push(p);
+        let k = self.at.len() - 1;
+        self.squares.entry(square(p.0, p.1)).or_default().push(k);
+        k
+    }
+}
+
 /// The polygons round a vertex: each one's centre and interior angle.
 type Ring = Vec<((f64, f64), f64)>;
 
@@ -780,7 +836,8 @@ type Ring = Vec<((f64, f64), f64)>;
 /// polygons go all the way round, its corners the polygons' centres in
 /// turn (the Laves tilings from the Archimedean).
 fn dual(polys: &[Poly]) -> Vec<Poly> {
-    let mut at: std::collections::BTreeMap<(i32, i32), Ring> = std::collections::BTreeMap::new();
+    let mut corners = Places::default();
+    let mut at: Vec<Ring> = Vec::new();
     for p in polys {
         #[expect(clippy::cast_precision_loss, reason = "a polygon's vertex count")]
         let n = p.len() as f64;
@@ -791,18 +848,19 @@ fn dual(polys: &[Poly]) -> Vec<Poly> {
         // The interior angle at each vertex, to tell a full ring.
         let inner = core::f64::consts::PI * (n - 2.0) / n;
         for v in p {
-            at.entry((round(v.0 / 10.0), round(v.1 / 10.0)))
-                .or_default()
-                .push((c, inner));
+            let k = corners.number(*v);
+            if k == at.len() {
+                at.push(Vec::new());
+            }
+            at[k].push((c, inner));
         }
     }
     let mut out = Vec::new();
-    for ((vx, vy), ring) in at {
+    for (v, ring) in corners.at.into_iter().zip(at) {
         let full: f64 = ring.iter().map(|r| r.1).sum();
         if (full - core::f64::consts::TAU).abs() > 1e-6 {
             continue;
         }
-        let v = (f64::from(vx) * 10.0, f64::from(vy) * 10.0);
         let mut cs: Vec<(f64, f64)> = ring.into_iter().map(|r| r.0).collect();
         cs.sort_by(|p, q| {
             libm::atan2(p.1 - v.1, p.0 - v.0).total_cmp(&libm::atan2(q.1 - v.1, q.0 - v.0))
@@ -859,11 +917,49 @@ fn cairo(a: f64, k: i32) -> Vec<Poly> {
     out
 }
 
-/// The Hankin strap segments of one polygon at contact angle `theta`.
 /// A strap segment, µm.
 type Strap = ((f64, f64), (f64, f64));
 
-fn hankin(p: &Poly, theta: f64, out: &mut Vec<Strap>) {
+/// Where the straps start on each edge of a tile, the edge from corner `k`
+/// on: its middle, or in a tile with edges of several lengths where the
+/// circle inside it touches it, so that two straps leaving for a corner are
+/// as far from it, and always meet. (From the middles they'd run past each
+/// other, some of them right out of the tile.) The dual of a tiling of
+/// regular polygons has such a circle in every tile, round the corner it's
+/// the tile of; and as its edges cross the polygons' in the middle, the
+/// tiles either side have it touch at the same place.
+fn starts(p: &Poly, inscribed: bool) -> Poly {
+    let n = p.len();
+    let double: f64 = (0..n)
+        .map(|k| p[k].0 * p[(k + 1) % n].1 - p[(k + 1) % n].0 * p[k].1)
+        .sum();
+    let long = |k: usize| {
+        let (a, b) = (p[k % n], p[(k + 1) % n]);
+        libm::hypot(b.0 - a.0, b.1 - a.1)
+    };
+    let radius = double.abs() / (0..n).map(long).sum::<f64>();
+    (0..n)
+        .map(|k| {
+            let (a, b) = (p[k], p[(k + 1) % n]);
+            let part = if inscribed {
+                let (before, l) = (p[(k + n - 1) % n], long(k));
+                let (ux, uy) = ((b.0 - a.0) / l, (b.1 - a.1) / l);
+                let w = long(k + n - 1);
+                let (wx, wy) = ((before.0 - a.0) / w, (before.1 - a.1) / w);
+                // tan(α/2) = sin α / (1 + cos α), α the corner's angle.
+                let half = (ux * wy - uy * wx).abs() / (1.0 + ux * wx + uy * wy);
+                radius / half / l
+            } else {
+                0.5
+            };
+            (a.0 + part * (b.0 - a.0), a.1 + part * (b.1 - a.1))
+        })
+        .collect()
+}
+
+/// The Hankin strap segments of one polygon at contact angle `theta`, from
+/// their `starts` on its edges.
+fn hankin(p: &Poly, starts: &Poly, theta: f64, out: &mut Vec<Strap>) {
     let n = p.len();
     let v = |k: usize| p[k % n];
     let rot = |d: (f64, f64), a: f64| {
@@ -877,8 +973,7 @@ fn hankin(p: &Poly, theta: f64, out: &mut Vec<Strap>) {
     for k in 0..n {
         // Edges k (v_k → v_k+1) and k+1 (v_k+1 → v_k+2) share corner v_k+1.
         let (a0, a1, a2) = (v(k), v(k + 1), v(k + 2));
-        let m0 = ((a0.0 + a1.0) / 2.0, (a0.1 + a1.1) / 2.0);
-        let m1 = ((a1.0 + a2.0) / 2.0, (a1.1 + a2.1) / 2.0);
+        let (m0, m1) = (starts[k], starts[(k + 1) % n]);
         // Vertices run counter-clockwise (angles increase): inward is to the
         // left of each edge's direction.
         let u = rot(unit((a1.0 - a0.0, a1.1 - a0.1)), theta);
@@ -887,7 +982,7 @@ fn hankin(p: &Poly, theta: f64, out: &mut Vec<Strap>) {
         let det = u.0 * (-w.1) - u.1 * (-w.0);
         if det.abs() < 1e-9 {
             // Collinear rays (squares at 45°): the strap runs straight from
-            // midpoint to midpoint.
+            // edge to edge.
             out.push((m0, m1));
             continue;
         }
@@ -914,9 +1009,9 @@ pub fn islamic(
         f64::from(spec.edge.max(1_000)),
         f64::from(r_out),
     ) {
-        hankin(&p, theta, &mut segs);
+        hankin(&p, &starts(&p, spec.tiling.uneven()), theta, &mut segs);
     }
-    // Each strap segment once (neighbours share midpoints, not segments);
+    // Each strap segment once (neighbours share its ends, not segments);
     // straps far outside the rim circle are dropped.
     let lim = f64::from(r_out) + f64::from(spec.edge);
     let mut paths = Vec::new();
@@ -931,8 +1026,19 @@ pub fn islamic(
     };
     ring(0, r_out, &mut paths);
     // With a window, a hub circle 6 mm outside it bounds the cells, so the
-    // cells next to the window keep a full wall to it.
-    let r_in = if spec.centre_hole > 0 {
+    // cells next to the window keep a full wall to it. It has to cross a
+    // strap, or it would fall out: within a star that's open wider than
+    // that, the star is the window.
+    let hub = f64::from(spec.centre_hole / 2 + HUB_RING);
+    let crosses = |(a, b): &((f64, f64), (f64, f64))| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let t = -(a.0 * dx + a.1 * dy) / (dx * dx + dy * dy).max(1.0);
+        let t = t.clamp(0.0, 1.0);
+        libm::hypot(a.0 + t * dx, a.1 + t * dy) < hub
+            && libm::hypot(a.0, a.1).max(libm::hypot(b.0, b.1)) > hub
+    };
+    let window = spec.centre_hole > 0 && segs.iter().any(crosses);
+    let r_in = if window {
         spec.centre_hole / 2 + HUB_RING
     } else {
         0
@@ -969,7 +1075,7 @@ pub fn islamic(
         .collect();
     let opened = open_faces(&cells, spec.wall, spec.corner, min_gap, HOLE_MIN, tol)?;
     let mut round_holes = Vec::new();
-    if spec.centre_hole > 0 {
+    if window {
         round_holes.push(circle(0, 0, spec.centre_hole, false));
     }
     if spec.hang_hole > 0 {
@@ -1316,6 +1422,90 @@ mod tests {
         };
         let n = check(&s);
         assert!(n > 10, "{n} holes around the window");
+    }
+
+    /// How much of a disc `spec` opens, mm².
+    fn open(spec: &IslamicSpec) -> i64 {
+        let (_, opened) = islamic(spec, 2_500, 10).unwrap();
+        ll_core::ops::total_area2(&opened.holes) / 2_000_000
+    }
+
+    #[test]
+    fn no_tile_goes_missing_at_a_round_size() {
+        // Corners found by rounding them to 10 µm were lost where they fell
+        // halfway, as on edges of a whole or half hundredth of a millimetre.
+        for (name, edges) in [
+            ("rhombille", [19_602, 19_605, 19_610]),
+            ("deltoidal", [17_303, 17_305, 17_310]),
+            ("kisrhombille", [8_403, 8_405, 8_410]),
+            ("triakis", [11_203, 11_205, 11_210]),
+            ("tetrakis", [9_803, 9_805, 9_810]),
+            ("prismatic", [14_003, 14_005, 14_010]),
+            ("floret", [19_603, 19_605, 19_610]),
+        ] {
+            let areas = edges.map(|edge| {
+                open(&IslamicSpec {
+                    diameter: 220_000,
+                    rim: 18_000,
+                    tiling: Tiling::parse(name).unwrap(),
+                    edge,
+                    angle_mdeg: Tiling::parse(name).unwrap().classic_mdeg(),
+                    ..IslamicSpec::star_160()
+                })
+            });
+            let most = areas.iter().max().unwrap() - areas.iter().min().unwrap();
+            assert!(most < 60, "{name}: {areas:?} mm² open");
+        }
+    }
+
+    #[test]
+    fn straps_stay_in_their_tile_at_every_angle() {
+        for name in Tiling::NAMES {
+            let tiling = Tiling::parse(name).unwrap();
+            let tiles = polygons(tiling, 10_000.0, 30_000.0);
+            for mdeg in [40_000, 55_000, tiling.classic_mdeg(), 70_000] {
+                let theta = f64::from(mdeg).to_radians() / 1_000.0;
+                for p in &tiles {
+                    let from = starts(p, tiling.uneven());
+                    let mut segs = Vec::new();
+                    hankin(p, &from, theta, &mut segs);
+                    // Inside, on the left of every edge.
+                    let n = p.len();
+                    for q in segs.iter().flat_map(|s| [s.0, s.1]) {
+                        let out = (0..n).any(|k| {
+                            let (a, b) = (p[k], p[(k + 1) % n]);
+                            let l = libm::hypot(b.0 - a.0, b.1 - a.1);
+                            let cross = (b.0 - a.0) * (q.1 - a.1) - (b.1 - a.1) * (q.0 - a.0);
+                            cross / l < -1.0
+                        });
+                        assert!(!out, "{name} at {mdeg}: {q:?} outside {p:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_star_open_wider_than_the_window_is_the_window() {
+        let mut swallowed = 0;
+        for name in Tiling::NAMES {
+            let tiling = Tiling::parse(name).unwrap();
+            for hole in [6_000, 14_000, 24_000] {
+                let spec = IslamicSpec {
+                    diameter: 240_000,
+                    rim: 18_000,
+                    tiling,
+                    edge: 22_000 * tiling.edge_tenths() / 10,
+                    centre_hole: hole,
+                    hang_hole: 0,
+                    ..IslamicSpec::star_160()
+                };
+                check(&spec);
+                let (round, _) = islamic(&spec, 2_500, 10).unwrap();
+                swallowed += usize::from(round.is_empty());
+            }
+        }
+        assert!((3..40).contains(&swallowed), "{swallowed} of 72");
     }
 
     #[test]

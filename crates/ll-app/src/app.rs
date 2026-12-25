@@ -56,6 +56,7 @@ mod map;
 mod new_piece;
 mod notices;
 mod palette;
+mod pattern;
 mod pictures;
 mod piece;
 mod prefs;
@@ -157,6 +158,7 @@ pub(super) fn document_of(piece: ll_model::project::Piece, name: &str) -> Docume
             name: name.to_owned(),
             piece: Arc::new(piece),
             recipe: None,
+            made: None,
             setup: Arc::new(JobSetup {
                 machine: ll_export::builtins::DEFAULT_MACHINE.to_owned(),
                 stock_by_layer: BTreeMap::new(),
@@ -230,6 +232,8 @@ pub(crate) struct App {
     seq: u64,
     gesture: Option<GestureId>,
     next_gesture: u64,
+    /// The gesture the last change was in.
+    changed_in: Option<GestureId>,
     /// What a new piece starts from, the styles to choose from, and, while
     /// its window is open, the piece itself (new_piece.rs).
     new: new_piece::New,
@@ -242,6 +246,8 @@ pub(crate) struct App {
     projects: home::Projects,
     /// The Subject window, while it's open.
     picker: Option<subject::Picker>,
+    /// Words of your own being typed for a choice under Pattern, by its key.
+    own_words: Option<(&'static str, String)>,
     /// The offcuts offered to the export in flight.
     export_offcuts: Vec<ll_model::offcut::Offcut>,
     export_dir: String,
@@ -410,6 +416,8 @@ impl App {
             seq: 0,
             gesture: None,
             next_gesture: 1,
+            changed_in: None,
+            own_words: None,
             new: new_piece::New::default(),
             gallery: gallery::Gallery::default(),
             preview: None,
@@ -1572,6 +1580,9 @@ impl App {
         match self.workspace {
             Workspace::Design => {
                 ui.section("Piece", true, |ui| self.piece_section(ui));
+                if self.has_choices() {
+                    ui.section("Pattern", true, |ui| self.pattern_section(ui));
+                }
                 ui.section("Wood and finish", true, |ui| self.wood_section(ui));
                 self.wall_hint(ui);
             }
@@ -1850,7 +1861,7 @@ mod tests {
     #[test]
     fn switching_to_a_hardwood_offers_thicker_walls() {
         let mut h = Harness::builder()
-            .with_size(Vec2::new(1600.0, 900.0))
+            .with_size(Vec2::new(1600.0, 1300.0))
             .build_eframe(|cc| {
                 let mut app = App::new(&cc.egui_ctx);
                 let doc = new_document(3, 160, Style::Lace, false, Wood::PLY);
@@ -2156,10 +2167,15 @@ mod tests {
             let made = app.doc.project.recipe.as_deref();
             let mut recipe = made.expect("made from its recipe").clone();
             recipe.layers = 7;
-            app.rebuild(recipe);
+            app.change_piece(&recipe, true);
         }
         shows(&mut h, "7 Front", "seven layers");
-        h.get_by_label("Undo").click();
+        // The copy went with the old layers, which it says.
+        assert!(
+            h.query_by_label_contains("as the style makes them again")
+                .is_some()
+        );
+        h.get_all_by_label("Undo").last().unwrap().click();
         shows(&mut h, "6 Front", "one undo step");
         // D: into the 3D view (its toolbar) and back to the 2D one.
         h.key_press(egui::Key::D);

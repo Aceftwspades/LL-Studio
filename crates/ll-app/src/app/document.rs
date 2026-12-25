@@ -432,6 +432,7 @@ impl App {
         self.canvas.forget();
         self.view3d.forget();
         self.gesture = None;
+        self.own_words = None;
         self.selected = o.doc.project.piece.layers.len().saturating_sub(1);
         self.hidden.clear();
         self.solo = None;
@@ -1522,6 +1523,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use ll_engine::key::Lod;
     use ll_gen::recipe::Wood;
+    use ll_model::again::Keep;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
@@ -1606,7 +1608,7 @@ mod tests {
             let recipe = h.state().doc.project.recipe.as_deref().cloned();
             let mut recipe = recipe.unwrap();
             style.id().clone_into(&mut recipe.style);
-            h.state_mut().rebuild(recipe);
+            h.state_mut().rebuild(&recipe, Keep::YOURS);
             until(h, "made again", |a| {
                 let now = a.doc.project.recipe.as_ref();
                 now.is_some_and(|r| r.style == style.id())
@@ -1621,7 +1623,7 @@ mod tests {
         let recipe = h.state().doc.project.recipe.as_deref().cloned();
         let mut recipe = recipe.unwrap();
         recipe.layers = 4;
-        h.state_mut().rebuild(recipe);
+        h.state_mut().rebuild(&recipe, Keep::YOURS);
         until(&mut h, "four layers", |a| {
             a.doc.project.piece.layers.len() == 4
         });
@@ -1875,7 +1877,7 @@ mod tests {
         let recipe = h.state().doc.project.recipe.as_deref().cloned();
         let mut recipe = recipe.expect("it's saved with what it was made from");
         recipe.layers = 4;
-        h.state_mut().rebuild(recipe);
+        h.state_mut().rebuild(&recipe, Keep::YOURS);
         until(&mut h, "made again", |a| {
             a.doc.project.piece.layers.len() == 4
         });

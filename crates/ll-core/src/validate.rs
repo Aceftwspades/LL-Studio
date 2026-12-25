@@ -99,12 +99,18 @@ pub fn connectivity(material: &[Shape]) -> Vec<Finding> {
 
 /// Advisory: walls thinner than `w` µm.
 pub fn min_width(material: &[Shape], w: i32, tol: i32) -> Result<Vec<Finding>, OpError> {
+    thin_walls(material, w, 500, tol)
+}
+
+/// Where the wood is thinner than `w`, in spots of at least `least`
+/// thousandths of (`w`/2)² (under that they're corners).
+fn thin_walls(material: &[Shape], w: i32, least: i64, tol: i32) -> Result<Vec<Finding>, OpError> {
     let half = w / 2;
     let opened = offset(&offset(material, -half, tol)?, half, tol)?;
     let thin = boolean(material, &opened, Bool::Difference)?;
     regions(
         &thin,
-        i64::from(half) * i64::from(half) / 2,
+        i64::from(half) * i64::from(half) * least / 1_000,
         tol,
         IssueCode::ThinWall,
     )
@@ -116,8 +122,13 @@ pub fn min_width(material: &[Shape], w: i32, tol: i32) -> Result<Vec<Finding>, O
 ///
 /// Opening with an ellipse (semi-axes a·w/2 along the grain, w/2 across) is
 /// exactly a circular opening of radius w/2 in coordinates shrunk by 1/a
-/// along the grain, so the material is scaled, checked with
-/// [`min_width`], and the findings are mapped back.
+/// along the grain, so the material is scaled, checked as [`min_width`]
+/// does, and the findings are mapped back.
+///
+/// There the round end of a wall across the grain comes to a blunt point the
+/// circle can't fill, though the wall is wide enough: half an ellipse less
+/// half the circle at most, π/2·(a − 1) of (w/2)² for a wall that's just as
+/// wide as it must be. Only spots larger than that count.
 pub fn min_width_grain(
     material: &[Shape],
     w: i32,
@@ -150,7 +161,8 @@ pub fn min_width_grain(
                 .collect()
         })
         .collect();
-    Ok(min_width(&scaled, w, tol)?
+    let ends = 1_571 * (a - 1_000) / 1_000;
+    Ok(thin_walls(&scaled, w, 500 + ends, tol)?
         .into_iter()
         .map(|f| Finding {
             at: map(f.at, &grow),
@@ -552,6 +564,43 @@ mod tests {
         let codes: Vec<IssueCode> = f.iter().map(|x| x.code).collect();
         assert_eq!(codes, vec![IssueCode::GlueArea, IssueCode::GlueReach]);
         assert!(f[1].at.x > 100_000, "the far end is reported");
+    }
+
+    #[test]
+    fn a_round_end_isnt_a_thin_wall_in_hardwood() {
+        // A wall from the frame into a hole, `w` wide with a round end,
+        // across the grain.
+        let sheet = |w: i32| {
+            let r = w / 2;
+            let mut wall = vec![Point::new(-r, 30_000), Point::new(-r, 0)];
+            wall.extend((1..24).map(|k| {
+                let a = core::f64::consts::PI * (1.0 + f64::from(k) / 24.0);
+                #[expect(clippy::cast_possible_truncation, reason = "test points")]
+                let at = |v: f64| libm::round(v * f64::from(r)) as i32;
+                Point::new(at(libm::cos(a)), at(libm::sin(a)))
+            }));
+            wall.extend([Point::new(r, 0), Point::new(r, 30_000)]);
+            let hole = vec![vec![
+                Point::new(-20_000, -20_000),
+                Point::new(20_000, -20_000),
+                Point::new(20_000, 20_000),
+                Point::new(-20_000, 20_000),
+            ]];
+            let frame = vec![vec![
+                Point::new(-30_000, -30_000),
+                Point::new(30_000, -30_000),
+                Point::new(30_000, 30_000),
+                Point::new(-30_000, 30_000),
+            ]];
+            let cut = boolean(&[hole], &[vec![wall]], Bool::Difference).unwrap();
+            boolean(&[frame], &cut, Bool::Difference).unwrap()
+        };
+        for (grain, just) in [(1_500, 3_000), (2_250, 4_500)] {
+            let found = |w: i32| min_width_grain(&sheet(w), 2_000, grain, true, 10).unwrap();
+            assert_eq!(found(just + 50), []);
+            assert_eq!(found(just + 200), []);
+            assert_eq!(found(just - 200).len(), 1, "{grain}: a wall too thin");
+        }
     }
 
     #[test]

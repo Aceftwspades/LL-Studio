@@ -469,9 +469,10 @@ mod tests {
     use ll_gen::recipe::Wood;
     use ll_model::profiles::LaserSoftware;
 
+    /// Tall enough for all of the Design panel.
     fn editor(size: i32) -> Harness<'static, App> {
         let mut h = Harness::builder()
-            .with_size(egui::vec2(1_440.0, 900.0))
+            .with_size(egui::vec2(1_440.0, 1_300.0))
             .build_eframe(move |cc| {
                 let mut app = App::new(&cc.egui_ctx);
                 let doc = new_document(3, size, Style::Lace, false, Wood::PLY);

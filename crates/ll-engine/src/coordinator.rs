@@ -803,6 +803,7 @@ mod tests {
             name: "Stack".into(),
             piece: Arc::new(stack_piece(gap)),
             recipe: None,
+            made: None,
             setup: Arc::new(JobSetup {
                 machine: "a20".into(),
                 stock_by_layer: BTreeMap::new(),

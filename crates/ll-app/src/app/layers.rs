@@ -5,8 +5,9 @@
 //! plain words and within what the pattern can take.
 
 use super::notices::Do;
+use super::pattern::shown;
 use super::{App, place_word};
-use crate::controls::{Controls, IconButton, Tone, hover, number};
+use crate::controls::{BESIDE, Controls, IconButton, Tone, hover, known_by, number};
 use crate::icon::Icon;
 use crate::theme::{self, colors};
 use eframe::egui;
@@ -16,9 +17,10 @@ use egui::{
 };
 use ll_engine::coordinator::Msg;
 use ll_engine::document::GestureId;
-use ll_gen::family::Setting;
+use ll_gen::family::{Setting, by_chance};
 use ll_gen::words::{self, Unit, Words};
-use ll_model::edit::Edit;
+use ll_model::again::Since;
+use ll_model::edit::{Edit, Part};
 use ll_model::ids::{ElementPath, LayerId, PathSeg};
 use ll_model::issue::Severity;
 use ll_model::project::{Band, Layer, LockTarget, ParamKey, ParamValue};
@@ -326,6 +328,10 @@ impl App {
             x = r.right() + 7.0;
             found.push(count(many, what));
         }
+        let since = self.doc.project.since_made(layer);
+        if since != Since::Made {
+            p.circle_filled(pos2(x + 4.0, y - 9.0), 3.5, ink(c.accent[0]));
+        }
         let room = (tools.left() - left - 4.0).max(20.0);
         let words = WidgetText::from(egui::RichText::new(&pattern).small());
         let galley = words.into_galley(ui, Some(TextWrapMode::Truncate), room, TextStyle::Small);
@@ -336,6 +342,11 @@ impl App {
         if !found.is_empty() {
             about.push_str(&format!("\n{} (see Checks below)", found.join(", ")));
         }
+        about.push_str(match since {
+            Since::Made => "",
+            Since::Changed => "\nChanged by you: it stays so when the piece is made again",
+            Since::Added => "\nAdded by you: it stays when the piece is made again",
+        });
         if n > 1 {
             about.push_str("\nDrag it to another place in the stack");
         }
@@ -454,7 +465,12 @@ impl App {
 
     /// The selected layer's patterns and their settings.
     fn inspector(&mut self, ui: &mut Ui, i: usize, n: usize, layer: &Arc<Layer>) {
-        ui.heading(format!("Layer {} · {}", i + 1, place_word(i, n)));
+        let changed = self.doc.project.since_made(layer) == Since::Changed;
+        let part = changed.then_some(Part::Layer);
+        let what = format!("layer {}", i + 1);
+        self.with_way_back(ui, (layer.id, "layer"), (part, &what), |_, ui| {
+            ui.heading(format!("Layer {} · {}", i + 1, place_word(i, n)));
+        });
         if layer.bands.is_empty() {
             ui.weak("No pattern: the piece's whole shape, uncut.");
             return;
@@ -503,33 +519,59 @@ impl App {
             .iter()
             .any(|(_, list)| list.iter().any(|(f, _)| *f == band.family));
         let family = band.family.as_str();
+        // As the recipe made it, where it did.
+        let made = self.doc.project.made_layer(layer).and_then(|l| {
+            let own = l.bands.iter().find(|b| b.id == band.id);
+            own.cloned()
+        });
+        let part = made.as_ref().and_then(|w| {
+            if w.family != band.family {
+                Some(Part::Band(band.id))
+            } else if w.seed != band.seed {
+                Some(Part::Draw(band.id))
+            } else {
+                None
+            }
+        });
         ui.add_space(2.0);
-        if offered {
-            ui.row("Pattern", |ui, id| {
-                let button = 26.0 + ui.spacing().item_spacing.x;
-                ui.spacing_mut().combo_width -= button;
-                if let Some(to) = pattern_picker(ui, id, band) {
-                    self.send_edit(Edit::SetFamily {
-                        layer,
-                        band: band.id,
-                        family: to.to_owned(),
-                    });
-                }
-                self.reroll(ui, layer, band);
-            });
-        } else {
-            ui.horizontal(|ui| {
-                ui.label(theme::strong(words::family(family).unwrap_or(family)));
-                if family != "window" && family != "imported" {
-                    self.reroll(ui, layer, band);
-                }
-            });
-        }
+        let known = (layer, (band.id.get(), "its pattern".to_owned()));
+        self.with_way_back(ui, known, (part, "its pattern"), |app, ui| {
+            if offered {
+                ui.row("Pattern", |ui, id| {
+                    if by_chance(family) {
+                        let button = 26.0 + ui.spacing().item_spacing.x;
+                        ui.spacing_mut().combo_width -= button;
+                    }
+                    if let Some(to) = pattern_picker(ui, id, band) {
+                        app.send_edit(Edit::SetFamily {
+                            layer,
+                            band: band.id,
+                            family: to.to_owned(),
+                        });
+                    }
+                    app.reroll(ui, layer, band);
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(theme::strong(words::family(family).unwrap_or(family)));
+                    app.reroll(ui, layer, band);
+                });
+            }
+        });
+        let made = made.filter(|w| w.family == band.family);
         for Setting { key, value, range } in self.band_settings(band) {
             let Some(words) = words::setting(family, &key.0) else {
                 continue;
             };
-            if let Some(v) = self.setting_row(ui, family, &key, &value, range, &words) {
+            let yours = made
+                .as_ref()
+                .is_some_and(|w| w.params.get(&key) != band.params.get(&key));
+            let part = yours.then(|| Part::Setting(band.id, key.clone()));
+            let known = (layer, (band.id.get(), key.0.clone()));
+            let to = self.with_way_back(ui, known, (part, words.name), |app, ui| {
+                app.setting_row(ui, family, &key, &value, range, &words)
+            });
+            if let Some(v) = to {
                 self.send_edit(Edit::SetParam {
                     layer,
                     band: band.id,
@@ -538,6 +580,53 @@ impl App {
                 });
             }
         }
+    }
+
+    /// Lays `add` out, and at its right end, where `part` of the layer was
+    /// changed by hand, a button that puts it back as the recipe made it.
+    /// `what` names it; `known` tells it from everything else in the layer.
+    fn with_way_back<R>(
+        &mut self,
+        ui: &mut Ui,
+        (layer, known): (LayerId, impl std::hash::Hash + std::fmt::Debug),
+        (part, what): (Option<Part>, &str),
+        add: impl FnOnce(&mut Self, &mut Ui) -> R,
+    ) -> R {
+        let side = BESIDE + 8.0;
+        let right = ui.max_rect().right();
+        known_by(ui, (layer.get(), known), |ui| {
+            // A control that's being dragged keeps its width: the button
+            // waits for the end of the drag.
+            let id = ui.scope_id().with("way back");
+            let held = ui.input(|i| i.pointer.any_down());
+            let before = ui.data(|d| d.get_temp::<bool>(id));
+            let room = before.filter(|_| held).unwrap_or(part.is_some());
+            ui.data_mut(|d| d.insert_temp(id, room));
+            let got = ui.scope(|ui| {
+                if room {
+                    let less = side + ui.spacing().item_spacing.x;
+                    ui.set_max_width(ui.available_width() - less);
+                }
+                add(self, ui)
+            });
+            if let Some(part) = part.filter(|_| room) {
+                let tall = ui.spacing().interact_size.y;
+                let line = got.response.rect;
+                // A row's label and box are at the top of what may be more.
+                let mid = line.top() + line.height().min(tall) / 2.0;
+                let at = Rect::from_center_size(pos2(right - side / 2.0, mid), vec2(side, tall));
+                let name = format!("Put back {what}");
+                let b = IconButton::new(Icon::ARROW_COUNTER_CLOCKWISE, &name)
+                    .small()
+                    .color(colors(ui).accent[0]);
+                let about = "Changed by you. Click to put it back as the recipe made it";
+                let mut end = ui.new_child(UiBuilder::new().id_salt("button").max_rect(at));
+                if end.add(b).on_hover_text(about).clicked() {
+                    self.send_edit(Edit::PutBack { layer, part });
+                }
+            }
+            got.inner
+        })
     }
 
     /// Each setting of `band` with the value it has now, what's the
@@ -580,14 +669,13 @@ impl App {
         })
     }
 
-    /// Another draw of the same pattern.
+    /// Another draw of the same pattern, where chance draws it.
     fn reroll(&mut self, ui: &mut Ui, layer: LayerId, band: &Band) {
-        if ui
-            .add(IconButton::new(Icon::DICE_FIVE, "Re-roll"))
-            .on_hover_text(
-                "Re-roll: the same settings, another draw (for a pattern with chance in it)",
-            )
-            .clicked()
+        if by_chance(&band.family)
+            && ui
+                .add(IconButton::new(Icon::DICE_FIVE, "Re-roll"))
+                .on_hover_text("Re-roll: the same settings, another draw")
+                .clicked()
         {
             self.send_edit(Edit::RerollBand {
                 layer,
@@ -616,18 +704,12 @@ impl App {
                     .then_some(ParamValue::Int(if on { most } else { off }))
             }
             ParamValue::Int(v) => {
-                let (per, suffix) = match words.unit {
-                    Unit::Angle => (1_000.0, "°"),
-                    Unit::Percent => (10.0, " %"),
-                    Unit::Decimal => (1_000.0, ""),
-                    _ => (1.0, ""),
-                };
-                let to = self.number(ui, words, (*v, range), per, suffix)?;
+                let to = self.number(ui, words, (*v, range), shown(words.unit))?;
                 Some(ParamValue::Int(to))
             }
             ParamValue::Len(um) => {
                 let now = i64::from(um.get());
-                let to = self.number(ui, words, (now, range), 1_000.0, " mm")?;
+                let to = self.number(ui, words, (now, range), shown(Unit::Length))?;
                 Um::new_checked(to).ok().map(ParamValue::Len)
             }
             ParamValue::Bool(b) => {
@@ -679,12 +761,11 @@ impl App {
         ui: &mut Ui,
         words: &Words,
         now: (i64, Option<(i64, i64)>),
-        per: f64,
-        suffix: &str,
+        shown: (f64, &str),
     ) -> Option<i64> {
         ui.row(words.name, |ui, id| {
             ui.spacing_mut().interact_size.x = ui.available_width();
-            self.number_box(ui, id, words.about, now, (per, suffix))
+            self.number_box(ui, id, words.about, now, shown)
         })
     }
 
@@ -910,5 +991,127 @@ mod tests {
         for (i, y) in [(3, 20.0), (3, 60.0), (2, 60.0), (2, 100.0), (0, 170.0)] {
             assert_eq!(landing(&rows, i, y).0, i, "layer {i} at {y}");
         }
+    }
+
+    use crate::app::testing::{Window, click, piece_window, type_in, until};
+    use crate::app::{Style, um};
+    use egui::{Key, Modifiers, Role};
+    use egui_kittest::kittest::Queryable as _;
+    use ll_model::project::Project;
+    use ll_model::recipe::Recipe;
+
+    fn open(style: Style) -> Window {
+        piece_window(Recipe::new(style.id(), 4, um(200_000)))
+    }
+
+    fn project(h: &Window) -> Arc<Project> {
+        Arc::clone(&h.state().doc.project)
+    }
+
+    /// The number called `name` in the selected layer.
+    fn number_in(h: &Window, layer: usize, key: &str) -> i64 {
+        let p = project(h);
+        let band = &p.piece.layers[layer].bands[0];
+        band.params[&ParamKey(key.to_owned())].number().unwrap()
+    }
+
+    /// The box that's dragged narrows and gets its way back only once it's
+    /// let go: a drag from the recipe's own number goes all the way.
+    #[test]
+    fn a_setting_can_be_dragged_from_where_the_recipe_had_it() {
+        let mut h = open(Style::Lace);
+        let was = project(&h);
+        let front = was.piece.layers.len() - 1;
+        let before = number_in(&h, front, "hub");
+        let centre = |h: &Window| h.get_by_role_and_label(Role::SpinButton, "Centre").rect();
+        let (at, wide) = (centre(&h).center(), centre(&h).width());
+        h.drag_at(at);
+        h.run_steps(1);
+        let mut seen = vec![before];
+        for k in 1..=30_u8 {
+            h.hover_at(pos2(at.x - 2.0 * f32::from(k), at.y));
+            h.run_steps(2);
+            std::thread::sleep(std::time::Duration::from_millis(4));
+            seen.push(number_in(&h, front, "hub"));
+        }
+        assert!(
+            (centre(&h).width() - wide).abs() < 0.5,
+            "it keeps its width"
+        );
+        assert!(h.query_by_label("Put back Centre").is_none());
+        let far = pos2(at.x - 60.0, at.y);
+        h.drop_at(far);
+        h.run_steps(3);
+        until(&mut h, "let go", |a| a.doc.project.made.is_some());
+        seen.dedup();
+        assert!(seen.len() > 8, "it followed the pointer: {seen:?}");
+        assert!(centre(&h).width() < wide - 20.0);
+        assert!(h.query_by_label("Put back Centre").is_some());
+        // The whole drag is one undo step.
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        until(&mut h, "undone", |a| a.doc.project == was);
+        assert!(h.query_by_label("Put back Centre").is_none());
+    }
+
+    #[test]
+    fn what_you_changed_is_marked_and_can_be_put_back() {
+        let mut h = open(Style::Lace);
+        let was = project(&h);
+        type_in(&mut h, "Walls", "4");
+        type_in(&mut h, "Rim", "22");
+        until(&mut h, "two changes", |a| {
+            let p = &a.doc.project;
+            let front = p.piece.layers.last().unwrap();
+            p.since_made(front) == Since::Changed && front.bands[0] != was.piece.layers[3].bands[0]
+        });
+        h.run_steps(3);
+        // One of them.
+        click(&mut h, "Put back Walls");
+        until(&mut h, "the walls", |a| {
+            let b = &a.doc.project.piece.layers[3].bands[0];
+            let was = &was.piece.layers[3].bands[0];
+            let wall = ParamKey("wall".to_owned());
+            b.params.get(&wall) == was.params.get(&wall)
+        });
+        assert!(h.query_by_label("Put back Walls").is_none());
+        assert_eq!(number_in(&h, 3, "rim"), 22_000);
+        // Another pattern, back to the recipe's.
+        h.state_mut().send_edit(Edit::SetFamily {
+            layer: was.piece.layers[3].id,
+            band: was.piece.layers[3].bands[0].id,
+            family: "voronoi".to_owned(),
+        });
+        until(&mut h, "cells", |a| {
+            a.doc.project.piece.layers[3].bands[0].family == "voronoi"
+        });
+        assert!(h.query_by_label("Re-roll").is_some(), "drawn by chance");
+        click(&mut h, "Put back its pattern");
+        until(&mut h, "the web", |a| {
+            a.doc.project.piece.layers[3].bands[0].family == "web"
+        });
+        assert!(h.query_by_label("Re-roll").is_none(), "no chance in a web");
+        // All of it at once.
+        type_in(&mut h, "Rim", "24");
+        until(&mut h, "changed", |a| {
+            let front = &a.doc.project.piece.layers[3];
+            front.bands[0].params[&ParamKey("rim".to_owned())].number() == Some(24_000)
+        });
+        click(&mut h, "Put back layer 4");
+        until(&mut h, "as it was made", |a| {
+            a.doc.project.piece == was.piece && a.doc.project.made.is_none()
+        });
+    }
+
+    /// Another draw is a change of its own, and can be put back too.
+    #[test]
+    fn a_reroll_can_be_put_back() {
+        let mut h = open(Style::Voronoi);
+        let was = project(&h);
+        click(&mut h, "Re-roll");
+        until(&mut h, "another draw", |a| a.doc.project.piece != was.piece);
+        click(&mut h, "Put back its pattern");
+        until(&mut h, "the first draw", |a| {
+            a.doc.project.piece == was.piece
+        });
     }
 }

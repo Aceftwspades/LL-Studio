@@ -28,6 +28,18 @@ pub enum ParamValue {
     Text(String),
 }
 
+impl ParamValue {
+    /// Its number: a count, an angle in millidegrees, a length in µm.
+    #[must_use]
+    pub fn number(&self) -> Option<i64> {
+        match self {
+            Self::Int(v) => Some(*v),
+            Self::Len(v) => Some(i64::from(v.get())),
+            Self::Bool(_) | Self::Text(_) => None,
+        }
+    }
+}
+
 /// What kind of piece (UI word: piece type).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Form {
@@ -500,6 +512,11 @@ pub struct Project {
     /// not written when there's none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<Arc<crate::recipe::Recipe>>,
+    /// The design as the recipe made it, where its layers have been changed
+    /// by hand since: what differs is yours, and stays when it's made again
+    /// ([`crate::again`]). Not written when nothing does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Arc<Piece>>,
     /// Machine and stock.
     pub setup: Arc<JobSetup>,
 }

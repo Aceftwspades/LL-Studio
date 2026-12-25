@@ -12,7 +12,8 @@
 //! - **Cut clean:** walls are bands `wall` wide with round ends; the rings
 //!   are spaced so a passage (a ring's width less a wall) is at least
 //!   `min_gap` and a wall's worth more, and a cell's arc at least a ring's
-//!   width.
+//!   width. The inner ring has few enough cells for a gate of `min_gap` from
+//!   one of them to the open centre.
 
 use ll_core::geom::Point;
 use ll_core::ops::{Bool, OpError, Shape, boolean};
@@ -98,7 +99,10 @@ fn ray_band(a: f64, r0: f64, r1: f64, w: f64) -> Vec<Shape> {
 /// The cells per ring, innermost first, for rings `width` apart from
 /// radius `centre`: each the inner count, or twice it once its cells would
 /// be twice a ring's width along the arc.
-fn counts(spec: &Spec, width: f64) -> Vec<u32> {
+fn counts(spec: &Spec, width: f64, min_gap: i32) -> Vec<u32> {
+    // The most cells with a gate wide enough between two walls' round ends.
+    let across = f64::from(spec.wall + min_gap) / f64::from(2 * spec.centre);
+    let gates = (core::f64::consts::PI / libm::asin(across.min(1.0))).floor();
     let mut out = Vec::new();
     let mut n = 0_u32;
     for k in 0..spec.rings {
@@ -110,7 +114,7 @@ fn counts(spec: &Spec, width: f64) -> Vec<u32> {
                 clippy::cast_sign_loss,
                 reason = "a handful"
             )]
-            let first = (around / width).floor().max(4.0) as u32;
+            let first = (around / width).floor().max(4.0).min(gates).max(3.0) as u32;
             n = first;
         } else if around / f64::from(n) >= 2.0 * width {
             n *= 2;
@@ -132,7 +136,7 @@ pub fn holes(spec: &Spec, min_gap: i32) -> Result<Vec<Shape>, String> {
     if spec.rings == 0 || width < wall + f64::from(min_gap) + wall / 2.0 || spec.centre <= 0 {
         return Err("the maze's rings are too close for a passage and a wall: fewer rings or a larger piece".to_owned());
     }
-    let n = counts(spec, width);
+    let n = counts(spec, width, min_gap);
     // Cells: (ring, index); id = offset[ring] + index.
     let mut offset = vec![0_usize];
     for c in &n {
@@ -265,10 +269,35 @@ mod tests {
         // Too many rings for the room is said.
         assert!(holes(&Spec { rings: 40, ..spec }, 2_500).is_err());
         // The counts double outward.
-        let c = counts(&spec, 8_500.0);
+        let c = counts(&spec, 8_500.0, 2_500);
         assert!(
             c.windows(2).all(|w| w[1] == w[0] || w[1] == 2 * w[0]),
             "{c:?}"
         );
+    }
+
+    #[test]
+    fn a_small_maze_has_a_gate_to_its_centre() {
+        // Ply, walnut and oak: the wall and the gap each needs.
+        for (wall, gap) in [(2_500, 2_500), (3_500, 2_500), (4_700, 2_800)] {
+            for radius in [27_000, 30_750, 42_000] {
+                for seed in 0..12 {
+                    let spec = Spec {
+                        radius,
+                        centre: 6_000,
+                        rings: 2,
+                        wall,
+                        seed,
+                    };
+                    let h = holes(&spec, gap).unwrap_or_else(|e| unreachable!("{e}"));
+                    let rim = disc_n(f64::from(radius) + 18_000.0);
+                    let wood = boolean(&[rim], &h, Bool::Difference)
+                        .unwrap_or_else(|e| unreachable!("{e}"));
+                    let narrow = ll_core::validate::min_gap(&wood, gap, 10)
+                        .unwrap_or_else(|e| unreachable!("{e}"));
+                    assert_eq!(narrow, [], "{spec:?}");
+                }
+            }
+        }
     }
 }
