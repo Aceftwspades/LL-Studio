@@ -5,8 +5,9 @@
 //! i_triangle. M2c: [`extrude`], a layer as a watertight slab for the 3D
 //! preview (PLAN §9.1); [`bent`], a flat panel bent round a lamp shade;
 //! [`sphere`], a bulb. M4: [`solid`], slab stacks as closed meshes for
-//! printing.
+//! printing. M12: [`face`], a layer with what's burnt into it.
 
+pub mod face;
 pub mod solid;
 
 use i_triangle::i_overlay::i_float::int::point::IntPoint;
@@ -102,7 +103,7 @@ pub struct Slab {
     pub vertices: Vec<Vertex>,
     /// The caps' triangles (the top's; the bottom's with `cap_n` added).
     pub cap: Vec<u32>,
-    /// Vertices per cap.
+    /// Vertices per cap; 0 when there's no bottom cap ([`face::laid`]).
     pub cap_n: u32,
     /// The walls' triangles.
     pub walls: Vec<u32>,
@@ -110,15 +111,17 @@ pub struct Slab {
 
 impl Slab {
     /// Every triangle as one counter-clockwise list: the top cap, the
-    /// bottom cap (offset and reversed), the walls.
+    /// bottom cap if there's one (offset and reversed), the walls.
     #[must_use]
     pub fn indices(&self) -> Vec<u32> {
         let mut out = self.cap.clone();
-        out.extend(
-            self.cap
-                .chunks_exact(3)
-                .flat_map(|t| [t[0] + self.cap_n, t[2] + self.cap_n, t[1] + self.cap_n]),
-        );
+        if self.cap_n > 0 {
+            out.extend(
+                self.cap
+                    .chunks_exact(3)
+                    .flat_map(|t| [t[0] + self.cap_n, t[2] + self.cap_n, t[1] + self.cap_n]),
+            );
+        }
         out.extend_from_slice(&self.walls);
         out
     }
@@ -126,8 +129,29 @@ impl Slab {
     /// Triangles in all.
     #[must_use]
     pub fn triangles(&self) -> usize {
-        self.cap.len() * 2 / 3 + self.walls.len() / 3
+        let caps = if self.cap_n > 0 { 2 } else { 1 };
+        (self.cap.len() * caps + self.walls.len()) / 3
     }
+}
+
+/// `m`'s triangles counter-clockwise seen from in front once y is flipped to
+/// point up (they can be wound either way).
+fn face_up(m: &Mesh2D) -> Vec<u32> {
+    let mut cap = Vec::with_capacity(m.indices.len());
+    for t in m.indices.chunks_exact(3) {
+        let at = |i: u32| {
+            let [x, y] = m.vertices[usize::try_from(i).unwrap_or(0)];
+            (i64::from(x), -i64::from(y))
+        };
+        let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
+        let cross = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+        if cross >= 0 {
+            cap.extend_from_slice(&[t[0], t[1], t[2]]);
+        } else {
+            cap.extend_from_slice(&[t[0], t[2], t[1]]);
+        }
+    }
+    cap
 }
 
 /// `m` (µm, y down as in the cut files) extruded into a slab from
@@ -150,19 +174,7 @@ pub fn extrude(m: &Mesh2D, z_bottom: f32, thickness: f32) -> Slab {
             }
         }));
     }
-    // The top's triangles counter-clockwise seen from +z (y is flipped, so
-    // each is checked).
-    let mut cap = Vec::with_capacity(m.indices.len());
-    for t in m.indices.chunks_exact(3) {
-        let at = |i: u32| mm(m.vertices[usize::try_from(i).unwrap_or(0)]);
-        let (a, b, c) = (at(t[0]), at(t[1]), at(t[2]));
-        let cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-        if cross >= 0.0 {
-            cap.extend_from_slice(&[t[0], t[1], t[2]]);
-        } else {
-            cap.extend_from_slice(&[t[0], t[2], t[1]]);
-        }
-    }
+    let cap = face_up(m);
     // Boundary edges: used by one triangle only, kept in that triangle's
     // direction (the material on their left).
     let mut count = std::collections::BTreeMap::<(u32, u32), (u32, u32, u32)>::new();

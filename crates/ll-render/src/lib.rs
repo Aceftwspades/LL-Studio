@@ -52,6 +52,11 @@ const WALL_GAP: f32 = 0.8;
 pub enum Finish {
     /// Wood: grain on its faces, char on its cut walls.
     Wood,
+    /// Wood where the laser has scored or engraved it ([`burnt`]; the colour
+    /// is the wood's own). A layer's marks: a face lying on the layer's
+    /// ([`ll_mesh::face::laid`]), given after the layers. They cast no
+    /// shadow.
+    Burnt,
     /// Opal acrylic (a backlit piece's diffuser).
     Acrylic,
     /// A plain colour (printed parts, hardware).
@@ -63,7 +68,7 @@ pub enum Finish {
 impl Finish {
     fn code(self) -> f32 {
         match self {
-            Self::Wood => 0.0,
+            Self::Wood | Self::Burnt => 0.0,
             Self::Acrylic => 1.0,
             Self::Plain => 2.0,
             Self::Emissive => 4.0,
@@ -670,11 +675,15 @@ impl Renderer {
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
         let mut woods = BTreeMap::<[u32; 3], [f32; 3]>::new();
         for i in &order {
-            let color = match i.finish {
-                Finish::Wood => *woods
-                    .entry(i.color.map(f32::to_bits))
-                    .or_insert_with(|| look::reflecting(i.color)),
+            let own = match i.finish {
+                Finish::Burnt => burnt(i.color),
                 _ => i.color,
+            };
+            let color = match i.finish {
+                Finish::Wood | Finish::Burnt => *woods
+                    .entry(own.map(f32::to_bits))
+                    .or_insert_with(|| look::reflecting(own)),
+                _ => own,
             };
             #[expect(clippy::cast_precision_loss, reason = "a layer index")]
             let layer = i.layer.map_or(-1.0, |l| l as f32);
@@ -689,9 +698,9 @@ impl Renderer {
                 i.finish.code(),
                 i.grain[0],
                 i.grain[1],
-                i.color[0],
-                i.color[1],
-                i.color[2],
+                own[0],
+                own[1],
+                own[2],
             ]);
             for v in &meshes[i.mesh].vertices {
                 for k in 0..3 {
@@ -1125,10 +1134,12 @@ impl Renderer {
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("ll-render"),
         });
-        let draw = |pass: &mut wgpu::RenderPass<'_>| {
+        let draw = |pass: &mut wgpu::RenderPass<'_>, marks: bool| {
             pass.set_vertex_buffer(1, scene.instances.slice(..));
             for m in &scene.meshes {
-                if m.instances.is_empty() {
+                // A layer's marks have a face and nothing behind it.
+                let mark = m.cap_n == 0;
+                if m.instances.is_empty() || (mark && !marks) {
                     continue;
                 }
                 pass.set_vertex_buffer(0, m.vertices.slice(..));
@@ -1136,10 +1147,13 @@ impl Renderer {
                 // The top cap, the bottom cap (the same list, the bottom's
                 // vertices), the walls.
                 pass.draw_indexed(0..m.cap, 0, m.instances.clone());
-                pass.draw_indexed(0..m.cap, m.cap_n, m.instances.clone());
+                if !mark {
+                    pass.draw_indexed(0..m.cap, m.cap_n, m.instances.clone());
+                }
                 pass.draw_indexed(m.cap..m.cap + m.walls, 0, m.instances.clone());
             }
         };
+        let solid = |pass: &mut wgpu::RenderPass<'_>| draw(pass, false);
         if shadow {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ll-render shadow"),
@@ -1158,10 +1172,10 @@ impl Renderer {
             });
             pass.set_pipeline(&self.shadow_pipe);
             pass.set_bind_group(0, &self.shadow_bind, &[]);
-            draw(&mut pass);
+            solid(&mut pass);
         }
         if shadow && let Some(g) = &self.bulb {
-            self.kit.encode(&mut enc, g, &self.shadow_bind, &draw);
+            self.kit.encode(&mut enc, g, &self.shadow_bind, &solid);
         }
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1204,7 +1218,7 @@ impl Renderer {
                 pass.set_index_buffer(scene.wall.2.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..scene.wall.3, 0, 0..1);
             }
-            draw(&mut pass);
+            draw(&mut pass, true);
         }
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1516,6 +1530,13 @@ pub fn stained(tone: [f32; 3], strength: f32) -> [f32; 3] {
     [0, 1, 2].map(|i| tone[i] * (1.0 - k) + stain[i] * k)
 }
 
+/// Wood of this `color` where the laser has scored or engraved it.
+#[must_use]
+pub fn burnt(color: [f32; 3]) -> [f32; 3] {
+    let left = [0.22, 0.15, 0.10];
+    [0, 1, 2].map(|i| color[i] * left[i])
+}
+
 /// A device without a window (stills from the command line, tests): the
 /// best adapter there is, `None` without one.
 #[must_use]
@@ -1699,6 +1720,64 @@ mod tests {
 
     // Straight on, 1.48 px a mm: the hole's edges are at x ≈ 116 and 204
     // on the middle row.
+
+    /// What's burnt into a layer is browner than its wood, changes nothing
+    /// beside it, goes where its layer goes and is hidden with it.
+    #[test]
+    fn a_mark_lies_on_its_layer() {
+        let Some((mut r, device, queue)) = stack(3.0) else {
+            return; // no GPU here
+        };
+        let wood = [0.62, 0.43, 0.25];
+        let part = |mesh, x, z, layer, finish| Instance {
+            mesh,
+            at: [x, 0.0, z],
+            color: wood,
+            layer: Some(layer),
+            finish,
+            grain: [40.0, 50.0],
+        };
+        let slabs = [
+            ll_mesh::extrude(&plate(50_000, 1), 0.0, 3.0),
+            ll_mesh::extrude(&plate(50_000, 30_000), 0.0, 3.0),
+            ll_mesh::face::laid(&plate(6_000, 1), 3.0 + ll_mesh::face::LIFT),
+        ];
+        let plain = [
+            part(0, 0.0, 0.0, 0, Finish::Wood),
+            part(1, 0.0, 9.0, 1, Finish::Wood),
+        ];
+        // On the back layer in the middle of the hole, and on the front
+        // one's right (4 and 36 mm in from its edges).
+        let marks = [
+            part(2, 0.0, 0.0, 0, Finish::Burnt),
+            part(2, 40.0, 9.0, 1, Finish::Burnt),
+        ];
+        let mut shot = |parts: &[Instance], view: &View| {
+            r.set_scene(&device, &queue, &slabs, parts);
+            assert!(r.render(&device, &queue, [320, 240], view).is_some());
+            r.read_rgba(&device, &queue).expect("the read-back failed")
+        };
+        let all = [&plain[..], &marks].concat();
+        let (was, is) = (shot(&plain, &STRAIGHT_ON), shot(&all, &STRAIGHT_ON));
+        for x in [160, 219] {
+            let (a, b) = (at(&was, x, 120), at(&is, x, 120));
+            assert!(lum(b) * 3 < lum(a) * 2, "at {x}: {a:?}, {b:?}");
+            assert!(b[0] > b[2], "brown: {b:?}");
+        }
+        let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(p, q)| p.abs_diff(q) <= 3);
+        for (x, y) in [(140, 120), (180, 120), (160, 140), (219, 90), (100, 120)] {
+            let (a, b) = (at(&was, x, y), at(&is, x, y));
+            assert!(near(a, b), "at {x}, {y}: {a:?}, {b:?}");
+        }
+        // Only the front layer: the back's marks go with the back.
+        let solo = View {
+            solo: Some(1),
+            ..STRAIGHT_ON
+        };
+        let (was, is) = (shot(&plain, &solo), shot(&all, &solo));
+        assert!(near(at(&was, 160, 120), at(&is, 160, 120)));
+        assert!(!near(at(&was, 219, 120), at(&is, 219, 120)));
+    }
 
     /// Where the light falls on it, a wood has the colour the flat view
     /// paints it in.

@@ -262,3 +262,11 @@ says why it matters and what to report. Remove an item once it's answered.
     your thumb can tell whether that's too much or too little. Say too
     whether the bars spoil the picture: the ones on the front layer can't
     hide.
+36. **What the laser burns (M12).** On the next Mac build, open a piece and
+    try the three back textures (Design, Back texture), then look at a
+    Celtic knot: you should see dots, lines and crossings appear at once,
+    in Stack and in 3D. If you have an offcut of ply to spare, cut a small
+    round piece (120 mm, 2 layers, glued, Halftone) and hold it beside the
+    screen: say whether the brown on screen is about the brown on the
+    board, and whether a scored line is as wide as it's drawn (0.3 mm). A
+    photo of the two side by side is worth more than words here.

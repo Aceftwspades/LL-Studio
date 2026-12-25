@@ -19,7 +19,7 @@ use eframe::egui;
 use eframe::egui_wgpu::wgpu;
 use egui::{Color32, Rect, Vec2, pos2};
 use ll_engine::key::Lod;
-use ll_engine::pipeline::{Evaluator, Profiles, Up};
+use ll_engine::pipeline::{Evaluator, Profiles};
 use ll_engine::stock::{Board, Stock};
 use ll_gen::recipe::Wood;
 use ll_mesh::Mesh2D;
@@ -43,7 +43,7 @@ const DESIGNS: usize = 32;
 /// It's drawn this many times larger, then averaged down.
 const FINE: u32 = 2;
 /// How pictures are drawn: another number, and they're all made again.
-const LOOK: &[u8] = b"1";
+const LOOK: &[u8] = b"2";
 /// What a style's picture shows: layers, and mm across.
 const STYLE: (u32, i32) = (5, 260);
 /// The PNG text that says what the piece is.
@@ -600,12 +600,8 @@ fn draw(
     } else {
         None
     };
-    let layers = e
-        .layers
-        .iter()
-        .map(|l| l.mesh.as_ref().map_or(&none, Up::mesh));
     let meshes: Vec<&Mesh2D> = core::iter::once(outline.as_ref().unwrap_or(&none))
-        .chain(layers)
+        .chain(front::faces(&e))
         .collect();
     let (least, most) = bounds(&meshes)?;
     let size = [most[0] - least[0], most[1] - least[1]];
@@ -618,6 +614,7 @@ fn draw(
     let front = Front {
         outline: 0,
         back: 1,
+        burnt: 1 + e.layers.len(),
         tones,
         grains: &grains,
     };

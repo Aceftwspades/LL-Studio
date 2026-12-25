@@ -45,7 +45,7 @@ Tags:
 |---|---|---|
 | `ll-model` | pure | project/piece/layer/band types, all 7 profile schemas, `Issue*`, `Edit`/`Intent` (+ pure `apply`), units, ids, estimates (structs filled by others), **canonical encoding** (`canon.rs`), **RNG** (`rng.rs`), **format constants** (`format.rs`) |
 | `ll-core` | pure | int geometry, arrangement (snap rounding, faces), offsets, composition C0–C4, classify/clean, finalize (refit/simplify/snap), validators, quantisation |
-| `ll-mesh` | pure, **wgpu-free** | triangulation (i_triangle, **from M1** for the canvas), extrusion (M2c), slab mesher + bed splitting (M4). Used by render *and* print |
+| `ll-mesh` | pure, **wgpu-free** | triangulation (i_triangle, **from M1** for the canvas), a layer's face with what's burnt into it (`face.rs`, M12), extrusion (M2c), slab mesher + bed splitting (M4). Used by render *and* print |
 | `ll-gen` | pure | emitters, families, composer, symmetry, construction (rims, spokes, jigs, registration pins, labels), nesting |
 | `ll-export` | pure (produces bytes) | SVG writer + linter, laser-software adapters, assembly sheet (HTML), BOM aggregation, **built-in profiles embedded with `include_str!`** |
 | `ll-print` | pure (produces bytes) | print catalogue, print DFM, 3MF/STL/GLB bytes (M4) |
@@ -172,7 +172,7 @@ Layer index grows toward the **front**; `i+1` is in front of `i`.
 | S11 | Glue | layer pair (i, i+1) | S7(i), S7(i+1) (S1 not needed: the squeeze, reach and share are constants in its key) | glue zones + issues | background | ✓ | per pair |
 | S12 | Nest | stack | all S7, stock (with grain axis), S1 | sheets (rotation 0/180° only on grain-directional stock, so grain angles are known before nesting) + fit issues | background | ✓ | per iteration |
 | S13 | Export | stack | S12, S7, **the complete Full-LOD issue set** (below), acks, adapter | file bytes (via `ll-export`) + **writer/linter issues on the final bytes** | background | ✗ | per file |
-| S14 | Mesh2D | layer | S7 | triangulated canvas mesh (`Arc`) | interactive | **pin** | per layer |
+| S14 | Mesh2D | layer | S7, and S11(i) when the glue's places are engraved | the layer to draw (`ll_mesh::face::Face`, `Arc`): its wood, and what's burnt into it (engraved areas, scored lines 0.3 mm wide), each triangulated | interactive | **pin** | per layer |
 | S15 | Thumbs | item | per kind: layer → S14; sheet → S7 + S12; pictures of whole pieces, the variations' and the earlier designs' too, are the app's: §10 | small RGBA | background | ✓ | per item |
 
 - **Stage inputs and keys come from one struct:**
@@ -313,6 +313,7 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
 ## 9. Canvas rendering (ADR-0002)
 - **Normal path from M2a:**
   - Layer meshes (S14) are uploaded **once** to persistent wgpu buffers (`ll_render::flat::Flat::set_meshes`) and drawn into an off-screen picture that egui shows as a native texture.
+  - **What's scored or engraved** is a mesh of its own on its layer (`Skin::Burnt`, in 3D `Finish::Burnt`): the wood's colour browned (`ll_render::burnt`), hidden by whatever hides the layer, and throwing no shadow. In 3D it's a face 0.1 mm above the wood (`ll_mesh::face::laid`).
   - Pan and zoom only change a uniform and a few numbers per item, and the picture is drawn again only when something in it changed.
   - The small pictures in the layer list come from the same meshes and the same renderer.
   - **The window's device is for the window's thread.** Before its surface changes size, wgpu waits for that device to come to rest, and gives up if another thread hands it work meanwhile [✓ source, wgpu-core 30 `surface_configure`]. The makers of small pictures (§10) have one of their own (`ll_render::apart`). In a finished build a refused call is noted and told (`App.undrawn`); while developing it panics.

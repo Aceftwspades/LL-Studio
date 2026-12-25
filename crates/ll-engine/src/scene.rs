@@ -25,6 +25,7 @@ use crate::export::{FENCE_WIDTH, FRAME_LIP, frame_rings};
 use crate::pipeline::{spacer_centres, spacer_disc};
 use ll_core::flatten::{area2, flatten};
 use ll_core::ops::{Bool, Shape, boolean, offset};
+use ll_mesh::face::{Face, LIFT, laid};
 use ll_model::project::{Assembly, Piece};
 
 /// What a part is (its colour and material in the renderer).
@@ -763,6 +764,18 @@ pub struct Drawn {
     pub slabs: Vec<ll_mesh::Slab>,
     /// Every part.
     pub parts: Vec<DrawnPart>,
+    /// What's burnt into the layers that have anything scored or engraved,
+    /// each lying on its layer's face, with its layer's place and role.
+    pub burnt: Vec<DrawnPart>,
+}
+
+impl Drawn {
+    /// Everything there is to draw, in the order it's drawn: the parts, then
+    /// what's burnt into the layers (`true`).
+    pub fn all(&self) -> impl Iterator<Item = (&DrawnPart, bool)> {
+        let burnt = self.burnt.iter().map(|q| (q, true));
+        self.parts.iter().map(|q| (q, false)).chain(burnt)
+    }
 }
 
 /// One part to draw, in the renderer's frame (mm, y up).
@@ -778,38 +791,51 @@ pub struct DrawnPart {
     pub grain: [f32; 2],
 }
 
-/// `scene`'s parts as slabs, the art layers from `layer_meshes` (their
-/// evaluated meshes; a missing one is left out).
+/// `scene`'s parts as slabs, the art layers from `faces` (as they're
+/// evaluated; a missing one is left out).
 #[must_use]
-pub fn drawn(scene: &Scene, layer_meshes: &[Option<&ll_mesh::Mesh2D>]) -> Drawn {
+pub fn drawn(scene: &Scene, faces: &[Option<&Face>]) -> Drawn {
     let mut out = Drawn::default();
     let mut made = std::collections::BTreeMap::<(usize, i32), usize>::new();
     #[expect(clippy::cast_precision_loss, reason = "µm to mm, well within f32")]
     let mm = |v: i32| v as f32 / 1_000.0;
     for part in &scene.parts {
         let key = (part.outline, part.thick);
+        let face = match &scene.outlines[part.outline] {
+            Outline::Layer(i) => match faces.get(*i).copied().flatten() {
+                Some(f) => Some(f),
+                None => continue,
+            },
+            Outline::Shapes(_) => None,
+        };
         let slab = if let Some(&k) = made.get(&key) {
             k
         } else {
-            let mesh = match &scene.outlines[part.outline] {
-                Outline::Layer(i) => match layer_meshes.get(*i).copied().flatten() {
-                    Some(m) => m.clone(),
-                    None => continue,
-                },
-                Outline::Shapes(s) => ll_mesh::triangulate(s),
+            let slab = match (&scene.outlines[part.outline], face) {
+                (_, Some(f)) => ll_mesh::extrude(&f.wood, 0.0, mm(part.thick)),
+                (Outline::Shapes(s), None) => {
+                    ll_mesh::extrude(&ll_mesh::triangulate(s), 0.0, mm(part.thick))
+                }
+                (Outline::Layer(_), None) => continue,
             };
-            out.slabs.push(ll_mesh::extrude(&mesh, 0.0, mm(part.thick)));
+            out.slabs.push(slab);
             made.insert(key, out.slabs.len() - 1);
             out.slabs.len() - 1
         };
         // The layer plane's y points down (as in the cut files); the slabs'
         // y points up.
-        out.parts.push(DrawnPart {
+        let placed = DrawnPart {
             slab,
             at: [mm(part.at.0), -mm(part.at.1), mm(part.z)],
             role: part.role,
             grain: [mm(part.grain.0), -mm(part.grain.1)],
-        });
+        };
+        out.parts.push(placed);
+        if let Some(f) = face.filter(|f| f.burnt.triangles() > 0) {
+            out.slabs.push(laid(&f.burnt, mm(part.thick) + LIFT));
+            let slab = out.slabs.len() - 1;
+            out.burnt.push(DrawnPart { slab, ..placed });
+        }
     }
     out
 }
@@ -985,12 +1011,21 @@ mod tests {
         let gap = Um::new_checked(6_000).unwrap();
         let p = piece(3, Assembly::Spaced { gap });
         let s = scene(&p, 3_000, (304_800, 304_800));
-        // Stand-in layer meshes: a 10 mm square each.
+        // Stand-in layers: a 10 mm square each, with something burnt into
+        // the second.
         let sq = ll_mesh::Mesh2D {
             vertices: vec![[0, 0], [10_000, 0], [10_000, 10_000], [0, 10_000]],
             indices: vec![0, 1, 2, 0, 2, 3],
         };
-        let d = drawn(&s, &[Some(&sq), Some(&sq), None]);
+        let plain = Face {
+            wood: sq.clone(),
+            burnt: ll_mesh::Mesh2D::default(),
+        };
+        let marked = Face {
+            burnt: sq,
+            ..plain.clone()
+        };
+        let d = drawn(&s, &[Some(&plain), Some(&marked), None]);
         // Two layers drawn (the third has no mesh), 2 gaps × 4 × 2 spacers.
         let layers = d
             .parts
@@ -1002,11 +1037,22 @@ mod tests {
             d.parts.iter().filter(|q| q.role == Role::Spacer).count(),
             16
         );
-        // One slab per layer drawn and one spacer disc for all 16.
-        assert_eq!(d.slabs.len(), 3);
+        // One slab per layer drawn, one spacer disc for all 16 and what's
+        // burnt into the second.
+        assert_eq!(d.slabs.len(), 4);
         // The second layer's back face at 3 + 6 mm.
         let second = d.parts.iter().find(|q| q.role == Role::Layer(1)).unwrap();
         assert!((second.at[2] - 9.0).abs() < 1e-6);
+        // Its marks go where it goes, on its front face, and are no part.
+        let [marks] = d.burnt[..] else {
+            panic!("{:?}", d.burnt);
+        };
+        assert_eq!((marks.at, marks.grain), (second.at, second.grain));
+        assert_eq!(marks.role, Role::Layer(1));
+        assert_eq!(d.all().count(), d.parts.len() + 1);
+        assert_eq!(d.all().last(), Some((&marks, true)));
+        let up = |v: &ll_mesh::Vertex| v.p[2] > 3.0 && v.p[2] < 3.2;
+        assert!(d.slabs[marks.slab].vertices.iter().all(up));
         // Its grain origin: its place in the plan, y flipped like the rest.
         let planned = s.parts.iter().find(|q| q.role == Role::Layer(1)).unwrap();
         #[expect(clippy::cast_precision_loss, reason = "a test")]

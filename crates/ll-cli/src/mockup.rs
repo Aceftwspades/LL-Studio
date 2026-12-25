@@ -7,9 +7,10 @@
 
 use crate::piece::Rules;
 use ll_engine::key::Lod;
-use ll_engine::pipeline::Evaluator;
+use ll_engine::pipeline::{Evaluator, Up};
 use ll_engine::scene::{Role, drawn, scene_woods};
 use ll_engine::stock::Stock;
+use ll_mesh::face::Face;
 use ll_model::profiles::MaterialProfile;
 use ll_model::project::{JobSetup, Piece};
 use ll_render::{Finish, Instance, View};
@@ -191,7 +192,8 @@ const CHAR: [f32; 3] = [0.035, 0.022, 0.014];
 
 /// `drawn`'s parts as a GLB: one mesh per slab and colour, caps in the
 /// part's colour and walls charred where the laser cut them (wood), the
-/// part's own colour otherwise; metres, y up, the front toward +z.
+/// part's own colour otherwise, and what's burnt into the layers as parts of
+/// its own; metres, y up, the front toward +z.
 fn glb_of(d: &ll_engine::scene::Drawn, instances: &[Instance]) -> Result<Vec<u8>, String> {
     use ll_print::glb::{Material, Mesh, Node, glb};
     use std::collections::BTreeMap;
@@ -202,6 +204,7 @@ fn glb_of(d: &ll_engine::scene::Drawn, instances: &[Instance]) -> Result<Vec<u8>
         let kind = match finish {
             Finish::Wood => 0,
             Finish::Acrylic => 1,
+            Finish::Burnt => 3,
             _ => 2,
         };
         *mat_of.entry((key(c), kind)).or_insert_with(|| {
@@ -209,6 +212,7 @@ fn glb_of(d: &ll_engine::scene::Drawn, instances: &[Instance]) -> Result<Vec<u8>
                 0 if c == CHAR => ("char", 0.95),
                 0 => ("wood", 0.8),
                 1 => ("acrylic", 0.3),
+                3 => ("burnt wood", 0.95),
                 _ => ("pla", 0.5),
             };
             materials.push(Material {
@@ -222,8 +226,13 @@ fn glb_of(d: &ll_engine::scene::Drawn, instances: &[Instance]) -> Result<Vec<u8>
     let mut meshes: Vec<Mesh> = Vec::new();
     let mut mesh_of = BTreeMap::<(usize, usize, usize), usize>::new();
     let mut nodes = Vec::with_capacity(instances.len());
-    for (k, (q, inst)) in d.parts.iter().zip(instances).enumerate() {
-        let cap = material(inst.color, inst.finish);
+    for (k, ((q, burnt), inst)) in d.all().zip(instances).enumerate() {
+        let color = if burnt {
+            ll_render::burnt(inst.color)
+        } else {
+            inst.color
+        };
+        let cap = material(color, inst.finish);
         let wall = match inst.finish {
             Finish::Wood => material(CHAR, Finish::Wood),
             _ => cap,
@@ -231,7 +240,7 @@ fn glb_of(d: &ll_engine::scene::Drawn, instances: &[Instance]) -> Result<Vec<u8>
         let slab = &d.slabs[q.slab];
         let m = *mesh_of.entry((q.slab, cap, wall)).or_insert_with(|| {
             let all = slab.indices();
-            let caps = slab.cap.len() * 2;
+            let caps = all.len() - slab.walls.len();
             let mut primitives = vec![(all[..caps].to_vec(), cap)];
             if all.len() > caps {
                 primitives.push((all[caps..].to_vec(), wall));
@@ -249,6 +258,7 @@ fn glb_of(d: &ll_engine::scene::Drawn, instances: &[Instance]) -> Result<Vec<u8>
             meshes.len() - 1
         });
         let name = match q.role {
+            Role::Layer(i) if burnt => format!("layer {}, burnt", i + 1),
             Role::Layer(i) => format!("layer {}", i + 1),
             Role::Diffuser => "diffuser".to_owned(),
             Role::Comb => format!("comb {k}"),
@@ -342,14 +352,14 @@ pub(crate) fn run(o: &Options) -> Result<(Made, Vec<String>), String> {
         .with_meshes()
         .evaluate(&piece, &profiles, Lod::Full)
         .map_err(|e| e.to_string())?;
-    let meshes: Vec<Option<&ll_mesh::Mesh2D>> = eval
+    let faces: Vec<Option<&Face>> = eval
         .layers
         .iter()
-        .map(|l| l.mesh.as_ref().map(ll_engine::pipeline::Up::mesh))
+        .map(|l| l.mesh.as_ref().map(Up::face))
         .collect();
     let n = piece.layers.len();
     let sc = scene_woods(&piece, o.thickness, o.stock, stock.of_layer());
-    let d = drawn(&sc, &meshes);
+    let d = drawn(&sc, &faces);
     let tones = tones(&stock);
     let tone = tones[0];
     let stain = stock.strengths();
@@ -357,14 +367,13 @@ pub(crate) fn run(o: &Options) -> Result<(Made, Vec<String>), String> {
     let lights = ll_engine::scene::lights(&piece, o.thickness, o.stock);
     let night = o.view.night;
     let instances: Vec<Instance> = d
-        .parts
-        .iter()
-        .map(|q| {
+        .all()
+        .map(|(q, burnt)| {
             let (color, layer, finish) = match q.role {
                 Role::Layer(i) => (
                     ll_render::stained(tones[stock.of_layer()[i]], stain[i]),
                     u32::try_from(i).ok(),
-                    Finish::Wood,
+                    if burnt { Finish::Burnt } else { Finish::Wood },
                 ),
                 // A forward ring's band glows at night, lit from inside.
                 Role::Diffuser if night && lights.band => (

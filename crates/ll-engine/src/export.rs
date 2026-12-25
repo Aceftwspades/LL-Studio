@@ -1943,6 +1943,62 @@ fn back_material(
     Ok(Some(boolean(&outer, &holes, Bool::Difference)?))
 }
 
+/// Where the hanger plates go on the back panel, `back` (scored on it): at
+/// the top, moved down until it's inside.
+fn hanger_place(piece: &Piece, back: &[Shape]) -> Result<Vec<Contour>, EvalError> {
+    let (hw, hh) = (HANGER.0 / 2, HANGER.1 / 2);
+    let mut y = -piece.outline.size().1 / 2 + FENCE_WIDTH / 2 + hh;
+    let mark = loop {
+        let m = vec![rect_shape(-hw, y - hh, hw, y + hh)];
+        let inside = boolean(&m, back, Bool::Intersect)?;
+        if total_area2(&inside) >= total_area2(&m) || y > 0 {
+            break m;
+        }
+        y += 2_000;
+    };
+    let ring = |r: &Vec<Point>| refit(r, true, TOL_FULL);
+    Ok(mark.iter().flatten().filter_map(ring).collect())
+}
+
+/// Hold-down marks in the corners of a layer's box, outside the layer and
+/// the ring cut round it with the release kerf `ring`, if it has one. Round
+/// parts only: a rectangle's box has no waste corners.
+fn beside(piece: &Piece, ring: Option<i32>) -> Vec<Contour> {
+    if !matches!(piece.outline, Outline::Circle { .. }) {
+        return Vec::new();
+    }
+    let room = ring.map_or(0, |kerf| kerf + FENCE_WIDTH);
+    hold_down_marks(piece.outline.size().0 / 2 + room)
+}
+
+/// What's scored on a sheet besides the layers' own marks, to show it, about
+/// the middle of the part's box: the hold-down marks beside each layer, and
+/// where the hanger goes on the back panel. As in [`export_sheets_woods`];
+/// `kr` is the release kerf.
+pub fn part_marks(
+    piece: &Piece,
+    stock: (i32, i32),
+    thickness: i32,
+    kr: i32,
+) -> Result<Vec<(PartKind, Vec<Contour>)>, EvalError> {
+    let n = piece.layers.len();
+    let frame = frame_rings(piece, stock, thickness).is_some();
+    let fence = fenced(piece, stock);
+    let mut out: Vec<(PartKind, Vec<Contour>)> = (0..n)
+        .map(|i| {
+            let ring = ringed(fence, frame, i, n).then_some(kr);
+            (PartKind::Layer(i), beside(piece, ring))
+        })
+        .collect();
+    let screwed = !frame && crate::frame_print::screwed_back(piece, stock, thickness);
+    if (frame_back(piece, frame) || screwed)
+        && let Some(back) = back_material(piece, stock, thickness, screwed)?
+    {
+        out.push((PartKind::FrameBack, hanger_place(piece, &back)?));
+    }
+    Ok(out)
+}
+
 /// What the parts of a sheet plan look like, to show it: every kind but the
 /// layers (their own meshes are their shapes), as material about the middle
 /// of the part's box. [`PartKind::Fence`]`(0)` stands for the ring cut
@@ -2697,24 +2753,9 @@ pub fn export_sheets_woods(
         let Some(outer) = back_material(piece, stock, s.thickness, screwed)? else {
             return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
         };
-        let (hw, hh) = (HANGER.0 / 2, HANGER.1 / 2);
-        let mut y = -h / 2 + FENCE_WIDTH / 2 + hh;
-        let mark = loop {
-            let m = vec![rect_shape(-hw, y - hh, hw, y + hh)];
-            let inside = boolean(&m, &outer, Bool::Intersect)?;
-            if total_area2(&inside) >= total_area2(&m) || y > 0 {
-                break m;
-            }
-            y += 2_000;
-        };
-        let marks: Vec<Contour> = mark
-            .iter()
-            .flatten()
-            .filter_map(|r| refit(r, true, TOL_FULL))
-            .collect();
         (
             emit(&outer, s.kerf)?,
-            marks,
+            hanger_place(piece, &outer)?,
             [
                 emit(&hanger_plate(0)?, s.kerf)?,
                 emit(&hanger_plate(1)?, s.kerf)?,
@@ -2781,12 +2822,7 @@ pub fn export_sheets_woods(
                         release.extend(place(&ring_for(kerf, kr)?, at));
                         parts.push(PartKind::Fence(*i));
                     }
-                    // Hold-down marks in the box corners, outside the part
-                    // (round parts: a rectangle's box has no waste corners).
-                    if round {
-                        let outer = w / 2 + if fenced_here { kr + FENCE_WIDTH } else { 0 };
-                        score.extend(place(&hold_down_marks(outer), at));
-                    }
+                    score.extend(place(&beside(piece, fenced_here.then_some(kr)), at));
                 }
                 PartKind::Fence(_) => {}
                 PartKind::FrameRing | PartKind::FrameLip => {
@@ -2903,7 +2939,6 @@ pub fn export_copies(
         return Ok(Err(NestBlocked::Gate(vec![Blocked::Outline])));
     };
     let (w, h) = piece.outline.size();
-    let round = matches!(piece.outline, Outline::Circle { .. });
     let s = eval.setup;
     let placed = match plan_copies(piece, stock, copies) {
         Ok(p) => p,
@@ -2911,21 +2946,18 @@ pub fn export_copies(
     };
     let wr = layer.written.written();
     let (c, r) = emit(&wr.material, s.kerf)?;
-    let marks = if round {
-        hold_down_marks(w / 2)
-    } else {
-        Vec::new()
-    };
+    let (engraved, marks) = (face_engrave(layer), beside(piece, None));
     let sheets = placed.iter().map(|p| p.sheet).max().map_or(0, |m| m + 1);
     let mut out = Vec::with_capacity(sheets);
     for sheet in 0..sheets {
-        let (mut score, mut cut, mut release, mut parts) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut engrave, mut score, mut cut, mut release, mut parts) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for p in placed.iter().filter(|p| p.sheet == sheet) {
             let at = (p.x + w / 2, p.y + h / 2);
             parts.push(PartKind::Layer(0));
             cut.extend(place(&c, at));
             release.extend(place(&r, at));
+            engrave.extend(place(&engraved, at));
             score.extend(place(&wr.score, at));
             score.extend(place(&marks, at));
         }
@@ -2935,11 +2967,16 @@ pub fn export_copies(
             HEAT_RECENT,
         );
         let release: Vec<Contour> = release.into_iter().map(corner_start).collect();
-        let paths = [(Op::Score, score), (Op::Cut, cut), (Op::Release, release)]
-            .into_iter()
-            .filter(|(_, c)| !c.is_empty())
-            .map(|(op, contours)| PathItem { op, contours })
-            .collect();
+        let paths = [
+            (Op::Engrave, engrave),
+            (Op::Score, score),
+            (Op::Cut, cut),
+            (Op::Release, release),
+        ]
+        .into_iter()
+        .filter(|(_, c)| !c.is_empty())
+        .map(|(op, contours)| PathItem { op, contours })
+        .collect();
         let on: Vec<(i32, i32, i32, i32)> = placed
             .iter()
             .filter(|p| p.sheet == sheet)
@@ -3625,10 +3662,9 @@ mod nested_tests {
         assert!(crate::jig::jig_corners(&p, stock, 3_000).unwrap().is_none());
     }
 
-    /// Every part a plan places has a shape to show it by, about the middle
-    /// of its box and as big as the box less its room for the kerf.
-    #[test]
-    fn every_planned_part_has_its_shape() {
+    /// Pieces that have every kind of part between them, each with the sheet
+    /// it's cut from.
+    fn pieces_with_every_part() -> [(Piece, (i32, i32)); 5] {
         let big = (304_800, 304_800);
         let mut framed = stack_piece(6_000);
         framed.make.frame = true;
@@ -3645,17 +3681,92 @@ mod nested_tests {
             h: um(120_000),
             r: um(5_000),
         };
+        [
+            (stack_piece(6_000), big),
+            (framed, big),
+            (fenced.clone(), big),
+            (fenced, tight(d, d)),
+            (corners, tight(100_000, 120_000)),
+        ]
+    }
+
+    /// What the views show as scored on a sheet is what its cut file scores.
+    #[test]
+    fn what_is_shown_as_scored_is_what_the_sheets_score() {
+        let mut on_back = 0;
+        for (p, stock) in pieces_with_every_part() {
+            let e = Evaluator::new(64 << 20)
+                .evaluate(&p, profiles(), Lod::Full)
+                .unwrap();
+            let acks = e.issues.iter().map(|i| i.id).collect();
+            let sheets = export_sheets(&p, &e, &acks, stock).unwrap().unwrap();
+            let words = |sheet: usize, c: &Contour| format!("{sheet}: {c:?}");
+            let mut cut: Vec<String> = Vec::new();
+            for (k, sheet) in sheets.iter().enumerate() {
+                let scored = sheet.doc.paths.iter().filter(|q| q.op == Op::Score);
+                cut.extend(scored.flat_map(|q| &q.contours).map(|c| words(k, c)));
+            }
+            let marks = part_marks(&p, stock, 3_000, e.setup.kerf_release).unwrap();
+            let mut shown = Vec::new();
+            for q in plan_sheets(&p, 3_000, stock).unwrap() {
+                let at = (q.x + q.w / 2, q.y + q.h / 2);
+                let mut its = |all: &[Contour]| {
+                    shown.extend(place(all, at).iter().map(|c| words(q.sheet, c)));
+                };
+                if let PartKind::Layer(i) = q.kind {
+                    its(&e.layers[i].written.written().score);
+                }
+                if let Some((_, m)) = marks.iter().find(|(k, _)| *k == q.kind) {
+                    its(m);
+                    on_back += usize::from(q.kind == PartKind::FrameBack);
+                }
+            }
+            cut.sort();
+            shown.sort();
+            assert!(!cut.is_empty());
+            assert!(cut == shown, "{} scored, {} shown", cut.len(), shown.len());
+        }
+        assert!(on_back > 0, "no hanger's place");
+    }
+
+    /// A single layer keeps what's engraved on it, on every copy.
+    #[test]
+    fn copies_are_engraved_like_the_layer() {
+        use ll_gen::recipe::{Wood, mandala_piece, with_texture};
+        use ll_gen::texture::{Kind, Tone};
+        let mut p = with_texture(
+            mandala_piece(2, 120_000, 6_000, Wood::PLY),
+            Kind::Halftone,
+            Tone::Flat,
+        );
+        p.layers.truncate(1);
+        let e = Evaluator::new(64 << 20)
+            .evaluate(&p, profiles(), Lod::Full)
+            .unwrap();
+        let acks = e.issues.iter().map(|i| i.id).collect();
+        let dots = face_engrave(&e.layers[0]).len();
+        assert!(dots > 10, "{dots} dots");
+        let sheets = export_copies(&p, &e, &acks, (304_800, 304_800), 3)
+            .unwrap()
+            .unwrap();
+        let [sheet] = &sheets[..] else {
+            panic!("{} sheets", sheets.len());
+        };
+        // Before anything's cut.
+        assert_eq!(sheet.doc.paths[0].op, Op::Engrave);
+        assert_eq!(sheet.doc.paths[0].contours.len(), 3 * dots);
+        assert!(lint(&write(&sheet.doc)).is_empty());
+    }
+
+    /// Every part a plan places has a shape to show it by, about the middle
+    /// of its box and as big as the box less its room for the kerf.
+    #[test]
+    fn every_planned_part_has_its_shape() {
         let mut seen = BTreeSet::new();
-        for (p, stock) in [
-            (&stack_piece(6_000), big),
-            (&framed, big),
-            (&fenced, big),
-            (&fenced, tight(d, d)),
-            (&corners, tight(100_000, 120_000)),
-        ] {
-            let shapes = part_shapes(p, stock, 3_000, 150).unwrap();
+        for (p, stock) in &pieces_with_every_part() {
+            let shapes = part_shapes(p, *stock, 3_000, 150).unwrap();
             let (w, _) = p.outline.size();
-            for q in plan_sheets(p, 3_000, stock).unwrap() {
+            for q in plan_sheets(p, 3_000, *stock).unwrap() {
                 // A layer's box has room for the ring round it, or none.
                 let kind = match q.kind {
                     PartKind::Layer(_) if q.w == w => continue,

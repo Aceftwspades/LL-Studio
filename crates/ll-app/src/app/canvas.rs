@@ -140,15 +140,22 @@ impl Gpu {
             p.items.sort_by_key(|i| i.level);
             for i in &p.items {
                 let at = rect.min + vec2(i.at[0], i.at[1]);
+                let color = match i.skin {
+                    Skin::Burnt => ll_render::burnt(i.color),
+                    _ => i.color,
+                };
                 if let Some(m) = meshes.get(i.mesh) {
-                    flat_mesh(&painter, m, at, p.scale, paint(i.color));
+                    flat_mesh(&painter, m, at, p.scale, paint(color));
                 }
             }
             return;
         };
         // The pixels drawn, to a point: the screen's, or four averaged to
-        // each of those.
-        let (fine, filter) = if p.small {
+        // each of those, also where a scored line is so much finer than a
+        // pixel that it would break up into specks.
+        #[expect(clippy::cast_precision_loss, reason = "a line's width, in µm")]
+        let line = ll_mesh::face::LINE as f32 * p.scale * ppp;
+        let (fine, filter) = if p.small || line < 0.3 {
             (2.0 * ppp, FilterMode::Linear)
         } else {
             (ppp, FilterMode::Nearest)
@@ -178,26 +185,20 @@ type PartsKey = (ModelRev, i32, (i32, i32), usize, Vec<usize>, i32);
 struct Parts {
     key: PartsKey,
     plan: Result<Vec<PlannedPart>, String>,
-    /// The piece's outline and a whole sheet, then the plan's parts.
+    /// The piece's outline and a whole sheet, then the plan's parts and
+    /// what's scored on the sheets besides the layers' own marks.
     meshes: Vec<Mesh2D>,
     kinds: Vec<(PartKind, usize)>,
+    scored: Vec<(PartKind, usize)>,
 }
 
 const OUTLINE: usize = 0;
 const SHEET: usize = 1;
 
 /// Every mesh there is to draw: the outline, a sheet and the parts that
-/// aren't layers, then the layers.
+/// aren't layers, then the layers' ([`front::faces`]).
 fn meshes<'a>(parts: &'a Parts, e: &'a Evaluation) -> Vec<&'a Mesh2D> {
-    static NONE: Mesh2D = Mesh2D {
-        vertices: Vec::new(),
-        indices: Vec::new(),
-    };
-    let layers = e
-        .layers
-        .iter()
-        .map(|l| l.mesh.as_ref().map_or(&NONE, ll_engine::pipeline::Up::mesh));
-    parts.meshes.iter().chain(layers).collect()
+    parts.meshes.iter().chain(front::faces(e)).collect()
 }
 
 /// The whole of a texture.
@@ -520,11 +521,20 @@ impl App {
             kinds.push((kind, meshes.len()));
             meshes.push(ll_mesh::triangulate(&shape));
         }
+        let mut scored = Vec::new();
+        for (kind, lines) in
+            ll_engine::export::part_marks(piece, self.sheet(), self.thickness(), kerf)
+                .unwrap_or_default()
+        {
+            scored.push((kind, meshes.len()));
+            meshes.push(ll_mesh::face::burnt(&[], &lines));
+        }
         self.canvas.parts = Some(Parts {
             key,
             plan,
             meshes,
             kinds,
+            scored,
         });
     }
 
@@ -604,6 +614,10 @@ impl App {
                 });
                 all.push(mesh);
             }
+            if let Some(wood) = items.last().filter(|_| !t.parts.is_empty()) {
+                items.push(front::marks(*wood, all.len()));
+                all.push(&t.dark);
+            }
             places.push((t, there, origin));
         }
         let p = Picture {
@@ -620,10 +634,10 @@ impl App {
         let painter = ui.painter_at(rect);
         for (t, there, origin) in places {
             let wood = t.parts.first().map_or([0.5; 3], |p| p.1);
-            let burnt = paint(wood.map(|v| v * 0.16));
-            flat_mesh(&painter, &t.dark, origin, scale, burnt);
-            // A laser's line is about 0.2 mm wide.
-            let pen = Stroke::new((200.0 * scale).clamp(0.8, 4.0), burnt);
+            let burnt = paint(ll_render::burnt(wood));
+            // As wide as they are, and never too fine to see.
+            let wide = (ll_mesh::face::LINE as f32 * scale).clamp(0.8, 4.0);
+            let pen = Stroke::new(wide, burnt);
             for l in &t.lines {
                 let on = l.iter().map(|p| origin + Vec2::from(*p) * scale);
                 painter.add(egui::Shape::line(on.collect(), pen));
@@ -644,13 +658,16 @@ impl App {
         let n = self.eval.as_ref().map_or(0, |e| e.2.layers.len());
         let tones = self.tones(n);
         let items = (0..n)
-            .map(|i| Item {
-                mesh: self.layer_mesh(i),
-                at: [side / 2.0 * ppp, (i as f32 + 0.5) * side * ppp],
-                level: 1,
-                color: tones[i],
-                skin: Skin::Wood,
-                grain: [0.0; 2],
+            .flat_map(|i| {
+                let wood = Item {
+                    mesh: self.layer_mesh(i),
+                    at: [side / 2.0 * ppp, (i as f32 + 0.5) * side * ppp],
+                    level: 1,
+                    color: tones[i],
+                    skin: Skin::Wood,
+                    grain: [0.0; 2],
+                };
+                [wood, front::marks(wood, self.burnt_mesh(i))]
             })
             .collect();
         let look = Look {
@@ -702,15 +719,23 @@ impl App {
             let uv = Rect::from_min_max(pos2(0.0, top), pos2(1.0, bottom));
             painter.image(id, at, uv, Color32::WHITE.gamma_multiply(k));
         } else if let Some(m) = &e.layers[i].mesh {
-            let color = paint(self.tones(n)[i]).gamma_multiply(k);
+            let (face, tone) = (m.face(), self.tones(n)[i]);
             let scale = self.small_scale(at.width());
-            flat_mesh(&painter, m.mesh(), at.center(), scale, color);
+            for (mesh, color) in [(&face.wood, tone), (&face.burnt, ll_render::burnt(tone))] {
+                let color = paint(color).gamma_multiply(k);
+                flat_mesh(&painter, mesh, at.center(), scale, color);
+            }
         }
     }
 
     /// The mesh of layer `i`, in what [`Self::show`] draws from.
     fn layer_mesh(&self, i: usize) -> usize {
         self.canvas.parts.as_ref().map_or(0, |p| p.meshes.len()) + i
+    }
+
+    /// The mesh of what's burnt into layer `i`.
+    fn burnt_mesh(&self, i: usize) -> usize {
+        self.layer_mesh(i) + self.eval.as_ref().map_or(0, |e| e.2.layers.len())
     }
 
     /// "Generating…" in the middle, before there's anything to show.
@@ -739,6 +764,7 @@ impl App {
         let front = Front {
             outline: OUTLINE,
             back: self.layer_mesh(0),
+            burnt: self.burnt_mesh(0),
             tones: &tones,
             grains: &grains,
         };
@@ -784,6 +810,7 @@ impl App {
         let front = Front {
             outline: OUTLINE,
             back: self.layer_mesh(0),
+            burnt: self.burnt_mesh(0),
             tones: &tones,
             grains: &grains,
         };
@@ -794,9 +821,9 @@ impl App {
         });
         // The layer under the mouse in Layers, tinted to find it.
         if let Some(i) = self.hover_layer.filter(|_| n > 1) {
-            let mesh = self.layer_mesh(i);
+            let its = [self.layer_mesh(i), self.burnt_mesh(i)];
             let accent = linear(colors(ui).accent[0]);
-            for item in items.iter_mut().filter(|item| item.mesh == mesh) {
+            for item in items.iter_mut().filter(|item| its.contains(&item.mesh)) {
                 for (v, a) in item.color.iter_mut().zip(accent) {
                     *v += (a - *v) * 0.55;
                 }
@@ -944,14 +971,15 @@ impl App {
             }
             let shown = ids.get(i).is_none_or(|id| self.layer_shown(*id));
             if layer.mesh.is_some() && shown {
-                items.push(Item {
+                let wood = Item {
                     mesh: self.layer_mesh(i),
                     at: (there.center() - rect.min).into(),
                     level: 1,
                     color: tones[i],
                     skin: Skin::Wood,
                     grain: grains[i],
-                });
+                };
+                items.extend([wood, front::marks(wood, self.burnt_mesh(i))]);
             }
             names.push((there, i, shown));
         }
@@ -988,12 +1016,13 @@ impl App {
         }
         self.update_parts();
         let c = colors(ui);
-        let (plan, kinds) = match &self.canvas.parts {
+        let (plan, kinds, scored) = match &self.canvas.parts {
             Some(Parts {
                 plan: Ok(plan),
                 kinds,
+                scored,
                 ..
-            }) => (plan.clone(), kinds.clone()),
+            }) => (plan.clone(), kinds.clone(), scored.clone()),
             Some(Parts { plan: Err(why), .. }) => {
                 let mut why = format!("{why}. Its size, and the sheet's, are under Design.");
                 if let Some(first) = why.get_mut(..1) {
@@ -1026,12 +1055,13 @@ impl App {
             // The sheet is of the wood of what's on it, dimmed: what's left
             // over once the parts are out.
             let wood = bare[wood];
+            let left_over = wood.map(|v| v * 0.4);
             let (sx, sy) = (k as f32 * 401.8, k as f32 * 365.8);
             items.push(Item {
                 mesh: SHEET,
                 at: corner(k).into(),
                 level: 1,
-                color: wood.map(|v| v * 0.4),
+                color: left_over,
                 skin: Skin::Wood,
                 grain: [sx, sy],
             });
@@ -1047,8 +1077,15 @@ impl App {
                     grain,
                 };
                 let here = [sx + mid[0] / 1_000.0, sy + mid[1] / 1_000.0];
-                let find = |kind| kinds.iter().find(|(k, _)| *k == kind).map(|(_, m)| *m);
+                let of = |all: &[(PartKind, usize)], kind| {
+                    all.iter().find(|(k, _)| *k == kind).map(|(_, m)| *m)
+                };
+                let (find, marked) = (|kind| of(&kinds, kind), of(&scored, p.kind));
                 if let PartKind::Layer(i) = p.kind {
+                    // The hold-down marks are beside it, on the sheet.
+                    if let Some(m) = marked {
+                        items.push(front::marks(part(SHEET, 1, left_over, here), m));
+                    }
                     // A box with room round the layer: a ring is cut there.
                     if p.w > w
                         && let Some(ring) = find(PartKind::Fence(0))
@@ -1056,9 +1093,12 @@ impl App {
                         items.push(part(ring, 2, own.map(|v| v * 0.8), here));
                     }
                     let grain = if self.copies > 1 { here } else { grains[i] };
-                    items.push(part(self.layer_mesh(i), 3, wood, grain));
+                    let layer = part(self.layer_mesh(i), 3, wood, grain);
+                    items.extend([layer, front::marks(layer, self.burnt_mesh(i))]);
                 } else if let Some(m) = find(p.kind) {
-                    items.push(part(m, 3, own, here));
+                    let whole = part(m, 3, own, here);
+                    items.push(whole);
+                    items.extend(marked.map(|m| front::marks(whole, m)));
                 }
             }
         }

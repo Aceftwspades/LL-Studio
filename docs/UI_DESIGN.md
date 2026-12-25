@@ -534,8 +534,9 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
 - **Canvas** (`ll_render::flat`, `app/canvas.rs`):
   - every layer in **its own wood**: its colour, grain running as it lies on the sheet, edges browned by the laser, and its stain when there's a plan. 3D has the same colours where the light falls (`ll_render::look` undoes what its light and tone map would do to them)
   - **soft shadows** from each layer on the ones behind, wider the deeper they fall, and each layer a little darker than the one before it, so a stack in one wood still reads as a stack
+  - **what's scored or engraved** on it, browned as the laser leaves it, a scored line 0.3 mm wide: textures, a knot's crossings, titles, the marks for putting the layers together. Where a line would be under a third of a pixel wide, the picture is drawn at twice the pixels, so it fades instead of breaking up
   - a backlit piece glows from behind
-  - Sheets: each sheet in the wood it's cut from, its number and what's on it underneath, each part in place, the cut lines crisp at any zoom
+  - Sheets: each sheet in the wood it's cut from, its number and what's on it underneath, each part in place, the cut lines crisp at any zoom; also what's scored beside the layers (hold-down marks, the hanger's place)
   - without wgpu, egui draws the same shapes flat
 - **Motion:** 100–150 ms `animate_bool`; a **Reduced motion** preference, defaulting from Windows `SPI_GETCLIENTAREAANIMATION` (windows crate) [V].
 

@@ -16,7 +16,7 @@ use egui::{Color32, Rect, Vec2};
 use ll_engine::coordinator::{Msg, Update};
 use ll_engine::document::GestureId;
 use ll_engine::key::Lod;
-use ll_engine::pipeline::{Evaluation, ProfilesIn, Up};
+use ll_engine::pipeline::{Evaluation, ProfilesIn};
 use ll_gen::recipe::Wood;
 use ll_mesh::Mesh2D;
 use ll_model::ids::ModelRev;
@@ -358,13 +358,8 @@ impl Preview {
             vertices: Vec::new(),
             indices: Vec::new(),
         };
-        let layers = s
-            .evaluation
-            .layers
-            .iter()
-            .map(|l| l.mesh.as_ref().map_or(&none, Up::mesh));
         let meshes: Vec<&Mesh2D> = core::iter::once(s.outline.as_ref().unwrap_or(&none))
-            .chain(layers)
+            .chain(front::faces(&s.evaluation))
             .collect();
         let (w, h) = piece.outline.size();
         #[expect(clippy::cast_precision_loss, reason = "a piece's size, in µm")]
@@ -377,6 +372,7 @@ impl Preview {
         let front = Front {
             outline: 0,
             back: 1,
+            burnt: 1 + s.evaluation.layers.len(),
             tones,
             grains: &grains,
         };

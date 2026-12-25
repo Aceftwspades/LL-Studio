@@ -97,9 +97,9 @@ pub const STAGE_VERSION_GLUE: u32 = 5;
 /// S12 Nest.
 pub const STAGE_VERSION_NEST: u32 = 1;
 /// S13 Export.
-pub const STAGE_VERSION_EXPORT: u32 = 12;
+pub const STAGE_VERSION_EXPORT: u32 = 13;
 /// S14 Mesh2D.
-pub const STAGE_VERSION_MESH2D: u32 = 1;
+pub const STAGE_VERSION_MESH2D: u32 = 2;
 /// S15 Thumbs.
 pub const STAGE_VERSION_THUMBS: u32 = 1;
 

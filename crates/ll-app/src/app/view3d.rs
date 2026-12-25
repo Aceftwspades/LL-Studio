@@ -11,8 +11,10 @@ use crate::io;
 use eframe::egui;
 use eframe::egui_wgpu::wgpu;
 use ll_engine::key::Lod;
+use ll_engine::pipeline::Up;
 use ll_engine::scene::{Role, drawn, scene_woods};
 use ll_engine::stock::Stock;
+use ll_mesh::face::Face;
 use ll_model::ids::ModelRev;
 use ll_render::{Finish, Instance, Renderer, View};
 
@@ -95,22 +97,22 @@ fn bits(v: &View) -> [u32; 10] {
 
 /// Instances for the drawn parts: each layer in its colour from `tones`
 /// (back to front; missing: `own`), the spacers and frame in `own` (they're
-/// cut from the piece's own wood), each part's grain where it was cut. At
-/// night (`night`: whether a forward ring's band glows) the LEDs glow.
+/// cut from the piece's own wood), each part's grain where it was cut, and
+/// what's burnt into the layers. At night (`night`: whether a forward ring's
+/// band glows) the LEDs glow.
 pub(super) fn instances(
     d: &ll_engine::scene::Drawn,
     own: [f32; 3],
     tones: &[[f32; 3]],
     night: Option<bool>,
 ) -> Vec<Instance> {
-    d.parts
-        .iter()
-        .map(|q| {
+    d.all()
+        .map(|(q, burnt)| {
             let (color, layer, finish) = match q.role {
                 Role::Layer(i) => (
                     tones.get(i).copied().unwrap_or(own),
                     u32::try_from(i).ok(),
-                    Finish::Wood,
+                    if burnt { Finish::Burnt } else { Finish::Wood },
                 ),
                 Role::Diffuser if night == Some(true) => (
                     ll_render::LED_WARM.map(|c| c * 0.16),
@@ -367,24 +369,19 @@ impl App {
         if self.view3d.built.as_ref() == Some(&key) && self.view3d.renderer.is_some() {
             return true;
         }
-        let meshes: Vec<Option<&ll_mesh::Mesh2D>> = e
+        let faces: Vec<Option<&Face>> = e
             .layers
             .iter()
             .enumerate()
-            .map(|(k, l)| {
-                l.mesh
-                    .as_ref()
-                    .map(ll_engine::pipeline::Up::mesh)
-                    .filter(|_| key.shown[k])
-            })
+            .map(|(k, l)| l.mesh.as_ref().map(Up::face).filter(|_| key.shown[k]))
             .collect();
-        if meshes.iter().all(Option::is_none) {
+        if faces.iter().all(Option::is_none) {
             return false;
         }
         let piece = &self.doc.project.piece;
         let of_layer = key.stock.of_layer();
         let sc = scene_woods(piece, self.thickness(), self.sheet(), of_layer);
-        let d = drawn(&sc, &meshes);
+        let d = drawn(&sc, &faces);
         let lights = self
             .view3d
             .view
@@ -421,10 +418,10 @@ impl App {
         let (Some((_, _, e)), Some(stock)) = (&self.eval, self.stock()) else {
             return Err("There's nothing to picture yet.".to_owned());
         };
-        let meshes: Vec<Option<&ll_mesh::Mesh2D>> = e
+        let faces: Vec<Option<&Face>> = e
             .layers
             .iter()
-            .map(|l| l.mesh.as_ref().map(ll_engine::pipeline::Up::mesh))
+            .map(|l| l.mesh.as_ref().map(Up::face))
             .collect();
         let (own, tones) = (stock::tone(stock.own()), stock::tones(&stock));
         let sc = scene_woods(
@@ -433,7 +430,7 @@ impl App {
             self.sheet(),
             stock.of_layer(),
         );
-        let d = drawn(&sc, &meshes);
+        let d = drawn(&sc, &faces);
         let mut r = Renderer::new(&rs.device, 4_096);
         let lights = self.view3d.view.night.then(|| {
             ll_engine::scene::lights(&self.doc.project.piece, self.thickness(), self.sheet())
@@ -474,7 +471,12 @@ mod tests {
         let mut p = ll_gen::recipe::mandala_piece(2, 120_000, 6_000, ll_gen::recipe::Wood::PLY);
         p.make.backlit = true;
         let sc = scene(&p, 3_000, (304_800, 304_800));
-        let d = drawn(&sc, &[Some(&sq), Some(&sq)]);
+        let face = |burnt: &ll_mesh::Mesh2D| Face {
+            wood: sq.clone(),
+            burnt: burnt.clone(),
+        };
+        let (marked, plain) = (face(&sq), face(&ll_mesh::Mesh2D::default()));
+        let d = drawn(&sc, &[Some(&marked), Some(&plain)]);
         let walnut = ll_render::wood_tone("walnut");
         let maple = ll_render::wood_tone("maple");
         let same = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6);
@@ -494,7 +496,15 @@ mod tests {
             "the diffuser"
         );
         // Solo-able: layers carry their index, other parts none.
-        assert_eq!(inst.iter().filter(|i| i.layer.is_some()).count(), 2);
+        let layers = |i: &&Instance| i.layer.is_some() && i.finish == Finish::Wood;
+        assert_eq!(inst.iter().filter(layers).count(), 2);
+        // What's burnt into the back one is there with it, in its wood; it
+        // comes after every part.
+        let marks = inst.last().unwrap();
+        assert_eq!(inst.iter().filter(|i| i.finish == Finish::Burnt).count(), 1);
+        assert_eq!((marks.finish, marks.layer), (Finish::Burnt, Some(0)));
+        assert!(same(marks.color, back.color) && same(marks.at, back.at));
+        assert_ne!(marks.mesh, back.mesh);
         // Every part's grain is where it was cut: the two layers apart.
         let apart = (front.grain[0] - back.grain[0]).abs() + (front.grain[1] - back.grain[1]).abs();
         assert!(apart > 1.0, "{:?} {:?}", front.grain, back.grain);

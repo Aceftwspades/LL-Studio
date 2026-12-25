@@ -31,6 +31,10 @@ pub const LEVELS: u32 = 24;
 pub enum Skin {
     /// Wood: grain, and edges browned by the laser.
     Wood,
+    /// Wood where the laser has scored or engraved it ([`crate::burnt`]; the
+    /// colour is the wood's own): it lies on what else is at its level, and
+    /// throws no shadow.
+    Burnt,
     /// One even colour (a sheet's outline, a printed part).
     Plain,
     /// It glows (the light behind a backlit piece).
@@ -40,7 +44,7 @@ pub enum Skin {
 impl Skin {
     fn code(self) -> f32 {
         match self {
-            Self::Wood => 0.0,
+            Self::Wood | Self::Burnt => 0.0,
             Self::Plain => 1.0,
             Self::Light => 2.0,
         }
@@ -751,7 +755,7 @@ impl Flat {
             .iter()
             .filter(|i| i.mesh < known && (1..=LEVELS).contains(&i.level))
             .collect();
-        order.sort_by_key(|i| core::cmp::Reverse(i.level));
+        order.sort_by_key(|i| (core::cmp::Reverse(i.level), i.skin != Skin::Burnt));
         let levels = order.first().map_or(1, |i| i.level);
         let around = around(look.pitch, levels);
         self.make_targets(device, picture, size, (levels, around));
@@ -780,9 +784,15 @@ impl Flat {
         queue.write_buffer(&self.globals, 0, &floats(&globals));
         let mut data: Vec<f32> = Vec::with_capacity(order.len() * PER_ITEM);
         for i in &order {
+            // A quarter of a level nearer than its wood; for the shadows it's
+            // rounded to its own.
+            let (over, color) = match i.skin {
+                Skin::Burnt => (0.25, crate::burnt(i.color)),
+                _ => (0.0, i.color),
+            };
             #[expect(clippy::cast_precision_loss, reason = "a few levels")]
-            data.extend([i.at[0], i.at[1], i.level as f32, i.skin.code()]);
-            data.extend(i.color);
+            data.extend([i.at[0], i.at[1], i.level as f32 + over, i.skin.code()]);
+            data.extend(color);
             data.extend(i.grain);
         }
         data.resize(data.len().max(PER_ITEM), 0.0);
@@ -798,7 +808,8 @@ impl Flat {
             pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
             for (k, i) in (0_u32..).zip(&order) {
                 let r = m.ranges[i.mesh];
-                if r.count > 0 && only.is_none_or(|l| l == i.level) {
+                let casts = |l: u32| l == i.level && i.skin != Skin::Burnt;
+                if r.count > 0 && only.is_none_or(casts) {
                     pass.draw_indexed(r.first..r.first + r.count, r.base, k..k + 1);
                 }
             }
@@ -927,7 +938,8 @@ mod tests {
         let mut f = Flat::new(&device);
         let gpu = (&device, &queue);
         assert!(f.render(gpu, 0, [8, 8], items, look).is_none());
-        f.set_meshes(&device, &[&plate(80_000, 0), &plate(80_000, 40_000)]);
+        let mark = plate(10_000, 0);
+        f.set_meshes(&device, &[&plate(80_000, 0), &plate(80_000, 40_000), &mark]);
         assert!(
             f.render(gpu, 0, [200, 200], items, look).is_some(),
             "nothing was drawn"
@@ -997,6 +1009,36 @@ mod tests {
         assert_eq!(a, b);
         assert!(at(&a, 40, 100)[2] > 200, "{:?}", at(&a, 40, 100));
         assert!(at(&a, 100, 100)[0] > 150, "{:?}", at(&a, 100, 100));
+    }
+
+    /// What's burnt into a layer is browner than its wood and changes nothing
+    /// round it, and the layer in front hides it.
+    #[test]
+    fn a_mark_lies_on_its_layer() {
+        let wood = |mesh, level| Item {
+            skin: Skin::Wood,
+            ..item(mesh, level)
+        };
+        let mark = |x, level| Item {
+            at: [x, 100.0],
+            skin: Skin::Burnt,
+            ..item(2, level)
+        };
+        let stack = [wood(0, 1), wood(1, 2)];
+        // On the back layer in the middle of the hole and behind the front's
+        // wood, and on the front one.
+        let marked = [&[mark(100.0, 1), mark(40.0, 1), mark(160.0, 2)], &stack[..]].concat();
+        let (Some(plain), Some(px)) = (take(&stack, &look()), take(&marked, &look())) else {
+            return;
+        };
+        for x in [100, 160] {
+            let (is, was) = (at(&px, x, 100), at(&plain, x, 100));
+            assert!(lum(is) * 3 < lum(was) * 2, "at {x}: {was:?}, {is:?}");
+            assert!(is[0] > is[2], "brown: {is:?}");
+        }
+        for (x, y) in [(40, 100), (115, 100), (100, 115), (145, 100), (160, 115)] {
+            assert_eq!(at(&px, x, y), at(&plain, x, y), "at {x}, {y}");
+        }
     }
 
     /// Clear outside, but for the shadow; and the edge's pixels are part

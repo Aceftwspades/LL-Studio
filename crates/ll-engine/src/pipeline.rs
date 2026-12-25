@@ -29,6 +29,7 @@ use ll_core::validate::{
     Finding, connectivity, glue_coverage, glue_zone, hidden, min_gap, min_width_grain, thin_bridges,
 };
 use ll_gen::family::{Ctx, Setting, holes_and_settings};
+use ll_mesh::face::{Face, burnt};
 use ll_mesh::{Mesh2D, triangulate};
 use ll_model::canon::{Canon, CanonError, Encoder};
 use ll_model::ids::{ElementPath, LayerId, PathSeg, StageId};
@@ -348,7 +349,7 @@ pub enum Output {
     /// S11.
     Glue(GlueGeom),
     /// S14.
-    Mesh(Mesh2D),
+    Face(Face),
 }
 
 fn shape_bytes(shapes: &[Shape]) -> u64 {
@@ -372,7 +373,7 @@ impl Output {
             Output::Findings(f) => u64::try_from(f.len() * 32).unwrap_or(0),
             Output::Glue(g) => shape_bytes(&g.zone),
             Output::Reveal(r) => shape_bytes(&r.open),
-            Output::Mesh(m) => m.bytes(),
+            Output::Face(f) => f.bytes(),
         }
     }
 }
@@ -426,11 +427,15 @@ impl Up {
         }
     }
     /// The S14 output (panics on a wiring bug).
-    pub fn mesh(&self) -> &Mesh2D {
+    pub fn face(&self) -> &Face {
         match &*self.value {
-            Output::Mesh(m) => m,
+            Output::Face(f) => f,
             _ => unreachable_output(),
         }
+    }
+    /// The layer's wood in the S14 output (panics on a wiring bug).
+    pub fn mesh(&self) -> &Mesh2D {
+        &self.face().wood
     }
 
     /// The S11 output (panics on a wiring bug).
@@ -1833,11 +1838,20 @@ fn reveal(i: &RevealIn) -> Result<Reveal, EvalError> {
 pub struct Mesh2DIn {
     /// S7 of this layer.
     pub written: Up,
+    /// S11 of this layer and the one glued on it, when where the glue goes
+    /// is engraved.
+    pub glue: Option<Up>,
 }
 
 impl Canon for Mesh2DIn {
     fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
-        e.field(&self.written)
+        e.field(&self.written)?;
+        // Written only when present, so other layers' keys don't change.
+        if let Some(g) = &self.glue {
+            e.tag(1);
+            e.field(g)?;
+        }
+        Ok(())
     }
 }
 
@@ -1869,7 +1883,8 @@ pub struct LayerResult {
     pub geom: Up,
     /// S7 (written geometry).
     pub written: Up,
-    /// S14 (canvas mesh), when the evaluator makes meshes.
+    /// S14 (the layer to draw, with what's burnt into it), when the
+    /// evaluator makes meshes.
     pub mesh: Option<Up>,
     /// S11 (glue zone on this layer's top face): glued pieces at Full LOD,
     /// every layer but the front.
@@ -1938,7 +1953,15 @@ fn s_glue(i: &GlueIn, _: Lod) -> Result<Output, EvalError> {
     glue(i).map(Output::Glue)
 }
 fn s_mesh(i: &Mesh2DIn, _: Lod) -> Result<Output, EvalError> {
-    Ok(Output::Mesh(triangulate(&i.written.written().material)))
+    let w = i.written.written();
+    let mut areas = w.engrave.clone();
+    if let Some(g) = &i.glue {
+        areas.extend_from_slice(&g.glue().zone);
+    }
+    Ok(Output::Face(Face {
+        wood: triangulate(&w.material),
+        burnt: burnt(&areas, &w.score),
+    }))
 }
 
 /// One stage computation whose inputs are all present, ready for a worker.
@@ -2064,7 +2087,7 @@ impl Evaluator {
         self.unmade
     }
 
-    /// Also makes S14 canvas meshes for every layer (the app; the CLI doesn't need them).
+    /// Also makes S14 for every layer (the app and pictures; cut files don't need it).
     #[must_use]
     pub fn with_meshes(mut self) -> Self {
         self.meshes = true;
@@ -2295,8 +2318,12 @@ impl Evaluator {
         let mut meshes: Vec<Option<Up>> = vec![None; n];
         if self.meshes {
             for i in 0..n {
-                if let Some(wr) = written[i].clone() {
-                    meshes[i] = self.need(w, Scope::Layer(i), Mesh2DIn { written: wr }, s_mesh)?;
+                // Where the glue goes is seen too, once it's worked out.
+                let glue = glues[i].clone().filter(|_| piece.make.glue_map);
+                let waits = glued && piece.make.glue_map && i + 1 < n && glue.is_none();
+                if let Some(written) = written[i].clone().filter(|_| !waits) {
+                    let input = Mesh2DIn { written, glue };
+                    meshes[i] = self.need(w, Scope::Layer(i), input, s_mesh)?;
                 }
             }
         }
@@ -2595,6 +2622,51 @@ pub(crate) mod tests {
                 ll_core::ops::total_area2(material).abs()
             );
         }
+    }
+
+    /// What's burnt into a layer is drawn: its scored lines and engraved
+    /// areas, and where the glue goes once that's worked out.
+    #[test]
+    fn what_is_burnt_into_a_layer_is_drawn() {
+        use ll_gen::recipe::{Wood, mandala_piece, with_texture};
+        let mut p = with_texture(
+            mandala_piece(3, 160_000, 6_000, Wood::PLY),
+            ll_gen::texture::Kind::Halftone,
+            ll_gen::texture::Tone::Flat,
+        );
+        let faces = |p: &Piece, lod| {
+            let e = Evaluator::new(64 << 20)
+                .with_meshes()
+                .evaluate(p, profiles(), lod)
+                .unwrap();
+            let burnt = |l: &LayerResult| {
+                let (w, face) = (l.written.written(), l.mesh.as_ref().unwrap().face());
+                assert_eq!(face.wood, triangulate(&w.material));
+                (
+                    face.burnt.area2().abs(),
+                    burnt(&w.engrave, &w.score).area2().abs(),
+                )
+            };
+            e.layers.iter().map(burnt).collect::<Vec<_>>()
+        };
+        for lod in [Lod::Coarse, Lod::Full] {
+            let all = faces(&p, lod);
+            assert!(all[0].0 > 0 && all[1].0 > 0, "{all:?}");
+            assert!(
+                all.iter().all(|(drawn, written)| drawn == written),
+                "{all:?}"
+            );
+        }
+        // Glued, with the places for the glue engraved: more on all but the
+        // front, which nothing's glued to.
+        p.assembly = Assembly::Glued;
+        p.make.glue_map = true;
+        let all = faces(&p, Lod::Full);
+        let [back, middle, front] = all[..] else {
+            panic!("{all:?}");
+        };
+        assert!(back.0 > back.1 && middle.0 > middle.1, "{all:?}");
+        assert_eq!(front.0, front.1);
     }
 
     #[test]
