@@ -497,6 +497,26 @@ fn quick_set_is_clean() {
 
 /// Every size of maze: its passages are full of small rounded corners, which
 /// the check on narrow gaps once took for one gap at one size only (230 mm).
+/// Three stacks the whole matrix found a part on that hung by too little,
+/// each in its own way: by a narrow crossing in the pattern itself, by one
+/// bar where rounding had let it loose, and by one bar because everything
+/// else was too far off for another.
+#[test]
+fn what_hung_by_too_little_is_held() {
+    let pieces = [
+        ("chladni", 7, 250_000),
+        ("reaction", 9, 260_000),
+        ("photo", 7, 290_000),
+    ];
+    let found = std::thread::scope(|scope| {
+        let each = pieces.map(|(style, layers, size)| {
+            scope.spawn(move || problems("ply-3mm-20w", style, layers, size))
+        });
+        each.map(|t| t.join().expect("no worker panicked")).concat()
+    });
+    assert_eq!(found, Vec::<String>::new());
+}
+
 #[test]
 fn mazes_of_every_size_are_clean() {
     let sizes: Vec<i32> = (120..=290).step_by(10).map(|d| d * 1_000).collect();

@@ -29,11 +29,14 @@
 //!   worth its length, and none is long that a short one could spare. Of
 //!   sets as good as each other the evenest wins, so a ring hangs by its top
 //!   and by two places a third of the way round from it. Each bar runs
-//!   straight across a hole from where the part is nearest the rest.
-//! - **Wider bars:** what still reaches too far from the one place it hangs
-//!   by, because no bar was worth it, asks for a wider place: twice as wide
-//!   for twice the reach, up to [`WIDEST`]. A bar is made as wide as that; a
-//!   wall the pattern left stays as it is.
+//!   straight across a hole from where the part is nearest the rest. What
+//!   lies beyond where a bar meets the part still hangs as it did, so a bar
+//!   next to a part's foot is worth nothing to the rest of it.
+//! - **Wider places:** what still reaches too far from the one place it
+//!   hangs by, because no bar was worth it, asks for a wider place: twice as
+//!   wide for twice the reach, up to [`WIDEST`]. A bar is made as wide as
+//!   that; a wall the pattern left gets as wide as what's beyond it needs at
+//!   every place, from one fork to the next, so it tapers.
 //! - **The check** ([`weak`]): the same rule for a sheet anyone drew, with a
 //!   quarter to spare. There each place's width is taken from the outlines
 //!   themselves, the shortest way across the wood, and on solid wood it
@@ -56,7 +59,9 @@ pub const MORE: usize = 3;
 /// What a bar costs besides its length.
 const EACH: f64 = 5_000.0;
 
-/// The longest bar there may be.
+/// The longest bar there may be, but for a part that reaches more than twice
+/// as far as this: one of those may have bars half as long as it reaches. (A
+/// face in the middle of a big frame is that far from it all round.)
 const LONGEST: f64 = 60_000.0;
 
 /// What a µm less of reach on the whole is worth, where a part doesn't
@@ -74,7 +79,12 @@ pub const WIDEST: f64 = 2.4;
 /// from it, where walls are `wall` wide: the neck rule. It's a wall up to
 /// about [`FREE`], and [`WIDEST`] walls at most.
 pub fn neck(reach: f64, wall: f64) -> f64 {
-    wall * (reach / FREE + SLACK).clamp(1.0, WIDEST)
+    trunk(reach, wall).min(WIDEST * wall)
+}
+
+/// As [`neck`], as wide as it takes: for what may be, like a tree's trunk.
+pub fn trunk(reach: f64, wall: f64) -> f64 {
+    wall * (reach / FREE + SLACK).max(1.0)
 }
 
 /// How much farther than the rule has it a part may reach before the check
@@ -141,6 +151,12 @@ pub struct Hold {
     /// How far what hangs by each place alone reaches from it: nothing on a
     /// loop.
     beyond: Vec<f64>,
+    /// Each place's cell; and if it hangs by the one before it alone: how
+    /// far it may reach from that with all beyond it, and which stretch
+    /// they're on, from one fork to the next.
+    cells: Vec<usize>,
+    free: Vec<f64>,
+    stretch: Vec<u32>,
     /// The directions of [`Far`], and what they're measured from.
     ways: [P; DIRECTIONS],
     middle: P,
@@ -165,6 +181,9 @@ struct By {
     width: f64,
     /// How far the part may reach from it.
     free: f64,
+    /// The stretch it's on, and where that starts.
+    stretch: u32,
+    start: P,
 }
 
 /// What a wood asks of a wall that holds something ([`weak`]).
@@ -206,9 +225,20 @@ impl Holding {
 pub(crate) struct Ties {
     /// The bars to add, and whether each lies wholly behind the cover.
     pub(crate) more: Vec<(Span, bool)>,
-    /// Where a part still hangs by one place that's too narrow for it, and
-    /// how wide that should be.
-    pub(crate) wider: Vec<(P, f64)>,
+    /// Where a part still hangs by one place that's too narrow for it.
+    pub(crate) wider: Vec<Neck>,
+}
+
+/// A place that's too narrow for what hangs by it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Neck {
+    /// Where it's worst, and how wide the wood should be there.
+    pub(crate) at: P,
+    pub(crate) width: f64,
+    /// The way from the fork before it to the one after as far as no bar
+    /// holds it, in one run or more, and how wide the wood should be along
+    /// it.
+    pub(crate) along: Vec<Vec<(P, f64)>>,
 }
 
 /// A bar that could be added.
@@ -222,6 +252,9 @@ struct Choice {
     to: u32,
     /// How far what it holds a part by, its far end, goes.
     held: Far,
+    /// How much too far what lies beyond it reaches, still hanging by one
+    /// place.
+    left: f64,
 }
 
 /// The square of the distance between two points.
@@ -267,9 +300,10 @@ fn finely(far: &Far, held: &[P], ways: &[P]) -> (f64, f64) {
     (most, mean.sqrt())
 }
 
-/// What a part reaching that far costs, where it may reach `free`.
-fn worth(reach: (f64, f64), free: f64) -> f64 {
-    (reach.0 - free).max(0.0) + EVEN * reach.1
+/// What a part reaching that far costs, where it may reach `free` and some
+/// of it hangs by one place still and reaches `left` too far from there.
+fn worth(reach: (f64, f64), free: f64, left: f64) -> f64 {
+    (reach.0 - free).max(left).max(0.0) + EVEN * reach.1
 }
 
 /// The farther of the two in each direction.
@@ -423,6 +457,9 @@ impl Hold {
             far: Vec::new(),
             area: Vec::new(),
             beyond: Vec::new(),
+            cells: Vec::new(),
+            free: Vec::new(),
+            stretch: Vec::new(),
             ways: ways(),
             middle: ((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0),
         };
@@ -667,9 +704,10 @@ impl Hold {
         }
         // Of each stretch between two forks the place that's the weakest
         // for what hangs by it.
-        let mut stretch = vec![usize::MAX; count];
+        let mut stretch = vec![NONE; count];
         let mut found: Vec<(f64, By)> = Vec::new();
         self.beyond = vec![0.0; count];
+        self.free = vec![f64::MAX; count];
         for &(v, by) in order.iter().skip(1) {
             if low[v] <= self.enter[by] {
                 continue;
@@ -680,24 +718,30 @@ impl Hold {
             let reaches = reach(&self.far[v], &self.round_at(at, 0.0)).0;
             self.beyond[by] = self.beyond[by].max(reaches);
             let (width, free) = judge(self, cell, width, reaches);
-            let here = By {
+            self.free[v] = free;
+            let strain = reaches / free;
+            let on = beyond[by] == 1 && stretch[by] != NONE;
+            let fresh = || u32::try_from(found.len()).unwrap_or(NONE);
+            stretch[v] = if on { stretch[by] } else { fresh() };
+            let mut here = By {
                 node: v,
                 at,
                 width,
                 free,
+                stretch: stretch[v],
+                start: at,
             };
-            let strain = reaches / free;
-            let s = stretch[by];
-            if beyond[by] == 1 && s != usize::MAX {
-                stretch[v] = s;
-                if strain > found[s].0 {
-                    found[s] = (strain, here);
-                }
-            } else {
-                stretch[v] = found.len();
+            if !on {
                 found.push((strain, here));
+            } else if let Some(worst) = found.get_mut(stretch[v] as usize)
+                && strain > worst.0
+            {
+                here.start = worst.1.start;
+                *worst = (strain, here);
             }
         }
+        self.stretch = stretch;
+        self.cells = lines.iter().map(|l| l.cell).collect();
         // Only what strains is of use to anyone.
         found.retain(|f| f.0 > 1.0);
         self.hangs = found.into_iter().map(|f| f.1).collect();
@@ -960,6 +1004,7 @@ impl Hold {
                     from: n,
                     to: self.node[to],
                     held: self.round_at(span.b, 0.0),
+                    left: 0.0,
                 });
             }
         }
@@ -1004,6 +1049,73 @@ impl Hold {
         core::iter::once(h.at).chain(ends).collect()
     }
 
+    /// The places on the stretch `h` is on, in order: where each is, and the
+    /// next on the lines, which hangs by it.
+    fn places(&self, h: &By) -> Vec<(P, usize)> {
+        let on = |v: &usize| self.stretch[*v] == h.stretch;
+        let mut nodes: Vec<usize> = (0..self.stretch.len()).filter(on).collect();
+        nodes.sort_unstable_by_key(|v| self.enter[*v]);
+        let own = nodes.iter().map(|v| self.place(self.cells[*v]));
+        let at = core::iter::once(h.start).chain(own);
+        at.zip(nodes.iter().copied()).collect()
+    }
+
+    /// How far what hangs by a place on a stretch reaches from it.
+    fn reaches(&self, &(at, v): &(P, usize)) -> f64 {
+        reach(&self.far[v], &self.round_at(at, 0.0)).0
+    }
+
+    /// How wide the wood should be along `run`, some of a stretch's places:
+    /// about every wall, for what's beyond.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a wall's width in cells"
+    )]
+    fn along(&self, run: &[(P, usize)]) -> Vec<(P, f64)> {
+        let end = run.last().map(|&(_, v)| (self.place(self.cells[v]), v));
+        let places: Vec<(P, usize)> = run.iter().copied().chain(end).collect();
+        let last = places.len().saturating_sub(1);
+        // The middle line goes from cell to cell: smoothed, but for its ends.
+        let smooth = |k: usize| {
+            let by = k.min(last - k).min(2);
+            let near = &places[k - by..=k + by];
+            let sum = near
+                .iter()
+                .fold((0.0, 0.0), |s, (p, _)| (s.0 + p.0, s.1 + p.1));
+            #[expect(clippy::cast_precision_loss, reason = "five at most")]
+            let n = near.len() as f64;
+            (sum.0 / n, sum.1 / n)
+        };
+        let step = ((self.wall / self.cell) as usize).max(1);
+        let at = (0..places.len()).filter(|k| k % step == 0 || *k == last);
+        at.map(|k| (smooth(k), neck(self.reaches(&places[k]), self.wall)))
+            .collect()
+    }
+
+    /// Where on the stretch `h` is on what's beyond hangs by one place still
+    /// with the `added` bars, if that's too narrow for it.
+    fn narrow(&self, h: &By, added: &[Choice]) -> Option<Neck> {
+        let places = self.places(h);
+        let alone = |&(_, v): &(P, usize)| {
+            let ties = |c: &Choice| self.hangs_by(c.from, v) != self.hangs_by(c.to, v);
+            !added.iter().any(ties)
+        };
+        let strain = |p: &(P, usize)| self.reaches(p) / self.free[p.1];
+        let left = places.iter().filter(|p| alone(p));
+        let worst = left.max_by(|a, b| strain(a).total_cmp(&strain(b)))?;
+        let far = self.reaches(worst);
+        too_far(far, self.free[worst.1]).then(|| Neck {
+            at: worst.0,
+            width: neck(far, self.wall),
+            along: places
+                .chunk_by(|a, b| alone(a) == alone(b))
+                .filter(|run| run.first().is_some_and(alone))
+                .map(|run| self.along(run))
+                .collect(),
+        })
+    }
+
     /// The bars to add and the places to widen (see the module notes).
     /// `cover` is the wood of the layer in front, less the room it needs to
     /// hide a bar.
@@ -1020,23 +1132,41 @@ impl Hold {
             let ends = by.iter().map(|&p| self.round_at(p, 0.0));
             let held = ends.fold([f32::MIN; DIRECTIONS], |a, b| farther(&a, &b));
             let now = reach(far, &held);
+            // How much too far what's left of the stretch reaches from each
+            // place on, if a bar holds what's before that.
+            let mut places = self.places(h);
+            let first = places.iter().position(|p| p.1 == h.node);
+            places.drain(..first.unwrap_or(0));
+            let mut left = vec![0.0f64; places.len() + 1];
+            for (k, p) in places.iter().enumerate().rev() {
+                left[k] = (self.reaches(p) - self.free[p.1]).max(left[k + 1]);
+            }
+            let beyond = |n: u32| left[places.partition_point(|p| self.hangs_by(n, p.1))];
+            let rest_of = |c: &Choice| beyond(c.from).min(beyond(c.to));
+            let alone = added.iter().map(rest_of).fold(left[0], f64::min);
             let inside = |v: usize| {
                 let e = self.enter[h.node];
                 self.enter[v] <= e && e <= self.leave[v]
             };
             let as_far = |r: f64| now.0 > 0.9 * r && now.0 < 1.05 * r;
-            if !too_far(now.0, h.free) || given_up.iter().any(|(v, r)| inside(*v) && as_far(*r)) {
+            let over = (now.0 - h.free).max(alone);
+            if !too_far(over, 0.0) || given_up.iter().any(|(v, r)| inside(*v) && as_far(*r)) {
                 continue;
             }
-            let most = ((now.0 - h.free) / HIDDEN_COST - EACH).min(LONGEST);
+            let longest = LONGEST.max(now.0 / 2.0);
+            let most = (over / HIDDEN_COST - EACH).min(longest);
             let mut choices = self.choices(h.node, most, cover);
+            for c in &mut choices {
+                c.left = beyond(c.from);
+            }
             let few = spread(&mut choices, (now.0 / 12.0).max(5.0 * self.cell));
             let mut search = Search {
                 held,
+                left: alone,
                 far,
                 free: h.free,
                 taken: Vec::new(),
-                best: (worth(now, h.free), Vec::new()),
+                best: (worth(now, h.free, alone), Vec::new()),
             };
             search.pick(&few, 0, 0.0);
             let middle = self.middle;
@@ -1046,7 +1176,8 @@ impl Hold {
                 let ends = others.iter().map(|c| off(c.span.b));
                 let held: Vec<P> = by.iter().copied().chain(ends).collect();
                 let held = [&held[..], &[off(c.span.b)]].concat();
-                worth(finely(far, &held, &ways), h.free)
+                let left = others.iter().fold(alone.min(c.left), |l, c| l.min(c.left));
+                worth(finely(far, &held, &ways), h.free, left)
             };
             let taken = evened(search.best.1, &choices, now.0 / 8.0, rest);
             if taken.is_empty() {
@@ -1055,11 +1186,7 @@ impl Hold {
             added.extend(taken);
         }
         // With all the bars there are to be: what still hangs by one place.
-        let wider = self.hangs.iter().filter_map(|h| {
-            let far = self.reach(h);
-            let alone = self.held(h, &added).len() == 1;
-            (alone && too_far(far, h.free)).then(|| (h.at, neck(far, self.wall)))
-        });
+        let wider = self.hangs.iter().filter_map(|h| self.narrow(h, &added));
         let wider = wider.collect();
         Ties {
             more: added.into_iter().map(|c| (c.span, c.hidden)).collect(),
@@ -1135,6 +1262,8 @@ fn spread(choices: &mut [Choice], by: f64) -> Vec<Choice> {
 struct Search<'a> {
     /// How far what holds the part goes: as it is, and with the bars tried.
     held: Far,
+    /// How much too far what hangs by one place still reaches with those.
+    left: f64,
     /// How far the part goes, and how far beyond what holds it it may.
     far: &'a Far,
     free: f64,
@@ -1144,15 +1273,15 @@ struct Search<'a> {
 }
 
 impl Search<'_> {
-    /// What the part's reach costs, held as far as `held`.
-    fn rest(&self, held: &Far) -> f64 {
-        worth(reach(self.far, held), self.free)
+    /// What the part's reach costs, held as it is now.
+    fn rest(&self) -> f64 {
+        worth(reach(self.far, &self.held), self.free, self.left)
     }
 
     /// Tries every set of up to [`MORE`] of `few` (from number `next` on, the
     /// cheapest first) and keeps the one that comes to the least.
     fn pick(&mut self, few: &[Choice], next: usize, spent: f64) {
-        let held = self.held;
+        let (held, left) = (self.held, self.left);
         for (k, c) in few.iter().enumerate().skip(next) {
             let spent = spent + c.cost;
             // The rest cost as much or more.
@@ -1160,8 +1289,9 @@ impl Search<'_> {
                 break;
             }
             self.held = farther(&held, &c.held);
+            self.left = left.min(c.left);
             self.taken.push(*c);
-            let sum = spent + self.rest(&self.held);
+            let sum = spent + self.rest();
             if sum < self.best.0 {
                 self.best = (sum, self.taken.clone());
             }
@@ -1170,7 +1300,7 @@ impl Search<'_> {
             }
             self.taken.pop();
         }
-        self.held = held;
+        (self.held, self.left) = (held, left);
     }
 }
 
@@ -1310,6 +1440,55 @@ mod tests {
     }
 
     #[test]
+    fn a_part_far_from_everything_gets_long_bars() {
+        // A disc 80 mm across in the middle of a hole 210 mm wide, 65 mm
+        // from its edge all round.
+        let sheet = [vec![ring((0, 0), 125_000)]];
+        let holes = [gap((0, 0), 105_000, 40_000)];
+        let top = line((0, -40_000), (0, -105_000)).1;
+        let hold = Hold::new(&sheet, &holes, &[top], 2_500).unwrap();
+        let Ties { more: bars, wider } = hold.further(None);
+        assert_eq!(bars.len(), 1, "{bars:?}");
+        assert!((bars[0].0.len - 65_000.0).abs() < 100.0, "{bars:?}");
+        // As near opposite the other as it can be told.
+        assert!((angle(bars[0].0.a) - 180.0).abs() < 5.0, "{bars:?}");
+        assert_eq!(wider, []);
+    }
+
+    #[test]
+    fn a_bar_at_a_parts_foot_is_worth_nothing_to_the_rest() {
+        // A disc on a long stalk, and next to its foot a tongue that all but
+        // touches the rim. A bar there would be the cheapest there is, but
+        // the disc would hang by the stalk as before.
+        let sheet = [vec![ring((0, 0), 75_000)]];
+        let block = |x0: i32, x1: i32, y0: i32, y1: i32| {
+            vec![
+                [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+                    .map(|(x, y)| Point::new(x, y))
+                    .to_vec(),
+            ]
+        };
+        let wood = [
+            vec![ring((0, 22_000), 14_000)],
+            block(-1_250, 1_250, 30_000, 61_000),
+            block(0, 9_000, 56_000, 58_500),
+        ];
+        let holes = boolean(&[vec![ring((0, 0), 60_000)]], &wood, Bool::Difference).unwrap();
+        let hold = Hold::new(&sheet, &holes, &[], 2_500).unwrap();
+        let Ties { more: bars, wider } = hold.further(None);
+        assert_eq!(bars, []);
+        // The stalk should be as wide as what's beyond each place on it asks
+        // for, before the tongue and after it, to the disc.
+        let run: Vec<_> = wider.iter().flat_map(|n| n.along.concat()).collect();
+        let foot = run.iter().find(|r| r.0.1 < 60_000.0).unwrap();
+        let top = run.last().unwrap();
+        let reaches = foot.0.1 - 8_000.0;
+        let asks = 2_500.0 * (reaches / 35_000.0 + 0.2);
+        assert!((foot.1 - asks).abs() < 100.0, "{foot:?}");
+        assert!(foot.1 > 4_000.0 && top.1 < 2_600.0, "{run:?}");
+    }
+
+    #[test]
     fn a_bar_isnt_added_where_it_isnt_worth_its_length() {
         // A disc 40 mm across at the top of a hole 120 mm wide: it reaches
         // 43 mm from its bar, and the next place to tie it to is far off.
@@ -1323,7 +1502,7 @@ mod tests {
         let ties = hold.further(None);
         assert_eq!(ties.more, []);
         assert_eq!(ties.wider.len(), 1, "{ties:?}");
-        let (at, wide) = ties.wider[0];
+        let (at, wide) = (ties.wider[0].at, ties.wider[0].width);
         assert!(dist(at, (0.0, -60_000.0)) < 2_500.0, "{ties:?}");
         assert!(
             (wide - 2_500.0 * (43.0 / 35.0 + 0.2)).abs() < 150.0,

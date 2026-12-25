@@ -33,6 +33,7 @@
 //!   each class stands proud of the next.
 
 use crate::byo::DrawnLayer;
+use ll_core::bridge::tapered;
 use ll_core::geom::Point;
 use ll_core::hold::{Hold, neck};
 use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
@@ -135,44 +136,6 @@ fn pt(x: f64, y: f64) -> Point {
 fn band(line: &[(f64, f64)], w: f64) -> Vec<Shape> {
     let at = line.iter().map(|&p| (p, w / 2.0));
     tapered(&at.collect::<Vec<_>>())
-}
-
-/// A band along `line`, at each of its points so far to either side, with
-/// round ends and corners.
-fn tapered(line: &[((f64, f64), f64)]) -> Vec<Shape> {
-    let mut out = Vec::new();
-    for s in line.windows(2) {
-        let ((p, h), (q, g)) = (s[0], s[1]);
-        let (dx, dy) = (q.0 - p.0, q.1 - p.1);
-        let l = libm::hypot(dx, dy);
-        if l < 1.0 {
-            continue;
-        }
-        let (nx, ny) = (-dy / l, dx / l);
-        let mut r = vec![
-            pt(p.0 + nx * h, p.1 + ny * h),
-            pt(q.0 + nx * g, q.1 + ny * g),
-            pt(q.0 - nx * g, q.1 - ny * g),
-            pt(p.0 - nx * h, p.1 - ny * h),
-        ];
-        if ll_core::flatten::area2(&r) < 0 {
-            r.reverse();
-        }
-        out.push(vec![r]);
-    }
-    for &((x, y), h) in line {
-        let mut r: Vec<Point> = (0..12)
-            .map(|k| {
-                let a = core::f64::consts::TAU * f64::from(k) / 12.0;
-                pt(x + h * libm::cos(a), y + h * libm::sin(a))
-            })
-            .collect();
-        if ll_core::flatten::area2(&r) < 0 {
-            r.reverse();
-        }
-        out.push(vec![r]);
-    }
-    out
 }
 
 /// `line` with points on it no farther apart than `step`, µm.

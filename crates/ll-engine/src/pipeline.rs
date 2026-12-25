@@ -1135,9 +1135,9 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
         }
         // Bridged (by choice): the loose pieces tied back by bars a wall
         // wide, behind the layer in front's wood where they can hide, and
-        // what hangs by too little held by more. Only the holes a bar
-        // crosses change, their new corners barely rounded, so the rest
-        // stays as drawn.
+        // what hangs by too little held by more, or by a wider wall. Only
+        // the holes those take from change, their new corners barely
+        // rounded, so the rest stays as drawn.
         if i.bands.iter().any(|b| ll_model::imported::bridged(b)) {
             let t = tol(lod);
             let sheet = vec![vec![o]];
@@ -1156,14 +1156,15 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
                 ctx.cover.map(|c| (c, setup.min_gap)),
                 t,
             )?;
-            if !bridged.bars.is_empty() {
+            let added = [bridged.bars, bridged.thick].concat();
+            if !added.is_empty() {
                 // Where a bar meets a line of the drawing at a slant, the
                 // wedge between them is too narrow to cut: it stays wood,
                 // no farther than a gap from the bar.
                 let (gap, half) = (setup.min_gap + 2 * t, setup.min_gap / 2 + 2 * t);
                 let opened = offset(&offset(&bridged.holes, -half, t)?, half, t)?;
                 let narrow = boolean(&bridged.holes, &opened, Bool::Difference)?;
-                let near = offset(&bridged.bars, gap, t)?;
+                let near = offset(&added, gap, t)?;
                 let wedges = boolean(&narrow, &near, Bool::Intersect)?;
                 let cut = boolean(&sheet, &bridged.holes, Bool::Difference)?;
                 material = boolean(&cut, &wedges, Bool::Union)?;

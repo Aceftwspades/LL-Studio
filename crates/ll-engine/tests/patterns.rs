@@ -489,6 +489,18 @@ fn draws_of_every_styles_choices_cut_clean() {
     });
 }
 
+/// Two of the many draws below that a part hung by too little on: a fern's
+/// long twigs, and a paper-cut flower whose one bar met a splinter.
+#[test]
+fn draws_that_hung_by_too_little_are_held() {
+    let within = (12..=29, 9);
+    let found = [
+        draw_problems("ply-3mm-20w", &within, Style::Lsystem, 22),
+        draw_problems("basswood-3mm-20w", &within, Style::Folk, 27),
+    ];
+    assert_eq!(found.concat(), Vec::<String>::new());
+}
+
 #[test]
 #[ignore = "840 draws on ply: some 15 minutes in release; run with --ignored"]
 fn many_draws_cut_clean_on_ply() {

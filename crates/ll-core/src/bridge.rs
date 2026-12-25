@@ -12,6 +12,12 @@
 //!   six-fold design has six), the highest is taken, never whichever came
 //!   out a µm shorter: so each layer's bars line up with the next one's, and
 //!   what a bar holds hangs from it.
+//! - **Twins:** a tree leaves one side of a ring of pieces open, and ties a
+//!   piece halfway between two others to one of them: a flower or a star
+//!   that's the same all round would look broken there. So the spans that
+//!   close a ring of spans as long as they are (to a 25th) are taken too,
+//!   and for a piece the tree ties by one short span alone (to six walls),
+//!   the others as short.
 //! - **Hidden spans** ([`bridge_holes`] with a cover, PLAN §4: "preferring
 //!   spans hidden by layer i+1"): where the layer in front covers this one,
 //!   a bar behind its wood doesn't show. Each pair's span is then the one
@@ -29,7 +35,11 @@
 //!   with one bar, or the pattern itself holds by one wall, may be big. A
 //!   part that reaches too far beyond the one place it hangs by gets a
 //!   second bar, or a third, where they hold it best; where none is worth
-//!   its length, the one bar gets wider.
+//!   its length, the one bar gets wider, or the wall.
+//! - **Points** ([`bridge_and_round`]): before any of that, every tip of the
+//!   wood is rounded as it will be in the end. A bar tied to a sharp one, or
+//!   to the spike that opening leaves where two holes meet, would lean toward
+//!   it and hold next to nothing.
 //! - **Bars:** a rectangle a wall wide along each span (or wider, for what
 //!   it carries), run half a wall into the pieces at both ends, and into a
 //!   point as far as it takes for that to be as wide. The holes lose the
@@ -197,8 +207,9 @@ fn find(parent: &mut [usize], mut i: usize) -> usize {
 
 /// The spans that tie every piece of `material` into one: a minimum
 /// spanning tree over the pieces whose boxes lie within `reach` of each
-/// other (pieces with none that close stay loose).
-pub fn spans(material: &[Shape], reach: f64) -> Vec<Span> {
+/// other (pieces with none that close stay loose), and the twins of its
+/// spans (see the module notes; walls are `wall` wide).
+pub fn spans(material: &[Shape], reach: f64, wall: f64) -> Vec<Span> {
     if material.len() <= 1 {
         return Vec::new();
     }
@@ -218,16 +229,62 @@ pub fn spans(material: &[Shape], reach: f64) -> Vec<Span> {
     }
     candidates.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
     highest_first(&mut candidates, |c| c.0, |c| &c.3);
-    let mut parent: Vec<usize> = (0..segs.len()).collect();
-    let mut out = Vec::new();
-    for (_, i, j, s) in candidates {
+    let pairs: Vec<_> = candidates.iter().map(|c| (c.1, c.2, c.3.len)).collect();
+    let taken = tree(segs.len(), &pairs, TWINS * wall);
+    taken.into_iter().map(|k| candidates[k].3).collect()
+}
+
+/// The longest span with twins, in walls: where bars get longer, what they
+/// carry says how many there are ([`crate::hold`]).
+const TWINS: f64 = 6.0;
+
+/// By how much of their length spans that are as long as each other differ:
+/// a pattern is sampled on a grid, so what's alike in it isn't quite.
+const LIKE: f64 = 0.04;
+
+/// Which of the `spans` (the two pieces, and how long; the best first) tie
+/// `n` pieces into one, and which besides, so a design that's the same all
+/// round stays so (see the module notes): twins no longer than `short`.
+fn tree(n: usize, spans: &[(usize, usize, f64)], short: f64) -> Vec<usize> {
+    let mut parent: Vec<usize> = (0..n).collect();
+    let mut at: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+    let (mut taken, mut rest) = (Vec::new(), Vec::new());
+    for (k, &(i, j, len)) in spans.iter().enumerate() {
         let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-        if a != b {
-            parent[a.max(b)] = a.min(b);
-            out.push(s);
+        if a == b {
+            rest.push(k);
+            continue;
         }
+        parent[a.max(b)] = a.min(b);
+        at[i].push((j, len));
+        at[j].push((i, len));
+        taken.push(k);
     }
-    out
+    let same = |a: f64, b: f64| (a - b).abs() <= (2.0 * TIE).max(LIKE * a.max(b));
+    // The other end of a piece's only span is as good as this one's.
+    let twin = |i: usize, len: f64| matches!(at[i][..], [(_, l)] if len <= short && same(l, len));
+    // From one end to the other by spans as long as this one.
+    let ring = |i: usize, j: usize, len: f64| {
+        let next = |p: usize| at[p].iter().filter(move |s| same(s.1, len)).map(|s| s.0);
+        if next(j).next().is_none() {
+            return false;
+        }
+        // A tree has no way round: only where it came from is behind it.
+        let mut todo: Vec<(usize, usize)> = next(i).map(|p| (p, i)).collect();
+        while let Some((p, by)) = todo.pop() {
+            if p == j {
+                return true;
+            }
+            todo.extend(next(p).filter(|q| *q != by).map(|q| (q, p)));
+        }
+        false
+    };
+    rest.retain(|k| {
+        let (i, j, len) = spans[*k];
+        twin(i, len) || twin(j, len) || ring(i, j, len)
+    });
+    taken.extend(rest);
+    taken
 }
 
 /// A bar `wall` wide along `s`, run `wall`/2 past both ends.
@@ -282,6 +339,43 @@ fn band(s: &Span, wide: i32, past: (f64, f64)) -> Shape {
     vec![ring]
 }
 
+/// A band along `line`, at each of its points so far to either side, with
+/// round ends and corners.
+pub fn tapered(line: &[((f64, f64), f64)]) -> Vec<Shape> {
+    #[expect(clippy::cast_possible_truncation, reason = "µm coordinates on a piece")]
+    let pt = |x: f64, y: f64| Point::new(x.round() as i32, y.round() as i32);
+    let facing = |mut ring: Vec<Point>| {
+        if area2(&ring) < 0 {
+            ring.reverse();
+        }
+        vec![ring]
+    };
+    let mut out = Vec::new();
+    for s in line.windows(2) {
+        let ((p, h), (q, g)) = (s[0], s[1]);
+        let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+        let l = libm::hypot(dx, dy);
+        if l < 1.0 {
+            continue;
+        }
+        let (nx, ny) = (-dy / l, dx / l);
+        out.push(facing(vec![
+            pt(p.0 + nx * h, p.1 + ny * h),
+            pt(q.0 + nx * g, q.1 + ny * g),
+            pt(q.0 - nx * g, q.1 - ny * g),
+            pt(p.0 - nx * h, p.1 - ny * h),
+        ]));
+    }
+    for &((x, y), h) in line {
+        let corner = |k: i32| {
+            let a = core::f64::consts::TAU * f64::from(k) / 12.0;
+            pt(x + h * libm::cos(a), y + h * libm::sin(a))
+        };
+        out.push(facing((0..12).map(corner).collect()));
+    }
+    out
+}
+
 /// What bridging did: the holes with the bars taken out, and the bars.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Bridged {
@@ -289,6 +383,8 @@ pub struct Bridged {
     pub holes: Vec<Shape>,
     /// The bars added.
     pub bars: Vec<Shape>,
+    /// The sheet's own walls that hold too much, as wide as they should be.
+    pub thick: Vec<Shape>,
     /// How many of the bars lie wholly behind the cover.
     pub hidden: usize,
 }
@@ -415,16 +511,12 @@ fn spans_judged(material: &[Shape], reach: f64, wall: f64, judge: &Judge<'_>) ->
     }
     found.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
     highest_first(&mut found, |f| f.0, |f| &f.3);
-    let mut parent: Vec<usize> = (0..segs.len()).collect();
-    let mut out = Vec::new();
-    for (_, i, j, s, h) in found {
-        let (a, b) = (find(&mut parent, i), find(&mut parent, j));
-        if a != b {
-            parent[a.max(b)] = a.min(b);
-            out.push((s, h));
-        }
-    }
-    out
+    let pairs: Vec<_> = found.iter().map(|f| (f.1, f.2, f.3.len)).collect();
+    let taken = tree(segs.len(), &pairs, TWINS * wall);
+    taken
+        .into_iter()
+        .map(|k| (found[k].3, found[k].4))
+        .collect()
 }
 
 /// `s` stood square on the outlines (with `slide`, halfway along two sides
@@ -520,7 +612,7 @@ fn bridge(
                 spans_judged(&material, reach, f64::from(wall), &judge)
             }
             None => {
-                let plain = spans(&material, reach).into_iter();
+                let plain = spans(&material, reach, f64::from(wall)).into_iter();
                 plain.map(|s| (s, false)).collect()
             }
         };
@@ -529,6 +621,7 @@ fn bridge(
         }
     }
     let mut wide = vec![wall; found.len()];
+    let mut thick: Vec<Shape> = Vec::new();
     if further {
         let bars = found.iter().map(|(s, _)| rooted(s, wall, wall, &outlines));
         let bars: Vec<Shape> = bars.collect();
@@ -537,16 +630,25 @@ fn bridge(
                 cover_map = hiding()?;
             }
             let ties = hold.further(cover_map.as_ref());
-            for (at, width) in ties.wider {
+            for neck in ties.wider {
                 // The bar there, if it's a bar.
-                let off = |s: &Span| dist(nearest_on((s.a, s.b), at), at);
-                let near = found.iter().map(|(s, _)| off(s)).enumerate();
-                if let Some((i, d)) = near.min_by(|a, b| a.1.total_cmp(&b.1))
-                    && d <= f64::from(wall)
-                {
+                let near = |at: P| {
+                    let off = |(s, _): &(Span, bool)| dist(nearest_on((s.a, s.b), at), at);
+                    let near = found.iter().map(off).enumerate();
+                    near.min_by(|a, b| a.1.total_cmp(&b.1))
+                        .filter(|(_, d)| *d <= f64::from(wall))
+                };
+                if let Some((i, _)) = near(neck.at) {
                     #[expect(clippy::cast_possible_truncation, reason = "a few mm, in µm")]
-                    let width = width.round() as i32;
+                    let width = neck.width.round() as i32;
                     wide[i] = wide[i].max(width);
+                }
+                // And the wood the pattern left, before and after it.
+                for run in &neck.along {
+                    for own in run.split(|(p, _)| near(*p).is_some()) {
+                        let half = own.iter().map(|&(p, w)| (p, w / 2.0));
+                        thick.extend(tapered(&half.collect::<Vec<_>>()));
+                    }
                 }
             }
             let more = ties.more.into_iter();
@@ -554,7 +656,7 @@ fn bridge(
             wide.resize(found.len(), wall);
         }
     }
-    if found.is_empty() {
+    if found.is_empty() && thick.is_empty() {
         return Ok(Bridged {
             holes: holes.to_vec(),
             ..Bridged::default()
@@ -563,9 +665,11 @@ fn bridge(
     let bars = found.iter().zip(&wide);
     let bars = bars.map(|((s, _), w)| rooted(s, *w, wall, &outlines));
     let bars: Vec<Shape> = bars.collect();
+    let wood = [&bars[..], &thick[..]].concat();
     Ok(Bridged {
-        holes: cut_holes(holes, &bars, wall, rc, hole_min, tol)?,
+        holes: cut_holes(holes, &wood, wall, rc, hole_min, tol)?,
         bars,
+        thick,
         hidden: found.iter().filter(|(_, h)| *h).count(),
     })
 }
@@ -634,9 +738,15 @@ pub fn cut_holes(
 /// stays joined the long way round, leaves such a plug). Each thin spot,
 /// the part of the wood an opening by (`wall` − 4·`tol`)/2 removes (so a
 /// wall exactly `wall` wide isn't one; counted from (`wall`/2)²/2 µm², as
-/// the width check counts them), grown by `wall`/2, is taken out of the
-/// holes as [`cut_holes`] does. Up to four rounds; it only ever takes hole
-/// away, so it can't cut the sheet apart.
+/// the width check counts them), grown to a wall ([`widened`]), is taken
+/// out of the holes as [`cut_holes`] does.
+///
+/// But for a tip, where the wood comes to a point: that's grown only if it
+/// then joins other wood across a narrow place in the hole. Else it's left
+/// for rounding ([`round_points`]); grown, it would have a knob.
+///
+/// Up to four rounds; it only ever takes hole away, so it can't cut the
+/// sheet apart.
 pub fn cut_back_thin(
     sheet: &[Shape],
     holes: &[Shape],
@@ -652,17 +762,214 @@ pub fn cut_back_thin(
     for _ in 0..4 {
         let material = boolean(sheet, &holes, Bool::Difference)?;
         let opened = offset(&offset(&material, -probe, tol)?, probe, tol)?;
-        let thin: Vec<Shape> = boolean(&material, &opened, Bool::Difference)?
-            .into_iter()
-            .filter(|s| total_area2(std::slice::from_ref(s)) / 2 >= least)
-            .collect();
+        let thin = counted(boolean(&material, &opened, Bool::Difference)?, least);
         if thin.is_empty() {
             break;
         }
-        let grown = offset(&thin, half, tol)?;
-        holes = cut_holes(&holes, &grown, wall, rc, hole_min, tol)?;
+        let thin = Thin::new(thin, &opened, wall, tol)?;
+        let grow =
+            |leaves: &[Shape], lacking: &[Shape]| widened(&material, leaves, lacking, wall, tol);
+        let (rest, tips) = (grow(&thin.leaves, &thin.walls)?, grow(&[], &thin.tips)?);
+        let cut = |tips: &[Shape]| {
+            let grown = [&rest[..], tips].concat();
+            cut_holes(&holes, &grown, wall, rc, hole_min, tol)
+        };
+        let with = cut(&tips)?;
+        if thin.tips.is_empty() {
+            holes = with;
+            continue;
+        }
+        let wood = boolean(sheet, &with, Bool::Difference)?;
+        let joins = joining(&material, &wood, &thin.tips, wall + 2 * rc, tol)?;
+        let of_use = alike(&thin.tips, &joins);
+        if of_use.len() == thin.tips.len() {
+            holes = with;
+            continue;
+        }
+        if of_use.is_empty() && rest.is_empty() {
+            break;
+        }
+        let of_use = Near::all(of_use);
+        let mut grown = Vec::new();
+        for tip in tips {
+            if !of_use.within(std::slice::from_ref(&tip))?.is_empty() {
+                grown.push(tip);
+            }
+        }
+        holes = cut(&grown)?;
     }
     Ok(holes)
+}
+
+/// Some wood round a few places, piece by piece, so what's asked of each
+/// place has little to go over.
+struct Near(Vec<((f64, f64, f64, f64), Shape)>);
+
+impl Near {
+    fn new(wood: &[Shape], places: &[Vec<Shape>]) -> Result<Self, OpError> {
+        boolean(wood, &places.concat(), Bool::Intersect).map(Self::all)
+    }
+
+    fn all(wood: Vec<Shape>) -> Self {
+        Self(wood.into_iter().map(|s| (shape_box(&s), s)).collect())
+    }
+
+    /// The pieces of it that lie in one `place`.
+    fn within(&self, place: &[Shape]) -> Result<Vec<Shape>, OpError> {
+        let boxes: Vec<_> = place.iter().map(shape_box).collect();
+        let meets = |a: &(f64, f64, f64, f64)| boxes.iter().any(|b| box_gap(*a, *b) <= 0.0);
+        let by = self.0.iter().filter(|(a, _)| meets(a));
+        let by: Vec<Shape> = by.map(|(_, s)| s.clone()).collect();
+        if by.is_empty() {
+            return Ok(by);
+        }
+        boolean(&by, place, Bool::Intersect)
+    }
+}
+
+/// The thin spots of some wood, by how they hold on to its body, what isn't
+/// thin.
+struct Thin {
+    /// Not at all: small pieces that are thin all over.
+    leaves: Vec<Shape>,
+    /// In one place, with up to a `wall`² to them: the wood comes to a point.
+    tips: Vec<Shape>,
+    /// The rest, most of them walls.
+    walls: Vec<Shape>,
+}
+
+impl Thin {
+    fn new(spots: Vec<Shape>, body: &[Shape], wall: i32, tol: i32) -> Result<Self, OpError> {
+        let most = i64::from(wall) * i64::from(wall);
+        let edge = |s: &Shape| offset(std::slice::from_ref(s), 2 * tol, tol);
+        let edges: Vec<Vec<Shape>> = spots.iter().map(edge).collect::<Result<_, _>>()?;
+        let body = Near::new(body, &edges)?;
+        let (mut leaves, mut tips, mut walls) = (Vec::new(), Vec::new(), Vec::new());
+        for (spot, edge) in spots.into_iter().zip(&edges) {
+            let small = total_area2(std::slice::from_ref(&spot)) / 2 <= most;
+            let of = match body.within(edge)?.len() {
+                0 => &mut leaves,
+                1 if small => &mut tips,
+                _ => &mut walls,
+            };
+            of.push(spot);
+        }
+        Ok(Self {
+            leaves,
+            tips,
+            walls,
+        })
+    }
+}
+
+/// Which of the `tips` reach other wood when they're as wide as a wall, and
+/// so part the hole between: of the pieces the wood `before` has round it, as
+/// far as `reach`, two are one in the wood `with` all of them grown.
+fn joining(
+    before: &[Shape],
+    with: &[Shape],
+    tips: &[Shape],
+    reach: i32,
+    tol: i32,
+) -> Result<Vec<bool>, OpError> {
+    let round: Vec<Vec<Shape>> = tips
+        .iter()
+        .map(|t| offset(std::slice::from_ref(t), reach, tol))
+        .collect::<Result<_, _>>()?;
+    let (before, with) = (Near::new(before, &round)?, Near::new(with, &round)?);
+    let joins = |round: &Vec<Shape>| {
+        let was = before.within(round)?;
+        if was.len() < 2 {
+            return Ok(false);
+        }
+        // What only now reaches in from outside doesn't count.
+        let mut still = 0;
+        for piece in with.within(round)? {
+            still += usize::from(!boolean(&[piece], &was, Bool::Intersect)?.is_empty());
+        }
+        Ok(still < was.len())
+    };
+    round.iter().map(joins).collect()
+}
+
+/// The `tips` that are `joining`, and those as big as one of them, to a
+/// tenth: of a flower's petals, all alike, either every one is grown or none.
+fn alike(tips: &[Shape], joining: &[bool]) -> Vec<Shape> {
+    let area = |t: &Shape| total_area2(std::slice::from_ref(t));
+    let joined = tips.iter().zip(joining).filter(|(_, joins)| **joins);
+    let joined: Vec<i64> = joined.map(|(tip, _)| area(tip)).collect();
+    let like = |a: i64| joined.iter().any(|&b| a.min(b) * 10 >= a.max(b) * 9);
+    let kept = tips.iter().filter(|tip| like(area(tip)));
+    kept.cloned().collect()
+}
+
+/// The `spots` that count: those of `least` µm² or more, and those nearly as
+/// big as one that does, to a tenth, down to half of it. So of a flower's
+/// petals, all alike, either every one has a spot that counts or none.
+fn counted(spots: Vec<Shape>, least: i64) -> Vec<Shape> {
+    let mut all: Vec<(i64, Shape)> = spots
+        .into_iter()
+        .map(|s| (total_area2(std::slice::from_ref(&s)) / 2, s))
+        .collect();
+    all.sort_by_key(|(area, _)| std::cmp::Reverse(*area));
+    let mut last = None;
+    all.into_iter()
+        .take_while(|&(area, _)| {
+            let like = last.is_some_and(|last: i64| area * 10 >= last * 9);
+            last = Some(area);
+            area >= least || (like && area * 2 >= least)
+        })
+        .map(|(_, s)| s)
+        .collect()
+}
+
+/// The thin spots of the `material`, as wide as a `wall` or a little more:
+/// each part of what's `lacking` is grown by as much as it lacks there,
+/// measured in steps that double, from a sixteenth of a wall to a whole one.
+/// So a wall that's a hair too thin gets a hair wider, and like walls stay
+/// alike. The `leaves` grow evenly until there's a place in each that's wide
+/// enough.
+fn widened(
+    material: &[Shape],
+    leaves: &[Shape],
+    lacking: &[Shape],
+    wall: i32,
+    tol: i32,
+) -> Result<Vec<Shape>, OpError> {
+    if leaves.is_empty() && lacking.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (mut whole, mut lacking) = (leaves.to_vec(), lacking.to_vec());
+    // As far as the largest circle that tells how wide a spot is reaches.
+    let near = boolean(material, &offset(&lacking, wall, tol)?, Bool::Intersect)?;
+    let mut grown = Vec::new();
+    for step in [16, 8, 4, 2, 1] {
+        let by = wall / (2 * step) + 2 * tol;
+        // What lacks more than that.
+        let r = (wall - wall / step) / 2;
+        let mut still = Vec::new();
+        for spot in whole {
+            if r <= 0 || !offset(std::slice::from_ref(&spot), -r, tol)?.is_empty() {
+                grown.extend(offset(&[spot], by, tol)?);
+            } else {
+                still.push(spot);
+            }
+        }
+        whole = still;
+        grown.extend(offset(&lacking, by, tol)?);
+        if r <= 0 {
+            break;
+        }
+        if !lacking.is_empty() {
+            let body = offset(&offset(&near, -r, tol)?, r, tol)?;
+            let least = i64::from(r) * i64::from(r) / 2;
+            lacking = counted(boolean(&lacking, &body, Bool::Difference)?, least);
+        }
+        if lacking.is_empty() && whole.is_empty() {
+            break;
+        }
+    }
+    Ok(grown)
 }
 
 /// `holes` closed by just under half a wall ((`wall` − 8·`tol`)/2): every
@@ -684,6 +991,18 @@ pub fn round_points(
     hole_min: i64,
     tol: i32,
 ) -> Result<Vec<Shape>, OpError> {
+    let speck = i64::from(wall) * i64::from(wall);
+    rounded(holes, (wall, rc), (hole_min, speck), tol)
+}
+
+/// [`round_points`], with the least a piece of wood inside a hole may have:
+/// `speck` µm².
+fn rounded(
+    holes: &[Shape],
+    (wall, rc): (i32, i32),
+    (hole_min, speck): (i64, i64),
+    tol: i32,
+) -> Result<Vec<Shape>, OpError> {
     let r = (wall - 8 * tol) / 2;
     if r <= 0 || holes.is_empty() {
         return Ok(holes.to_vec());
@@ -699,7 +1018,6 @@ pub fn round_points(
         holes = cut_holes(&holes, &grown, wall, rc, hole_min, tol)?;
         closed = offset(&offset(&holes, r, tol)?, -r, tol)?;
     }
-    let speck = i64::from(wall) * i64::from(wall);
     let mut out = Vec::new();
     for mut h in closed {
         if h.is_empty() || total_area2(std::slice::from_ref(&h)) / 2 < hole_min {
@@ -716,23 +1034,73 @@ pub fn round_points(
 /// Where closing `holes` (to `closed`) joined two of them, or two ends of
 /// one, by a neck under 2·`rc` wide: the wood it took there.
 fn necks(holes: &[Shape], closed: &[Shape], rc: i32, tol: i32) -> Result<Vec<Shape>, OpError> {
-    // Anything less is what flattening leaves along an edge.
+    // Anything less is what flattening leaves along an edge. Along a long
+    // one that can be as much, but no wider than the tolerance.
     let least = i64::from(rc) * i64::from(rc) / 32;
+    let round = |s: &Shape| -> f64 {
+        let ring = |r: &Vec<Point>| -> f64 {
+            let next = r.iter().cycle().skip(1);
+            let side = |(a, b): (&Point, &Point)| {
+                libm::hypot(
+                    f64::from(a.x) - f64::from(b.x),
+                    f64::from(a.y) - f64::from(b.y),
+                )
+            };
+            r.iter().zip(next).map(side).sum()
+        };
+        s.iter().map(ring).sum()
+    };
     let opened = offset(&offset(closed, -rc, tol)?, rc, tol)?;
     let narrow = boolean(closed, &opened, Bool::Difference)?;
     let mut taken = boolean(&narrow, holes, Bool::Difference)?;
-    taken.retain(|s| total_area2(std::slice::from_ref(s)) / 2 >= least);
+    taken.retain(|s| {
+        let area = total_area2(std::slice::from_ref(s)) / 2;
+        #[expect(clippy::cast_precision_loss, reason = "an area on a piece, in µm²")]
+        let mean = area as f64 / (round(s) / 2.0);
+        area >= least && mean > f64::from(2 * tol)
+    });
     Ok(taken)
+}
+
+/// How far off the next piece of wood is, in walls, for a crumb to be left
+/// out.
+const LONE: f64 = 4.0;
+
+/// The crumbs among the pieces of the `material`: those that are hardly more
+/// than a bar is wide (under two `wall`²), with nothing within [`LONE`] walls
+/// of them. A bar to one would be a matchstick.
+fn crumbs(material: &[Shape], wall: i32) -> Vec<Shape> {
+    let most = 2 * i64::from(wall) * i64::from(wall);
+    let small = |s: &Shape| total_area2(std::slice::from_ref(s)) / 2 < most;
+    if !material.iter().any(small) {
+        return Vec::new();
+    }
+    let lone = LONE * f64::from(wall);
+    let segs: Vec<Vec<Seg>> = material.iter().map(edges).collect();
+    let boxes: Vec<_> = segs.iter().map(|s| bbox(s)).collect();
+    let near = |i: usize, j: usize| {
+        box_gap(boxes[i], boxes[j]) <= lone
+            && segs[j].iter().any(|&t| {
+                box_gap(boxes[i], bbox(&[t])) <= lone
+                    && segs[i].iter().any(|&s| closest(s, t).0 <= lone)
+            })
+    };
+    let all = 0..material.len();
+    all.clone()
+        .filter(|&i| small(&material[i]) && !all.clone().any(|j| j != i && near(i, j)))
+        .map(|i| material[i].clone())
+        .collect()
 }
 
 /// `holes` in `sheet` tied into one piece and finished, as the field
 /// styles cut them: bridged ([`bridge_holes`]), wood left thinner than a
 /// wall round the bars cut back ([`cut_back_thin`]), and the points where
 /// holes meet rounded ([`round_points`], which makes a wall of the wood that
-/// hangs on by a pinch at such a point). Should rounding part the sheet all
-/// the same, the island it leaves is bridged in turn and the whole rounded
-/// again, up to [`ROUNDS`] times: the bars are a wall wide, and rounding
-/// never cuts one.
+/// hangs on by a pinch at such a point). Where there's anything to tie, the
+/// points are rounded before, too, and [`crumbs`] left out. Should rounding
+/// part the sheet all the same, the island it leaves is bridged in turn, as
+/// firmly as what it carries asks for, and the whole rounded again, up to
+/// [`ROUNDS`] times: the bars are a wall wide, and rounding never cuts one.
 #[expect(
     clippy::too_many_arguments,
     reason = "the bridger's rules, each a length"
@@ -748,15 +1116,22 @@ pub fn bridge_and_round(
     tol: i32,
 ) -> Result<Vec<Shape>, OpError> {
     let mut holes = holes.to_vec();
+    if boolean(sheet, &holes, Bool::Difference)?.len() > 1 {
+        // A leaf as small as a wall is wide is still one, and gets its bars.
+        let speck = i64::from(wall) * i64::from(wall) / 2;
+        holes = rounded(&holes, (wall, rc), (hole_min, speck), tol)?;
+        let crumbs = crumbs(&boolean(sheet, &holes, Bool::Difference)?, wall);
+        if !crumbs.is_empty() {
+            let crumbs = offset(&crumbs, 2 * tol, tol)?;
+            holes = boolean(&holes, &crumbs, Bool::Union)?;
+        }
+    }
     for round in 0..ROUNDS {
-        // The further bars are chosen once, for the whole sheet; after that
-        // only what rounding parted is tied back.
-        let first = round == 0;
-        let bridged = bridge(sheet, &holes, wall, rc, hole_min, reach, cover, tol, first)?;
+        let bridged = bridge_holes(sheet, &holes, wall, rc, hole_min, reach, cover, tol)?;
         // Re-opened round the bars, a hole can split at a neck and leave a
         // plug thinner than a wall: cut back once more (it never cuts the
         // sheet apart).
-        let cut = if bridged.bars.is_empty() {
+        let cut = if bridged.holes == holes {
             bridged.holes
         } else {
             cut_back_thin(sheet, &bridged.holes, wall, rc, hole_min, tol)?
@@ -1077,13 +1452,13 @@ mod tests {
             square(30_000, 0, 10_000),
             square(14_000, 25_000, 10_000),
         ];
-        let s = spans(&m, 1e9);
+        let s = spans(&m, 1e9, 2_500.0);
         assert_eq!(s.len(), 3);
         let mut lens: Vec<f64> = s.iter().map(|x| x.len).collect();
         lens.sort_by(f64::total_cmp);
         assert_eq!(lens, vec![4_000.0, 6_000.0, 15_000.0]);
         // A piece out of reach stays loose.
-        assert_eq!(spans(&m, 5_000.0).len(), 1);
+        assert_eq!(spans(&m, 5_000.0, 2_500.0).len(), 1);
     }
 
     #[test]
@@ -1335,7 +1710,9 @@ mod tests {
                 libm::round(33_000.0 * libm::sin(a)) as i32,
                 libm::round(-33_000.0 * libm::cos(a)) as i32,
             );
-            island(disc(9_000, 180).remove(0), x, y);
+            // Two in three a hair smaller, so no two sides next to each
+            // other are as good.
+            island(disc(9_000 - 150 * (k % 3), 180).remove(0), x, y);
         }
         let holes = [h];
         let tree = bridge(&sheet, &holes, wall, rc, min, 1e9, None, 10, false).unwrap();
@@ -1376,5 +1753,256 @@ mod tests {
         let (a, b) = (wide(16_000, 20_000), wide(18_000, 25_000));
         assert!((a - 2_500.0 * (52.0 / 35.0 + 0.2)).abs() < 150.0, "{a}");
         assert!((b - 2_500.0 * (61.0 / 35.0 + 0.2)).abs() < 150.0, "{b}");
+    }
+
+    /// `sheet`'s hole of radius `r` with the `wood` in it.
+    fn round_hole(r: i32, wood: &[Shape]) -> Vec<Shape> {
+        boolean(&[disc(r, 720)], wood, Bool::Difference).unwrap()
+    }
+
+    /// A disc of radius `r`, `far` from the middle at `turn` (of a whole).
+    fn disc_at(r: i32, far: f64, turn: f64) -> Shape {
+        let a = core::f64::consts::TAU * turn;
+        #[expect(clippy::cast_possible_truncation, reason = "test points")]
+        let (x, y) = (
+            libm::round(far * libm::cos(a)) as i32,
+            libm::round(far * libm::sin(a)) as i32,
+        );
+        let mut s = disc(r, 360);
+        s.iter_mut().flatten().for_each(|p| {
+            p.x += x;
+            p.y += y;
+        });
+        s
+    }
+
+    #[test]
+    fn a_ring_of_pieces_as_far_apart_gets_all_its_bars() {
+        // Eight discs in a ring, 6 mm from each other and 30 from the rim: a
+        // tree would leave one of the eight sides open. One bar holds the
+        // ring: those are too long to have twins for the looks of it.
+        let sheet = vec![disc(75_000, 720)];
+        let far = 6_500.0 / libm::sin(core::f64::consts::PI / 8.0);
+        let ring: Vec<Shape> = (0..8)
+            .map(|k| disc_at(3_500, far, f64::from(k) / 8.0))
+            .collect();
+        let holes = round_hole(50_000, &ring);
+        let material = boolean(&sheet, &holes, Bool::Difference).unwrap();
+        let mut all = spans(&material, 1e9, 2_500.0);
+        assert_eq!(all.len(), 9);
+        all.sort_by(|a, b| a.len.total_cmp(&b.len));
+        assert!(all[7].len < 6_100.0 && all[8].len > 25_000.0, "{all:?}");
+        // One disc farther out: the ring's no ring of equals any more.
+        let mut uneven = ring;
+        uneven[3] = disc_at(3_500, far + 1_000.0, 3.0 / 8.0);
+        let holes = round_hole(50_000, &uneven);
+        let material = boolean(&sheet, &holes, Bool::Difference).unwrap();
+        assert_eq!(spans(&material, 1e9, 2_500.0).len(), 8);
+    }
+
+    #[test]
+    fn a_hub_stands_on_all_its_spokes() {
+        // Six petals near the rim and a hub in the middle, as far from each
+        // of them.
+        let sheet = vec![disc(75_000, 720)];
+        let petals = (0..6).map(|k| disc_at(12_000, 35_000.0, f64::from(k) / 6.0));
+        let wood: Vec<Shape> = petals.chain([disc(10_000, 720)]).collect();
+        let holes = round_hole(50_000, &wood);
+        let material = boolean(&sheet, &holes, Bool::Difference).unwrap();
+        let to_hub = |s: &&Span| (s.len - 13_000.0).abs() < 2.0 * TIE;
+        let all = spans(&material, 1e9, 2_500.0);
+        assert_eq!((all.len(), all.iter().filter(to_hub).count()), (12, 6));
+        // With walls so thin that's long.
+        let all = spans(&material, 1e9, 2_000.0);
+        assert_eq!((all.len(), all.iter().filter(to_hub).count()), (7, 1));
+    }
+
+    #[test]
+    fn no_bar_is_tied_to_a_splinter() {
+        // A big disc with a spike on it that hangs on at its very foot, the
+        // nearest thing to the rim there is. It goes, and the disc hangs by
+        // bars of its own.
+        let sheet = vec![disc(100_000, 720)];
+        let spike = vec![vec![
+            Point::new(-450, -51_800),
+            Point::new(0, -54_000),
+            Point::new(450, -51_800),
+            Point::new(0, -49_990),
+        ]];
+        let wood = boolean(&[disc(50_000, 720)], &[spike], Bool::Union).unwrap();
+        let holes = round_hole(60_000, &wood);
+        let (wall, rc, min) = (2_500, 1_300, 6_000_000);
+        let holes = bridge_and_round(&sheet, &holes, wall, rc, min, 1e9, None, 10).unwrap();
+        let left = boolean(&sheet, &holes, Bool::Difference).unwrap();
+        let wood = crate::hold::Holding {
+            wall: 2_500.0,
+            least: 2_000.0,
+            grain_milli: 1_000,
+            along_x: true,
+        };
+        assert_eq!(left.len(), 1);
+        assert_eq!(crate::hold::weak(&left, &wood), []);
+    }
+
+    /// Two discs of radius 15 mm whose middles are so far apart that where
+    /// they meet they're `neck` wide.
+    fn two_lobes(neck: f64) -> Vec<Shape> {
+        let half = libm::sqrt(15_000.0 * 15_000.0 - neck * neck / 4.0);
+        let lobes = [disc_at(15_000, half, 0.0), disc_at(15_000, half, 0.5)];
+        boolean(&lobes, &[], Bool::Union).unwrap()
+    }
+
+    #[test]
+    fn a_point_is_grown_only_where_it_meets_another() {
+        let sheet = vec![disc(75_000, 720)];
+        let (wall, rc, min) = (2_500, 1_270, 6_000_000);
+        let clean = |holes: &[Shape]| cut_back_thin(&sheet, holes, wall, rc, min, 10).unwrap();
+        // The wood comes to a point from either side, 8 mm apart: they stay
+        // as they are, for rounding.
+        let wide = two_lobes(8_000.0);
+        assert_eq!((wide.len(), clean(&wide)), (1, wide));
+        // 4 mm apart they'd be joined by growing them: two holes.
+        let narrow = two_lobes(4_000.0);
+        let two = clean(&narrow);
+        assert_eq!((narrow.len(), two.len()), (1, 2));
+        let left = boolean(&sheet, &two, Bool::Difference).unwrap();
+        assert_eq!(min_width(&left, 2_400, 10).unwrap(), []);
+    }
+
+    #[test]
+    fn a_wall_a_hair_too_thin_gets_a_hair_wider() {
+        let sheet = vec![square(-50_000, -50_000, 100_000)];
+        let (rc, min) = (1_270, 6_000_000);
+        for (is, most) in [(2_430, 2_700), (2_000, 3_100), (1_000, 3_600)] {
+            let holes = [
+                square(-20_000, -10_000, 20_000),
+                square(is, -10_000, 20_000),
+            ];
+            let out = cut_back_thin(&sheet, &holes, 2_500, rc, min, 10).unwrap();
+            let left = out.iter().find(|h| h[0].iter().all(|p| p.x < is)).unwrap();
+            let right = out.iter().find(|h| h[0].iter().all(|p| p.x > 0)).unwrap();
+            let edge = left[0].iter().map(|p| p.x).max().unwrap();
+            let next = right[0].iter().map(|p| p.x).min().unwrap();
+            assert!(
+                (2_460..most).contains(&(next - edge)),
+                "{is}: {}",
+                next - edge
+            );
+        }
+    }
+
+    #[test]
+    fn what_is_nearly_as_big_as_a_spot_that_counts_counts_too() {
+        let spot = |area: i32| vec![Point::new(0, 0), Point::new(area, 0), Point::new(0, 200)];
+        let counts = |areas: &[i32]| {
+            let spots = areas.iter().map(|a| vec![spot(*a / 100)]).collect();
+            counted(spots, 100_000).len()
+        };
+        // Each within a tenth of the last, till there's a gap.
+        assert_eq!(
+            counts(&[84_000, 200_000, 95_000, 100_000, 90_000, 70_000]),
+            5
+        );
+        // Never under half.
+        let all: Vec<i32> = (1..=120).map(|k| k * 1_000).collect();
+        assert_eq!(counts(&all), 71);
+        // With none that does, none does.
+        assert_eq!(counts(&[99_000, 98_000]), 0);
+    }
+
+    #[test]
+    fn a_long_straight_edge_is_no_neck() {
+        // A hole 140 mm long, at every angle, and as it is after closing: the
+        // offsets have moved its edges by a few µm. Along edges that long
+        // that comes to as much as a small neck.
+        for k in 0..180 {
+            let a = f64::from(k).to_radians();
+            let (c, s) = (libm::cos(a), libm::sin(a));
+            let hole = |by: f64| -> Vec<Shape> {
+                let (x, y) = (70_000.0 + by, 20_000.0 + by);
+                let ring = [(-x, -y), (x, -y), (x, y), (-x, y)].map(|(x, y)| {
+                    #[expect(clippy::cast_possible_truncation, reason = "test points")]
+                    let at = |v: f64| libm::round(v) as i32;
+                    Point::new(at(x * c - y * s), at(x * s + y * c))
+                });
+                vec![vec![ring.to_vec()]]
+            };
+            let found = necks(&hole(0.0), &hole(3.0), 1_270, 10).unwrap();
+            assert_eq!(found, Vec::<Shape>::new(), "{k}°");
+        }
+        // Two holes 2.24 mm apart, which closing joins by a neck 1 mm wide,
+        // do have one.
+        let lobes = [
+            disc_at(15_000, 16_120.0, 0.0),
+            disc_at(15_000, 16_120.0, 0.5),
+        ];
+        let closed = offset(&offset(&lobes, 1_210, 10).unwrap(), -1_210, 10).unwrap();
+        assert_eq!(closed.len(), 1);
+        assert_eq!(necks(&lobes, &closed, 1_270, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_crumb_far_from_everything_gets_no_bar() {
+        let sheet = vec![disc(75_000, 720)];
+        let (wall, rc, min) = (2_500, 1_270, 6_000_000);
+        let with = |r: i32, far: f64| {
+            let holes = round_hole(30_000, &[disc_at(r, far, 0.0)]);
+            let out = bridge_and_round(&sheet, &holes, wall, rc, min, 1e9, None, 10).unwrap();
+            // The hole's area says whether there's anything in it.
+            let hole = total_area2(&out) / 2;
+            let left = boolean(&sheet, &out, Bool::Difference).unwrap();
+            assert_eq!(left.len(), 1);
+            hole < total_area2(&[disc(30_000, 720)]) / 2 - 5_000_000
+        };
+        // A dot 3.4 mm across in the middle of a hole 60 mm wide is a crumb;
+        // near the edge, or 6 mm across, it isn't.
+        assert!(!with(1_700, 0.0));
+        assert!(with(1_700, 20_000.0));
+        assert!(with(3_000, 0.0));
+    }
+
+    #[test]
+    fn a_wall_the_pattern_left_gets_as_wide_as_what_it_carries_asks_for() {
+        // A disc on a stalk of its own, 24 mm long and a wall wide, far from
+        // everything else: no bar is worth it.
+        let (wall, rc, min) = (2_500, 1_300, 6_000_000);
+        let at = |mut s: Shape, y: i32| {
+            s.iter_mut().flatten().for_each(|p| p.y += y);
+            s
+        };
+        let sheet = vec![disc(75_000, 720)];
+        let block = |x: i32, y0: i32, y1: i32| {
+            let corners = [(-x, y0), (x, y0), (x, y1), (-x, y1)];
+            vec![corners.map(|(x, y)| Point::new(x, y)).to_vec()]
+        };
+        let stalk = block(1_250, 10_000, 61_000);
+        let wood = [at(disc(14_000, 720), 22_000), stalk];
+        let holes = boolean(&[disc(60_000, 720)], &wood, Bool::Difference).unwrap();
+        let wide = |holes: &[Shape], y: i32| {
+            let left = boolean(&[block(9_000, y, y + 100)], holes, Bool::Difference).unwrap();
+            let middle = |s: &&Shape| s.iter().flatten().any(|p| p.x.abs() < 6_000);
+            let one = left.iter().find(middle).map(shape_box);
+            one.map_or(0.0, |b| b.2 - b.0)
+        };
+        assert!(Hold::new(&sheet, &holes, &[], wall).unwrap().strains());
+        let out = bridge_holes(&sheet, &holes, wall, rc, min, 1e9, None, 10).unwrap();
+        assert!(out.bars.is_empty(), "{:?}", out.bars);
+        let hold = Hold::new(&sheet, &out.holes, &[], wall).unwrap();
+        assert!(!hold.strains(), "{:?}", hold.hanging());
+        // At the rim it carries what reaches 52 mm; next to the disc, 29 mm.
+        let (foot, half, top) = (
+            wide(&out.holes, 57_500),
+            wide(&out.holes, 48_000),
+            wide(&out.holes, 38_500),
+        );
+        assert!(
+            (foot - 2_500.0 * (49.5 / 35.0 + 0.2)).abs() < 250.0,
+            "{foot}"
+        );
+        assert!(
+            (half - 2_500.0 * (40.0 / 35.0 + 0.2)).abs() < 250.0,
+            "{half}"
+        );
+        assert!(top < half && top < 3_100.0, "{top}");
     }
 }
