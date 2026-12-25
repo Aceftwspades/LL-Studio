@@ -5,6 +5,8 @@
 //!   shrinking by w/2 and growing back is thinner than w.
 //! - **Minimum gap** (Advisory): morphological closing. Space filled when
 //!   growing by g/2 and shrinking back is narrower than g.
+//! - **Neck strength** (Advisory): a part held by one place that's too narrow
+//!   for how far it reaches from there ([`crate::hold::weak`]).
 //!
 //! Regions smaller than half of (w/2)² are ignored, so the ordinary rounding of
 //! convex corners isn't reported. Sharp spikes are large enough to report, and
@@ -13,6 +15,7 @@
 
 use crate::flatten::area2;
 use crate::geom::Point;
+use crate::hold::{Holding, weak};
 use crate::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
 use ll_model::issue::IssueCode;
 
@@ -114,6 +117,27 @@ fn thin_walls(material: &[Shape], w: i32, least: i64, tol: i32) -> Result<Vec<Fi
         tol,
         IssueCode::ThinWall,
     )
+}
+
+/// Advisory: parts that hang by one place too narrow for how far they reach
+/// from it, as `wood` has it (PLAN §6.3's neck rule); each with its area, at
+/// the place it hangs by.
+pub fn thin_bridges(material: &[Shape], wood: &Holding) -> Vec<Finding> {
+    let mut out: Vec<Finding> = weak(material, wood)
+        .into_iter()
+        .map(|h| {
+            #[expect(clippy::cast_possible_truncation, reason = "a place on a sheet, in µm")]
+            let round = |v: f64| v.round() as i64;
+            let on = |v: f64| i32::try_from(round(v)).unwrap_or(0);
+            Finding {
+                code: IssueCode::ThinBridge,
+                at: Point::new(on(h.at.0), on(h.at.1)),
+                area: round(h.area),
+            }
+        })
+        .collect();
+    out.sort_by_key(|f| (f.at.y, f.at.x));
+    out
 }
 
 /// Advisory: walls thinner than the grain-aware minimum (PLAN §6.3 neck

@@ -17,6 +17,7 @@ use egui::{
 };
 use ll_engine::coordinator::Msg;
 use ll_engine::document::GestureId;
+use ll_engine::pipeline::BandRead;
 use ll_gen::family::{Setting, by_chance};
 use ll_gen::words::{self, Unit, Words};
 use ll_model::again::Since;
@@ -48,6 +49,17 @@ const LAST: [&str; 7] = [
 
 /// The layer being dragged to another place in the list.
 struct Moving(LayerId);
+
+/// The rows for a pattern's settings.
+struct Rows {
+    /// The pattern they're for.
+    family: String,
+    /// Each setting with the value it has now.
+    list: Vec<Setting>,
+    /// Whether they can be changed: once the pattern the layer has now has
+    /// been drawn.
+    live: bool,
+}
 
 /// A layer's band seed locks.
 fn seed_locks(layer: &Layer) -> Vec<LockTarget> {
@@ -557,15 +569,13 @@ impl App {
         }
     }
 
-    /// What the last evaluation knows of `band`: its settings as its family
-    /// read them. `None` until the family it has now has been drawn.
-    fn settings_read(&self, band: &Band) -> Option<Vec<Setting>> {
+    /// What the last evaluation knows of `band`: the settings its family
+    /// read, and which family that was. It isn't the one the band has now
+    /// until that has been drawn.
+    fn read_of(&self, band: &Band) -> Option<&BandRead> {
         let (_, _, e) = self.eval.as_ref()?;
-        e.layers
-            .iter()
-            .flat_map(|l| &l.geom.layer().read)
-            .find(|r| r.band == band.id && r.family == band.family)
-            .map(|r| r.settings.clone())
+        let mut all = e.layers.iter().flat_map(|l| &l.geom.layer().read);
+        all.find(|r| r.band == band.id)
     }
 
     /// Why the layer's patterns couldn't be drawn, if they couldn't.
@@ -634,12 +644,14 @@ impl App {
             }
         });
         let made = made.filter(|w| w.family == band.family);
-        for Setting { key, value, range } in self.band_settings(band) {
-            let Some(words) = words::setting(family, &key.0) else {
+        let Rows { family, list, live } = self.band_settings(band);
+        for Setting { key, value, range } in list {
+            let Some(words) = words::setting(&family, &key.0) else {
                 continue;
             };
             let yours = made
                 .as_ref()
+                .filter(|_| live)
                 .is_some_and(|w| w.params.get(&key) != band.params.get(&key));
             let back = yours.then(|| Edit::PutBack {
                 layer,
@@ -647,7 +659,12 @@ impl App {
             });
             let known = (layer, (band.id.get(), key.0.clone()));
             let to = self.with_way_back(ui, known, (back, words.name), |app, ui| {
-                app.setting_row(ui, family, &key, &value, range, &words)
+                if !live {
+                    // It's for a moment, so it needn't look any different.
+                    ui.visuals_mut().disabled_alpha = 1.0;
+                    ui.disable();
+                }
+                app.setting_row(ui, &family, &key, &value, range, &words)
             });
             if let Some(v) = to {
                 self.send_edit(Edit::SetParam {
@@ -712,20 +729,26 @@ impl App {
         })
     }
 
-    /// Each setting of `band` with the value it has now, what's the
-    /// pattern's own first.
-    fn band_settings(&self, band: &Band) -> Vec<Setting> {
-        let read = self.settings_read(band);
+    /// The rows for the settings of `band`, what's the pattern's own first.
+    fn band_settings(&self, band: &Band) -> Rows {
+        let read = self.read_of(band);
+        // Where another pattern was chosen and isn't drawn yet, the old one's
+        // rows stay till it is. So they change once, all together, and never
+        // under a click.
+        let old = read.filter(|r| r.family != band.family);
         let mut list: Vec<_> = read
             .iter()
-            .flatten()
+            .flat_map(|r| &r.settings)
             .map(|s| Setting {
-                value: band.params.get(&s.key).unwrap_or(&s.value).clone(),
+                value: match old {
+                    Some(_) => s.value.clone(),
+                    None => band.params.get(&s.key).unwrap_or(&s.value).clone(),
+                },
                 ..s.clone()
             })
             .collect();
         // While it hasn't been drawn, or couldn't be, what the project says.
-        let whole = read.is_some() && !self.is_broken(band);
+        let whole = old.is_some() || read.is_some() && !self.is_broken(band);
         for (k, v) in band.params.iter().filter(|_| !whole) {
             if !list.iter().any(|s| s.key == *k) {
                 list.push(Setting {
@@ -739,7 +762,11 @@ impl App {
             let last = LAST.iter().position(|l| *l == s.key.0);
             last.map_or(0, |at| at + 1)
         });
-        list
+        Rows {
+            family: old.map_or(&band.family, |r| &r.family).clone(),
+            list,
+            live: read.is_some() && old.is_none(),
+        }
     }
 
     /// Whether `band` was drawn, but not to the end.
@@ -985,16 +1012,22 @@ fn motif_rows(ui: &mut Ui, t: &str) -> Option<String> {
     changed.then(|| list.join(","))
 }
 
-/// Words of your own (a shape's formula): a draft while you type, given
-/// back on Enter or on leaving the box.
-fn draft_row(ui: &mut Ui, id: (&str, &str), t: &str, words: &Words) -> Option<String> {
+/// Words of your own (a shape's formula, a map's title): a draft while you
+/// type, given back on Enter or on leaving the box.
+fn draft_row(ui: &mut Ui, of: (&str, &str), t: &str, words: &Words) -> Option<String> {
     let label = ui.label(words.name).id;
-    let id = ui.make_persistent_id(("draft", id));
+    let id = ui.make_persistent_id(("draft", of));
     let mut draft: String = ui
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| t.to_owned());
+    let formula = of.0 != ll_model::imported::FAMILY;
+    let font = if formula {
+        TextStyle::Monospace
+    } else {
+        TextStyle::Body
+    };
     let e = TextEdit::singleline(&mut draft)
-        .font(TextStyle::Monospace)
+        .font(font)
         .desired_width(f32::INFINITY);
     let r = hover(ui.field(e).labelled_by(label), words.about);
     if r.changed() {
@@ -1076,10 +1109,10 @@ mod tests {
         }
     }
 
-    use crate::app::testing::{Window, click, piece_window, type_in, until};
+    use crate::app::testing::{Window, click, drawn, piece_window, type_in, until};
     use crate::app::{Style, um};
     use egui::{Key, Modifiers, Role};
-    use egui_kittest::kittest::Queryable as _;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use ll_model::project::Project;
     use ll_model::recipe::Recipe;
 
@@ -1173,6 +1206,7 @@ mod tests {
             a.doc.project.piece.layers[3].bands[0].family == "web"
         });
         assert!(h.query_by_label("Re-roll").is_none(), "no chance in a web");
+        drawn(&mut h);
         // All of it at once.
         type_in(&mut h, "Rim", "24");
         until(&mut h, "changed", |a| {
@@ -1182,6 +1216,98 @@ mod tests {
         click(&mut h, "Put back layer 4");
         until(&mut h, "as it was made", |a| {
             a.doc.project.piece == was.piece && a.doc.project.made.is_none()
+        });
+    }
+
+    /// The rows for another pattern's settings are there once it's drawn,
+    /// all at once. Until then the old one's stay where they are, and take
+    /// no click that was meant for what comes in their place.
+    #[test]
+    fn another_patterns_settings_come_all_at_once() {
+        let mut h = open(Style::Lace);
+        // The numbers on the right, by name, and whether they're held.
+        let names = |h: &Window| -> Vec<(String, bool)> {
+            h.query_all_by_role(Role::SpinButton)
+                .filter(|n| n.rect().left() > 1_100.0)
+                .map(|n| n.accesskit_node())
+                .map(|n| (n.label().unwrap_or_default(), n.is_disabled()))
+                .collect()
+        };
+        let before = names(&h);
+        let is = |list: &[(String, bool)], name: &str| list.iter().any(|(n, _)| n == name);
+        assert!(is(&before, "Rings") && before.iter().all(|(_, off)| !off));
+        let front = &project(&h).piece.layers[3];
+        let cells = Edit::SetFamily {
+            layer: front.id,
+            band: front.bands[0].id,
+            family: "voronoi".to_owned(),
+        };
+        h.state().engine.hold();
+        h.state_mut().send_edit(cells);
+        h.run_steps(3);
+        // The same rows, in the same places.
+        let held = names(&h);
+        let only =
+            |list: &[(String, bool)]| list.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+        assert_eq!(only(&held), only(&before));
+        let rim = |list: &[(String, bool)]| list.iter().rfind(|(n, _)| n == "Rim").unwrap().1;
+        assert!(rim(&held), "it takes no change yet");
+        h.state().engine.go_on();
+        drawn(&mut h);
+        let after = names(&h);
+        assert!(!is(&after, "Rings") && is(&after, "Cell size"), "{after:?}");
+        assert!(after.iter().all(|(_, off)| !off), "{after:?}");
+        type_in(&mut h, "Rim", "24");
+        assert_eq!(number_in(&h, 3, "rim"), 24_000);
+    }
+
+    /// A street map's title is words of your own: typed over, there on
+    /// Enter, and one step to undo.
+    #[test]
+    fn a_maps_title_can_be_changed() {
+        let ring = |a: i32, b: i32| vec![(a, a), (b, a), (b, b), (a, b)];
+        let layers = [
+            ("back".to_owned(), vec![ring(0, 140_000)]),
+            (
+                "roads".to_owned(),
+                vec![ring(0, 140_000), ring(30_000, 110_000)],
+            ),
+        ];
+        let made = ll_engine::byo::piece(
+            &layers,
+            ll_model::project::Assembly::Spaced { gap: um(6_000) },
+            ll_engine::byo::Opts::default(),
+        );
+        let mut piece = made.unwrap().piece;
+        let front = Arc::make_mut(piece.layers.last_mut().unwrap());
+        front.bands[0] = ll_model::imported::with_title(&front.bands[0], "Hakney", false);
+        let doc = crate::app::document_of(piece, "A map");
+        let mut h = crate::app::testing::window_with(|app| {
+            app.enter(crate::app::document::Opening::made(doc));
+        });
+        h.set_size(egui::vec2(1440.0, 1500.0));
+        drawn(&mut h);
+        let title = |a: &App| {
+            let front = a.doc.project.piece.layers.last().unwrap();
+            ll_model::imported::title(&front.bands[0]).map(|(t, _)| t)
+        };
+        assert_eq!(title(h.state()).as_deref(), Some("Hakney"));
+        h.get_by_role_and_label(Role::TextInput, "Title").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run_steps(1);
+        h.event(egui::Event::Text("Hackney".to_owned()));
+        h.run_steps(2);
+        assert_eq!(title(h.state()).as_deref(), Some("Hakney"), "a draft yet");
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        until(&mut h, "the title", |a| {
+            title(a).as_deref() == Some("Hackney")
+        });
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        until(&mut h, "the old one", |a| {
+            title(a).as_deref() == Some("Hakney")
         });
     }
 

@@ -9,13 +9,14 @@
     reason = "test setup: built-ins and the evaluation must exist"
 )]
 
+use ll_core::hold::{Holding, weak};
 use ll_engine::key::Lod;
 use ll_engine::pipeline::{Evaluator, ProfilesIn};
 use ll_gen::recipe::{
     Wood, aligned_piece, apollonian_piece, guilloche_piece, islamic_piece, mandala_piece,
     rosette_piece, sunflower_piece, voronoi_piece, vortex_piece,
 };
-use ll_model::issue::Severity;
+use ll_model::issue::{IssueCode, Severity};
 use ll_model::project::{Assembly, Piece};
 
 const STYLES: [&str; 34] = [
@@ -338,11 +339,89 @@ fn organic_town(
     roads
 }
 
+/// A place `x` metres east and `y` south of (51.5, 0).
+fn metres(x: f64, y: f64) -> (f64, f64) {
+    let (lat0, lon0) = (51.5_f64, 0.0_f64);
+    let m_lon = 111_320.0 * libm::cos(lat0.to_radians());
+    (lat0 - y / 110_574.0, lon0 + x / m_lon)
+}
+
+/// How a map round (51.5, 0) is cut: its window (`h` 0 for a round one), the
+/// metres it reaches each way, and its layers.
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    w: i32,
+    h: i32,
+    radius_m: f64,
+    layers: u32,
+}
+
+/// What the checks find wrong with a map of `roads` and `water` in
+/// `material`. But a road that ends half a map from anything hangs too far
+/// however wide it is: that's told of, and it's as wide as it gets.
+fn faults_of_a_map(
+    material: &str,
+    roads: &[(ll_engine::streetmap::Rank, Vec<(f64, f64)>)],
+    water: &ll_engine::streetmap::Water,
+    cut: Cut,
+    bridge: ll_engine::byo::Bridge,
+) -> Vec<String> {
+    let b = ll_export::builtins::builtins().expect("built-in profiles");
+    let m = b.material(material).expect("material");
+    let wood = Wood::of(m.min_width.get(), m.min_gap.get(), m.grain_factor_milli);
+    let map = ll_engine::streetmap::Map {
+        w: cut.w,
+        h: cut.h,
+        rim: ll_engine::byo::BORDER,
+        centre: metres(0.0, 0.0),
+        radius_m: cut.radius_m,
+        layers: cut.layers,
+        wall: wood.wall,
+        min_gap: wood.min_gap,
+        grain: ll_gen::family::Grain {
+            min_width: m.min_width.get(),
+            milli: m.grain_factor_milli,
+            along_x: true,
+        },
+    };
+    let (drawn, _) = ll_engine::streetmap::layers(roads, water, &map).expect("a map");
+    let gap = ll_model::units::Um::new_checked(6_000).expect("6 mm");
+    let opts = ll_engine::byo::Opts {
+        frame: ll_engine::byo::Frame::Border,
+        bridge,
+    };
+    let made = ll_engine::byo::piece(&drawn, Assembly::Spaced { gap }, opts);
+    let piece = made.expect("a piece").piece;
+    let e = Evaluator::new(1 << 30)
+        .evaluate(&piece, ProfilesIn::new(m, 3_000), Lod::Full)
+        .expect("evaluates");
+    let holding = Holding {
+        wall: f64::from(wood.wall),
+        least: f64::from(m.min_width.get()),
+        grain_milli: m.grain_factor_milli,
+        along_x: true,
+    };
+    let widest = |i: &ll_engine::pipeline::LayerIssue| {
+        let written = &e.layers[i.index].written.written().material;
+        i.finding.code == IssueCode::ThinBridge
+            && weak(written, &holding)
+                .iter()
+                .all(|h| h.width > 2.3 * f64::from(wood.wall))
+    };
+    e.issues
+        .iter()
+        .filter(|i| i.finding.code.severity() != Severity::Info && !widest(i))
+        .map(|i| {
+            let (layer, code, at) = (i.index + 1, i.finding.code, i.finding.at);
+            format!("{material} {cut:?}, bars {bridge:?}: layer {layer} {code:?} at {at:?}")
+        })
+        .collect()
+}
+
 /// Street maps from an organic town, on every acceptance wood, round and
 /// rectangular, 3 and 4 layers: clean.
 #[test]
 fn street_maps_are_clean() {
-    let b = ll_export::builtins::builtins().expect("built-in profiles");
     let mut found = Vec::new();
     for material in [
         "ply-3mm-20w",
@@ -350,83 +429,62 @@ fn street_maps_are_clean() {
         "walnut-3mm-20w",
         "oak-3mm-20w",
     ] {
-        let m = b.material(material).expect("material");
-        let wood = Wood::of(m.min_width.get(), m.min_gap.get(), m.grain_factor_milli);
-        for (seed, (w, h, layers)) in [(200_000, 0, 3), (260_000, 180_000, 4)]
-            .into_iter()
-            .enumerate()
-        {
-            let roads = organic_town(seed as u64 + 1, 45, 900.0);
-            let map = ll_engine::streetmap::Map {
-                w,
-                h,
-                rim: ll_engine::byo::BORDER,
-                centre: (51.5, 0.0),
-                radius_m: 700.0,
-                layers,
-                wall: wood.wall,
-                min_gap: wood.min_gap,
-                grain: ll_gen::family::Grain {
-                    min_width: m.min_width.get(),
-                    milli: m.grain_factor_milli,
-                    along_x: true,
-                },
-            };
+        for (seed, (w, h, layers)) in [(1, (200_000, 0, 3)), (2, (260_000, 180_000, 4))] {
+            let roads = organic_town(seed, 45, 900.0);
             // A river right across the window and a lake: the plate is cut in
             // two and tied back by the bridger.
-            let (lat0, lon0) = (51.5_f64, 0.0_f64);
-            let m_lat = 1.0 / 110_574.0;
-            let m_lon = 1.0 / (111_320.0 * libm::cos(lat0.to_radians()));
-            let at = |x: f64, y: f64| (lat0 - y * m_lat, lon0 + x * m_lon);
+            let lake = (0..24).map(|k| {
+                let a = core::f64::consts::TAU * f64::from(k) / 24.0;
+                metres(250.0 + 120.0 * libm::cos(a), -300.0 + 90.0 * libm::sin(a))
+            });
+            let river = (0..20).map(|k| {
+                let x = -1_000.0 + 100.0 * f64::from(k);
+                metres(x, 150.0 + 80.0 * libm::sin(x / 300.0))
+            });
             let water = ll_engine::streetmap::Water {
-                areas: vec![
-                    (0..24)
-                        .map(|k| {
-                            let a = core::f64::consts::TAU * f64::from(k) / 24.0;
-                            at(250.0 + 120.0 * libm::cos(a), -300.0 + 90.0 * libm::sin(a))
-                        })
-                        .chain(std::iter::once(at(370.0, -300.0)))
-                        .collect(),
-                ],
-                rivers: vec![
-                    (0..20)
-                        .map(|k| {
-                            let x = -1_000.0 + 100.0 * f64::from(k);
-                            at(x, 150.0 + 80.0 * libm::sin(x / 300.0))
-                        })
-                        .collect(),
-                ],
+                areas: vec![lake.chain(std::iter::once(metres(370.0, -300.0))).collect()],
+                rivers: vec![river.collect()],
             };
-            let (drawn, _) = ll_engine::streetmap::layers(&roads, &water, &map).expect("a map");
-            let piece = ll_engine::byo::piece(
-                &drawn,
-                Assembly::Spaced {
-                    gap: ll_model::units::Um::new_checked(6_000).expect("6 mm"),
-                },
-                ll_engine::byo::Opts {
-                    frame: ll_engine::byo::Frame::Border,
-                    bridge: true,
-                },
-            )
-            .expect("a piece")
-            .piece;
-            let e = Evaluator::new(1 << 30)
-                .evaluate(&piece, ProfilesIn::new(m, 3_000), Lod::Full)
-                .expect("evaluates");
-            found.extend(
-                e.issues
-                    .iter()
-                    .filter(|i| i.finding.code.severity() != Severity::Info)
-                    .map(|i| {
-                        format!(
-                            "{material} {w}×{h} {layers} layers: layer {} {:?} at {:?}",
-                            i.index + 1,
-                            i.finding.code,
-                            i.finding.at
-                        )
-                    }),
-            );
+            let cut = Cut {
+                w,
+                h,
+                radius_m: 700.0,
+                layers,
+            };
+            // As a map is made, and with bars among its roads as well, as a
+            // drawing of one's own may ask for them.
+            for bridge in [ll_engine::byo::Bridge::Back, ll_engine::byo::Bridge::All] {
+                found.extend(faults_of_a_map(material, &roads, &water, cut, bridge));
+            }
         }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Two towns where blocks nearly meet. Filling the gaps too narrow to cut
+/// used to leave a sliver of road between two of them, a fifth of a
+/// millimetre thick (as in the middle of Monaco).
+#[test]
+fn a_sliver_between_two_blocks_becomes_a_road() {
+    let none = ll_engine::streetmap::Water::default();
+    let mut found = Vec::new();
+    for (seed, half_m, (w, h, layers)) in [
+        (8, 700.0, (220_000, 0, 4)),
+        (13, 800.0, (200_000, 170_000, 3)),
+    ] {
+        let cut = Cut {
+            w,
+            h,
+            radius_m: 800.0,
+            layers,
+        };
+        found.extend(faults_of_a_map(
+            "ply-3mm-20w",
+            &organic_town(seed, 75, half_m),
+            &none,
+            cut,
+            ll_engine::byo::Bridge::None,
+        ));
     }
     assert!(found.is_empty(), "{found:#?}");
 }

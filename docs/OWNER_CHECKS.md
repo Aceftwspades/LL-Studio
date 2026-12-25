@@ -94,8 +94,10 @@ says why it matters and what to report. Remove an item once it's answered.
     laid out side by side) and open it with Home → **Import layers…**
     (or `ll-cli mandala --import FILE.svg`). Say whether the layers come
     in at the right size and order, whether the notes make sense, and
-    what the checks flag. If an island stops the export, try **Bridge
-    loose pieces** and say whether the bars land where you'd want them.
+    what the checks flag. If an island stops the export, or something
+    big hangs by too little, click the button Checks has for it (**Tie it
+    back with bars**, **Hold it with more bars**) and say whether the bars
+    land where you'd want them.
     If your rim is too thin for the spacers, try **LL Studio's frame**.
 
 ## Landscapes and street maps (M7)
@@ -111,7 +113,9 @@ says why it matters and what to report. Remove an item once it's answered.
     it (`ll-cli mandala --osm FILE --diameter 220 --osm-title "Name"`, or
     Street map… in the app). Say whether the roads, rail and water came
     out right, whether anything important was left out or merged, how the
-    checks went, and whether the title reads once cut.
+    checks went, and whether the title reads once cut. A road that leads
+    nowhere gets wider toward where it starts: say if that looks odd on a
+    place you know.
 
 ## Photos and LightBurn projects (M9–M10)
 

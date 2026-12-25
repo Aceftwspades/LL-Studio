@@ -226,7 +226,19 @@ pub(crate) fn describe(f: &Finding, part: &str) -> String {
                 f.area / 100_000_000
             )
         }
-        _ => "a problem was found".to_owned(),
+        IssueCode::ThinBridge => {
+            // Whole square centimetres, or tenths of a small one.
+            let tenths = (f.area + 5_000_000) / 10_000_000;
+            let area = if tenths < 100 {
+                format!("{}.{}", tenths / 10, tenths % 10)
+            } else {
+                (tenths / 10).to_string()
+            };
+            format!(
+                "a touch can snap off a part of {area} cm²: it reaches too far for the wall it hangs by"
+            )
+        }
+        code => code.words().to_owned(),
     };
     let mark = match f.code.severity() {
         Severity::Hard => "error",

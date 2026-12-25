@@ -254,7 +254,7 @@ No popover: each setting is where its choice is made.
 ### 3.8 Checks
 - **Where:** a section of the right panel, under the layers; the counts in the status bar lead there; a click on a mark on the piece selects it there.
 - **Rows:** one for each kind of finding on a layer, errors first, then notes to check, then what's only good to know:
-  - icon · layer · one sentence with the limit in mm · how many places · **Show the place** (each in turn) · the named fix, where there is one (so far: "Thicken its walls to 2.5 mm") · (notes) **Accept**;
+  - icon · layer · one sentence with the limit in mm · how many places · **Show the place** (each in turn) · the named fix, where there is one (so far: "Thicken its walls to 2.5 mm"; on a drawing or a street map "Tie it back with bars" for a loose piece and "Hold it with more bars" for a part that hangs by too little) · (notes) **Accept**;
   - "Accept all notes" when there's more than one.
 - **An accepted note stays in its row, ticked**; unticking takes it back (`Msg::Unack`).
 - **Ctrl Z never changes checks:** acks survive undo (ARCHITECTURE §3).

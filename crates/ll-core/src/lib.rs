@@ -12,4 +12,5 @@ pub mod hold;
 mod moved;
 pub mod ops;
 mod raster;
+mod square;
 pub mod validate;

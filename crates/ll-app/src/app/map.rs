@@ -252,7 +252,11 @@ impl App {
         };
         let opts = ll_engine::byo::Opts {
             frame: ll_engine::byo::Frame::Border,
-            bridge: *wet,
+            bridge: if *wet {
+                ll_engine::byo::Bridge::Back
+            } else {
+                ll_engine::byo::Bridge::None
+            },
         };
         match ll_engine::byo::piece(layers, assembly, opts) {
             Ok(mut b) => {

@@ -17,6 +17,10 @@
 //!   a gap the validator would still find narrow is filled with a disc of
 //!   wood joining the two sides; road pieces the crop leaves loose (not
 //!   reaching the frame) are left off.
+//! - **Dead ends that hold** (PLAN §6.3's neck rule, [`ll_core::hold`]): what
+//!   hangs by one road is held by that road alone. Where it reaches farther
+//!   than a wall holds, the road is as much wider, tapering toward the end.
+//!   Never a bar: on a map that would be a street that isn't there.
 //! - **Water** (lakes and wide rivers as outlines, rivers and canals as
 //!   lines three walls wide) is cut through the back plate, a wall clear of
 //!   the frame; water narrower than a gap is filled and land between waters
@@ -30,6 +34,7 @@
 
 use crate::byo::DrawnLayer;
 use ll_core::geom::Point;
+use ll_core::hold::{Hold, neck};
 use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
 use ll_model::words::count;
 
@@ -128,28 +133,34 @@ fn pt(x: f64, y: f64) -> Point {
 /// A band `w` wide along `line`: a rectangle per segment and a 12-gon at
 /// each point (round joins).
 fn band(line: &[(f64, f64)], w: f64) -> Vec<Shape> {
-    let h = w / 2.0;
+    let at = line.iter().map(|&p| (p, w / 2.0));
+    tapered(&at.collect::<Vec<_>>())
+}
+
+/// A band along `line`, at each of its points so far to either side, with
+/// round ends and corners.
+fn tapered(line: &[((f64, f64), f64)]) -> Vec<Shape> {
     let mut out = Vec::new();
     for s in line.windows(2) {
-        let (p, q) = (s[0], s[1]);
+        let ((p, h), (q, g)) = (s[0], s[1]);
         let (dx, dy) = (q.0 - p.0, q.1 - p.1);
         let l = libm::hypot(dx, dy);
         if l < 1.0 {
             continue;
         }
-        let (nx, ny) = (-dy / l * h, dx / l * h);
+        let (nx, ny) = (-dy / l, dx / l);
         let mut r = vec![
-            pt(p.0 + nx, p.1 + ny),
-            pt(q.0 + nx, q.1 + ny),
-            pt(q.0 - nx, q.1 - ny),
-            pt(p.0 - nx, p.1 - ny),
+            pt(p.0 + nx * h, p.1 + ny * h),
+            pt(q.0 + nx * g, q.1 + ny * g),
+            pt(q.0 - nx * g, q.1 - ny * g),
+            pt(p.0 - nx * h, p.1 - ny * h),
         ];
         if ll_core::flatten::area2(&r) < 0 {
             r.reverse();
         }
         out.push(vec![r]);
     }
-    for &(x, y) in line {
+    for &((x, y), h) in line {
         let mut r: Vec<Point> = (0..12)
             .map(|k| {
                 let a = core::f64::consts::TAU * f64::from(k) / 12.0;
@@ -160,6 +171,26 @@ fn band(line: &[(f64, f64)], w: f64) -> Vec<Shape> {
             r.reverse();
         }
         out.push(vec![r]);
+    }
+    out
+}
+
+/// `line` with points on it no farther apart than `step`, µm.
+fn divided(line: &[(f64, f64)], step: f64) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = line.first().copied().into_iter().collect();
+    for s in line.windows(2) {
+        let (p, q) = (s[0], s[1]);
+        let n = (libm::hypot(q.0 - p.0, q.1 - p.1) / step).ceil().max(1.0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a road's length in steps"
+        )]
+        let n = n as u32;
+        out.extend((1..=n).map(|k| {
+            let t = f64::from(k) / f64::from(n);
+            (p.0 + t * (q.0 - p.0), p.1 + t * (q.1 - p.1))
+        }));
     }
     out
 }
@@ -252,6 +283,79 @@ fn rings(shapes: &[Shape]) -> Vec<Vec<(i32, i32)>> {
         .flatten()
         .map(|r| r.iter().map(|p| (p.x, p.y)).collect())
         .collect()
+}
+
+/// Road `bands` as one shape that cuts clean, in the window `win` with
+/// `ring`, a ring of the frame.
+fn settled(
+    bands: &[Shape],
+    win: &[Shape],
+    ring: &[Shape],
+    map: &Map,
+) -> Result<Vec<Shape>, String> {
+    let geometry = |e: OpError| e.to_string();
+    let half_gap = map.min_gap / 2 + 20;
+    let united = boolean(bands, &[], Bool::Union).map_err(geometry)?;
+    let clipped = boolean(&united, win, Bool::Intersect).map_err(geometry)?;
+    // Blocks narrower than a gap stay wood and their corners are
+    // rounded (the roads closed by half a gap), and road thinner than
+    // the wood's width rule is cut back (opened by its grain ellipse),
+    // by turns until neither changes, the opening last: a street ending
+    // a hair short of another road would otherwise be joined to it by a
+    // thin waist. Both with a ring of frame, so where roads meet it
+    // isn't an edge.
+    let mut cur = boolean(&clipped, ring, Bool::Union).map_err(geometry)?;
+    for _ in 0..4 {
+        let closed = offset(
+            &offset(&cur, half_gap, 10).map_err(geometry)?,
+            -half_gap,
+            10,
+        )
+        .map_err(geometry)?;
+        let next =
+            ll_gen::landscape::open_land(&closed, map.wall, &map.grain, 10).map_err(geometry)?;
+        let moved = total_area2(&boolean(&next, &cur, Bool::Difference).map_err(geometry)?)
+            + total_area2(&boolean(&cur, &next, Bool::Difference).map_err(geometry)?);
+        cur = next;
+        if moved == 0 {
+            break;
+        }
+    }
+    // A gap still narrower than the wood allows (two road ends a hair
+    // apart) is filled: a disc of wood joining them, closed in so it
+    // meets the roads smoothly. Checked as the validator will, but a
+    // little more strictly, so that nothing on the edge passes here and
+    // not there. And where two blocks nearly meet, closing them in puts a
+    // sliver of road between them: `settle` makes it a road's width.
+    let settle = |roads: &[Shape]| {
+        ll_gen::tidy::settle(roads, map.wall, map.min_gap, &map.grain, 10).map_err(geometry)
+    };
+    cur = settle(&cur)?;
+    for _ in 0..3 {
+        let narrow = ll_core::validate::min_gap(&cur, map.min_gap + 40, 10).map_err(geometry)?;
+        if narrow.is_empty() {
+            break;
+        }
+        let r = f64::from(map.min_gap) + f64::from(map.wall) / 2.0;
+        let discs: Vec<Shape> = narrow
+            .iter()
+            .map(|f| {
+                let (x, y) = (f64::from(f.at.x), f64::from(f.at.y));
+                let mut round: Vec<Point> = (0..24)
+                    .map(|k| {
+                        let a = core::f64::consts::TAU * f64::from(k) / 24.0;
+                        pt(x + r * libm::cos(a), y + r * libm::sin(a))
+                    })
+                    .collect();
+                if ll_core::flatten::area2(&round) < 0 {
+                    round.reverse();
+                }
+                vec![round]
+            })
+            .collect();
+        cur = settle(&boolean(&cur, &discs, Bool::Union).map_err(geometry)?)?;
+    }
+    Ok(cur)
 }
 
 /// The map's layers (back first) from `roads` (rank, (lat, lon) points),
@@ -393,6 +497,9 @@ pub fn layers(
         }
     }
     let mut out: Vec<DrawnLayer> = vec![("Back plate".to_owned(), rings(&plate))];
+    // Told once for the whole map: the first road layer has every road that
+    // the others have.
+    let (mut short, mut loose) = (0, 0);
     for ranks in road_layers {
         let mut lines: Vec<(Rank, Vec<(f64, f64)>)> = Vec::new();
         for (r, line) in roads {
@@ -405,13 +512,8 @@ pub fn layers(
             }
             lines.push((*r, simplify(&pts, SIMPLIFY)));
         }
-        let joined_ends = snap_ends(&mut lines, &width, f64::from(map.min_gap) + wall);
-        if joined_ends > 0 {
-            notes.push(format!(
-                "{} stopping a hair short of another road joined to it",
-                count(joined_ends, "road end")
-            ));
-        }
+        let ends = snap_ends(&mut lines, &width, f64::from(map.min_gap) + wall);
+        short = short.max(ends);
         let mut bands = Vec::new();
         for (r, line) in &lines {
             bands.extend(band(line, width(*r)));
@@ -419,70 +521,18 @@ pub fn layers(
         if bands.is_empty() {
             continue;
         }
-        let united = boolean(&bands, &[], Bool::Union).map_err(geometry)?;
-        let clipped = boolean(&united, &win, Bool::Intersect).map_err(geometry)?;
-        // Blocks narrower than a gap stay wood and their corners are
-        // rounded (the roads closed by half a gap), and road thinner than
-        // the wood's width rule is cut back (opened by its grain ellipse),
-        // by turns until neither changes, the opening last: a street ending
-        // a hair short of another road would otherwise be joined to it by a
-        // thin waist. Both with a ring of frame, so where roads meet it
-        // isn't an edge.
-        let mut cur = boolean(&clipped, &frame_ring, Bool::Union).map_err(geometry)?;
-        for _ in 0..4 {
-            let closed = offset(
-                &offset(&cur, half_gap, 10).map_err(geometry)?,
-                -half_gap,
-                10,
-            )
-            .map_err(geometry)?;
-            let next = ll_gen::landscape::open_land(&closed, map.wall, &map.grain, 10)
-                .map_err(geometry)?;
-            let moved = total_area2(&boolean(&next, &cur, Bool::Difference).map_err(geometry)?)
-                + total_area2(&boolean(&cur, &next, Bool::Difference).map_err(geometry)?);
-            cur = next;
-            if moved == 0 {
-                break;
-            }
+        let mut cur = settled(&bands, &win, &frame_ring, map)?;
+        // Then how far what hangs by a road reaches is known.
+        let held = Hold::new(&cur, &[], &[], map.wall);
+        if let Some(held) = held.filter(|h| !h.hanging().is_empty()) {
+            let bands = lines.iter().flat_map(|(r, line)| {
+                let at = divided(line, 2.0 * wall).into_iter();
+                let half = |p| width(*r).max(neck(held.beyond(p), wall)) / 2.0;
+                tapered(&at.map(|p| (p, half(p))).collect::<Vec<_>>())
+            });
+            cur = settled(&bands.collect::<Vec<_>>(), &win, &frame_ring, map)?;
         }
-        // A gap still narrower than the wood allows (two road ends a hair
-        // apart) is filled: a disc of wood joining them, closed in so it
-        // meets the roads smoothly. Checked as the validator will, but a
-        // little more strictly, so that nothing on the edge passes here and
-        // not there.
-        for _ in 0..3 {
-            let narrow =
-                ll_core::validate::min_gap(&cur, map.min_gap + 40, 10).map_err(geometry)?;
-            if narrow.is_empty() {
-                break;
-            }
-            let r = f64::from(map.min_gap) + wall / 2.0;
-            let discs: Vec<Shape> = narrow
-                .iter()
-                .map(|f| {
-                    let (x, y) = (f64::from(f.at.x), f64::from(f.at.y));
-                    let mut ring: Vec<Point> = (0..24)
-                        .map(|k| {
-                            let a = core::f64::consts::TAU * f64::from(k) / 24.0;
-                            pt(x + r * libm::cos(a), y + r * libm::sin(a))
-                        })
-                        .collect();
-                    if ll_core::flatten::area2(&ring) < 0 {
-                        ring.reverse();
-                    }
-                    vec![ring]
-                })
-                .collect();
-            let joined = boolean(&cur, &discs, Bool::Union).map_err(geometry)?;
-            cur = offset(
-                &offset(&joined, half_gap, 10).map_err(geometry)?,
-                -half_gap,
-                10,
-            )
-            .map_err(geometry)?;
-        }
-        let closed = cur;
-        let roads_in = boolean(&closed, &win, Bool::Intersect).map_err(geometry)?;
+        let roads_in = boolean(&cur, &win, Bool::Intersect).map_err(geometry)?;
         // Pieces the crop leaves loose (not reaching the window's edge) go.
         let edge = boolean(
             &win,
@@ -491,7 +541,6 @@ pub fn layers(
         )
         .map_err(geometry)?;
         let mut joined = Vec::new();
-        let mut loose = 0;
         for piece in roads_in {
             let one = std::slice::from_ref(&piece);
             if boolean(one, &edge, Bool::Intersect)
@@ -502,12 +551,6 @@ pub fn layers(
             } else {
                 joined.push(piece);
             }
-        }
-        if loose > 0 {
-            notes.push(format!(
-                "{} left loose by the crop, left off",
-                count(loose, "road piece")
-            ));
         }
         if total_area2(&joined) == 0 {
             continue;
@@ -524,6 +567,18 @@ pub fn layers(
     }
     if out.len() < 2 {
         return Err("no road crosses the map's window: check the centre and radius".to_owned());
+    }
+    if short > 0 {
+        notes.push(format!(
+            "{} stopping a hair short of another road joined to it",
+            count(short, "road end")
+        ));
+    }
+    if loose > 0 {
+        notes.push(format!(
+            "{} left loose by the crop, left off",
+            count(loose, "road piece")
+        ));
     }
     notes.push(format!(
         "{} m from the centre to the window's edge: 1 mm on the piece is {:.1} m",
@@ -621,7 +676,7 @@ mod tests {
             },
             crate::byo::Opts {
                 frame: crate::byo::Frame::Border,
-                bridge: false,
+                bridge: crate::byo::Bridge::None,
             },
         )
         .unwrap_or_else(|e| unreachable!("{e}"));

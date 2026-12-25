@@ -164,6 +164,13 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
             Length,
         ),
 
+        ("imported", "bridge") => w(
+            "Bridge loose pieces",
+            "Ties what would fall out back with bars, and holds a big part that hangs by too little: a wall wide, behind the layer in front where they can be. Off: cut as drawn",
+            Switch,
+        ),
+        ("imported", "title") => w("Title", "Scored along the bottom of the frame", Name),
+
         ("lace", "motif") => w("Petal shape", "", Name),
         ("lace" | "frame", "petals") => w("Petals", "How many round the middle", Count),
         ("lace", "petal_len") => w("Petal length", "", Length),

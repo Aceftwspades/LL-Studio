@@ -41,10 +41,24 @@ pub const BORDER_ORNAMENT: i32 = 6_000;
 pub struct Opts {
     /// The piece's edge.
     pub frame: Frame,
-    /// Tie loose pieces (an island in a hole, wood cut off by a ring of
-    /// holes) back with bridges, behind the layer in front where they can
-    /// hide; off, they're reported and stop the export.
-    pub bridge: bool,
+    /// Where loose pieces (an island in a hole, wood cut off by a ring of
+    /// holes) are tied back with bars, and what hangs by too little is held
+    /// by more, behind the layer in front where they can hide. Elsewhere
+    /// they're reported, and a loose piece stops the export.
+    pub bridge: Bridge,
+}
+
+/// Which layers get bars.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Bridge {
+    /// None: each is cut as drawn.
+    #[default]
+    None,
+    /// The back plate alone: a street map's, which a river may cut in two.
+    /// (Among its roads a bar would be a street that isn't there.)
+    Back,
+    /// Every layer.
+    All,
 }
 
 /// What the piece's edge is.
@@ -175,7 +189,12 @@ pub fn piece(layers: &[DrawnLayer], assembly: Assembly, opts: Opts) -> Result<Bu
             LayerRole::Body
         };
         let mut band = ll_model::imported::band(BandId::new(next + 1), &moved);
-        if opts.bridge {
+        let bridged = match opts.bridge {
+            Bridge::None => false,
+            Bridge::Back => k == 0,
+            Bridge::All => true,
+        };
+        if bridged {
             band = ll_model::imported::with_bridge(&band, true);
         }
         built.push(Arc::new(Layer {
@@ -205,9 +224,9 @@ pub fn piece(layers: &[DrawnLayer], assembly: Assembly, opts: Opts) -> Result<Bu
         locks: std::collections::BTreeSet::new(),
         next_id: next + 100,
     };
-    if opts.bridge {
+    if opts.bridge == Bridge::All {
         notes.push(
-            "Loose pieces are tied back with bridges a wall wide, behind the layer in front where they can hide."
+            "Loose pieces are tied back with bars a wall wide, behind the layer in front where they can hide."
                 .to_owned(),
         );
     }
@@ -276,7 +295,7 @@ mod tests {
             spaced,
             Opts {
                 frame: Frame::Border,
-                bridge: false,
+                bridge: Bridge::None,
             },
         )
         .unwrap_or_else(|e| unreachable!("{e}"));
@@ -306,7 +325,8 @@ mod tests {
         let spaced = Assembly::Spaced {
             gap: Um::new_checked(6_000).unwrap_or(Um::ZERO),
         };
-        let pieces = |bridge: bool| {
+        let pieces = |on: bool| {
+            let bridge = if on { Bridge::All } else { Bridge::None };
             let b = piece(
                 &layers,
                 spaced,
@@ -329,6 +349,72 @@ mod tests {
         // frame: a few tens of mm² more wood, the rest as drawn.
         let drawn = 120 * 120 - 80 * 80 + 20 * 20;
         assert!(area > drawn && area < drawn + 300, "{area}");
+    }
+
+    #[test]
+    fn a_big_part_on_one_thin_bar_is_told_of_and_held_by_choice() {
+        use ll_model::issue::IssueCode;
+        // A 140 mm square with a 100 mm window, and in it an 80 mm square
+        // on a bar `wide` in the middle of its top edge: one ring, down one
+        // side of the bar and up the other.
+        let drawn = |wide: i32| {
+            let (l, r) = (170_000 - wide / 2, 170_000 + wide / 2);
+            let window = vec![
+                (r, 120_000),
+                (220_000, 120_000),
+                (220_000, 220_000),
+                (120_000, 220_000),
+                (120_000, 120_000),
+                (l, 120_000),
+                (l, 130_000),
+                (130_000, 130_000),
+                (130_000, 210_000),
+                (210_000, 210_000),
+                (210_000, 130_000),
+                (r, 130_000),
+            ];
+            let rings = vec![square(100_000, 100_000, 140_000), window];
+            [("medallion".to_owned(), rings)]
+        };
+        let made = |wide: i32, on: bool| {
+            let frame = Frame::Drawn;
+            let bridge = if on { Bridge::All } else { Bridge::None };
+            let b = piece(&drawn(wide), Assembly::Glued, Opts { frame, bridge });
+            let b = b.unwrap_or_else(|e| unreachable!("{e}"));
+            let e = Evaluator::new(1 << 28).evaluate(&b.piece, profiles(), Lod::Full);
+            let e = e.unwrap_or_else(|e| unreachable!("{e:?}"));
+            let area = ll_core::ops::total_area2(&e.layers[0].written.written().material);
+            (e, area / 2_000_000)
+        };
+        let codes = |e: &crate::pipeline::Evaluation| {
+            let codes = e.issues.iter().map(|i| i.finding.code);
+            codes.collect::<Vec<_>>()
+        };
+        // 91 mm of reach on 3 mm of wood: too far. The part is the square and
+        // its bar.
+        let (weak, bare) = made(3_000, false);
+        assert_eq!(codes(&weak), [IssueCode::ThinBridge]);
+        let f = &weak.issues[0].finding;
+        assert!((6_350..6_500).contains(&(f.area / 1_000_000)), "{f:?}");
+        assert!(f.at.x.abs() < 1_000, "{f:?}");
+        assert!((-51_000..-49_000).contains(&f.at.y), "{f:?}");
+        // Bridged, it gets bars where it had none; the check has nothing to
+        // say then.
+        let (held, wood) = made(3_000, true);
+        assert_eq!(codes(&held), []);
+        assert!(wood > bare + 20, "{bare} {wood}");
+        // A wide one holds it as it is, and nothing changes.
+        let (wide, bare) = made(7_000, false);
+        assert_eq!(codes(&wide), []);
+        let (same, wood) = made(7_000, true);
+        assert_eq!((codes(&same), wood), (Vec::new(), bare));
+        // Its layer says whether it's bridged, for changing it.
+        for (e, on) in [(&weak, false), (&held, true)] {
+            let read = &e.layers[0].geom.layer().read;
+            let bridge = read[0].settings.iter().find(|s| s.key.0 == "bridge");
+            let value = bridge.map(|s| s.value.clone());
+            assert_eq!(value, Some(ll_model::project::ParamValue::Bool(on)));
+        }
     }
 
     #[test]

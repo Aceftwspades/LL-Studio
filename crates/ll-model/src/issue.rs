@@ -27,7 +27,8 @@ pub enum IssueCode {
     ThinWall,
     /// A gap is narrower than the minimum gap.
     NarrowGap,
-    /// A bridge is thinner than its (grain-aware) neck rule.
+    /// A part hangs by one place that's too narrow for how far the part
+    /// reaches from it (PLAN §6.3's neck rule, grain-aware).
     ThinBridge,
     /// A construction feature (tab, pin, label, jig) couldn't be built validly.
     FeatureFailed,
@@ -115,7 +116,9 @@ impl IssueCode {
                 "a wall is thinner than the minimum width (on solid wood, more across the grain)"
             }
             IssueCode::NarrowGap => "a gap is narrower than the minimum gap",
-            IssueCode::ThinBridge => "a bridge is thinner than it should be",
+            IssueCode::ThinBridge => {
+                "a part hangs by a wall too thin for how far it reaches: a touch at its far end can snap it"
+            }
             IssueCode::FeatureFailed => "a pattern or feature couldn't be made",
             IssueCode::SheetsDontFit => "the parts don't fit the sheets",
             IssueCode::UnsupportedOperation => "the laser can't do an operation this needs",
@@ -138,10 +141,10 @@ impl IssueCode {
     /// The stage that produces this code; the export gate must include it.
     pub const fn producer(self) -> StageId {
         match self {
-            IssueCode::NotConnected | IssueCode::OpenPath => StageId::ValidateLayer,
-            IssueCode::ThinWall | IssueCode::ThinBridge | IssueCode::NarrowGap => {
-                StageId::ValidateFull
+            IssueCode::NotConnected | IssueCode::OpenPath | IssueCode::ThinBridge => {
+                StageId::ValidateLayer
             }
+            IssueCode::ThinWall | IssueCode::NarrowGap => StageId::ValidateFull,
             IssueCode::FeatureFailed => StageId::Compose,
             IssueCode::FeatureVisible => StageId::Cover,
             IssueCode::SheetsDontFit => StageId::Nest,

@@ -23,17 +23,18 @@ use crate::places::{self, hang_hole, places};
 use ll_core::compose::cut_holes;
 use ll_core::flatten::{area2, flatten};
 use ll_core::geom::{Contour, Point};
+use ll_core::hold::Holding;
 use ll_core::ops::{Bool, OpError, Shape, boolean, clip_lines, offset, tidied};
 use ll_core::validate::{
-    Finding, connectivity, glue_coverage, glue_zone, hidden, min_gap, min_width_grain,
+    Finding, connectivity, glue_coverage, glue_zone, hidden, min_gap, min_width_grain, thin_bridges,
 };
-use ll_gen::family::{Ctx, holes_and_settings};
+use ll_gen::family::{Ctx, Setting, holes_and_settings};
 use ll_mesh::{Mesh2D, triangulate};
 use ll_model::canon::{Canon, CanonError, Encoder};
 use ll_model::ids::{ElementPath, LayerId, PathSeg, StageId};
 use ll_model::issue::{IssueCode, IssueId, Subject};
 use ll_model::profiles::{AxisKerf, MaterialProfile};
-use ll_model::project::{Assembly, Band, Outline, Piece};
+use ll_model::project::{Assembly, Band, Outline, ParamKey, ParamValue, Piece};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1133,10 +1134,11 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
             material = boolean(&material, &border, Bool::Union)?;
         }
         // Bridged (by choice): the loose pieces tied back by bars a wall
-        // wide, behind the layer in front's wood where they can hide. Only
-        // the holes a bar crosses change, their new corners barely
-        // rounded, so the rest stays as drawn.
-        if i.bands.iter().any(|b| ll_model::imported::bridged(b)) && material.len() > 1 {
+        // wide, behind the layer in front's wood where they can hide, and
+        // what hangs by too little held by more. Only the holes a bar
+        // crosses change, their new corners barely rounded, so the rest
+        // stays as drawn.
+        if i.bands.iter().any(|b| ll_model::imported::bridged(b)) {
             let t = tol(lod);
             let sheet = vec![vec![o]];
             let holes = boolean(&sheet, &material, Bool::Difference)?;
@@ -1154,7 +1156,18 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
                 ctx.cover.map(|c| (c, setup.min_gap)),
                 t,
             )?;
-            material = boolean(&sheet, &bridged.holes, Bool::Difference)?;
+            if !bridged.bars.is_empty() {
+                // Where a bar meets a line of the drawing at a slant, the
+                // wedge between them is too narrow to cut: it stays wood,
+                // no farther than a gap from the bar.
+                let (gap, half) = (setup.min_gap + 2 * t, setup.min_gap / 2 + 2 * t);
+                let opened = offset(&offset(&bridged.holes, -half, t)?, half, t)?;
+                let narrow = boolean(&bridged.holes, &opened, Bool::Difference)?;
+                let near = offset(&bridged.bars, gap, t)?;
+                let wedges = boolean(&narrow, &near, Bool::Intersect)?;
+                let cut = boolean(&sheet, &bridged.holes, Bool::Difference)?;
+                material = boolean(&cut, &wedges, Bool::Union)?;
+            }
         }
         // A title (a street map's place name) scored along the bottom of
         // the frame.
@@ -1169,13 +1182,22 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
                 Err(e) => failures.push(e),
             }
         }
+        let read = i
+            .bands
+            .iter()
+            .filter(|b| b.family == ll_model::imported::FAMILY);
+        let read = read.map(|b| BandRead {
+            band: b.id,
+            family: b.family.clone(),
+            settings: imported_settings(b),
+        });
         return Ok(LayerGeom {
             material,
             filled: Vec::new(),
             failures,
             score,
             engrave: Vec::new(),
-            read: Vec::new(),
+            read: read.collect(),
         });
     }
     let mut read = Vec::with_capacity(i.bands.len());
@@ -1298,6 +1320,21 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
 
 /// How far engraving keeps from a cut edge, µm.
 const ENGRAVE_CLEAR: i32 = 500;
+
+/// What can be changed about an imported band: whether its loose pieces are
+/// bridged, and its title where it has one. (Not its rings.)
+fn imported_settings(b: &Band) -> Vec<Setting> {
+    use ll_model::imported::{BRIDGE, TITLE, bridged};
+    let setting = |key: &str, value| Setting {
+        key: ParamKey(key.to_owned()),
+        value,
+        range: None,
+    };
+    let title = b.params.get(&ParamKey(TITLE.to_owned()));
+    let title = title.map(|t| setting(TITLE, t.clone()));
+    let bridge = setting(BRIDGE, ParamValue::Bool(bridged(b)));
+    core::iter::once(bridge).chain(title).collect()
+}
 
 /// `text` as scored outlines along the bottom of a `frame` µm frame round
 /// `outline`, capitals 35% of the frame (2.5–6 mm, smaller to fit): round
@@ -1670,6 +1707,17 @@ fn validate_layer(i: &ValidateLayerIn) -> Result<Vec<Finding>, EvalError> {
         TOL_FULL,
     )?);
     f.extend(min_gap(m, s.min_gap, TOL_FULL)?);
+    // Islands lie on the layer below.
+    if !i.islands {
+        let wall = ll_gen::recipe::Wood::of(s.min_width, s.min_gap, s.grain_milli).wall;
+        let wood = Holding {
+            wall: f64::from(wall),
+            least: f64::from(s.min_width),
+            grain_milli: s.grain_milli,
+            along_x: s.grain_along_x,
+        };
+        f.extend(thin_bridges(m, &wood));
+    }
     Ok(f)
 }
 

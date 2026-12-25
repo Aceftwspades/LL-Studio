@@ -744,8 +744,15 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
     if let Some((layers, notes)) = &o.import {
         let names: Vec<&str> = layers.iter().map(|(n, _)| n.as_str()).collect();
         let (w, h) = p.outline.size();
+        let what = if o.map.is_some() { "map" } else { "import" };
+        let how = match o.import_opts.bridge {
+            ll_engine::byo::Bridge::None if o.map.is_none() => {
+                ", cut as drawn (nothing bridged or thickened: the checks below say what's thin or loose)"
+            }
+            _ => "",
+        };
         report.push(format!(
-            "info: import: {}, back to front: {}; {} × {} mm, cut as drawn (nothing bridged or thickened: the checks below say what's thin or loose).",
+            "info: {what}: {}, back to front: {}; {} × {} mm{how}.",
             count(layers.len(), "layer"),
             names.join(", "),
             ll_export::svg::write::mm(w),
@@ -1611,7 +1618,9 @@ fn street_map(
     o.import = Some((layers, Vec::new()));
     o.import_opts.frame = ll_engine::byo::Frame::Border;
     // A river can cut the back plate in two: bridged, behind the roads.
-    o.import_opts.bridge = !water.areas.is_empty() || !water.rivers.is_empty();
+    if !water.areas.is_empty() || !water.rivers.is_empty() {
+        o.import_opts.bridge = ll_engine::byo::Bridge::Back;
+    }
     o.map = Some((ll_io::osm::CREDIT.to_owned(), notes));
     Ok(())
 }
@@ -1755,7 +1764,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             }
             "--replace-frame" | "--bridge" => {
                 if name == "--bridge" {
-                    o.import_opts.bridge = true;
+                    o.import_opts.bridge = ll_engine::byo::Bridge::All;
                 } else {
                     o.import_opts.frame = ll_engine::byo::Frame::Border;
                 }
@@ -4427,7 +4436,8 @@ mod tests {
             "3",
         ]))
         .unwrap();
-        assert!(o.import_opts.bridge && o.layers == 3);
+        assert_eq!(o.import_opts.bridge, ll_engine::byo::Bridge::All);
+        assert_eq!(o.layers, 3);
         let ll_model::project::Outline::Silhouette { frame, .. } = piece(&o).outline else {
             panic!("an import is a silhouette");
         };

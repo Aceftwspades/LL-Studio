@@ -64,6 +64,7 @@ ll-model/src/  units.rs (Um, Mm, exact decimal parse)  ids.rs (ElementPath, Laye
                profiles/{machine,material,stock,led,controller,printer,print_material}.rs  issue.rs (Issue, IssueCode, Severity, Subject, FixAction)  estimate.rs
 ll-core/src/   int/{point,polygon,rect,i128_math}.rs  arrange/{snap_round,cluster,halfedge,faces,symbolic}.rs
                offset.rs (i_overlay wrapper; own integer inset fallback, ADR-0003; axis-aware kerf offset)  compose.rs (C0–C4, hole filter)  finalize.rs
+               bridge.rs (bars for loose pieces)  hold.rs (what hangs by how little)  square.rs (where a bar stands)
                classify.rs  clean.rs  validate/{width_gap,reveal,connectivity,density_sat,glue,corners,fit,neck_grain}.rs  quant.rs
 ll-gen/src/    emit/{faces,motifs,bands,iso}.rs  families/{mandala,seed_of_life,vortex,…}.rs  composer/{recipes,operators}.rs
                symmetry.rs  construct/{rim,spokes,bridges,jig,pins,labels,spacers}.rs  nest/{skyline,nfp}.rs
@@ -167,7 +168,7 @@ Layer index grows toward the **front**; `i+1` is in front of `i`.
 | S8 | Reveal | layer | S7(i), **S8(i+1)**, the outline | what the layers from the front to this one leave open: O_i = O_{i+1} \ M_i, and O of the front = the front window. What layer i covers of O_{i+1} is what shows of it: a note if that's under 5 % of the window | background | ✓ | per layer |
 | S9 | ValidateQuick | layer | S7, S1, analytic reveal per operator | issues (interactive budget) | interactive | ✗ | per check |
 | S10 | ValidateFull | layer × tile | **standard key formula** with the clipped S7/S8 **tile content hash** as its upstream input, plus S1 key, layer role, validator params, halo | width/gap, reveal, neck (grain-aware), density issues | background | ✓ (tile) | per tile |
-| S10b | ValidateLayer | layer | S7, S1, LOD = Full | whole-layer checks: **connectivity** (single sheet), duplicates, open paths, fit features, glue-grain alignment | background | ✓ | per check |
+| S10b | ValidateLayer | layer | S7, S1, LOD = Full | whole-layer checks: **connectivity** (single sheet), parts that hang by too little (`ll_core::hold`), duplicates, open paths, fit features, glue-grain alignment | background | ✓ | per check |
 | S11 | Glue | layer pair (i, i+1) | S7(i), S7(i+1) (S1 not needed: the squeeze, reach and share are constants in its key) | glue zones + issues | background | ✓ | per pair |
 | S12 | Nest | stack | all S7, stock (with grain axis), S1 | sheets (rotation 0/180° only on grain-directional stock, so grain angles are known before nesting) + fit issues | background | ✓ | per iteration |
 | S13 | Export | stack | S12, S7, **the complete Full-LOD issue set** (below), acks, adapter | file bytes (via `ll-export`) + **writer/linter issues on the final bytes** | background | ✗ | per file |

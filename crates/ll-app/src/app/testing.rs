@@ -63,7 +63,16 @@ pub(super) fn piece_window(recipe: Recipe) -> Window {
             app
         });
     h.run_steps(4);
+    drawn(&mut h);
     h
+}
+
+/// Runs the window until the piece as it is now has been drawn, if only
+/// coarsely.
+pub(super) fn drawn(h: &mut Window) {
+    until(h, "drawn", |a| {
+        a.eval.as_ref().is_some_and(|(rev, _, _)| *rev == a.rev)
+    });
 }
 
 /// Types `n` into the number called `label`.

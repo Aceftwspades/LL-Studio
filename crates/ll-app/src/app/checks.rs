@@ -14,9 +14,12 @@ use ll_core::geom::Point;
 use ll_engine::document::Change;
 use ll_export::svg::write::mm;
 use ll_model::edit::Edit;
+use ll_model::imported::{BRIDGE, FAMILY, bridged};
 use ll_model::issue::{IssueCode, IssueId, Severity};
+use ll_model::project::{Band, ParamKey, ParamValue};
 use ll_model::words::count;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// The findings of one kind on one layer.
 struct Found {
@@ -255,6 +258,10 @@ impl App {
                 let least = mm(p.min_gap);
                 format!("{gaps} under {least} mm, too narrow to cut cleanly in this wood.")
             }
+            (IssueCode::ThinBridge, _) if !one => {
+                "Parts hang by walls too thin for how far they reach: a touch at their far ends can snap them."
+                    .to_owned()
+            }
             (code, _) => sentence(code.words()),
         };
         vec![words]
@@ -263,11 +270,34 @@ impl App {
     /// The change that puts a finding right, when there's one that does: its
     /// button's words and its edits.
     fn fix(&self, found: &Found) -> Option<(String, Vec<Edit>)> {
-        if found.code != IssueCode::ThinWall {
-            return None;
+        let thicker = || {
+            let (edits, wall) = self.thicken(found.layer)?;
+            Some((format!("Thicken its walls to {} mm", mm(wall)), edits))
+        };
+        match found.code {
+            IssueCode::ThinWall => thicker(),
+            IssueCode::NotConnected => self.bridge(found.layer, "Tie it back with bars"),
+            IssueCode::ThinBridge => {
+                let bars = self.bridge(found.layer, "Hold it with more bars");
+                bars.or_else(thicker)
+            }
+            _ => None,
         }
-        let (edits, wall) = self.thicken(found.layer)?;
-        Some((format!("Thicken its walls to {} mm", mm(wall)), edits))
+    }
+
+    /// The change that has layer `i`'s loose pieces bridged, its button named
+    /// `words`; `None` when they are, or it isn't a drawing of one's own.
+    fn bridge(&self, i: usize, words: &str) -> Option<(String, Vec<Edit>)> {
+        let layer = self.doc.project.piece.layers.get(i)?;
+        let drawn = |b: &&Arc<Band>| b.family == FAMILY && !bridged(b);
+        let band = layer.bands.iter().find(drawn)?.id;
+        let edit = Edit::SetParam {
+            layer: layer.id,
+            band,
+            key: ParamKey(BRIDGE.to_owned()),
+            value: ParamValue::Bool(true),
+        };
+        Some((words.to_owned(), vec![edit]))
     }
 
     /// Brings a finding's place into view on the Stack, its layer selected.
@@ -326,5 +356,79 @@ mod tests {
             assert!(s.starts_with(char::is_uppercase) && s.ends_with('.'), "{s}");
         }
         assert_eq!(sentence(""), "");
+    }
+
+    /// A drawing of one's own, 140 mm square, its layers from back to front:
+    /// a square on a 3 mm bar in its window, and one that's loose.
+    fn drawing() -> ll_model::project::Document {
+        let square = |k: i32| {
+            let (a, b) = (k * 1_000, (140 - k) * 1_000);
+            vec![(a, a), (b, a), (b, b), (a, b)]
+        };
+        let (l, r) = (68_500, 71_500);
+        let mut round = square(20);
+        // Down one side of the bar, round the square and up the other.
+        round.extend([(20_000, 20_000), (l, 20_000), (l, 30_000)]);
+        let mut inside = square(30);
+        inside.reverse();
+        inside.rotate_left(3);
+        round.extend(inside);
+        round.extend([(r, 30_000), (r, 20_000)]);
+        let hung = vec![square(0), round];
+        let loose = vec![square(0), square(20), square(50)];
+        let layers = [("hung".to_owned(), hung), ("loose".to_owned(), loose)];
+        let gap = ll_model::units::Um::new_checked(6_000).unwrap();
+        let spaced = ll_model::project::Assembly::Spaced { gap };
+        let made = ll_engine::byo::piece(&layers, spaced, ll_engine::byo::Opts::default());
+        super::super::document_of(made.unwrap().piece, "Mine")
+    }
+
+    #[test]
+    fn a_drawing_gets_its_bars_where_its_findings_are_told() {
+        use super::super::testing::{click, until, window_with};
+        use egui_kittest::kittest::Queryable as _;
+        let mut h = window_with(|app| {
+            app.enter(super::super::document::Opening::made(drawing()));
+        });
+        h.set_size(egui::vec2(1440.0, 1500.0));
+        let there = |code: IssueCode| {
+            move |a: &App| {
+                let e = a.eval.as_ref().map(|(_, _, e)| e);
+                let found = |e: &ll_engine::pipeline::Evaluation| {
+                    e.complete() && e.issues.iter().any(|i| i.finding.code == code)
+                };
+                e.is_some_and(|e| found(e))
+            }
+        };
+        let gone = |a: &App| {
+            let e = a.eval.as_ref().map(|(_, _, e)| e);
+            e.is_some_and(|e| {
+                let of = |c: IssueCode| e.issues.iter().any(|i| i.finding.code == c);
+                e.complete() && !of(IssueCode::NotConnected) && !of(IssueCode::ThinBridge)
+            })
+        };
+        let bridged = |a: &App| -> Vec<bool> {
+            let layers = a.doc.project.piece.layers.iter();
+            layers.map(|l| super::bridged(&l.bands[0])).collect()
+        };
+        until(&mut h, "both are told", there(IssueCode::NotConnected));
+        assert!(there(IssueCode::ThinBridge)(h.state()));
+        assert!(
+            h.query_by_label_contains("A part hangs by a wall too thin")
+                .is_some()
+        );
+        assert_eq!(bridged(h.state()), [false, false]);
+        // Each has the change that puts it right.
+        click(&mut h, "Hold it with more bars");
+        click(&mut h, "Tie it back with bars");
+        until(&mut h, "both are held", gone);
+        assert_eq!(bridged(h.state()), [true, true]);
+        assert!(h.query_by_label("Tie it back with bars").is_none());
+        // And the front layer has it among its settings, to change again.
+        h.state_mut().selected = 1;
+        h.run_steps(2);
+        click(&mut h, "Bridge loose pieces");
+        until(&mut h, "it's loose again", there(IssueCode::NotConnected));
+        assert_eq!(bridged(h.state()), [true, false]);
     }
 }

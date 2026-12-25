@@ -258,7 +258,11 @@ impl App {
             } else {
                 ll_engine::byo::Frame::Drawn
             },
-            bridge: self.import.bridge,
+            bridge: if self.import.bridge {
+                ll_engine::byo::Bridge::All
+            } else {
+                ll_engine::byo::Bridge::None
+            },
         };
         match ll_engine::byo::piece(&drawn, assembly, opts) {
             Ok(b) => {

@@ -22,15 +22,19 @@
 //!   judged against the cover shrunk by half a wall and the gap, so the
 //!   whole bar's width hides with some room for the eye's angle. Lengths
 //!   are sampled on a bitmap of about a tenth of a wall.
+//! - **Square:** a bar's ends then go to the middle of what's as near, so it
+//!   stands square on what it ties, and halfway along two straight sides
+//!   ([`crate::square`]); one that's hidden only where it stays so.
 //! - **Further bars** ([`crate::hold`]): what the spanning tree ties back
 //!   with one bar, or the pattern itself holds by one wall, may be big. A
 //!   part that reaches too far beyond the one place it hangs by gets a
 //!   second bar, or a third, where they hold it best; where none is worth
 //!   its length, the one bar gets wider.
 //! - **Bars:** a rectangle a wall wide along each span (or wider, for what
-//!   it carries), run half a wall into the pieces at both ends. The holes
-//!   lose the bars and are opened again by the corner radius, so every
-//!   corner a bar makes is rounded (the bars meet the pieces in fillets).
+//!   it carries), run half a wall into the pieces at both ends, and into a
+//!   point as far as it takes for that to be as wide. The holes lose the
+//!   bars and are opened again by the corner radius, so every corner a bar
+//!   makes is rounded (the bars meet the pieces in fillets).
 //!   Of two pieces of a hole nearer each other than a wall the smaller gives
 //!   way there, and one that's left too small to cut stays solid.
 //!
@@ -39,9 +43,10 @@
 use crate::arrange::spaced;
 use crate::flatten::area2;
 use crate::geom::Point;
-use crate::hold::Hold;
+use crate::hold::{Hold, cost};
 use crate::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
 use crate::raster::Raster;
+use crate::square::Outlines;
 
 /// A bar's line: from a point on one piece to the nearest point on another.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,7 +59,8 @@ pub struct Span {
     pub len: f64,
 }
 
-pub(crate) type Seg = ((f64, f64), (f64, f64));
+pub(crate) type P = (f64, f64);
+pub(crate) type Seg = (P, P);
 
 pub(crate) fn edges(shape: &Shape) -> Vec<Seg> {
     let mut out = Vec::new();
@@ -123,13 +129,14 @@ fn box_gap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> f64 {
 }
 
 /// Spans no longer than this past the shortest are as good as it, µm.
-const TIE: f64 = 50.0;
+pub(crate) const TIE: f64 = 50.0;
 
 /// How far down a span is, for choosing between spans as good as each
 /// other: the higher goes first, and of two as high the left one (the scale
-/// leans a little, so mirror images never tie).
+/// leans a hair, so mirror images never tie, but the top of a ring is still
+/// its top).
 fn low(s: &Span) -> f64 {
-    (s.a.1 + s.b.1) + (s.a.0 + s.b.0) / 8.0
+    (s.a.1 + s.b.1) + (s.a.0 + s.b.0) / 256.0
 }
 
 /// Puts what's sorted by `cost` in order of choice: the cheapest first, and
@@ -225,11 +232,29 @@ pub fn spans(material: &[Shape], reach: f64) -> Vec<Span> {
 
 /// A bar `wall` wide along `s`, run `wall`/2 past both ends.
 pub fn bar(s: &Span, wall: i32) -> Shape {
-    band(s, wall, wall)
+    let half = f64::from(wall) / 2.0;
+    band(s, wall, (half, half))
 }
 
-/// A bar `wide` along `s`, run `wall`/2 past both ends.
-fn band(s: &Span, wide: i32, wall: i32) -> Shape {
+/// A bar `wide` along `s`, run into the wood past both ends: half a `wall`,
+/// or where that's a point, till it's as wide as the bar (to three times
+/// that).
+fn rooted(s: &Span, wide: i32, wall: i32, outlines: &Outlines<'_>) -> Shape {
+    let (half, wide_) = (f64::from(wall) / 2.0, f64::from(wide));
+    // Two pieces that touch.
+    if s.len < 1.0 {
+        return band(s, wide, (half, half));
+    }
+    let way = ((s.b.0 - s.a.0) / s.len, (s.b.1 - s.a.1) / s.len);
+    let past = |end: P, way: P| {
+        let deep = outlines.depth(end, way, wide_, 3.0 * wide_);
+        deep.map_or(half, |d| d.max(half))
+    };
+    band(s, wide, (past(s.a, (-way.0, -way.1)), past(s.b, way)))
+}
+
+/// A bar `wide` along `s`, run so far `past` either end.
+fn band(s: &Span, wide: i32, past: (f64, f64)) -> Shape {
     let (dx, dy) = (s.b.0 - s.a.0, s.b.1 - s.a.1);
     let l = libm::hypot(dx, dy);
     let (ux, uy) = if l > 1e-9 {
@@ -237,10 +262,10 @@ fn band(s: &Span, wide: i32, wall: i32) -> Shape {
     } else {
         (1.0, 0.0)
     };
-    let (side, h) = (f64::from(wide) / 2.0, f64::from(wall) / 2.0);
+    let side = f64::from(wide) / 2.0;
     let (a, b) = (
-        (s.a.0 - h * ux, s.a.1 - h * uy),
-        (s.b.0 + h * ux, s.b.1 + h * uy),
+        (s.a.0 - past.0 * ux, s.a.1 - past.0 * uy),
+        (s.b.0 + past.1 * ux, s.b.1 + past.1 * uy),
     );
     let (nx, ny) = (-uy * side, ux * side);
     #[expect(clippy::cast_possible_truncation, reason = "µm coordinates on a piece")]
@@ -308,13 +333,23 @@ impl Judge<'_> {
 /// A hidden bar's cost per µm, against a visible one's 1.
 pub(crate) const HIDDEN_COST: f64 = 0.25;
 
+/// `edges` in pieces no longer than `most`.
+fn pieces(edges: &[Seg], most: f64) -> impl Iterator<Item = Seg> {
+    edges.iter().flat_map(move |&(a, b)| {
+        let n = (dist(a, b) / most).ceil().max(1.0);
+        let at = move |i: f64| (a.0 + (b.0 - a.0) * i / n, a.1 + (b.1 - a.1) * i / n);
+        let ends = core::iter::successors(Some(0.0), move |i| (i + 1.0 < n).then_some(i + 1.0));
+        ends.map(move |i| (at(i), at(i + 1.0)))
+    })
+}
+
 /// The shortest span from each edge of `a` to `b` (and of `b` to `a`), no
-/// longer than `limit`; spans starting within `near` of one already kept
-/// are skipped.
-fn candidates(a: &[Seg], b: &[Seg], limit: f64, near: f64) -> Vec<Span> {
+/// longer than `limit`, a long edge in pieces no longer than `piece`; spans
+/// starting within `near` of one already kept are skipped.
+fn candidates(a: &[Seg], b: &[Seg], limit: f64, piece: f64, near: f64) -> Vec<Span> {
     let mut out: Vec<Span> = Vec::new();
     for (from, to, flip) in [(a, b, false), (b, a, true)] {
-        for &s in from {
+        for s in pieces(from, piece) {
             let one = span(&[s], to);
             if one.len > limit {
                 continue;
@@ -364,7 +399,8 @@ fn spans_judged(material: &[Shape], reach: f64, wall: f64, judge: &Judge<'_>) ->
             let (c0, h0) = judge.cost(&short).unwrap_or((short.len, false));
             let limit = 2.0 * short.len + wall;
             let mut choices = vec![(c0, short, h0)];
-            for c in candidates(&segs[i], &segs[j], limit, 2.0 * judge.cover.cell) {
+            let near = 2.0 * judge.cover.cell;
+            for c in candidates(&segs[i], &segs[j], limit, wall, near) {
                 choices.extend(judge.cost(&c).map(|(k, h)| (k, c, h)));
             }
             // Costs are counted in steps of a cell: closer ones are the same.
@@ -389,6 +425,25 @@ fn spans_judged(material: &[Shape], reach: f64, wall: f64, judge: &Judge<'_>) ->
         }
     }
     out
+}
+
+/// `s` stood square on the outlines (with `slide`, halfway along two sides
+/// too), unless more of it would show past the cover then; and whether it's
+/// all behind it.
+fn stood(
+    (s, hidden): (Span, bool),
+    outlines: &Outlines<'_>,
+    slide: bool,
+    cover: Option<&Raster>,
+) -> (Span, bool) {
+    let most = cost(&s, cover).0 + cover.map_or(TIE, |c| c.cell.max(TIE)) + TIE;
+    let ways = if slide { &[true, false][..] } else { &[false] };
+    let found = ways.iter().find_map(|&slide| {
+        let new = outlines.squared(&s, slide)?;
+        let (cost, all) = cost(&new, cover);
+        (cost <= most && (all || !hidden)).then_some((new, all))
+    });
+    found.unwrap_or((s, hidden))
 }
 
 fn shapes_box(s: &[Shape]) -> (f64, f64, f64, f64) {
@@ -452,6 +507,7 @@ fn bridge(
         })
     };
     let mut cover_map = None;
+    let outlines = Outlines::new(&material);
     let mut found: Vec<(Span, bool)> = Vec::new();
     if material.len() > 1 {
         cover_map = hiding()?;
@@ -468,10 +524,14 @@ fn bridge(
                 plain.map(|s| (s, false)).collect()
             }
         };
+        for s in &mut found {
+            *s = stood(*s, &outlines, true, cover_map.as_ref());
+        }
     }
     let mut wide = vec![wall; found.len()];
     if further {
-        let bars: Vec<Shape> = found.iter().map(|(s, _)| bar(s, wall)).collect();
+        let bars = found.iter().map(|(s, _)| rooted(s, wall, wall, &outlines));
+        let bars: Vec<Shape> = bars.collect();
         if let Some(hold) = Hold::new(sheet, holes, &bars, wall).filter(Hold::strains) {
             if cover_map.is_none() {
                 cover_map = hiding()?;
@@ -489,7 +549,8 @@ fn bridge(
                     wide[i] = wide[i].max(width);
                 }
             }
-            found.extend(ties.more);
+            let more = ties.more.into_iter();
+            found.extend(more.map(|s| stood(s, &outlines, false, cover_map.as_ref())));
             wide.resize(found.len(), wall);
         }
     }
@@ -500,7 +561,8 @@ fn bridge(
         });
     }
     let bars = found.iter().zip(&wide);
-    let bars: Vec<Shape> = bars.map(|((s, _), w)| band(s, *w, wall)).collect();
+    let bars = bars.map(|((s, _), w)| rooted(s, *w, wall, &outlines));
+    let bars: Vec<Shape> = bars.collect();
     Ok(Bridged {
         holes: cut_holes(holes, &bars, wall, rc, hole_min, tol)?,
         bars,
@@ -918,6 +980,92 @@ mod tests {
         assert!(connectivity(&m).is_empty(), "{} pieces", m.len());
         assert!(min_width(&m, wall - 100, tol).unwrap().is_empty());
         assert!(min_gap(&m, 2_400, tol).unwrap().is_empty());
+    }
+
+    /// A bar's middle line, from its first end to its second.
+    fn middle(bar: &Shape) -> (P, P) {
+        let half = |i: usize, j: usize| {
+            let (p, q) = (bar[0][i], bar[0][j]);
+            (
+                f64::midpoint(f64::from(p.x), f64::from(q.x)),
+                f64::midpoint(f64::from(p.y), f64::from(q.y)),
+            )
+        };
+        (half(0, 3), half(1, 2))
+    }
+
+    #[test]
+    fn a_star_hangs_straight_from_the_top_by_whole_walls() {
+        // A star 52 mm across in the middle of a round window, bridged as a
+        // drawing is, its corners as they are: for a wall of ply, and of
+        // walnut.
+        let sheet = vec![disc(100_000, 360)];
+        let mut star = disc(26_000, 10).remove(0);
+        for (k, p) in (0i32..).zip(star.iter_mut()) {
+            let (r, a) = (if k % 2 == 0 { 26_000.0 } else { 12_000.0 }, 36 * k - 90);
+            let a = f64::from(a).to_radians();
+            #[expect(clippy::cast_possible_truncation, reason = "test points")]
+            let at = |x: f64| libm::round(r * x) as i32;
+            *p = Point::new(at(libm::cos(a)), at(libm::sin(a)));
+        }
+        star.reverse();
+        let hole = vec![vec![disc(80_000, 180).remove(0), star]];
+        for wall in [2_500, 3_500] {
+            let b = bridge_holes(&sheet, &hole, wall, 20, 1_000_000, 1e9, None, 10).unwrap();
+            let lines: Vec<(P, P)> = b.bars.iter().map(middle).collect();
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            // Straight down from the top, and straight out of a point below.
+            for (k, (p, q)) in lines.iter().enumerate() {
+                let way = libm::atan2(q.1 - p.1, q.0 - p.0).to_degrees();
+                let way = way.rem_euclid(180.0);
+                let straight = if k == 0 { [90.0; 2] } else { [54.0, 126.0] };
+                let off = straight.map(|s| (way - s).abs());
+                assert!(off[0].min(off[1]) < 0.6, "{wall}, {k}: {way}");
+            }
+            assert!(lines[0].0.0.abs() < 150.0 && lines[0].1.0.abs() < 150.0);
+            // Its three free points are thin; those it hangs by aren't.
+            let after = boolean(&sheet, &b.holes, Bool::Difference).unwrap();
+            assert!(connectivity(&after).is_empty());
+            let thin = min_width(&after, wall - 100, 10).unwrap();
+            assert_eq!(thin.len(), 3, "{wall}: {thin:?}");
+            for f in thin {
+                let at = (f64::from(f.at.x), f64::from(f.at.y));
+                let near = |l: &(P, P)| dist(nearest_on(*l, at), at);
+                assert!(lines.iter().all(|l| near(l) > 10_000.0), "{f:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bar_hides_behind_a_strip_anywhere_along_a_side() {
+        // A block 100 mm wide, 10 mm under its window's side; the layer in
+        // front has a strip 8 mm wide across it. Without that the bar goes
+        // to the middle of the block.
+        let sheet = vec![square(-80_000, -80_000, 160_000)];
+        let p = Point::new;
+        let block = |x: i32, top: i32, low: i32| vec![p(-x, top), p(x, top), p(x, low), p(-x, low)];
+        let mut inside = block(50_000, -20_000, 20_000);
+        inside.reverse();
+        let holes = vec![vec![block(70_000, -30_000, 60_000), inside]];
+        for at in [-41_000, -17_000, 9_500, 33_000] {
+            let strip = vec![vec![
+                p(at - 4_000, -80_000),
+                p(at + 4_000, -80_000),
+                p(at + 4_000, 80_000),
+                p(at - 4_000, 80_000),
+            ]];
+            let cover = [strip];
+            for (cover, hidden) in [(Some((&cover[..], 1_000)), 1), (None, 0)] {
+                let b = bridge(
+                    &sheet, &holes, 2_500, 1_300, 6_000_000, 1e9, cover, 10, false,
+                )
+                .unwrap();
+                assert_eq!((b.bars.len(), b.hidden), (1, hidden), "{at}");
+                let x = middle(&b.bars[0]).0.0;
+                let there = if hidden == 1 { f64::from(at) } else { 0.0 };
+                assert!((x - there).abs() < 2_000.0, "{at}: {x}");
+            }
+        }
     }
 
     #[test]

@@ -75,7 +75,7 @@ pub const STAGE_VERSION_PROFILES: u32 = 3;
 /// S2 Arrange.
 pub const STAGE_VERSION_ARRANGE: u32 = 1;
 /// S3 Compose.
-pub const STAGE_VERSION_COMPOSE: u32 = 15;
+pub const STAGE_VERSION_COMPOSE: u32 = 16;
 /// S4 Clean.
 pub const STAGE_VERSION_CLEAN: u32 = 1;
 /// S5 Cover.
@@ -91,7 +91,7 @@ pub const STAGE_VERSION_VALIDATE_QUICK: u32 = 1;
 /// S10 ValidateFull.
 pub const STAGE_VERSION_VALIDATE_FULL: u32 = 1;
 /// S10b ValidateLayer.
-pub const STAGE_VERSION_VALIDATE_LAYER: u32 = 9;
+pub const STAGE_VERSION_VALIDATE_LAYER: u32 = 10;
 /// S11 Glue.
 pub const STAGE_VERSION_GLUE: u32 = 5;
 /// S12 Nest.
