@@ -6,7 +6,7 @@ pub mod faces;
 pub mod snap;
 
 use crate::geom::Point;
-use crate::ops::{OpError, Shape, offset, total_area2};
+use crate::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
 use faces::Face;
 
 /// What the face filter made of a set of faces.
@@ -30,9 +30,8 @@ pub struct Opened {
 /// - No specks inside a hole: inner rings smaller than wall² (left by a
 ///   degenerate spike in the face) are dropped; the wall around an island
 ///   face stays.
-/// - If the inset splits a face at a neck, a piece closer than `wall` to a
-///   larger piece of the same face stays solid (both grown back would leave
-///   a wall thinner than `wall` between them).
+/// - If the inset splits a face at a neck, its pieces are kept a wall apart
+///   ([`spaced`]).
 pub fn open_faces(
     faces: &[Face],
     wall: i32,
@@ -58,36 +57,18 @@ pub fn open_faces(
         } else {
             open(rc)?
         };
+        let mut corner = rc;
         if hole.is_empty() && rc > rmin {
             // Too tight for the full corner radius: the smallest allowed one.
             hole = open(rmin)?;
+            corner = rmin;
         }
         if hole.len() > 1 {
-            // The erosion split the face at a neck. Pieces at least `wall`
-            // apart are fine; a piece closer than that to a larger one would
-            // leave a thin wall between them, so it stays solid.
-            let mut pieces: Vec<(i64, Shape)> = hole
-                .into_iter()
-                .map(|h| (total_area2(std::slice::from_ref(&h)), h))
-                .collect();
-            pieces.sort_by_key(|p| std::cmp::Reverse(p.0));
-            let mut kept: Vec<(Shape, Vec<Shape>)> = Vec::new();
-            for (_, h) in pieces {
-                let grown = offset(std::slice::from_ref(&h), half, tol)?;
-                let mut clear = true;
-                for (_, g) in &kept {
-                    if !crate::ops::boolean(&grown, g, crate::ops::Bool::Intersect)?.is_empty() {
-                        clear = false;
-                        break;
-                    }
-                }
-                if clear {
-                    kept.push((h, grown));
-                } else if let Some(p) = h.first().and_then(|r| r.first()) {
-                    out.solid.push(*p);
-                }
-            }
-            hole = kept.into_iter().map(|(h, _)| h).collect();
+            // The erosion split the face at a neck.
+            hole.sort_by_key(|h| std::cmp::Reverse(total_area2(std::slice::from_ref(h))));
+            let solid;
+            (hole, solid) = spaced(hole, wall, corner, hole_min, tol)?;
+            out.solid.extend(solid);
         }
         // Specks the offsets leave inside a hole (from a degenerate spike in
         // the face) would fall out: drop inner rings smaller than wall². Real
@@ -105,8 +86,110 @@ pub fn open_faces(
         }
         out.holes.extend(hole);
     }
-    enforce_walls(&mut out, half, tol)?;
+    // Neighbours opened from adjacent faces are a wall apart, but where faces
+    // overlap a little (a curve that ends just past a spoke).
+    let solid;
+    (out.holes, solid) = spaced(out.holes, wall, rmin, hole_min, tol)?;
+    out.solid.extend(solid);
     Ok(out)
+}
+
+/// `holes` kept a wall apart, or the wood between two of them would be
+/// thinner than that: the largest stays as it is, and each of the others is
+/// cut back where it's nearer than `wall` to a larger one, and opened again
+/// by `rc`. What's left of it under `least` µm² stays solid. (What's either
+/// side of a bar, or of a neck just that wide, is a wall apart but for the
+/// flattening: 4·`tol` less counts as one.) They stay in their order, and
+/// those that are clear of the rest exactly as they were.
+///
+/// With them, a point on each that stayed solid altogether.
+pub(crate) fn spaced(
+    holes: Vec<Shape>,
+    wall: i32,
+    rc: i32,
+    least: i64,
+    tol: i32,
+) -> Result<(Vec<Shape>, Vec<Point>), OpError> {
+    struct Hole {
+        area: i64,
+        /// Its place among them.
+        at: usize,
+        /// How often it has given way.
+        gave: u8,
+        shape: Shape,
+        grown: Option<Vec<Shape>>,
+    }
+    // Each time it's for a larger one that wasn't kept yet the time before,
+    // so it's a few at most, unless a cut didn't do what it should.
+    const MOST: u8 = 8;
+    let half = (wall - 4 * tol) / 2;
+    if holes.len() < 2 || half <= 0 {
+        return Ok((holes, Vec::new()));
+    }
+    let hole = |at: usize, gave: u8, shape: Shape| Hole {
+        area: total_area2(std::slice::from_ref(&shape)) / 2,
+        at,
+        gave,
+        shape,
+        grown: None,
+    };
+    let grow = |h: &mut Hole| -> Result<(), OpError> {
+        if h.grown.is_none() {
+            h.grown = Some(offset(std::slice::from_ref(&h.shape), half, tol)?);
+        }
+        Ok(())
+    };
+    // The largest last; of several as large, the first.
+    let turn = |h: &Hole| (h.area, std::cmp::Reverse(h.at));
+    let mut left: Vec<Hole> = holes
+        .into_iter()
+        .enumerate()
+        .map(|(i, h)| hole(i, 0, h))
+        .collect();
+    left.sort_by_key(turn);
+    let mut kept: Vec<((i32, i32, i32, i32), Hole)> = Vec::new();
+    let mut solid = Vec::new();
+    while let Some(mut h) = left.pop() {
+        let b = bbox(&h.shape);
+        let mut near = Vec::new();
+        for (a, k) in &mut kept {
+            let m = 2 * half;
+            if a.2 + m < b.0 || b.2 + m < a.0 || a.3 + m < b.1 || b.3 + m < a.1 {
+                continue;
+            }
+            grow(k)?;
+            grow(&mut h)?;
+            if let (Some(of_k), Some(of_h)) = (&k.grown, &h.grown)
+                && !boolean(of_k, of_h, Bool::Intersect)?.is_empty()
+            {
+                near.push(k.shape.clone());
+            }
+        }
+        if near.is_empty() {
+            kept.push((b, h));
+            continue;
+        }
+        // It gives way there, and what's left of it has its turn.
+        let on = h.shape.first().and_then(|r| r.first()).copied();
+        if h.gave == MOST {
+            solid.extend(on);
+            continue;
+        }
+        let rest = boolean(&[h.shape], &offset(&near, wall, tol)?, Bool::Difference)?;
+        let before = left.len();
+        for c in rest {
+            let shrunk = eroded(std::slice::from_ref(&c), rc, tol)?;
+            let opened = offset(&shrunk, rc, tol)?.into_iter();
+            let opened = opened.map(|p| hole(h.at, h.gave + 1, p));
+            left.extend(opened.filter(|h| h.area >= least));
+        }
+        if left.len() == before {
+            solid.extend(on);
+        }
+        left.sort_by_key(turn);
+    }
+    kept.sort_by_key(|(_, h)| h.at);
+    Ok((kept.into_iter().map(|(_, h)| h.shape).collect(), solid))
 }
 
 /// `shape` shrunk by `by`, less the specks the offset can leave at a
@@ -131,69 +214,6 @@ fn bbox(s: &Shape) -> (i32, i32, i32, i32) {
         b = (b.0.min(p.x), b.1.min(p.y), b.2.max(p.x), b.3.max(p.y));
     }
     b
-}
-
-/// The face filter's promise, checked: no two holes closer than a wall.
-/// Neighbours opened from adjacent faces sit exactly a wall apart; a pair
-/// closer than that (an edge case where faces overlap slightly, such as a
-/// curve ending just past a spoke) keeps the larger hole and leaves the
-/// smaller one solid. The margin of twice the tolerance keeps correctly
-/// spaced neighbours from ever counting.
-fn enforce_walls(out: &mut Opened, half: i32, tol: i32) -> Result<(), OpError> {
-    let r = half - 2 * tol;
-    if r <= 0 || out.holes.len() < 2 {
-        return Ok(());
-    }
-    let n = out.holes.len();
-    let boxes: Vec<_> = out.holes.iter().map(bbox).collect();
-    let area: Vec<i64> = out
-        .holes
-        .iter()
-        .map(|h| total_area2(std::slice::from_ref(h)))
-        .collect();
-    let mut grown: Vec<Option<Vec<Shape>>> = vec![None; n];
-    let mut dropped = vec![false; n];
-    // Largest first, so a large hole is never lost to a small one.
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(area[i]));
-    for (k, &i) in order.iter().enumerate() {
-        if dropped[i] {
-            continue;
-        }
-        for &j in &order[k + 1..] {
-            if dropped[j] {
-                continue;
-            }
-            let (a, b) = (boxes[i], boxes[j]);
-            let m = 2 * r;
-            if a.2 + m < b.0 || b.2 + m < a.0 || a.3 + m < b.1 || b.3 + m < a.1 {
-                continue;
-            }
-            for x in [i, j] {
-                if grown[x].is_none() {
-                    grown[x] = Some(offset(std::slice::from_ref(&out.holes[x]), r, tol)?);
-                }
-            }
-            let (Some(gi), Some(gj)) = (&grown[i], &grown[j]) else {
-                continue;
-            };
-            if !crate::ops::boolean(gi, gj, crate::ops::Bool::Intersect)?.is_empty() {
-                dropped[j] = true;
-            }
-        }
-    }
-    let mut kept = Vec::with_capacity(n);
-    for (i, h) in std::mem::take(&mut out.holes).into_iter().enumerate() {
-        if dropped[i] {
-            if let Some(p) = h.first().and_then(|r| r.first()) {
-                out.solid.push(*p);
-            }
-        } else {
-            kept.push(h);
-        }
-    }
-    out.holes = kept;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -362,7 +382,7 @@ mod tests {
     }
 
     #[test]
-    fn holes_closer_than_a_wall_keep_the_larger() {
+    fn of_holes_closer_than_a_wall_the_smaller_gives_way() {
         // Two faces that overlap by 1 mm (an arrangement edge case): their
         // holes would be 1 mm apart instead of a 2 mm wall.
         let sq = |x: i32, w: i32| Face {
@@ -383,8 +403,27 @@ mod tests {
             10,
         )
         .unwrap();
-        assert_eq!(o.holes.len(), 1, "the smaller hole stays solid");
-        assert_eq!(o.solid.len(), 1);
+        // The larger is 12 mm wide, the smaller 7: a mm less than 8.
+        let wide = |h: &Shape| {
+            let b = bbox(h);
+            f64::from(b.2 - b.0) / 1_000.0
+        };
+        let wides: Vec<f64> = o.holes.iter().map(wide).collect();
+        assert_eq!(wides.len(), 2, "{wides:?}");
+        assert!((wides[0] - 12.0).abs() < 0.02, "{wides:?}");
+        assert!((wides[1] - 7.0).abs() < 0.03, "{wides:?}");
+        assert_eq!(o.solid, []);
+        // One that leaves too little stays solid, and that's said.
+        let o = open_faces(
+            &[sq(0, 14_000), sq(9_000, 9_000)],
+            2_000,
+            1_000,
+            2_500,
+            30_000_000,
+            10,
+        )
+        .unwrap();
+        assert_eq!((o.holes.len(), o.solid.len()), (1, 1));
         // Correctly spaced neighbours are untouched.
         let ok = open_faces(
             &[sq(0, 12_000), sq(12_000, 12_000)],

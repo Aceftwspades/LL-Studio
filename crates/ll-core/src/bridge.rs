@@ -22,17 +22,26 @@
 //!   judged against the cover shrunk by half a wall and the gap, so the
 //!   whole bar's width hides with some room for the eye's angle. Lengths
 //!   are sampled on a bitmap of about a tenth of a wall.
-//! - **Bars:** a rectangle a wall wide along each span, run half a wall into
-//!   the pieces at both ends. The holes lose the bars and are opened again
-//!   by the corner radius, so every corner a bar makes is rounded (the
-//!   bars meet the pieces in fillets); a hole piece the bars leave too small
-//!   to cut stays solid.
+//! - **Further bars** ([`crate::hold`]): what the spanning tree ties back
+//!   with one bar, or the pattern itself holds by one wall, may be big. A
+//!   part that reaches too far beyond the one place it hangs by gets a
+//!   second bar, or a third, where they hold it best; where none is worth
+//!   its length, the one bar gets wider.
+//! - **Bars:** a rectangle a wall wide along each span (or wider, for what
+//!   it carries), run half a wall into the pieces at both ends. The holes
+//!   lose the bars and are opened again by the corner radius, so every
+//!   corner a bar makes is rounded (the bars meet the pieces in fillets).
+//!   Of two pieces of a hole nearer each other than a wall the smaller gives
+//!   way there, and one that's left too small to cut stays solid.
 //!
 //! Lengths are µm.
 
+use crate::arrange::spaced;
 use crate::flatten::area2;
 use crate::geom::Point;
+use crate::hold::Hold;
 use crate::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
+use crate::raster::Raster;
 
 /// A bar's line: from a point on one piece to the nearest point on another.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -45,9 +54,9 @@ pub struct Span {
     pub len: f64,
 }
 
-type Seg = ((f64, f64), (f64, f64));
+pub(crate) type Seg = ((f64, f64), (f64, f64));
 
-fn edges(shape: &Shape) -> Vec<Seg> {
+pub(crate) fn edges(shape: &Shape) -> Vec<Seg> {
     let mut out = Vec::new();
     for ring in shape {
         let n = ring.len();
@@ -63,7 +72,7 @@ fn edges(shape: &Shape) -> Vec<Seg> {
 }
 
 /// The point of segment `s` nearest `p`.
-fn nearest_on(s: Seg, p: (f64, f64)) -> (f64, f64) {
+pub(crate) fn nearest_on(s: Seg, p: (f64, f64)) -> (f64, f64) {
     let (a, b) = s;
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let l2 = dx * dx + dy * dy;
@@ -75,13 +84,13 @@ fn nearest_on(s: Seg, p: (f64, f64)) -> (f64, f64) {
     (a.0 + t * dx, a.1 + t * dy)
 }
 
-fn dist(p: (f64, f64), q: (f64, f64)) -> f64 {
+pub(crate) fn dist(p: (f64, f64), q: (f64, f64)) -> f64 {
     libm::hypot(p.0 - q.0, p.1 - q.1)
 }
 
 /// The closest points of two disjoint segments (one of them is always an
 /// endpoint when they don't cross).
-fn closest(s: Seg, t: Seg) -> (f64, (f64, f64), (f64, f64)) {
+pub(crate) fn closest(s: Seg, t: Seg) -> (f64, (f64, f64), (f64, f64)) {
     let mut best = (f64::MAX, s.0, t.0);
     for (p, on_s) in [(s.0, true), (s.1, true), (t.0, false), (t.1, false)] {
         let q = nearest_on(if on_s { t } else { s }, p);
@@ -125,7 +134,11 @@ fn low(s: &Span) -> f64 {
 
 /// Puts what's sorted by `cost` in order of choice: the cheapest first, and
 /// of those within [`TIE`] of it the highest.
-fn highest_first<T>(sorted: &mut [T], cost: impl Fn(&T) -> f64, span: impl Fn(&T) -> &Span) {
+pub(crate) fn highest_first<T>(
+    sorted: &mut [T],
+    cost: impl Fn(&T) -> f64,
+    span: impl Fn(&T) -> &Span,
+) {
     let mut rest = sorted;
     while let Some(first) = rest.first() {
         let most = cost(first) + TIE;
@@ -212,6 +225,11 @@ pub fn spans(material: &[Shape], reach: f64) -> Vec<Span> {
 
 /// A bar `wall` wide along `s`, run `wall`/2 past both ends.
 pub fn bar(s: &Span, wall: i32) -> Shape {
+    band(s, wall, wall)
+}
+
+/// A bar `wide` along `s`, run `wall`/2 past both ends.
+fn band(s: &Span, wide: i32, wall: i32) -> Shape {
     let (dx, dy) = (s.b.0 - s.a.0, s.b.1 - s.a.1);
     let l = libm::hypot(dx, dy);
     let (ux, uy) = if l > 1e-9 {
@@ -219,12 +237,12 @@ pub fn bar(s: &Span, wall: i32) -> Shape {
     } else {
         (1.0, 0.0)
     };
-    let h = f64::from(wall) / 2.0;
+    let (side, h) = (f64::from(wide) / 2.0, f64::from(wall) / 2.0);
     let (a, b) = (
         (s.a.0 - h * ux, s.a.1 - h * uy),
         (s.b.0 + h * ux, s.b.1 + h * uy),
     );
-    let (nx, ny) = (-uy * h, ux * h);
+    let (nx, ny) = (-uy * side, ux * side);
     #[expect(clippy::cast_possible_truncation, reason = "µm coordinates on a piece")]
     let pt = |x: f64, y: f64| Point::new(libm::round(x) as i32, libm::round(y) as i32);
     let mut ring = vec![
@@ -244,90 +262,19 @@ pub fn bar(s: &Span, wall: i32) -> Shape {
 pub struct Bridged {
     /// The holes, bars taken out and re-opened.
     pub holes: Vec<Shape>,
-    /// The bars added (one per span).
+    /// The bars added.
     pub bars: Vec<Shape>,
     /// How many of the bars lie wholly behind the cover.
     pub hidden: usize,
 }
 
-/// Shapes as a bitmap (even–odd), for sampling points fast.
-struct Raster {
-    x0: f64,
-    y0: f64,
-    cell: f64,
-    w: usize,
-    h: usize,
-    on: Vec<bool>,
-}
-
-impl Raster {
-    /// `shapes` over the box `b` in cells `cell` µm across.
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss,
-        reason = "bitmap indices of a piece-sized box"
-    )]
-    fn new(shapes: &[Shape], b: (f64, f64, f64, f64), cell: f64) -> Self {
-        let w = (((b.2 - b.0) / cell).ceil() as usize).max(1);
-        let h = (((b.3 - b.1) / cell).ceil() as usize).max(1);
-        let mut on = vec![false; w * h];
-        let mut xs: Vec<f64> = Vec::new();
-        for r in 0..h {
-            let y = b.1 + (r as f64 + 0.5) * cell;
-            xs.clear();
-            for ring in shapes.iter().flatten() {
-                let n = ring.len();
-                for i in 0..n {
-                    let (p, q) = (ring[i], ring[(i + 1) % n]);
-                    let (py, qy) = (f64::from(p.y), f64::from(q.y));
-                    if (py > y) != (qy > y) {
-                        let t = (y - py) / (qy - py);
-                        xs.push(f64::from(p.x) + t * f64::from(q.x - p.x));
-                    }
-                }
-            }
-            xs.sort_by(f64::total_cmp);
-            for pair in xs.chunks_exact(2) {
-                let c0 = ((pair[0] - b.0) / cell - 0.5).ceil().max(0.0) as usize;
-                let c1 = ((pair[1] - b.0) / cell - 0.5).ceil().max(0.0) as usize;
-                for c in c0..c1.min(w) {
-                    on[r * w + c] = true;
-                }
-            }
-        }
-        Self {
-            x0: b.0,
-            y0: b.1,
-            cell,
-            w,
-            h,
-            on,
-        }
-    }
-
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a bitmap index, range-checked"
-    )]
-    fn at(&self, p: (f64, f64)) -> bool {
-        let (cx, cy) = ((p.0 - self.x0) / self.cell, (p.1 - self.y0) / self.cell);
-        if cx < 0.0 || cy < 0.0 {
-            return false;
-        }
-        let (c, r) = (cx as usize, cy as usize);
-        c < self.w && r < self.h && self.on[r * self.w + c]
-    }
-}
-
 /// What a span is judged against: the cover (shrunk) and the pieces.
-struct Judge {
-    cover: Raster,
+struct Judge<'a> {
+    cover: &'a Raster,
     pieces: Raster,
 }
 
-impl Judge {
+impl Judge<'_> {
     /// The cost of span `s` (visible + a quarter of hidden length), or
     /// `None` if it passes through a piece on its way.
     #[expect(
@@ -359,7 +306,7 @@ impl Judge {
 }
 
 /// A hidden bar's cost per µm, against a visible one's 1.
-const HIDDEN_COST: f64 = 0.25;
+pub(crate) const HIDDEN_COST: f64 = 0.25;
 
 /// The shortest span from each edge of `a` to `b` (and of `b` to `a`), no
 /// longer than `limit`; spans starting within `near` of one already kept
@@ -396,7 +343,7 @@ fn candidates(a: &[Seg], b: &[Seg], limit: f64, near: f64) -> Vec<Span> {
 /// The spans that tie every piece of `material` into one, as [`spans`]
 /// does, but each pair's the cheapest against `judge` (see the module
 /// notes); and whether each lies wholly behind the cover.
-fn spans_judged(material: &[Shape], reach: f64, wall: f64, judge: &Judge) -> Vec<(Span, bool)> {
+fn spans_judged(material: &[Shape], reach: f64, wall: f64, judge: &Judge<'_>) -> Vec<(Span, bool)> {
     if material.len() <= 1 {
         return Vec::new();
     }
@@ -453,10 +400,11 @@ fn shapes_box(s: &[Shape]) -> (f64, f64, f64, f64) {
 }
 
 /// `holes` in `sheet` bridged so the sheet stays one piece: bars `wall`
-/// wide along the spanning tree's spans (out to `reach`), taken out of the
-/// holes as [`cut_holes`] does. With `cover` (the wood of the layer in
-/// front, same frame), spans behind it are preferred (see the module
-/// notes); `gap` is then the extra room kept inside its edge.
+/// wide along the spanning tree's spans (out to `reach`) and the further
+/// ones its big parts need, taken out of the holes as [`cut_holes`] does.
+/// With `cover` (the wood of the layer in front, same frame), spans behind
+/// it are preferred (see the module notes); `gap` is then the extra room
+/// kept inside its edge.
 #[expect(
     clippy::too_many_arguments,
     reason = "the bridger's rules, each a length"
@@ -471,30 +419,88 @@ pub fn bridge_holes(
     cover: Option<(&[Shape], i32)>,
     tol: i32,
 ) -> Result<Bridged, OpError> {
+    bridge(sheet, holes, wall, rc, hole_min, reach, cover, tol, true)
+}
+
+/// [`bridge_holes`], with the further bars or without.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the bridger's rules, each a length"
+)]
+fn bridge(
+    sheet: &[Shape],
+    holes: &[Shape],
+    wall: i32,
+    rc: i32,
+    hole_min: i64,
+    reach: f64,
+    cover: Option<(&[Shape], i32)>,
+    tol: i32,
+    further: bool,
+) -> Result<Bridged, OpError> {
     let material = boolean(sheet, holes, Bool::Difference)?;
-    let found: Vec<(Span, bool)> = match cover {
-        Some((c, gap)) if material.len() > 1 && !c.is_empty() => {
-            let shrunk = offset(c, -(wall / 2 + gap), tol)?;
-            let b = shapes_box(&material);
-            let cell = (f64::from(wall) / 10.0).max((b.2 - b.0).max(b.3 - b.1) / 2_000.0);
-            let judge = Judge {
-                cover: Raster::new(&shrunk, b, cell),
-                pieces: Raster::new(&material, b, cell),
-            };
-            spans_judged(&material, reach, f64::from(wall), &judge)
-        }
-        _ => spans(&material, reach)
-            .into_iter()
-            .map(|s| (s, false))
-            .collect(),
+    // The cover as a bitmap, less the room it needs to hide a bar.
+    let b = shapes_box(&material);
+    let cell = (f64::from(wall) / 10.0).max((b.2 - b.0).max(b.3 - b.1) / 2_000.0);
+    let hiding = || -> Result<Option<Raster>, OpError> {
+        Ok(match cover {
+            Some((c, gap)) if !c.is_empty() => {
+                let shrunk = offset(c, -(wall / 2 + gap), tol)?;
+                Some(Raster::new(shrunk.iter().flatten(), b, cell))
+            }
+            _ => None,
+        })
     };
+    let mut cover_map = None;
+    let mut found: Vec<(Span, bool)> = Vec::new();
+    if material.len() > 1 {
+        cover_map = hiding()?;
+        found = match &cover_map {
+            Some(cover) => {
+                let judge = Judge {
+                    cover,
+                    pieces: Raster::new(material.iter().flatten(), b, cell),
+                };
+                spans_judged(&material, reach, f64::from(wall), &judge)
+            }
+            None => {
+                let plain = spans(&material, reach).into_iter();
+                plain.map(|s| (s, false)).collect()
+            }
+        };
+    }
+    let mut wide = vec![wall; found.len()];
+    if further {
+        let bars: Vec<Shape> = found.iter().map(|(s, _)| bar(s, wall)).collect();
+        if let Some(hold) = Hold::new(sheet, holes, &bars, wall).filter(Hold::strains) {
+            if cover_map.is_none() {
+                cover_map = hiding()?;
+            }
+            let ties = hold.further(cover_map.as_ref());
+            for (at, width) in ties.wider {
+                // The bar there, if it's a bar.
+                let off = |s: &Span| dist(nearest_on((s.a, s.b), at), at);
+                let near = found.iter().map(|(s, _)| off(s)).enumerate();
+                if let Some((i, d)) = near.min_by(|a, b| a.1.total_cmp(&b.1))
+                    && d <= f64::from(wall)
+                {
+                    #[expect(clippy::cast_possible_truncation, reason = "a few mm, in µm")]
+                    let width = width.round() as i32;
+                    wide[i] = wide[i].max(width);
+                }
+            }
+            found.extend(ties.more);
+            wide.resize(found.len(), wall);
+        }
+    }
     if found.is_empty() {
         return Ok(Bridged {
             holes: holes.to_vec(),
             ..Bridged::default()
         });
     }
-    let bars: Vec<Shape> = found.iter().map(|(s, _)| bar(s, wall)).collect();
+    let bars = found.iter().zip(&wide);
+    let bars: Vec<Shape> = bars.map(|((s, _), w)| band(s, *w, wall)).collect();
     Ok(Bridged {
         holes: cut_holes(holes, &bars, wall, rc, hole_min, tol)?,
         bars,
@@ -514,9 +520,7 @@ fn shape_box(s: &Shape) -> (f64, f64, f64, f64) {
 
 /// `holes` less `cutter`. Only the holes it touches change: each is cut,
 /// opened again by `rc` (rounding every corner the cut makes) and, if that
-/// splits it, keeps its largest piece and each other piece a wall clear of
-/// those kept (two ends of one hole closer than a wall would leave a plug
-/// thinner than a wall: the face filter's neck rule); pieces under
+/// splits it, its pieces are kept a wall apart ([`spaced`]). Pieces under
 /// `hole_min` µm² stay solid, and specks under `wall`² inside a hole
 /// (slivers the booleans leave) are dropped. Holes the cutter misses are
 /// left exactly as they were, so nothing else can change.
@@ -528,7 +532,6 @@ pub fn cut_holes(
     hole_min: i64,
     tol: i32,
 ) -> Result<Vec<Shape>, OpError> {
-    let half = wall / 2;
     let speck = i64::from(wall) * i64::from(wall);
     let boxes: Vec<_> = cutter.iter().map(shape_box).collect();
     let mut out = Vec::new();
@@ -545,35 +548,20 @@ pub fn cut_holes(
             out.push(h.clone());
             continue;
         }
-        let mut pieces: Vec<(i64, Shape)> = Vec::new();
+        let mut pieces = Vec::new();
         for c in boolean(one, &near, Bool::Difference)? {
             let shrunk = offset(std::slice::from_ref(&c), -rc, tol)?;
-            for p in offset(&shrunk, rc, tol)? {
-                let a = total_area2(std::slice::from_ref(&p)) / 2;
-                if a >= hole_min && !p.is_empty() {
-                    pieces.push((a, p));
-                }
-            }
+            pieces.extend(offset(&shrunk, rc, tol)?);
         }
-        pieces.sort_by_key(|p| std::cmp::Reverse(p.0));
-        let mut kept: Vec<(Shape, Vec<Shape>)> = Vec::new();
-        for (_, mut p) in pieces {
-            let grown = offset(std::slice::from_ref(&p), half, tol)?;
-            let mut clear = true;
-            for (_, g) in &kept {
-                if !boolean(&grown, g, Bool::Intersect)?.is_empty() {
-                    clear = false;
-                    break;
-                }
-            }
-            if clear {
-                let outer = p.remove(0);
-                p.retain(|ring| area2(ring).abs() / 2 >= speck);
-                p.insert(0, outer);
-                kept.push((p, grown));
-            }
+        let area = |p: &Shape| total_area2(std::slice::from_ref(p)) / 2;
+        pieces.retain(|p| !p.is_empty() && area(p) >= hole_min);
+        pieces.sort_by_key(|p| std::cmp::Reverse(area(p)));
+        for mut p in spaced(pieces, wall, rc, hole_min, tol)?.0 {
+            let outer = p.remove(0);
+            p.retain(|ring| area2(ring).abs() / 2 >= speck);
+            p.insert(0, outer);
+            out.push(p);
         }
-        out.extend(kept.into_iter().map(|(p, _)| p));
     }
     Ok(out)
 }
@@ -699,7 +687,10 @@ pub fn bridge_and_round(
 ) -> Result<Vec<Shape>, OpError> {
     let mut holes = holes.to_vec();
     for round in 0..ROUNDS {
-        let bridged = bridge_holes(sheet, &holes, wall, rc, hole_min, reach, cover, tol)?;
+        // The further bars are chosen once, for the whole sheet; after that
+        // only what rounding parted is tied back.
+        let first = round == 0;
+        let bridged = bridge(sheet, &holes, wall, rc, hole_min, reach, cover, tol, first)?;
         // Re-opened round the bars, a hole can split at a neck and leave a
         // plug thinner than a wall: cut back once more (it never cuts the
         // sheet apart).
@@ -827,7 +818,7 @@ mod tests {
             let hole = vec![square(-20_000, -20_000, 40_000).remove(0), island];
             let front = [square(-50_000, -50_000, 100_000)];
             for cover in [None, Some((&front[..], 1_000))] {
-                let b = bridge_holes(
+                let b = bridge(
                     &sheet,
                     std::slice::from_ref(&hole),
                     2_500,
@@ -836,6 +827,7 @@ mod tests {
                     100_000.0,
                     cover,
                     10,
+                    false,
                 )
                 .unwrap();
                 assert_eq!(b.bars.len(), 1);
@@ -968,13 +960,16 @@ mod tests {
         ]];
         let cover = [strip];
         let behind = |b: &Shape| b[0].iter().all(|p| p.x < 0 && p.y.abs() <= 6_000);
-        let plain = bridge_holes(&sheet, &holes, 2_500, 1_300, 6_000_000, 1e9, None, 10).unwrap();
+        let plain = bridge(
+            &sheet, &holes, 2_500, 1_300, 6_000_000, 1e9, None, 10, false,
+        )
+        .unwrap();
         assert_eq!(plain.hidden, 0);
         assert!(
             !plain.bars.iter().all(behind),
             "the plain bars happen to hide"
         );
-        let out = bridge_holes(
+        let out = bridge(
             &sheet,
             &holes,
             2_500,
@@ -983,6 +978,7 @@ mod tests {
             1e9,
             Some((&cover, 1_000)),
             10,
+            false,
         )
         .unwrap();
         assert_eq!(out.bars.len(), 2);
@@ -999,7 +995,7 @@ mod tests {
             Point::new(210_000, 210_000),
             Point::new(200_000, 210_000),
         ]]];
-        let same = bridge_holes(
+        let same = bridge(
             &sheet,
             &holes,
             2_500,
@@ -1008,6 +1004,7 @@ mod tests {
             1e9,
             Some((&far, 1_000)),
             10,
+            false,
         )
         .unwrap();
         assert_eq!(same.bars, plain.bars);
@@ -1028,7 +1025,10 @@ mod tests {
         }
         let before = boolean(&sheet, &holes, Bool::Difference).unwrap();
         assert_eq!(before.len(), 3, "rim, island ring, centre");
-        let out = bridge_holes(&sheet, &holes, 2_500, 1_300, 6_000_000, 1e9, None, 10).unwrap();
+        let out = bridge(
+            &sheet, &holes, 2_500, 1_300, 6_000_000, 1e9, None, 10, false,
+        )
+        .unwrap();
         assert_eq!(out.bars.len(), 2);
         let after = boolean(&sheet, &out.holes, Bool::Difference).unwrap();
         assert!(connectivity(&after).is_empty(), "{} pieces", after.len());
@@ -1040,5 +1040,193 @@ mod tests {
             min_gap(&after, 2_500, 10).unwrap().is_empty(),
             "sharp corners"
         );
+    }
+
+    #[test]
+    fn a_piece_too_near_another_gives_way_only_there() {
+        // A hole like a U with 2.3 mm of wood between its arms, cut in two
+        // at the bottom.
+        let p = |x, y| Point::new(x, y);
+        let u = vec![vec![
+            p(0, 0),
+            p(22_300, 0),
+            p(22_300, 40_000),
+            p(12_300, 40_000),
+            p(12_300, 10_000),
+            p(10_000, 10_000),
+            p(10_000, 40_000),
+            p(0, 40_000),
+        ]];
+        let bar = vec![vec![
+            p(9_900, -1_000),
+            p(12_400, -1_000),
+            p(12_400, 11_000),
+            p(9_900, 11_000),
+        ]];
+        let (wall, tol) = (2_500, 10);
+        let out = cut_holes(&[u], &[bar], wall, 1_300, 6_000_000, tol).unwrap();
+        // Two arms of 10 × 40 mm, one of them less 0.2 mm of its side.
+        assert_eq!(out.len(), 2);
+        let area = |s: &Shape| total_area2(std::slice::from_ref(s)) / 2_000_000;
+        assert!(area(&out[0]) > 393, "{}", area(&out[0]));
+        assert!((385..393).contains(&area(&out[1])), "{}", area(&out[1]));
+        let grown = |s: &Shape| offset(std::slice::from_ref(s), wall / 2 - 2 * tol, tol).unwrap();
+        let both = boolean(&grown(&out[0]), &grown(&out[1]), Bool::Intersect).unwrap();
+        assert_eq!(
+            both,
+            Vec::<Shape>::new(),
+            "the wood between is under a wall"
+        );
+    }
+
+    #[test]
+    fn two_bars_across_a_ring_leave_both_halves_open() {
+        // Straight across, aslant and near the axes: whichever way the
+        // corners round, both halves stay.
+        let mut inner = disc(40_000, 720).remove(0);
+        inner.reverse();
+        let ring = vec![disc(50_000, 720).remove(0), inner];
+        let whole = total_area2(std::slice::from_ref(&ring));
+        for turn in [0.0, 0.1, 0.7, 1.3, 2.0, 2.9] {
+            let at = |a: f64, r: f64| (r * libm::cos(a), r * libm::sin(a));
+            let across = |a: f64| {
+                let s = Span {
+                    a: at(a, 40_000.0),
+                    b: at(a, 50_000.0),
+                    len: 10_000.0,
+                };
+                bar(&s, 2_500)
+            };
+            let bars = [across(turn), across(turn + 2.5)];
+            for tol in [10, 50] {
+                let left = cut_holes(
+                    std::slice::from_ref(&ring),
+                    &bars,
+                    2_500,
+                    1_300,
+                    6_000_000,
+                    tol,
+                )
+                .unwrap();
+                assert_eq!(left.len(), 2, "turned {turn}, to {tol} µm");
+                assert!(total_area2(&left) * 100 > whole * 97, "turned {turn}");
+            }
+        }
+    }
+
+    #[test]
+    fn big_rings_are_tied_back_in_more_places_and_cut_clean() {
+        // The same rings: the outer, 80 mm across, turns about one bar at a
+        // touch, so it gets a second and a third.
+        let sheet = vec![disc(60_000, 720)];
+        let mut holes = Vec::new();
+        for (r_out, r_in) in [(50_000, 40_000), (35_000, 20_000)] {
+            let mut h = disc(r_out, 720);
+            let mut inner = disc(r_in, 720).remove(0);
+            inner.reverse();
+            h.push(inner);
+            holes.push(h);
+        }
+        let (wall, rc, min) = (2_500, 1_300, 6_000_000);
+        let out = bridge_holes(&sheet, &holes, wall, rc, min, 1e9, None, 10).unwrap();
+        let tree = bridge(&sheet, &holes, wall, rc, min, 1e9, None, 10, false).unwrap();
+        // The tree's own come first, as they were.
+        assert_eq!(out.bars[..2], tree.bars[..]);
+        assert!(out.bars.len() >= 4, "{} bars", out.bars.len());
+        // Finished as the styles are, nothing hangs far from what holds it,
+        // and nothing's thin or narrow.
+        let done = bridge_and_round(&sheet, &holes, wall, rc, min, 1e9, None, 10).unwrap();
+        let farthest = |holes: &[Shape]| {
+            let hold = Hold::new(&sheet, holes, &[], wall).unwrap();
+            hold.hanging().iter().fold(0.0, |m, h| h.reach.max(m))
+        };
+        let once = cut_back_thin(&sheet, &tree.holes, wall, rc, min, 10).unwrap();
+        assert!(farthest(&once) > 80_000.0);
+        assert!(farthest(&done) <= 0.0, "{}", farthest(&done));
+        let m = boolean(&sheet, &done, Bool::Difference).unwrap();
+        assert!(connectivity(&m).is_empty(), "{} pieces", m.len());
+        assert!(min_width(&m, 2_400, 10).unwrap().is_empty(), "thin bars");
+        assert!(min_gap(&m, 2_400, 10).unwrap().is_empty(), "sharp corners");
+        // The bars are all that was filled in.
+        let open = total_area2(&holes);
+        assert!(total_area2(&done) * 100 > open * 96, "a hole went");
+    }
+
+    /// How wide a bar is (its shorter side).
+    fn width(bar: &Shape) -> f64 {
+        let side = |k: usize| {
+            let (p, q) = (bar[0][k], bar[0][(k + 1) % 4]);
+            libm::hypot(f64::from(q.x - p.x), f64::from(q.y - p.y))
+        };
+        side(0).min(side(1))
+    }
+
+    #[test]
+    fn a_ring_of_islands_is_closed_rather_than_its_bars_widened() {
+        // Ten discs in a ring, which hangs from the rim by a small square at
+        // the top. The tree ties each disc to the next, but for one pair. A
+        // bar at the bottom holds the ring as a whole well enough; either
+        // half of it still hangs from the top, and reaches farther from
+        // there than the ring does beyond its two bars.
+        let (wall, rc, min) = (2_500, 1_300, 6_000_000);
+        let sheet = vec![disc(66_000, 720)];
+        let mut h = disc(56_000, 720);
+        let mut island = |ring: Vec<Point>, x: i32, y: i32| {
+            h.push(
+                ring.iter()
+                    .rev()
+                    .map(|p| Point::new(p.x + x, p.y + y))
+                    .collect(),
+            );
+        };
+        island(square(-4_000, -4_000, 8_000).remove(0), 0, -49_000);
+        for k in 0..10 {
+            let a = (f64::from(k) * 36.0).to_radians();
+            #[expect(clippy::cast_possible_truncation, reason = "test points")]
+            let (x, y) = (
+                libm::round(33_000.0 * libm::sin(a)) as i32,
+                libm::round(-33_000.0 * libm::cos(a)) as i32,
+            );
+            island(disc(9_000, 180).remove(0), x, y);
+        }
+        let holes = [h];
+        let tree = bridge(&sheet, &holes, wall, rc, min, 1e9, None, 10, false).unwrap();
+        assert_eq!(tree.bars.len(), 11);
+        let out = bridge_holes(&sheet, &holes, wall, rc, min, 1e9, None, 10).unwrap();
+        // 2.4 mm between two discs and 14 to the rim, and half a wall in at
+        // either end.
+        let long = |b: &&Shape| total_area2(std::slice::from_ref(*b)) / 2 > 30_000_000;
+        let across = out.bars.iter().filter(long).count();
+        assert!(across >= 1, "nothing holds the bottom");
+        assert_eq!(out.bars.len() - across, 12, "the ring isn't closed");
+        assert!(out.bars.iter().all(|b| width(b) < 2_510.0), "a wider bar");
+        let hold = Hold::new(&sheet, &out.holes, &[], wall).unwrap();
+        assert_eq!(hold.hanging(), []);
+    }
+
+    #[test]
+    fn a_bar_is_as_wide_as_what_it_carries_asks_for() {
+        // A disc far from the rim all round: a second bar isn't worth its
+        // length, so the one there is gets wider the farther the disc
+        // reaches from it.
+        let (wall, rc, min) = (2_500, 1_300, 6_000_000);
+        let wide = |r: i32, gap: i32| {
+            let mut h = disc(r + gap, 720);
+            let mut inner = disc(r, 720).remove(0);
+            inner.reverse();
+            h.push(inner);
+            let sheet = vec![disc(r + gap + 15_000, 720)];
+            let out = bridge_holes(&sheet, &[h], wall, rc, min, 1e9, None, 10).unwrap();
+            assert_eq!(out.bars.len(), 1, "{r}: {} bars", out.bars.len());
+            let hold = Hold::new(&sheet, &out.holes, &[], wall).unwrap();
+            assert_eq!(hold.hanging(), [], "{r}");
+            width(&out.bars[0])
+        };
+        // From the rim to the far side: 30 mm, then 52 and 61.
+        let c = wide(9_000, 12_000);
+        assert!((c - 2_500.0).abs() < 2.0, "{c}");
+        let (a, b) = (wide(16_000, 20_000), wide(18_000, 25_000));
+        assert!((a - 2_500.0 * (52.0 / 35.0 + 0.2)).abs() < 150.0, "{a}");
+        assert!((b - 2_500.0 * (61.0 / 35.0 + 0.2)).abs() < 150.0, "{b}");
     }
 }

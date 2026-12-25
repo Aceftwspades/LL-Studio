@@ -1393,11 +1393,22 @@ pub(crate) fn maze(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<Lay
             let r = (most - t * most * 0.55).round().max(2.0) as u32;
             r
         };
+        // A coarser maze has bolder walls, about a quarter of its rings'
+        // pitch: they show over the finer ones behind, and hold more.
+        let pitch = room / i32::try_from(rings.max(1)).unwrap_or(1);
+        let bold = pitch * 24 / 100 / 100 * 100;
         let s = vec![
             rim(),
             ("rings", int(rings)),
             ("centre", len(centre)),
-            wall(wood),
+            (
+                "wall",
+                len(if rings == 0 {
+                    wood.wall
+                } else {
+                    wood.wall.max(bold)
+                }),
+            ),
         ];
         ("maze", s, pick.seed(i, 1 + u64::from(i) * 7_919))
     })

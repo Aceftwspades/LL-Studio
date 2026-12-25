@@ -16,6 +16,8 @@ Status: v3, 2026-11-21, frozen after round 17. Round 16 added the "UI word" colu
 | **V_i / U_i** | — | visible region of layer i / union of all layers in front of i |
 | **hidden region** | hidden area | part of a layer covered by layers in front, adjusted for viewing angle (parallax) |
 | **neck** | thin bridge | a narrow strip of material joining two larger areas |
+| **bar** (`ll_core::bridge`) | bar | a strip of wood added across a hole to hold a piece that would fall out, or that hangs by too little |
+| **hang / reach** (`ll_core::hold`) | — | a part held by one narrow place only / how far it goes from there, or from the bars that hold it |
 | **face / face filter** | — | a cell of the planar arrangement / the rule deciding whether a face becomes a hole or stays solid |
 | **suspect zone** | — | an area changed by booleans or construction, so it gets full `classify()` checks |
 | **classify / clean** | — | thin-part analysis (island, neck, protrusion, cusp) / its repair pass, which runs **before** construction |

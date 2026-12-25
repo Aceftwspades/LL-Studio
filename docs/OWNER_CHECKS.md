@@ -248,3 +248,13 @@ says why it matters and what to report. Remove an item once it's answered.
     sheets, and say whether the front fits the rest and came free. If you
     exported such a piece from an earlier build, don't cut its front from
     those files: it had ply's speed.
+35. **What hangs by a bar.** Cut one layer each of two or three small
+    pieces (150 to 200 mm, ply): a photo's or a ripple's second layer from
+    the front, and a maze's front. Leave them lying flat and press lightly
+    on the part farthest from any bar, first as you would brushing off
+    soot, then harder until something gives. Say what broke, how far from
+    its bar you pressed, and whether you'd call that careless or bad luck:
+    LL Studio trusts a 2.5 mm bar with what reaches 35 mm from it, and
+    your thumb can tell whether that's too much or too little. Say too
+    whether the bars spoil the picture: the ones on the front layer can't
+    hide.

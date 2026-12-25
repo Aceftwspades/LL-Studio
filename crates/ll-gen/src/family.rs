@@ -22,6 +22,7 @@
 
 use crate::flower::{Fill, FlowerSpec, flower};
 use crate::lace::{LaceSpec, Motif, lace};
+use crate::recipe::Wood;
 use crate::stack::{StackSpec, front};
 use crate::vortex::{VortexSpec, holes as vortex_holes};
 use crate::web::{WebSpec, web};
@@ -1687,6 +1688,7 @@ fn drawn(
                 centre: p.len("centre", (d * 6 / 100).max(6_000), (2_000, d / 4))?,
                 rings,
                 wall: p.len("wall", 2_500, (500, 20_000))?,
+                least: Wood::of(ctx.grain.min_width, ctx.min_gap, ctx.grain.milli).wall,
                 seed: band.seed,
             };
             Ok(BandHoles {
@@ -1871,9 +1873,9 @@ mod tests {
 
     #[test]
     fn a_shapes_bars_hide_behind_the_wood_in_front() {
-        // A ring of windows leaves its middle loose: tied back by bars. With
-        // the layer in front's wood a strip across the left, they go behind
-        // it.
+        // A ring of windows leaves its middle loose: tied back by bars, one
+        // to hold it and another so it doesn't hang by that alone. With the
+        // layer in front's wood a strip across the piece, they go behind it.
         use ll_core::ops::{Bool, boolean, total_area2};
         let b = band(
             "shape",
@@ -1890,8 +1892,8 @@ mod tests {
         };
         let strip = vec![vec![vec![
             Point::new(-100_000, -8_000),
-            Point::new(0, -8_000),
-            Point::new(0, 8_000),
+            Point::new(100_000, -8_000),
+            Point::new(100_000, 8_000),
             Point::new(-100_000, 8_000),
         ]]];
         let (plain, hiding) = (wood(None), wood(Some(&strip)));
@@ -1900,7 +1902,7 @@ mod tests {
         // Bars moved: wood the hiding cut has that the plain one hasn't,
         // all of it behind the strip.
         let added = boolean(&hiding, &plain, Bool::Difference).unwrap();
-        assert!(area(&added) > 10_000_000, "{} µm² moved", area(&added));
+        assert!(area(&added) > 30_000_000, "{} µm² moved", area(&added));
         let shows = boolean(&added, &strip, Bool::Difference).unwrap();
         assert!(
             area(&shows) < 1_000_000,
