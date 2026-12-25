@@ -161,6 +161,11 @@ strip = "none"                   # MSVC writes symbols to the .pdb, not the exe;
 
 PGO is optional later; no `target-cpu=native`.
 
+**The app's icon** is drawn by `packaging/icon/draw.py` and rendered by `render.js` beside it (Playwright; by hand, when the drawing changes). What they make is in the repository, so a build needs neither:
+- **macOS:** `packaging/macos/icon/*.png`, one for each size; `bundle.sh` makes `AppIcon.icns` of them. The window is given no picture there, since that would take the bundle's place in the Dock (and with no icon given at all, eframe shows its own).
+- **Windows:** `crates/ll-app/build.rs` writes a resource file with the icon, the name and the version, and has it linked into the exe. No tools of the Windows SDK's and no crate for it: the layout is plain, a test reads it back on every system, and `dist-windows` asks Windows for what's in the exe.
+- **The window's title bar and the taskbar:** `crates/ll-app/assets/icon/window.png`, which eframe shrinks (`app_icon.rs`).
+
 ### 7.4 Compile times
 - LLD is the default on Linux; mold is optional [S].
 - **Swatinem/rust-cache** (simpler than sccache on hosted runners).

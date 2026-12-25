@@ -23,6 +23,16 @@ lipo -create -output "$out/ll-cli" \
 sed "s/@VERSION@/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
+# The icon, from the drawing for each size (packaging/icon/draw.py).
+iconset="$out/AppIcon.iconset"
+rm -rf "$iconset"
+mkdir "$iconset"
+for pt in 16 32 128 256 512; do
+  cp "packaging/macos/icon/$pt.png" "$iconset/icon_${pt}x$pt.png"
+  cp "packaging/macos/icon/$((2 * pt)).png" "$iconset/icon_${pt}x$pt@2x.png"
+done
+iconutil --convert icns --output "$app/Contents/Resources/AppIcon.icns" "$iconset"
+rm -r "$iconset"
 # The depth model for photo stacks' depth planes (ll_io::depth looks in
 # Contents/Resources/models, for the app and for ll-cli beside it).
 packaging/models/fetch.sh "$app/Contents/Resources/models"

@@ -230,3 +230,9 @@ says why it matters and what to report. Remove an item once it's answered.
     1 to 9, 0): say which one does something you didn't expect. And while
     Home is filling with pictures for the first time, drag the window's
     corner about: earlier builds could close at that.
+33. **The icon (M12 E).** On the next Mac build, look at LL Studio in the
+    Dock, in Finder and with Cmd Tab, and once with the Dock as small as
+    it goes. Say whether you find it at once among the others, and whether
+    it looks like what the app makes. If Finder still shows the plain
+    picture after you've put the new build in place of an old one, that's
+    macOS remembering it: it's gone after you log out and in.

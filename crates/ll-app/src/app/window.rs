@@ -348,6 +348,17 @@ pub(super) fn dialog_that_stays(ctx: &Context, title: &str, add: impl FnOnce(&mu
     m.should_close() && !m.backdrop_response.clicked()
 }
 
+/// A list in a question. It scrolls when the screen has no room for all of
+/// it, so the buttons under it stay in reach.
+pub(super) fn list(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    // What the question's name, a line of words, its buttons and its margins
+    // take, and a little of what it lies over.
+    let room = ui.ctx().content_rect().height() - 170.0;
+    ScrollArea::vertical()
+        .max_height(room.max(64.0))
+        .show(ui, add);
+}
+
 fn modal(ctx: &Context, title: &str, add: impl FnOnce(&mut Ui)) -> egui::ModalResponse<()> {
     let style = ctx.global_style();
     egui::Modal::new(Id::unique("question"))
@@ -355,6 +366,8 @@ fn modal(ctx: &Context, title: &str, add: impl FnOnce(&mut Ui)) -> egui::ModalRe
         .show(ctx, |ui| {
             ui.set_min_width(300.0);
             ui.set_max_width(480.0_f32.min(ctx.content_rect().width() - 80.0));
+            // Not last frame's height, which a list would be held to.
+            ui.set_max_height(ctx.content_rect().height());
             ui.label(theme::strong(title).size(17.0));
             ui.add_space(4.0);
             add(ui);

@@ -19,7 +19,7 @@ use super::keys;
 use super::notices::Do;
 use super::preview::Worked;
 use super::tools::Tool;
-use super::window::{Window, choice, dialog, dialog_that_stays};
+use super::window::{Window, choice, dialog, dialog_that_stays, list};
 use super::{App, Screen, Style, View, Workspace};
 use crate::controls::{Controls, Primary, Tone, keys_of};
 use crate::dialogs::{self, Ask};
@@ -756,39 +756,46 @@ impl App {
         let now = io::now_ms();
         let ctx = self.ctx.clone();
         let esc = dialog_that_stays(&ctx, "Recover your work", |ui| {
-            ui.label("LL Studio closed with work that wasn't saved.");
+            ui.label(match self.offers.len() {
+                1 => "LL Studio closed with work that wasn't saved.".to_owned(),
+                n => format!("LL Studio closed with work that wasn't saved: {n} pieces."),
+            });
             ui.add_space(4.0);
-            for (k, o) in self.offers.iter().enumerate() {
-                ui.separator();
-                ui.label(format!(
-                    "{} · autosaved {}",
-                    o.meta.name,
-                    ago(o.meta.saved_ms)
-                ));
-                ui.horizontal(|ui| {
-                    if ui.button("Restore").clicked() {
-                        pick = Some((k, Do::Restore));
-                    }
-                    let file = o.meta.path.as_deref().map(Path::new);
-                    if file.is_some_and(io::exists)
-                        && ui
-                            .button("Open the saved one")
+            list(ui, |ui| {
+                for (k, o) in self.offers.iter().enumerate() {
+                    ui.separator();
+                    ui.label(format!(
+                        "{} · autosaved {}",
+                        o.meta.name,
+                        ago(o.meta.saved_ms)
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui.button("Restore").clicked() {
+                            pick = Some((k, Do::Restore));
+                        }
+                        let file = o.meta.path.as_deref().map(Path::new);
+                        if file.is_some_and(io::exists)
+                            && ui
+                                .button("Open the saved one")
+                                .on_hover_text(
+                                    "The project as you last saved it, without these changes",
+                                )
+                                .clicked()
+                        {
+                            pick = Some((k, Do::Saved));
+                        }
+                        if ui
+                            .button("Discard")
                             .on_hover_text(
-                                "The project as you last saved it, without these changes",
+                                "Kept for 7 days: Find a command, Recover discarded work",
                             )
                             .clicked()
-                    {
-                        pick = Some((k, Do::Saved));
-                    }
-                    if ui
-                        .button("Discard")
-                        .on_hover_text("Kept for 7 days: Find a command, Recover discarded work")
-                        .clicked()
-                    {
-                        pick = Some((k, Do::Discard));
-                    }
-                });
-            }
+                        {
+                            pick = Some((k, Do::Discard));
+                        }
+                    });
+                }
+            });
             ui.separator();
             later = ui
                 .button("Not now")
@@ -1300,18 +1307,16 @@ impl App {
             if found.is_empty() {
                 ui.label("Nothing was discarded in the last 7 days.");
             }
-            egui::ScrollArea::vertical()
-                .max_height(320.0)
-                .show(ui, |ui| {
-                    for (k, f) in found.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{} · {}", f.meta.name, ago(f.meta.saved_ms)));
-                            if ui.button("Bring back").clicked() {
-                                done = Some(Some(k));
-                            }
-                        });
-                    }
-                });
+            list(ui, |ui| {
+                for (k, f) in found.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} · {}", f.meta.name, ago(f.meta.saved_ms)));
+                        if ui.button("Bring back").clicked() {
+                            done = Some(Some(k));
+                        }
+                    });
+                }
+            });
             ui.add_space(6.0);
             if ui.button("Close").clicked() {
                 done = Some(None);
@@ -1838,6 +1843,40 @@ mod tests {
         h.state_mut().last_thing();
         drop(h);
         assert!(offered(&window_recovering(&root)));
+    }
+
+    /// However many pieces were left, and however small the window.
+    #[test]
+    fn a_long_list_of_work_keeps_its_buttons_in_reach() {
+        let root = PathBuf::from(io::default_export_dir());
+        let mut h = window_recovering(&root);
+        new_piece(&mut h, "Mine");
+        change(&mut h);
+        h.state_mut().last_thing();
+        drop(h);
+        let mut h = window_recovering(&root);
+        let one = h.state().offers[0].clone();
+        for size in [egui::vec2(1440.0, 900.0), egui::vec2(800.0, 500.0)] {
+            h.set_size(size);
+            let whole = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            h.state_mut().offers = vec![one.clone(); 30];
+            h.run_steps(5);
+            for name in ["Recover your work", "Not now"] {
+                let at = h.get_by_label(name).rect();
+                assert!(whole.contains_rect(at), "{name} at {at:?} in {size:?}");
+            }
+            assert_eq!(h.query_all_by_label("Restore").count(), 30);
+            click(&mut h, "Not now");
+            assert!(h.state().offers.is_empty());
+            // What was turned down is listed the same way.
+            h.state_mut().ask(Asking::Discarded(vec![one.clone(); 60]));
+            h.run_steps(5);
+            for name in ["Recover discarded work", "Close"] {
+                let at = h.get_by_label(name).rect();
+                assert!(whole.contains_rect(at), "{name} at {at:?} in {size:?}");
+            }
+            click(&mut h, "Close");
+        }
     }
 
     #[test]

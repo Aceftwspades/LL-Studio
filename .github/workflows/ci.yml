@@ -153,6 +153,20 @@ jobs:
           $app = "target/dist/ll-studio.exe"
           if (-not (Test-Path $app)) { throw "missing $app" }
           "{0}: {1:N0} bytes" -f $app, (Get-Item $app).Length
+          # What Windows itself finds in it: its name and its icon (ll-app's build.rs).
+          $name = (Get-Item $app).VersionInfo.FileDescription
+          if ($name -ne "LL Studio") { throw "Windows calls it '$name'" }
+          Add-Type -Namespace Win32 -Name Shell -MemberDefinition @'
+          [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+          public static extern uint ExtractIconEx(string file, int index, IntPtr[] large, IntPtr[] small, uint count);
+          '@
+          $icons = [Win32.Shell]::ExtractIconEx((Resolve-Path $app).Path, -1, $null, $null, 0)
+          if ($icons -ne 1) { throw "it has $icons icons" }
+          Add-Type -AssemblyName System.Drawing
+          foreach ($size in 16, 32, 48, 256) {
+            $icon = [System.Drawing.Icon]::ExtractIcon((Resolve-Path $app).Path, 0, $size)
+            if ($icon.Width -ne $size) { throw "no icon at $size" }
+          }
       # The owner's test build: download from the run's Artifacts (kept 7 days).
       - uses: actions/upload-artifact@v4
         with:

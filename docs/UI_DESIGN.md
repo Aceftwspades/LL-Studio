@@ -525,6 +525,7 @@ Drag and drop onto the window (`raw.dropped_files`: `Vec<Arc<dyn DroppedFile>>` 
   - Fonts live in `crates/ll-app/assets/fonts/`, with a README naming the source and licence.
   - **Phosphor is vendored** (MIT) and has **a font family of its own** (`theme::icons()`, `icon.rs` names the icons in use), so an icon never stands in for a letter. Semi-bold Inter is a family too: headings and what stands out.
   - **CJK and other scripts** on screen use eframe's default **`system_fonts`** fallback [✓]. For **cutting** non-Latin text (M2p), the user picks an installed or bundled outline font; the app warns when glyphs are missing.
+- **App icon:** a flower cut through five layers of wood, light in front and dark at the back, with the accent showing through the middle. On a Mac it's on a tile of that same accent; on Windows and Linux it's the round piece alone. The smaller it's shown, the less is in it: leaves and dots round the rim from 128 px, five layers from 48 px, three below that. Our own drawing (`packaging/icon/draw.py`), with nothing in it from anyone else.
 - **Icons:** Phosphor regular, 16 pt in rows, 18 pt in toolbars. **No emoji anywhere**; kittest enforces this by panicking on missing glyphs [✓].
 - **Spacing:** 4 / 8 / 12 / 16 / 24; controls 26 pt high; radius 6, windows 10; 1 pt borders.
 - **Interface size:** 80–200 % in eight steps (Preferences, the palette, Ctrl Alt + / − / 0).
