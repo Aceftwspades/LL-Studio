@@ -44,7 +44,7 @@ pub struct StackLayer {
     pub number: u32,
     /// "Back", "Middle" or "Front".
     pub role: String,
-    /// The pattern, in words.
+    /// What it is: its name, its patterns, or both.
     pub pattern: String,
     /// Which of the sheet's woods it's cut from.
     pub wood: usize,

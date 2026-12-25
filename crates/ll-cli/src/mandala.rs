@@ -773,7 +773,9 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
         report.extend(notes.iter().map(|n| format!("info: map: {n}.")));
     }
     for (i, layer) in eval.layers.iter().enumerate() {
-        let name = format!("layer {} of {n}", i + 1);
+        let own = p.layers.get(i).and_then(|l| l.name.as_deref());
+        let own = own.map_or_else(String::new, |name| format!(" ({name})"));
+        let name = format!("layer {} of {n}{own}", i + 1);
         for failure in &layer.geom.layer().failures {
             report.push(format!("error: {name}: {failure}"));
         }
@@ -1508,12 +1510,7 @@ pub(crate) fn run(o: &Options) -> Result<Outcome, String> {
                     LayerRole::Front => "Front",
                 }
                 .to_owned(),
-                pattern: l
-                    .bands
-                    .iter()
-                    .map(|b| b.family.clone())
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                pattern: ll_gen::words::layer_in_full(l),
                 wood: stock.of_layer()[i],
             })
             .collect(),

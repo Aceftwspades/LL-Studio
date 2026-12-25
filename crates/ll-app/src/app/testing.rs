@@ -114,7 +114,8 @@ pub(super) fn save_as(h: &mut Window, name: &str) {
 
 /// Types `name` over the one the dialog has selected.
 pub(super) fn type_name(h: &mut Window, name: &str) {
-    h.get_by_label("Name").type_text(name);
+    let name_box = h.get_by_role_and_label(egui::Role::TextInput, "Name");
+    name_box.type_text(name);
     h.run_steps(2);
 }
 

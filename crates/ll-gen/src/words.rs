@@ -6,6 +6,9 @@
 //! ([`crate::family::settings`]) and each name it takes has its words here.
 
 use crate::family::FamilyError;
+use ll_model::imported;
+use ll_model::project::{Band, Layer};
+use std::sync::Arc;
 
 /// How a setting's value reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +128,40 @@ pub fn family(id: &str) -> Option<&'static str> {
         "imported" => "Your drawing",
         _ => return None,
     })
+}
+
+/// What's cut into `layer`, in a few words: its patterns' names. The texture
+/// and the dots that come on top of one go without saying.
+pub fn patterns(layer: &Layer) -> String {
+    let name = |b: &Arc<Band>| {
+        let f = b.family.as_str();
+        family(f).unwrap_or(f).to_owned()
+    };
+    let (extra, own): (Vec<_>, Vec<_>) = layer
+        .bands
+        .iter()
+        .partition(|b| matches!(b.family.as_str(), "dots" | "texture" | "window"));
+    let shown = if own.is_empty() { extra } else { own };
+    if shown.is_empty() {
+        return "Plain (no pattern)".to_owned();
+    }
+    shown.into_iter().map(name).collect::<Vec<_>>().join(" + ")
+}
+
+/// What `layer` is, in a few words: what you call it, or else its patterns.
+pub fn layer(layer: &Layer) -> String {
+    layer.name.clone().unwrap_or_else(|| patterns(layer))
+}
+
+/// The same with both, where there are both: "Wings (Flower of Life)". Of a
+/// drawing of your own there's no more to say than its name.
+pub fn layer_in_full(layer: &Layer) -> String {
+    let drawn = |b: &Arc<Band>| b.family == imported::FAMILY;
+    match &layer.name {
+        Some(name) if layer.bands.iter().all(drawn) => name.clone(),
+        Some(name) => format!("{name} ({})", patterns(layer)),
+        None => patterns(layer),
+    }
 }
 
 /// A setting of `family` in words; `None` for one that isn't for editing
@@ -599,6 +636,34 @@ mod tests {
         cover: None,
         grain: Grain::PLY,
     };
+
+    #[test]
+    fn a_layer_goes_by_its_name_or_its_patterns() {
+        use ll_model::ids::LayerId;
+        use ll_model::project::LayerRole;
+        let of = |name: Option<&str>, families: &[&str]| Layer {
+            id: LayerId::new(1),
+            role: LayerRole::Body,
+            name: name.map(str::to_owned),
+            bands: families.iter().map(|f| Arc::new(band(f, &[]))).collect(),
+        };
+        let said = |l: &Layer| (layer(l), layer_in_full(l));
+        let same = |s: &str| (s.to_owned(), s.to_owned());
+        assert_eq!(said(&of(None, &["frame", "dots"])), same("Ring of petals"));
+        assert_eq!(said(&of(None, &["texture"])), same("Engraved texture"));
+        assert_eq!(said(&of(None, &[])), same("Plain (no pattern)"));
+        assert_eq!(
+            said(&of(Some("Wings"), &["frame", "curve"])),
+            (
+                "Wings".to_owned(),
+                "Wings (Ring of petals + Engraved line)".to_owned()
+            )
+        );
+        let roads = of(Some("Main roads"), &[imported::FAMILY]);
+        assert_eq!(said(&roads), same("Main roads"));
+        let back = of(Some("Base"), &[]);
+        assert_eq!(said(&back), same("Base"));
+    }
 
     fn band(family: &str, params: &[(&str, &str)]) -> Band {
         Band {

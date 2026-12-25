@@ -11,7 +11,7 @@
 //! - a pattern you picked for a layer stays, with its settings;
 //! - layers you added, took out or moved stay so, unless it's the number of
 //!   layers that was asked for;
-//! - locks stay on what they lock.
+//! - names you gave layers, and locks, stay on what they're on.
 //!
 //! What isn't the pattern's (the assembly, the gaps, all of Make) stays as it
 //! is. A layer's own wood stays in its place: a front in walnut is still in
@@ -114,23 +114,32 @@ impl Project {
     }
 
     /// The layers that would have a wood of their own if `next` took this
-    /// piece's place, and which. In the same stack each layer keeps its own;
-    /// in another, what's in its place has it.
+    /// piece's place, and which.
     #[must_use]
     pub fn stock_for(&self, next: &Piece) -> BTreeMap<LayerId, String> {
-        let own = &self.setup.stock_by_layer;
-        let ids = |p: &Piece| -> BTreeSet<LayerId> { p.layers.iter().map(|l| l.id).collect() };
-        if own.is_empty() || ids(&self.piece) == ids(next) {
-            return own.clone();
-        }
-        let now = self.piece.layers.iter().enumerate();
-        now.filter_map(|(k, l)| {
-            let wood = own.get(&l.id)?;
-            let to = place(k, &self.piece, next)?;
-            Some((next.layers.get(to)?.id, wood.clone()))
-        })
-        .collect()
+        handed_on(&self.setup.stock_by_layer, &self.piece, next)
     }
+}
+
+/// What layers of `from` have of their `own`, as the layers of `to` have it.
+/// In the same stack each layer keeps its own; in another, what's in its
+/// place has it.
+fn handed_on(
+    own: &BTreeMap<LayerId, String>,
+    from: &Piece,
+    to: &Piece,
+) -> BTreeMap<LayerId, String> {
+    let ids = |p: &Piece| -> BTreeSet<LayerId> { p.layers.iter().map(|l| l.id).collect() };
+    if own.is_empty() || ids(from) == ids(to) {
+        return own.clone();
+    }
+    let now = from.layers.iter().enumerate();
+    now.filter_map(|(k, l)| {
+        let one = own.get(&l.id)?;
+        let at = place(k, from, to)?;
+        Some((to.layers.get(at)?.id, one.clone()))
+    })
+    .collect()
 }
 
 /// Where the layer at `k` in `from` is in `to`. The back and the front stay
@@ -171,8 +180,9 @@ pub(crate) fn again(p: &Project, since: &Project, fresh: &Piece, keep: Keep) -> 
     piece
 }
 
-/// `p` with an earlier `design` in place of its own. Locks stay as they are
-/// now while it's the same style: they're there for the next draw.
+/// `p` with an earlier `design` in place of its own. While it's the same
+/// style, locks stay as they are now (they're there for the next draw), and
+/// so do the layers' names: they may have been given since.
 pub(crate) fn restored(p: &Project, design: &Design) -> Project {
     let mut piece = (*design.piece).clone();
     let mut recipe = design.recipe.clone();
@@ -190,6 +200,15 @@ pub(crate) fn restored(p: &Project, design: &Design) -> Project {
             && r.kept != now.kept
         {
             Arc::make_mut(r).kept.clone_from(&now.kept);
+        }
+        let named = p.piece.layers.iter();
+        let names = named.filter_map(|l| Some((l.id, l.name.clone()?)));
+        let names = handed_on(&names.collect(), &p.piece, &piece);
+        for l in &mut piece.layers {
+            let name = names.get(&l.id);
+            if l.name.as_ref() != name {
+                Arc::make_mut(l).name = name.cloned();
+            }
         }
     }
     Project {
@@ -441,12 +460,13 @@ impl<'a> Carry<'a> {
             }));
         }
         self.bands.extend(gone);
-        if id == to.id && bands == to.bands {
+        if id == to.id && bands == to.bands && yours.name == to.name {
             return Arc::clone(to);
         }
         Arc::new(Layer {
             id,
             role: to.role,
+            name: yours.name.clone(),
             bands,
         })
     }
@@ -547,6 +567,7 @@ mod tests {
                 Arc::new(Layer {
                     id: LayerId::new(i),
                     role: LayerRole::Body,
+                    name: None,
                     bands: vec![Arc::new(Band {
                         id: BandId::new(99 + i),
                         family: "lace".into(),
@@ -953,6 +974,64 @@ mod tests {
         );
         let q = after(&p, [restore(&p, &first)]);
         assert_eq!(woods(&q), [(5, "walnut")]);
+    }
+
+    #[test]
+    fn a_layers_name_stays_on_it() {
+        let name = |layer: u32, name: &str| Edit::NameLayer {
+            layer: LayerId::new(layer),
+            name: Some(name.to_owned()),
+        };
+        let names = |p: &Project| -> Vec<(u32, String)> {
+            let all = p.piece.layers.iter();
+            all.filter_map(|l| Some((l.id.get(), l.name.clone()?)))
+                .collect()
+        };
+        let are = |all: &[(u32, &str)]| -> Vec<(u32, String)> {
+            all.iter().map(|(l, n)| (*l, (*n).to_owned())).collect()
+        };
+        let first = new(5, 200_000);
+        let p = after(&first, [name(3, "Stars"), name(5, "Frame")]);
+        let both = are(&[(3, "Stars"), (5, "Frame")]);
+        assert_eq!(names(&p), both);
+        assert!(p.made.is_none(), "it's no change to the pattern");
+        // Another size, another draw, and back as the recipe made it.
+        let nine = set(3, "folds", ParamValue::Int(9));
+        let back = Edit::PutBack {
+            layer: LayerId::new(3),
+            part: Part::Layer,
+        };
+        for edits in [
+            vec![remake(style(5, 260_000, 0), Keep::YOURS)],
+            vec![remake(style(5, 200_000, 3), Keep::shuffled(4))],
+            vec![nine.clone(), remake(style(5, 260_000, 0), Keep::YOURS)],
+            vec![nine, back],
+        ] {
+            assert_eq!(names(&after(&p, edits)), both);
+        }
+        // In more layers, what's in its place has it.
+        let anew = Keep {
+            stack: false,
+            ..Keep::YOURS
+        };
+        let more = after(&p, [remake(style(7, 200_000, 0), anew)]);
+        assert_eq!(names(&more), are(&[(4, "Stars"), (7, "Frame")]));
+        // Another style's layers are other layers.
+        let other = after(&p, [remake(style(5, 200_000, 1), Keep::NOTHING)]);
+        assert_eq!(names(&other), are(&[]));
+        // An earlier design has the names given since, unless it's of
+        // another style: then it has those it had.
+        let restore = |of: &Project| Edit::Restore {
+            design: of.design(),
+            name: None,
+            stain: None,
+        };
+        assert_eq!(names(&after(&p, [restore(&first)])), both);
+        assert_eq!(names(&after(&more, [restore(&first)])), both);
+        let mut maze = (*other).clone();
+        Arc::make_mut(maze.recipe.as_mut().unwrap()).style = "maze".into();
+        let maze = after(&Arc::new(maze), [name(1, "Walls")]);
+        assert_eq!(names(&after(&maze, [restore(&p)])), both);
     }
 
     #[test]

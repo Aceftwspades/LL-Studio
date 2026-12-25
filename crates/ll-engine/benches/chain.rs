@@ -52,6 +52,7 @@ fn stack(front_twist: i64) -> Piece {
             Arc::new(Layer {
                 id: LayerId::new(i + 1),
                 role,
+                name: None,
                 bands: vec![web(100 + i, 24 + 4 * i64::from(i), twist)],
             })
         })

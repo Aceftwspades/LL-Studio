@@ -15,7 +15,7 @@
 //! - **Place:** everything moves together so the outline's box is centred
 //!   on the origin, as silhouettes are; layers drawn on one page stay
 //!   registered.
-//! - **Order:** as given, back first.
+//! - **Order:** as given, back first. Each layer keeps its name.
 //! - **As drawn:** nothing is bridged, grown or cleaned; the checks report
 //!   what's thin or loose (report-only clean), and the user fixes it in the
 //!   drawing or accepts it.
@@ -176,7 +176,7 @@ pub fn piece(layers: &[DrawnLayer], assembly: Assembly, opts: Opts) -> Result<Bu
     let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
     let mut next = 1;
     let mut built = Vec::with_capacity(n);
-    for (k, (_, rings)) in layers.iter().enumerate() {
+    for (k, (name, rings)) in layers.iter().enumerate() {
         let moved: Vec<Vec<(i32, i32)>> = rings
             .iter()
             .map(|r| r.iter().map(|&(x, y)| (x - cx, y - cy)).collect())
@@ -200,6 +200,7 @@ pub fn piece(layers: &[DrawnLayer], assembly: Assembly, opts: Opts) -> Result<Bu
         built.push(Arc::new(Layer {
             id: LayerId::new(next),
             role,
+            name: Layer::named(name),
             bands: vec![band],
         }));
         next += 2;
@@ -269,6 +270,8 @@ mod tests {
             b.notes
         );
         assert_eq!(b.piece.outline.size(), (120_000, 120_000));
+        let names: Vec<_> = b.piece.layers.iter().map(|l| l.name.as_deref()).collect();
+        assert_eq!(names, [Some("back"), Some("front")]);
         let e = Evaluator::new(1 << 28)
             .evaluate(&b.piece, profiles(), Lod::Full)
             .unwrap_or_else(|e| unreachable!("{e:?}"));

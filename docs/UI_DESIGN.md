@@ -72,10 +72,10 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
 │   Size   260 mm      │                CANVAS                  │ ▦ 6 …                    │
 │   Layers 7           │                                        ├──────────────────────────┤
 │   Assembly Spaced  … │                                        │ LAYER 7 · FRONT          │
-│ ▾ Pattern            │                                        │   Pattern  Web ▾      ↺  │
-│   Rings  22 mm    🔓 │                                        │   Centre   84 mm      ↺  │
-│   Window 25 %     🔒 │                                        │   …                      │
-│   ⚂ Shuffle          │                                        │                          │
+│ ▾ Pattern            │                                        │   Name     Petals        │
+│   Rings  22 mm    🔓 │                                        │   Pattern  Web ▾      ↺  │
+│   Window 25 %     🔒 │                                        │   Centre   84 mm      ↺  │
+│   ⚂ Shuffle          │                                        │   …                      │
 │   ▦ Variations       │                                        │                          │
 │ ▾ Wood and finish    │   ┌──────────────────────────────────┐ │   its settings, by name  │
 │   Wood  Ply 3 mm ▾   │   │ Stack Exploded 3D Sheets Cut it  │ ├──────────────────────────┤
@@ -650,6 +650,7 @@ Every interactive control reads a ViewModel or ShellState field and emits an Edi
 | Variations | ☆ on any card | `document.history` | `Change::Star` (not undoable) |
 | Right list | layer row / add / remove / drag | `layers`, `items` | `Selection` (UI-local), `Edit::{AddLayer, RemoveLayer, MoveLayer}` |
 | Inspector | ↺ on a setting, the pattern, the layer | `project.made` | `Edit::PutBack` |
+| Layers; Inspector | a layer's name (double-click the row, or type under **Name**; blank: its pattern's) | `Layer::name` | `Edit::NameLayer` |
 | Inspector | band row, [Re-roll], named fix, [Go to] | `selection`, `issues`, `fix_preview` | `Edit::RerollBand`, `Intent::PreviewFix` (hover/focus), `Edit::ApplyFix`, UI-local zoom |
 | Issue drawer | [Cut as is] / [Undo check] | `issues`, `document.acks` | `Intent::Ack`, `Intent::Unack` |
 | Canvas toolbar | mode / fit / zoom | UI-local view state | `Intent::ViewChange` (no model change) |

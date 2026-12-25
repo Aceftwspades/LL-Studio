@@ -2533,6 +2533,7 @@ pub(crate) mod tests {
                 Arc::new(Layer {
                     id: LayerId::new(1),
                     role: LayerRole::Back,
+                    name: None,
                     bands: vec![band(
                         10,
                         "lace",
@@ -2549,6 +2550,7 @@ pub(crate) mod tests {
                 Arc::new(Layer {
                     id: LayerId::new(2),
                     role: LayerRole::Front,
+                    name: None,
                     bands: vec![band(11, "frame", &[])],
                 }),
             ],
@@ -2924,6 +2926,7 @@ pub(crate) mod tests {
             Arc::new(Layer {
                 id: LayerId::new(9),
                 role: LayerRole::Back,
+                name: None,
                 bands: vec![band(12, "web", &[])],
             }),
         );

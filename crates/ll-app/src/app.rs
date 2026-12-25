@@ -846,10 +846,12 @@ impl App {
                         i + 1,
                         role_word(layers[*i].role).to_uppercase()
                     ),
-                    if n > 3 && (1..n - 1).contains(i) {
-                        format!("layer {}", i + 1)
-                    } else {
-                        format!("layer {} ({})", i + 1, place_word(*i, n).to_lowercase())
+                    match layers[*i].name.as_deref() {
+                        Some(name) => format!("layer {} ({name})", i + 1),
+                        None if n > 3 && (1..n - 1).contains(i) => format!("layer {}", i + 1),
+                        None => {
+                            format!("layer {} ({})", i + 1, place_word(*i, n).to_lowercase())
+                        }
                     },
                 )),
                 PartKind::Spacer
@@ -1491,12 +1493,7 @@ impl App {
                 .map(|(i, l)| ll_export::assembly::StackLayer {
                     number: u32::try_from(i + 1).unwrap_or(0),
                     role: role_word(l.role).to_owned(),
-                    pattern: l
-                        .bands
-                        .iter()
-                        .map(|b| b.family.clone())
-                        .collect::<Vec<_>>()
-                        .join(", "),
+                    pattern: ll_gen::words::layer_in_full(l),
                     wood: stock.of_layer().get(i).copied().unwrap_or(0),
                 })
                 .collect(),
@@ -1992,8 +1989,10 @@ mod tests {
         let app = h.state();
         assert_eq!(app.screen, Screen::Editor);
         assert!(app.windows.top().is_none());
-        // The back plate, the streets, the main road.
-        assert_eq!(app.doc.project.piece.layers.len(), 3);
+        let layers = app.doc.project.piece.layers.iter();
+        let names: Vec<_> = layers.map(|l| l.name.as_deref()).collect();
+        let are = ["Back plate", "Streets", "Main roads"].map(Some);
+        assert_eq!(names, are);
         let said = app.notices.last();
         assert!(said.contains("OpenStreetMap"), "{said}");
         assert_eq!(app.doc.project.name, "Street map: Gridton");

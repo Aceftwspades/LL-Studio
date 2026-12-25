@@ -999,7 +999,10 @@ impl App {
         for (there, i, shown) in names {
             let chosen = i == self.selected;
             let hidden = if shown { "" } else { " (hidden)" };
-            let name = format!("{} {}{hidden}", i + 1, place_word(i, n));
+            let own = self.doc.project.piece.layers.get(i);
+            let own = own.and_then(|l| l.name.as_deref());
+            let name = own.unwrap_or_else(|| place_word(i, n));
+            let name = format!("{} {name}{hidden}", i + 1);
             let ink = if chosen { c.text } else { c.secondary };
             let all = name_under(&painter, ui, there, &name, ink);
             if chosen {

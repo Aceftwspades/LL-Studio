@@ -99,8 +99,11 @@ impl App {
     fn small_layer(&mut self, ui: &mut Ui, i: usize, all: Option<egui::TextureId>) -> bool {
         let c = colors(ui);
         let (rect, r) = ui.allocate_exact_size(vec2(PICTURE, PICTURE + 4.0), Sense::click());
-        let n = self.doc.project.piece.layers.len();
-        let name = format!("Layer {} · {}", i + 1, place_word(i, n));
+        let layers = &self.doc.project.piece.layers;
+        let mut name = format!("Layer {} · {}", i + 1, place_word(i, layers.len()));
+        if let Some(own) = layers.get(i).and_then(|l| l.name.as_deref()) {
+            name.push_str(&format!(", {own}"));
+        }
         let chosen = self.selected == i;
         r.widget_info(|| WidgetInfo::selected(Role::Button, true, chosen, &name));
         if r.hovered() {

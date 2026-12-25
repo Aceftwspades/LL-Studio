@@ -101,6 +101,7 @@ pub enum LockTarget { Param(ParamKey), Seed(ElementPath) }
 pub enum Form { ShadowBox, Ornament, LampShade(Arc<ShadeSpec>), Inlay(Arc<InlaySpec>), TileSet(Arc<TileSpec>) }
 pub enum Source { Generated, SoundWave(Arc<AudioRef>), StarMap(Arc<StarSpec>), Text(Arc<TextSpec>) } // per pattern (M2p)
 pub struct Layer { pub id: LayerId /* stable, not index */, pub role: LayerRole,
+                   pub name: Option<String>,                    // what you call it; in no key, and no other design for it
                    pub bands: Vec<Arc<Band>>, pub overrides: BTreeMap<ParamKey, ParamValue> }
 pub struct ElementPath(SmallVec<[PathSeg; 6]>); // e.g. layer:L7f2/band:B3a1/motif:petal/inst:7
 pub struct Issue { pub id: IssueId, pub severity: Severity, pub code: IssueCode,
@@ -109,7 +110,7 @@ pub struct Issue { pub id: IssueId, pub severity: Severity, pub code: IssueCode,
 pub enum Severity { Hard /* blocks export */, Advisory /* needs ack */, Info /* shown, no ack */ }
 pub struct FixAction { pub id: FixId, pub label: FixLabel, pub edit: Edit, pub base_rev: ModelRev } // rejected if the model moved on
 ```
-- **Edits (undoable, change `project`):** `SetParam`, `SetFamily`, `RerollBand` (a relief's bands together), `Shuffle` (every unlocked seed, for a piece without a recipe), `Remake { piece, recipe, name, stain, keep }` (another size, more layers, other choices, a shuffle), `PutBack { layer, part }`, `Restore { design, name, stain }` (an earlier design), `SetLock(LockTarget, bool)`, `AddLayer`, `RemoveLayer(LayerId)`, `MoveLayer`, `SetAssembly`, `SetMake(MakeOptions)`, `SetWood(id)`, `SetStock { layer, stock }` (`None`: the piece's wood again), `SetStain`, `SetMachine`, `SetLaserSoftware`, `SetGrainAxis`, `SetOutline`, `SetFinish`, `ApplyFix(FixAction)`, `Rename`.
+- **Edits (undoable, change `project`):** `SetParam`, `SetFamily`, `RerollBand` (a relief's bands together), `Shuffle` (every unlocked seed, for a piece without a recipe), `Remake { piece, recipe, name, stain, keep }` (another size, more layers, other choices, a shuffle), `PutBack { layer, part }`, `Restore { design, name, stain }` (an earlier design), `SetLock(LockTarget, bool)`, `AddLayer`, `RemoveLayer(LayerId)`, `MoveLayer`, `NameLayer { layer, name }`, `SetAssembly`, `SetMake(MakeOptions)`, `SetWood(id)`, `SetStock { layer, stock }` (`None`: the piece's wood again), `SetStain`, `SetMachine`, `SetLaserSoftware`, `SetGrainAxis`, `SetOutline`, `SetFinish`, `ApplyFix(FixAction)`, `Rename`.
 - **Intents (not undoable):**
   - **Files:** `Open(path)`, `Save`, `SaveAs(path)`, `Close`, `Export(ExportOptions)`.
   - **Work control:** `Cancel(Scope)`, `ViewChange`.
@@ -254,8 +255,8 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
   - Imported blobs are shared, never copied.
   - **Acks and history live in `Document`, outside the ring.** Ctrl+Z never changes checks; `Unack` reverses a check.
 - **History** (`ll_model::history`) has the designs a draw put in place and those it replaced: `Change::Draw(edit)` is an edit that notes both, used for Shuffle, a variation and an earlier design taken back, and for nothing else.
-  - A `Design` is the piece, its recipe and `made`. Two are the same if their layers, outline and light are: what's under Make, the assembly and the locks don't count.
-  - `Edit::Restore` puts one in place of the piece's own, with the piece's own Make and assembly, and its locks while it's the same style.
+  - A `Design` is the piece, its recipe and `made`. Two are the same if their layers, outline and light are: what's under Make, the assembly, the locks and the layers' names don't count.
+  - `Edit::Restore` puts one in place of the piece's own, with the piece's own Make and assembly, and its locks and its layers' names while it's the same style.
   - `Change::Star` keeps one. It doesn't change the piece, so it has no undo step and no new rev, and works nothing out again.
 - **A piece is made again from its recipe, around what you changed** (`ll_model::again`, `Edit::Remake`):
   - `Project::made` is the piece as the recipe made it. It's set by the first edit of a layer and dropped when the layers are as made again, so most projects have none. What differs from it is yours.

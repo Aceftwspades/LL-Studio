@@ -23,11 +23,11 @@ pub struct Design {
 
 impl Design {
     /// Whether the two are the same pattern on the same outline. The rest
-    /// (Make, the assembly, locks) doesn't count.
+    /// (Make, the assembly, locks, the layers' names) doesn't count.
     #[must_use]
     pub fn same(&self, other: &Self) -> bool {
         let (a, b) = (&*self.piece, &*other.piece);
-        a.layers == b.layers && a.outline == b.outline && a.make.backlit == b.make.backlit
+        a.same_layers(b) && a.outline == b.outline && a.make.backlit == b.make.backlit
     }
 }
 

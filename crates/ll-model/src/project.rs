@@ -165,8 +165,34 @@ pub struct Layer {
     pub id: LayerId,
     /// Role.
     pub role: LayerRole,
+    /// What you call it ("Main roads"). It changes nothing that's cut.
+    /// Missing in older files and not written when there's none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Bands, outermost first.
     pub bands: Vec<Arc<Band>>,
+}
+
+/// The most letters in a layer's name; the rest is left off.
+pub const LAYER_NAME_MAX: usize = 60;
+
+impl Layer {
+    /// `name` as a layer's: on one line, without spaces round it, and none
+    /// if that leaves nothing.
+    #[must_use]
+    pub fn named(name: &str) -> Option<String> {
+        let words: Vec<&str> = name.split_whitespace().collect();
+        let name: String = words.join(" ").chars().take(LAYER_NAME_MAX).collect();
+        let name = name.trim_end();
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+
+    /// Whether it's the same layer with the same patterns, whatever the two
+    /// are called.
+    #[must_use]
+    pub fn alike(&self, other: &Self) -> bool {
+        self.id == other.id && self.role == other.role && self.bands == other.bands
+    }
 }
 
 /// Make-workspace options (UI §4.5).
@@ -456,6 +482,14 @@ pub struct Piece {
 }
 
 impl Piece {
+    /// Whether the two have the same layers in the same order, whatever
+    /// those are called ([`Layer::alike`]).
+    #[must_use]
+    pub fn same_layers(&self, other: &Self) -> bool {
+        self.layers.len() == other.layers.len()
+            && (self.layers.iter().zip(&other.layers)).all(|(a, b)| Arc::ptr_eq(a, b) || a.alike(b))
+    }
+
     /// The gap between layers `k` and `k + 1` (0: behind the back layer's
     /// front face), µm: its own depth if it has one, else the assembly's;
     /// `None` when glued.

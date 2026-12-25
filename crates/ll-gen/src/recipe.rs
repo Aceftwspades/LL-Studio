@@ -1541,6 +1541,7 @@ pub(crate) fn piece_from(plan: Vec<LayerPlan>, diameter: i32, gap: i32) -> Piece
                 Arc::new(Layer {
                     id: LayerId::new(u32::try_from(i + 1).unwrap_or(0)),
                     role,
+                    name: None,
                     bands,
                 })
             })

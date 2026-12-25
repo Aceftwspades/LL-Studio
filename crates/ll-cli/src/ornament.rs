@@ -286,6 +286,7 @@ pub(crate) fn piece(spec: &LaceSpec) -> Result<Piece, String> {
         layers: vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![lace_band(2, spec)?],
         })],
         make: MakeOptions::default(),
@@ -320,6 +321,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if let Some((expr, grow)) = &opts.shape {
@@ -334,6 +336,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if let Some((n, m, sign)) = opts.chladni {
@@ -348,6 +351,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if let Some(k) = opts.interference {
@@ -359,6 +363,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if let Some(j) = &opts.julia {
@@ -383,6 +388,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if let Some((seed, two)) = opts.truchet {
@@ -413,6 +419,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if opts.penrose {
@@ -425,6 +432,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if let Some(kind) = &opts.curve {
@@ -439,6 +447,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if let Some(seed) = opts.dotfield {
@@ -451,6 +460,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if let Some((pa, qa)) = opts.doyle {
@@ -468,6 +478,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if let Some(pattern) = &opts.kumiko {
@@ -485,6 +496,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if let Some(circles) = opts.apollonian {
@@ -502,6 +514,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if opts.sunflower {
@@ -514,6 +527,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if let Some(seed) = opts.voronoi {
@@ -526,6 +540,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if let Some(tiling) = &opts.islamic {
@@ -541,6 +556,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if let Some(motifs) = &opts.rosette {
@@ -556,6 +572,7 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if let Some(f) = &opts.flower {
@@ -574,12 +591,14 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![band],
         })];
     } else if let Some(w) = &opts.web {
         p.layers = vec![Arc::new(Layer {
             id: LayerId::new(1),
             role: LayerRole::Front,
+            name: None,
             bands: vec![web_band(2, w)?],
         })];
     }

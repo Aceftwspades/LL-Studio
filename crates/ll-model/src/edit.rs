@@ -105,6 +105,13 @@ pub enum Edit {
         /// Layer.
         layer: LayerId,
     },
+    /// What a layer is called (`None`: nothing of its own).
+    NameLayer {
+        /// Layer.
+        layer: LayerId,
+        /// Its name.
+        name: Option<String>,
+    },
     /// Move a layer to `index`.
     MoveLayer {
         /// Layer.
@@ -322,7 +329,11 @@ fn put_back(
             }
             with_piece(&next, |piece| {
                 let i = layer_index(piece, layer)?;
-                piece.layers[i] = Arc::clone(was);
+                // (Its name isn't the recipe's.)
+                piece.layers[i] = Arc::new(Layer {
+                    name: piece.layers[i].name.clone(),
+                    ..(**was).clone()
+                });
                 Ok(())
             })
         }
@@ -418,6 +429,7 @@ pub fn apply_since(since: &Project, p: &Arc<Project>, edit: &Edit) -> Result<App
                 Arc::new(Layer {
                     id,
                     role: *role,
+                    name: None,
                     bands: Vec::new(),
                 }),
             );
@@ -477,7 +489,7 @@ pub fn apply_since(since: &Project, p: &Arc<Project>, edit: &Edit) -> Result<App
                     s.stock_by_layer = since.stock_for(&next);
                     s.stain.clone_from(stain);
                 }),
-                made: (next.layers != piece.layers).then(|| Arc::clone(piece)),
+                made: (!next.same_layers(piece)).then(|| Arc::clone(piece)),
                 piece: Arc::new(next),
                 recipe: Some(Arc::clone(recipe)),
                 name: name.as_ref().unwrap_or(&p.name).clone(),
@@ -505,6 +517,12 @@ pub fn apply_since(since: &Project, p: &Arc<Project>, edit: &Edit) -> Result<App
             };
             put_back(p, *layer, &was, part)?
         }
+        Edit::NameLayer { layer, name } => with_piece(p, |piece| {
+            let i = layer_index(piece, *layer)?;
+            let name = name.as_deref().and_then(Layer::named);
+            Arc::make_mut(&mut piece.layers[i]).name = name;
+            Ok(())
+        })?,
         Edit::MoveLayer { layer, index } => with_piece(p, |piece| {
             let i = layer_index(piece, *layer)?;
             if *index >= piece.layers.len() {
@@ -568,7 +586,7 @@ pub fn apply_since(since: &Project, p: &Arc<Project>, edit: &Edit) -> Result<App
     // kept, until it's the same again.
     if !matches!(edit, Edit::Remake { .. } | Edit::Restore { .. }) && next.recipe.is_some() {
         let made = p.made.as_ref().unwrap_or(&p.piece);
-        next.made = (made.layers != next.piece.layers).then(|| Arc::clone(made));
+        next.made = (!made.same_layers(&next.piece)).then(|| Arc::clone(made));
     }
     Ok(if next == **p {
         Applied::NoOp
@@ -591,6 +609,7 @@ pub(crate) mod tests {
                 Arc::new(Layer {
                     id: LayerId::new(i),
                     role: [LayerRole::Back, LayerRole::Body, LayerRole::Front][i as usize],
+                    name: None,
                     bands: vec![Arc::new(Band {
                         id: BandId::new(10 + i),
                         family: "mandala".into(),
@@ -961,6 +980,47 @@ pub(crate) mod tests {
         let nobody = LayerId::new(9);
         let no = Err(EditError::NoSuchLayer(nobody));
         assert_eq!(apply(&p, &stock(9, None)), no);
+    }
+
+    #[test]
+    fn a_layer_can_have_a_name() {
+        let name = |layer: u32, name: &str| Edit::NameLayer {
+            layer: LayerId::new(layer),
+            name: Some(name.to_owned()),
+        };
+        let named = |p: &Project| -> Vec<Option<String>> {
+            p.piece.layers.iter().map(|l| l.name.clone()).collect()
+        };
+        let roads = Some("Main roads".to_owned());
+        let p = sample();
+        let q = changed(apply(&p, &name(1, "  Main\n roads ")));
+        assert_eq!(named(&q), [None, roads.clone(), None]);
+        assert_eq!(apply(&q, &name(1, "Main roads")), Ok(Applied::NoOp));
+        assert_eq!(apply(&p, &name(1, " ")), Ok(Applied::NoOp));
+        // It's the same layer and the same design, whatever it's called.
+        assert!(q.piece.same_layers(&p.piece) && q.piece != p.piece);
+        assert!(q.design().same(&p.design()));
+        // A copy has it too, and a blank takes it away.
+        let layer = LayerId::new(1);
+        let r = changed(apply(&q, &Edit::DuplicateLayer { layer }));
+        assert_eq!(named(&r), [None, roads.clone(), roads.clone(), None]);
+        let r = changed(apply(&r, &Edit::MoveLayer { layer, index: 0 }));
+        assert_eq!(named(&r), [roads.clone(), None, roads, None]);
+        let r = changed(apply(&q, &name(1, " ")));
+        assert_eq!(*r, *p);
+        // No more of it than a list can show.
+        let long = changed(apply(&p, &name(1, &"é".repeat(500))));
+        let got = long.piece.layers[1].name.as_ref().unwrap();
+        assert_eq!(got.chars().count(), crate::project::LAYER_NAME_MAX);
+        assert_eq!(
+            apply(&p, &name(9, "Sky")),
+            Err(EditError::NoSuchLayer(LayerId::new(9)))
+        );
+        // Where there's none it isn't written, and a file without opens.
+        let text = |p: &Project| ron::to_string(p).unwrap();
+        assert_eq!(text(&p).matches("name:").count(), 1, "the project's own");
+        assert_eq!(ron::from_str::<Project>(&text(&p)).unwrap(), *p);
+        assert_eq!(ron::from_str::<Project>(&text(&q)).unwrap(), *q);
     }
 
     #[test]

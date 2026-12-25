@@ -1183,7 +1183,7 @@ impl App {
             ui.row("Name", |ui, id| {
                 let r = ui.field(TextEdit::singleline(&mut name)).labelled_by(id);
                 if fresh {
-                    select_all(ui, &r, &name);
+                    select_all(ui.ctx(), r.id, &name);
                 }
             });
             ui.row("Folder", |ui, id| {
@@ -1274,7 +1274,7 @@ impl App {
             ui.row("Name", |ui, id| {
                 let r = ui.field(TextEdit::singleline(&mut name)).labelled_by(id);
                 if fresh {
-                    select_all(ui, &r, &name);
+                    select_all(ui.ctx(), r.id, &name);
                 }
             });
             if !why.is_empty() {
@@ -1354,14 +1354,14 @@ fn entered(ui: &egui::Ui, fresh: bool) -> bool {
     !fresh && ui.input(|i| i.key_pressed(Key::Enter))
 }
 
-/// Puts the cursor in a text field with everything in it selected.
-fn select_all(ui: &egui::Ui, r: &egui::Response, text: &str) {
+/// Puts the cursor in the text field `id` with the `text` in it selected.
+pub(super) fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
     use egui::text::{CCursor, CCursorRange};
-    r.request_focus();
-    let mut state = egui::TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
+    ctx.memory_mut(|m| m.request_focus(id));
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
     let all = CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()));
     state.cursor.set_char_range(Some(all));
-    state.store(ui.ctx(), r.id);
+    state.store(ctx, id);
 }
 
 #[cfg(test)]

@@ -88,11 +88,13 @@ pub(crate) fn piece(opts: &Options) -> Result<Piece, String> {
             Arc::new(Layer {
                 id: LayerId::new(1),
                 role: LayerRole::Back,
+                name: None,
                 bands: vec![lace_band(3, &s.back_lace())?],
             }),
             Arc::new(Layer {
                 id: LayerId::new(2),
                 role: LayerRole::Front,
+                name: None,
                 bands: vec![frame],
             }),
         ],
