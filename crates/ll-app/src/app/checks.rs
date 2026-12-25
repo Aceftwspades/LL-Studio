@@ -11,7 +11,7 @@ use crate::theme::{self, colors};
 use eframe::egui;
 use egui::{Align, Label, Layout, Ui, Vec2};
 use ll_core::geom::Point;
-use ll_engine::coordinator::Msg;
+use ll_engine::document::Change;
 use ll_export::svg::write::mm;
 use ll_model::edit::Edit;
 use ll_model::issue::{IssueCode, IssueId, Severity};
@@ -78,16 +78,16 @@ impl App {
     }
 
     /// Accepts the notes `ids`, or takes that back.
-    fn accept(&self, ids: impl Iterator<Item = IssueId>, on: bool) {
-        for id in ids.filter(|id| self.accepted(id) != on) {
-            self.engine.send(if on {
-                Msg::Ack {
-                    issue: id,
-                    at: io::now_iso(),
-                }
-            } else {
-                Msg::Unack(id)
-            });
+    fn accept(&mut self, ids: impl IntoIterator<Item = IssueId>, on: bool) {
+        for issue in ids {
+            if self.accepted(&issue) != on {
+                self.change(if on {
+                    let at = io::now_iso();
+                    Change::Ack { issue, at }
+                } else {
+                    Change::Unack(issue)
+                });
+            }
         }
     }
 
@@ -100,7 +100,8 @@ impl App {
             .issues
             .iter()
             .filter(|i| i.finding.code.severity() == Severity::Advisory);
-        self.accept(notes.map(|i| i.id), true);
+        let notes: Vec<IssueId> = notes.map(|i| i.id).collect();
+        self.accept(notes, true);
         self.say("Every note is accepted: the piece is cut as it is");
     }
 

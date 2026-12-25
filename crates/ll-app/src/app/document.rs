@@ -27,6 +27,7 @@ use crate::io::{self, ProjectFile, SaveError, Sources};
 use eframe::egui;
 use egui::{Key, KeyboardShortcut, Modifiers, TextEdit, ViewportCommand};
 use ll_engine::coordinator::Msg;
+use ll_engine::document::Timeline;
 use ll_io::recovery::Recoverable;
 use ll_model::edit::Edit;
 use ll_model::format::Readability;
@@ -64,6 +65,8 @@ pub(super) struct Work {
     /// Export was pressed while the checks were still running: it goes on
     /// by itself once they're done.
     pub(super) export_waits: bool,
+    /// The document as it was when the export on its way was asked for.
+    pub(super) exporting: Option<Arc<Document>>,
 }
 
 /// A piece about to be opened.
@@ -425,7 +428,7 @@ impl App {
             self.engine = Engine::start(o.doc.clone(), &self.ctx);
             self.rev = self.engine.rev();
         }
-        self.steps = (0, 0);
+        self.now = Timeline::at(o.doc.clone(), self.rev);
         self.through = None;
         // Every piece's revs start at 1: what's drawn is told apart by rev,
         // so none of the last piece's may stay.
@@ -581,7 +584,7 @@ impl App {
     /// a piece that still goes by a name it was given here is called after
     /// its style.
     pub(super) fn name_after(&self, recipe: &Recipe) -> Option<String> {
-        let now = &self.doc.project;
+        let now = self.newest();
         let style = Style::from_id(&recipe.style)?;
         let same = now.recipe.as_ref().is_some_and(|r| r.style == recipe.style);
         if same || self.work.file.is_some() || !super::home::given(&now.name) {
@@ -1695,6 +1698,35 @@ mod tests {
                 "Not exported: the piece changed first."
             );
         }
+    }
+
+    /// An export is of the piece as it was when it was asked for, whatever
+    /// has been done to it since.
+    #[test]
+    fn an_export_is_of_the_piece_as_it_was() {
+        let mut h = window();
+        new_piece(&mut h, "Mine");
+        until(&mut h, "checked", |a| {
+            a.eval.as_ref().is_some_and(|e| e.1 == Lod::Full)
+        });
+        h.state().engine.hold();
+        h.state_mut().export_sheets();
+        let recipe = h.state().recipe().unwrap();
+        assert_eq!(recipe.layers, 3);
+        let fewer = Recipe {
+            layers: 2,
+            ..(*recipe).clone()
+        };
+        h.state_mut().change_piece(&fewer, true);
+        h.run_steps(2);
+        let layers = |h: &Window| h.state().doc.project.piece.layers.len();
+        assert_eq!(layers(&h), 2, "while the engine is busy");
+        h.state().engine.go_on();
+        until(&mut h, "exported", |a| !a.last_export.is_empty());
+        let names: Vec<&str> = h.state().last_export.iter().map(|f| f.0.as_str()).collect();
+        let names = names.join(" ");
+        assert!(names.contains("L3of3-FRONT"), "{names}");
+        assert_eq!(layers(&h), 2);
     }
 
     #[test]

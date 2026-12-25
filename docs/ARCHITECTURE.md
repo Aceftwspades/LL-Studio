@@ -217,7 +217,8 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
     - it publishes one topic ordered by `(rev, lod, completeness)`, and the UI shows "Checking 12/40".
   - **Layers whose keys didn't change** in a new rev are re-tagged "unchanged at rev r", so the UI never dims a layer that isn't stale.
   - **Events** are FIFO and never dropped: `Failed`, `Toast`, `ExportDone`, `ExportBlocked`, `EditAck`, `FixPreview`.
-- **Revisions:** `ModelRev` is a **strictly increasing u64 assigned to every committed root**, including undo and redo; numbers are never reused. **Every edit gets an `EditAck { seq, outcome }`**, where outcome is applied, no-op, rejected (stale `FixAction`, safe mode, newer format) or failed. Widgets therefore always release their pending value.
+- **Revisions:** `ModelRev` is a **strictly increasing u64 assigned to every committed root**, including undo and redo; numbers are never reused.
+- **Changes (`Msg::Change { seq, change }`: an edit, undo, redo, a check accepted or taken back)** carry the window's number. **Each gets an `EditAck { seq, outcome }`**, where outcome is applied, no-op, rejected (stale `FixAction`, safe mode, newer format) or failed, **and a `Committed { seq, now }`**: the document as it is then with its undo history, also when nothing came of the change (§6, Optimistic UI).
 - **Cancellation (per key, demand-driven):**
   - **Each in-flight key** has its own `Arc<AtomicBool>`.
   - **On a new rev,** the coordinator computes the **demand set**: the keys reachable from the new root at the scheduled LOD. It cancels only in-flight keys **outside** it, so work another layer still needs keeps running.
@@ -268,8 +269,10 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
   - each drag carries a `gesture_id`; the coordinator merges edits with the same id into one undo entry at `GestureEnd`
   - a typed value or an arrow-key step commits on lost focus or key-up as its own gesture
 - **Optimistic UI:**
-  - the UI keeps `pending: BTreeMap<ParamId, (Value, edit_seq)>`
-  - a widget shows the pending value until `EditAck`/an update with `applied_edit_seq ≥ edit_seq`
+  - the window has a copy of the `Timeline` (document and undo ring; cloning is ≤ 200 `Arc`s) and makes every change in it at once, with the code the coordinator uses. The next frame shows it and the next change builds on it, however busy the engine is: an export holds the coordinator up for a moment
+  - the coordinator's is the one that counts. The answer to the last change sent takes the copy's place; one that's behind (a lower `seq`) is passed over. A change that failed there is gone here too
+  - within a frame everything is about one document: the one shown moves on between frames
+  - an export is written with the document it was asked for
 - **Autosave:** every ~60 s (Preference) or on idle, the coordinator hands `(Arc<Document>, rev)` to the IO thread, which writes **only `project.ron`, `history.ron` and new `sources/` entries** to the recovery sidecar (§10).
 
 ## 7. Cache (ADR-0004)
@@ -367,7 +370,7 @@ UI: drag starts (gesture g)  → Edit::SetParam{…, gesture: g, seq: s} ×N (ev
 Coordinator: coalesce (latest value per param) → new root, rev r → demand set → cancel in-flight keys outside it
            → derive dirty keys from the DAG → schedule Coarse stages in topo order on the interactive pool
 Workers:   compute units; check their key's token; send Msg::Done → coordinator inserts → Update{LayerMesh(L), r, Coarse, s}
-UI:        shows the newest (rev, lod) per topic; widget shows pending value until applied_edit_seq ≥ s; canvas dims stale layers only
+UI:        shows the newest (rev, lod) per topic; widgets show the window's own copy, which has every change already; canvas dims stale layers only
 UI: drag ends → GestureEnd(g) → Coordinator: commit one undo entry; schedule Full stages + ValidateQuick;
            background: Reveal, tile hashing → ValidateFull, ValidateLayer, Glue, Nest, thumbnails (IssueSet shows "Checking n/m")
 ```

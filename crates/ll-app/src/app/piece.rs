@@ -15,14 +15,15 @@ use crate::controls::{Controls, known_by};
 use eframe::egui;
 use egui::{ComboBox, DragValue, Ui};
 use ll_engine::coordinator::Msg;
-use ll_engine::document::GestureId;
+use ll_engine::document::{Change, EditOutcome, GestureId, Timeline};
 use ll_gen::texture::Kind;
 use ll_gen::words;
 use ll_model::again::Keep;
-use ll_model::edit::{Applied, Edit, apply};
+use ll_model::edit::Edit;
 use ll_model::ids::LayerId;
-use ll_model::project::{Assembly, Piece};
+use ll_model::project::{Assembly, Piece, Project};
 use ll_model::recipe::{Fill, Recipe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 impl App {
@@ -53,18 +54,43 @@ impl App {
         if std::mem::take(&mut self.work.export_waits) {
             self.tell("Not exported: the piece changed first.");
         }
+        let gesture = self.gesture;
+        self.change(Change::Edit { edit, gesture });
+    }
+
+    /// Makes a change to the document: here at once, where the next frame
+    /// shows it and the next change builds on it, and in the engine, whose
+    /// answer takes this one's place. So changes made quickly after each
+    /// other all count, also while the engine is busy with something else.
+    pub(super) fn change(&mut self, change: Change) {
+        if let Some((_, next)) = self.after(&change) {
+            self.now = next;
+            self.behind = true;
+            self.ctx.request_repaint();
+        }
         self.seq += 1;
-        self.engine.send(Msg::Edit {
-            seq: self.seq,
-            edit,
-            gesture: self.gesture,
-        });
+        let seq = self.seq;
+        self.engine.send(Msg::Change { seq, change });
+    }
+
+    /// How `change` would end, and the document with it. `None` for one that
+    /// goes wrong: it does so in the engine too, which says so and leaves
+    /// the document as it was.
+    fn after(&self, change: &Change) -> Option<(EditOutcome, Timeline)> {
+        let mut next = self.now.clone();
+        let outcome = catch_unwind(AssertUnwindSafe(|| next.change(change))).ok()?;
+        Some((outcome, next))
+    }
+
+    /// The project with every change made so far.
+    pub(super) fn newest(&self) -> &Arc<Project> {
+        &self.now.document().project
     }
 
     /// The open piece's recipe. One of a style this version doesn't know
     /// isn't followed: the piece keeps its pattern as it is.
     pub(super) fn recipe(&self) -> Option<Arc<Recipe>> {
-        let r = self.doc.project.recipe.as_ref()?;
+        let r = self.newest().recipe.as_ref()?;
         Style::from_id(&r.style).map(|_| Arc::clone(r))
     }
 
@@ -77,11 +103,16 @@ impl App {
             name: self.name_after(recipe),
             keep,
         };
-        let next = match apply(&self.doc.project, &edit).ok()? {
-            Applied::Changed(p) => Arc::clone(&p.piece),
-            Applied::NoOp => Arc::clone(&self.doc.project.piece),
-        };
-        Some((edit, next))
+        let gesture = self.gesture;
+        let change = Change::Edit { edit, gesture };
+        let (outcome, next) = self.after(&change)?;
+        let piece = Arc::clone(&next.document().project.piece);
+        match (outcome, change) {
+            (EditOutcome::Applied(_) | EditOutcome::NoOp, Change::Edit { edit, .. }) => {
+                Some((edit, piece))
+            }
+            _ => None,
+        }
     }
 
     /// Makes the open piece again from `recipe`, with what `keep` says of
@@ -95,7 +126,7 @@ impl App {
     /// Sends `edit`, which leads to the piece `next`.
     pub(super) fn send_remade(&mut self, edit: Edit, next: &Piece) {
         let ids = |p: &Piece| -> Vec<LayerId> { p.layers.iter().map(|l| l.id).collect() };
-        let (was, now) = (ids(&self.doc.project.piece), ids(next));
+        let (was, now) = (ids(&self.newest().piece), ids(next));
         // The front stays selected through a change of layer count.
         let front = self.selected + 1 >= was.len();
         let last = now.len().saturating_sub(1);
@@ -112,12 +143,12 @@ impl App {
     /// when the number of layers was asked for, and the stack is the
     /// style's own again.
     pub(super) fn change_piece(&mut self, m: &Recipe, anew: bool) {
-        let p = &self.doc.project;
+        let p = self.newest();
         let another = p.recipe.as_ref().is_some_and(|r| r.style != m.style);
         let (keep, gone) = if another {
+            let gone = p.made.is_some();
             self.hidden.clear();
             self.solo = None;
-            let gone = p.made.is_some();
             (
                 Keep::NOTHING,
                 gone.then_some("What you'd changed in the layers went with the old style."),

@@ -965,6 +965,11 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 [Unreleased]: https://github.com/aceftwspades/LL-Studio/commits/main
 
 ### Fixed
+- **Two changes made quickly after each other both count, however busy LL Studio is (Design, Make, Layers and Checks).** The window handed each change to the part that works the piece out, and only showed it once that had answered, usually within a blink. A change made in between was built on the piece as it was before the first one, and the first was gone without a word: type a new cell size, lock it straight away, and it was back at the old size. On a slow computer, or in the second an export takes, that could happen to any setting of the whole piece (style, size, layers, everything under Pattern and Make). Now the window makes every change itself first.
+  - **It shows at once.** The controls, the layers and Undo follow what you do straight away; the picture and the checks come after, as before.
+  - **Undo and Redo** are part of it: pressed right after a change, they take back that one.
+  - **An export is of the piece as it was when you pressed the button,** its file names, guide and picture too, if you change something while it's being written.
+  - **Quitting (Cmd Q) right after a change** keeps that change in the work it offers to bring back next time.
 - **Shuffle could spoil a topographic relief or a reaction–diffusion piece. If you shuffled one in an earlier build, make it again before you cut it.** These have one pattern for the whole piece, each layer a level of it. Shuffle gave every layer another pattern, and so did **Re-roll** on one of them. The layers no longer fitted each other, and the checks, which look at one layer at a time, found nothing wrong. Both now give all the layers the same new pattern.
 - **The app (PLAN M12 D):**
   - **Shuffle did nothing you could see on 24 styles,** and didn't say so. It changed only the seed, and those styles aren't drawn by chance.

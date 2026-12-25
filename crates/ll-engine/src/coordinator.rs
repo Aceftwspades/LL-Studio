@@ -2,8 +2,11 @@
 //! the document, the undo timeline and (later) the cache and job scheduling.
 //!
 //! - **Messages:** every message is handled inside `catch_unwind`. On a panic the
-//!   timeline rolls back to its state before the message, the edit is
+//!   timeline rolls back to its state before the message, the change is
 //!   acknowledged as `Failed` and a toast is posted.
+//! - **Changes** are numbered by the window, and each is answered with the
+//!   document as it is then, also when nothing came of it: the window has
+//!   made it in a copy already, and this is what counts.
 //! - **Safe mode:** after 3 panics within 60 s (by `Tick` time) edits are rejected
 //!   while save keeps working.
 //! - **Clock:** the engine never reads a clock; `Tick(now_ms)` drives autosave.
@@ -21,14 +24,12 @@
 //! - **Export** runs on the latest Full evaluation of the current rev, through
 //!   the gate (ARCHITECTURE §4, S13).
 
-use crate::document::{EditAck, EditOutcome, GestureId, Timeline};
+use crate::document::{Change, EditAck, EditOutcome, GestureId, Timeline};
 use crate::export::{Blocked, NestBlocked, NestedSheet, export};
 use crate::key::{Lod, StageKey};
 use crate::pipeline::{Done, EvalError, Evaluation, Evaluator, Job, ProfilesIn, Step};
 use ll_export::svg::write::Document as SvgDocument;
-use ll_model::edit::Edit;
 use ll_model::ids::ModelRev;
-use ll_model::issue::IssueId;
 use ll_model::project::{Document, Piece};
 use std::collections::VecDeque;
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,14 +48,12 @@ pub const SAFE_MODE_PANICS: usize = 3;
 /// Inbound messages (UI and shell clock; workers join in when stages exist).
 #[derive(Clone, Debug)]
 pub enum Msg {
-    /// An undoable edit with the UI's sequence number and optional gesture.
-    Edit {
-        /// UI sequence number, echoed in the ack.
+    /// A change to the document.
+    Change {
+        /// The window's number for it, echoed in the answer.
         seq: u64,
-        /// The edit.
-        edit: Edit,
-        /// Drag or typing gesture.
-        gesture: Option<GestureId>,
+        /// The change.
+        change: Change,
     },
     /// The gesture ended.
     GestureEnd(GestureId),
@@ -69,19 +68,6 @@ pub enum Msg {
         /// Only coarse looks at it until this gesture ends.
         gesture: Option<GestureId>,
     },
-    /// Undo one step.
-    Undo,
-    /// Redo one step.
-    Redo,
-    /// "Cut as is".
-    Ack {
-        /// The issue.
-        issue: IssueId,
-        /// Shell-supplied timestamp text.
-        at: String,
-    },
-    /// "Undo check".
-    Unack(IssueId),
     /// Explicit save (allowed in safe mode).
     Save,
     /// The shell clock, once a second.
@@ -118,16 +104,16 @@ pub enum Msg {
 /// Outbound updates to the UI and the IO thread.
 #[derive(Clone, Debug)]
 pub enum Update {
-    /// Acknowledgement of one edit.
+    /// Acknowledgement of one change.
     EditAck(EditAck),
-    /// A new committed state for the ViewModel.
+    /// The document as it is now: after every change, whatever came of it,
+    /// and when another document was opened.
     Committed {
-        /// Its rev.
-        rev: ModelRev,
-        /// The document.
-        document: Arc<Document>,
-        /// Steps there are to undo, and to redo.
-        steps: (usize, usize),
+        /// The last change that's in it. A window that has made another
+        /// since is ahead of this, and waits for the answer to that one.
+        seq: u64,
+        /// The document, its rev and what there is to undo.
+        now: Timeline,
     },
     /// Hand to the IO thread: write the recovery sidecar.
     Autosave {
@@ -195,6 +181,8 @@ struct Doing {
 /// The coordinator's state.
 pub struct Coordinator {
     timeline: Timeline,
+    /// The number of the last change.
+    seq: u64,
     now_ms: u64,
     last_autosave_ms: u64,
     autosaved_rev: ModelRev,
@@ -224,6 +212,7 @@ impl Coordinator {
         let rev = timeline.rev();
         Self {
             timeline,
+            seq: 0,
             now_ms: 0,
             last_autosave_ms: 0,
             autosaved_rev: rev,
@@ -333,12 +322,6 @@ impl Coordinator {
         }
     }
 
-    fn after_commit(&mut self, mut out: Vec<Update>) -> Vec<Update> {
-        out.push(self.committed());
-        out.extend(self.schedule());
-        out
-    }
-
     /// The current rev.
     pub fn rev(&self) -> ModelRev {
         self.timeline.rev()
@@ -351,27 +334,33 @@ impl Coordinator {
 
     fn committed(&self) -> Update {
         Update::Committed {
-            rev: self.timeline.rev(),
-            document: Arc::new(self.timeline.document().clone()),
-            steps: self.timeline.depth(),
+            seq: self.seq,
+            now: self.timeline.clone(),
         }
     }
 
     /// Handles one message. Panics are caught by [`Coordinator::handle_guarded`].
     fn handle(&mut self, msg: Msg) -> Vec<Update> {
         match msg {
-            Msg::Edit { seq, edit, gesture } => {
-                if self.safe_mode {
-                    return vec![Update::EditAck(EditAck {
-                        seq,
-                        outcome: EditOutcome::SafeMode,
-                    })];
+            Msg::Change { seq, change } => {
+                self.seq = seq;
+                let was = self.rev();
+                let checks = matches!(change, Change::Ack { .. } | Change::Unack(_));
+                let outcome = if self.safe_mode && !checks {
+                    EditOutcome::SafeMode
+                } else {
+                    let outcome = self.timeline.change(&change);
+                    if let Change::Edit { gesture, .. } = change {
+                        self.dragging = gesture;
+                    }
+                    outcome
+                };
+                let ack = Update::EditAck(EditAck { seq, outcome });
+                let mut out = vec![ack, self.committed()];
+                if self.rev() != was {
+                    out.extend(self.schedule());
                 }
-                let ack = self.timeline.edit(seq, &edit, gesture);
-                let applied = matches!(ack.outcome, EditOutcome::Applied(_));
-                self.dragging = gesture;
-                let out = vec![Update::EditAck(ack)];
-                if applied { self.after_commit(out) } else { out }
+                out
             }
             Msg::GestureEnd(g) => {
                 self.timeline.gesture_end(g);
@@ -391,17 +380,10 @@ impl Coordinator {
                 self.safe_mode = false;
                 self.panics.clear();
                 self.dragging = gesture;
-                self.after_commit(Vec::new())
+                let mut out = vec![self.committed()];
+                out.extend(self.schedule());
+                out
             }
-            Msg::Undo | Msg::Redo if self.safe_mode => Vec::new(),
-            Msg::Undo => match self.timeline.undo() {
-                Some(_) => self.after_commit(Vec::new()),
-                None => Vec::new(),
-            },
-            Msg::Redo => match self.timeline.redo() {
-                Some(_) => self.after_commit(Vec::new()),
-                None => Vec::new(),
-            },
             Msg::SetProfiles(p) => {
                 // What was worked out for the last wood has its limits and
                 // its kerf: nothing to export as this one's.
@@ -435,17 +417,6 @@ impl Coordinator {
                 offcuts,
                 woods,
             } => self.export_sheets(stock, copies, &offcuts, &woods),
-            Msg::Ack { issue, at } => {
-                self.timeline.ack(issue, at);
-                vec![self.committed()]
-            }
-            Msg::Unack(issue) => {
-                if self.timeline.unack(&issue) {
-                    vec![self.committed()]
-                } else {
-                    Vec::new()
-                }
-            }
             Msg::Save => vec![Update::Save {
                 rev: self.rev(),
                 document: Arc::new(self.timeline.document().clone()),
@@ -536,11 +507,11 @@ impl Coordinator {
         }
     }
 
-    /// Handles one message with panic recovery: rolls back, acks a failed edit,
-    /// posts a toast, and enters safe mode after repeated panics.
+    /// Handles one message with panic recovery: rolls back, acks a failed
+    /// change, posts a toast, and enters safe mode after repeated panics.
     pub fn handle_guarded(&mut self, msg: Msg) -> Vec<Update> {
         let seq = match &msg {
-            Msg::Edit { seq, .. } => Some(*seq),
+            Msg::Change { seq, .. } => Some(*seq),
             _ => None,
         };
         let snapshot = self.timeline.clone();
@@ -567,6 +538,7 @@ impl Coordinator {
                         seq,
                         outcome: EditOutcome::Failed,
                     }));
+                    out.push(self.committed());
                 }
                 out.push(Update::Toast(
                     "Something went wrong with that change, so it wasn't made.".to_owned(),
@@ -617,7 +589,9 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ll_model::edit::Edit;
     use ll_model::ids::{BandId, LayerId};
+    use ll_model::issue::IssueId;
     use ll_model::project::{History, ParamKey, ParamValue, Project};
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -631,17 +605,35 @@ mod tests {
         }
     }
 
+    /// The change numbered `seq`.
+    fn change(seq: u64, change: Change) -> Msg {
+        Msg::Change { seq, change }
+    }
+
     fn folds(seq: u64, n: i64) -> Msg {
-        Msg::Edit {
+        let edit = Edit::SetParam {
+            layer: LayerId::new(1),
+            band: BandId::new(11),
+            key: ParamKey("folds".into()),
+            value: ParamValue::Int(n),
+        };
+        change(
             seq,
-            edit: Edit::SetParam {
-                layer: LayerId::new(1),
-                band: BandId::new(11),
-                key: ParamKey("folds".into()),
-                value: ParamValue::Int(n),
+            Change::Edit {
+                edit,
+                gesture: None,
             },
-            gesture: None,
-        }
+        )
+    }
+
+    fn ack(seq: u64, issue: IssueId) -> Msg {
+        change(
+            seq,
+            Change::Ack {
+                issue,
+                at: "t".into(),
+            },
+        )
     }
 
     fn quiet_panics<T>(f: impl FnOnce() -> T) -> T {
@@ -663,14 +655,18 @@ mod tests {
                 outcome: EditOutcome::Applied(_)
             })
         ));
-        assert!(matches!(&out[1], Update::Committed { .. }));
+        assert!(matches!(&out[1], Update::Committed { seq: 1, .. }));
+        // Nothing came of this one, and it's answered all the same.
         let out = c.handle_guarded(folds(2, 16));
         assert!(matches!(
             &out[..],
-            [Update::EditAck(EditAck {
-                seq: 2,
-                outcome: EditOutcome::NoOp
-            })]
+            [
+                Update::EditAck(EditAck {
+                    seq: 2,
+                    outcome: EditOutcome::NoOp
+                }),
+                Update::Committed { seq: 2, .. }
+            ]
         ));
     }
 
@@ -691,10 +687,13 @@ mod tests {
         let out = c.handle_guarded(folds(9, 20));
         assert!(matches!(
             &out[..],
-            [Update::EditAck(EditAck {
-                seq: 9,
-                outcome: EditOutcome::SafeMode
-            })]
+            [
+                Update::EditAck(EditAck {
+                    seq: 9,
+                    outcome: EditOutcome::SafeMode
+                }),
+                Update::Committed { seq: 9, now }
+            ] if now.rev() == rev
         ));
         assert!(
             matches!(&c.handle_guarded(Msg::Save)[..], [Update::Save { .. }]),
@@ -743,19 +742,75 @@ mod tests {
     fn acks_survive_undo_through_the_coordinator() {
         let mut c = Coordinator::new(doc());
         c.handle_guarded(folds(1, 13));
-        c.handle_guarded(Msg::Ack {
-            issue: IssueId([1; 32]),
-            at: "t".into(),
-        });
-        let out = c.handle_guarded(Msg::Undo);
-        let Some(Update::Committed {
-            document, steps, ..
-        }) = out.first()
-        else {
+        c.handle_guarded(ack(2, IssueId([1; 32])));
+        let out = c.handle_guarded(change(3, Change::Undo));
+        let Some(Update::Committed { now, .. }) = out.get(1) else {
             panic!("expected a commit")
         };
-        assert_eq!(*steps, (0, 1), "one step to redo, none to undo");
-        assert!(document.acks.contains_key(&IssueId([1; 32])));
+        assert_eq!(now.depth(), (0, 1), "one step to redo, none to undo");
+        assert!(now.document().acks.contains_key(&IssueId([1; 32])));
+    }
+
+    /// A window that makes every change in its own copy at once ends up with
+    /// the coordinator's document each time: the same project, checks, rev
+    /// and steps to undo.
+    #[test]
+    fn a_copy_that_makes_the_same_changes_is_the_same_document() {
+        use ll_model::rng::Rng;
+        let mut c = Coordinator::new(doc());
+        let mut copy = Timeline::new(doc());
+        let mut rng = Rng::new(5);
+        let (mut done, mut nothing) = (0, 0);
+        for seq in 1..=600 {
+            let edit = |edit: Edit, gesture: u64| Change::Edit {
+                edit,
+                gesture: (gesture > 0).then_some(GestureId(gesture)),
+            };
+            let n = i64::try_from(rng.below(5)).unwrap();
+            let issue = IssueId([u8::try_from(n).unwrap(); 32]);
+            let next = match rng.below(9) {
+                0 => Change::Undo,
+                1 => Change::Redo,
+                2 => Change::Ack {
+                    issue,
+                    at: "t".into(),
+                },
+                3 => Change::Unack(issue),
+                4 => edit(Edit::Shuffle { salt: seq }, 0),
+                // Not every layer it names is there.
+                5 => edit(
+                    Edit::RemoveLayer {
+                        layer: LayerId::new(u32::try_from(n).unwrap()),
+                    },
+                    0,
+                ),
+                // Some in a drag, a few after another.
+                k => {
+                    let edit_it = Edit::SetParam {
+                        layer: LayerId::new(1),
+                        band: BandId::new(11),
+                        key: ParamKey("folds".into()),
+                        value: ParamValue::Int(12 + n),
+                    };
+                    edit(edit_it, (k - 6) * (1 + seq / 7))
+                }
+            };
+            let outcome = copy.change(&next);
+            if matches!(outcome, EditOutcome::Applied(_)) {
+                done += 1;
+            } else {
+                nothing += 1;
+            }
+            let out = c.handle_guarded(change(seq, next));
+            let [Update::EditAck(ack), Update::Committed { seq: of, now }] = &out[..] else {
+                panic!("one answer: {out:?}")
+            };
+            assert_eq!((ack.seq, *of), (seq, seq));
+            assert_eq!(ack.outcome, outcome);
+            assert_eq!(now.document(), copy.document());
+            assert_eq!((now.rev(), now.depth()), (copy.rev(), copy.depth()));
+        }
+        assert!(done > 200 && nothing > 60, "{done} {nothing}");
     }
 
     struct Count(Arc<AtomicUsize>);
@@ -781,11 +836,11 @@ mod tests {
             );
         });
         tx_in.send(folds(1, 16)).unwrap();
-        tx_in.send(Msg::Undo).unwrap();
+        tx_in.send(change(2, Change::Undo)).unwrap();
         drop(tx_in);
         handle.join().unwrap();
         let updates: Vec<Update> = rx_out.try_iter().collect();
-        assert_eq!(updates.len(), 3, "{updates:?}");
+        assert_eq!(updates.len(), 4, "{updates:?}");
         assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 
@@ -841,16 +896,13 @@ mod tests {
     }
 
     fn band_width(seq: u64, mm: i32, gesture: Option<GestureId>) -> Msg {
-        Msg::Edit {
-            seq,
-            edit: Edit::SetParam {
-                layer: LayerId::new(2),
-                band: BandId::new(11),
-                key: ParamKey("band".into()),
-                value: ParamValue::Len(Um::new_checked(i64::from(mm) * 1000).unwrap()),
-            },
-            gesture,
-        }
+        let edit = Edit::SetParam {
+            layer: LayerId::new(2),
+            band: BandId::new(11),
+            key: ParamKey("band".into()),
+            value: ParamValue::Len(Um::new_checked(i64::from(mm) * 1000).unwrap()),
+        };
+        change(seq, Change::Edit { edit, gesture })
     }
 
     /// The revs and LODs published in `out`.
@@ -942,8 +994,9 @@ mod tests {
         let first = c.handle_guarded(open(15, 10, Some(g)));
         assert!(matches!(
             &first[0],
-            Update::Committed { rev: ModelRev(10), steps: (0, 0), document }
-                if document.project.piece == both_bands(15).project.piece
+            Update::Committed { now, .. }
+                if (now.rev(), now.depth()) == (ModelRev(10), (0, 0))
+                    && now.document().project.piece == both_bands(15).project.piece
         ));
         let out = drain(&mut c, first);
         assert_eq!(shown(&out), [(10, Lod::Coarse)]);
@@ -954,9 +1007,14 @@ mod tests {
         let out = c.handle_guarded(open(15, 11, None));
         assert_eq!(shown(&out), [(11, Lod::Full)]);
         assert!(c.take_jobs().is_empty());
-        assert!(c.handle_guarded(Msg::Undo).is_empty(), "nothing to undo");
+        let out = c.handle_guarded(change(2, Change::Undo));
+        let noop = EditOutcome::NoOp;
+        assert!(
+            matches!(&out[0], Update::EditAck(a) if a.outcome == noop) && out.len() == 2,
+            "nothing to undo"
+        );
         // A rev that's been used isn't given out again.
-        c.handle_guarded(band_width(2, 18, None));
+        c.handle_guarded(band_width(3, 18, None));
         c.handle_guarded(open(16, 11, None));
         assert_eq!(c.rev(), ModelRev(13));
     }
@@ -1037,7 +1095,7 @@ mod tests {
         assert!(!old.is_empty());
         // Undo returns to the evaluated design: every result is cached, so
         // nothing that was scheduled for the edit is demanded any more.
-        let out = c.handle_guarded(Msg::Undo);
+        let out = c.handle_guarded(change(2, Change::Undo));
         assert_eq!(evaluations(&out).len(), 1, "served from the cache");
         assert!(old.iter().all(|j| j.cancel.load(Ordering::Relaxed)));
         let mut out = Vec::new();
@@ -1056,10 +1114,7 @@ mod tests {
         c.handle_guarded(Msg::SetProfiles(profiles()));
         let jobs = c.take_jobs();
         // Ack changes nothing geometric; re-scheduling keeps the same demand.
-        c.handle_guarded(Msg::Ack {
-            issue: IssueId([2; 32]),
-            at: "t".into(),
-        });
+        c.handle_guarded(ack(1, IssueId([2; 32])));
         c.handle_guarded(Msg::Tick { now_ms: 1 });
         assert!(jobs.iter().all(|j| !j.cancel.load(Ordering::Relaxed)));
     }
@@ -1110,11 +1165,8 @@ mod tests {
             &c.handle_guarded(Msg::Export)[..],
             [Update::ExportBlocked(why)] if why == &vec![Blocked::Unacked(5)]
         ));
-        for issue in &e.issues {
-            c.handle_guarded(Msg::Ack {
-                issue: issue.id,
-                at: "t".into(),
-            });
+        for (seq, issue) in (1..).zip(&e.issues) {
+            c.handle_guarded(ack(seq, issue.id));
         }
         assert!(matches!(
             &c.handle_guarded(Msg::Export)[..],

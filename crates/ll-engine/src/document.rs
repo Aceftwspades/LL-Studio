@@ -4,9 +4,14 @@
 //! - **Every committed root gets a new, strictly increasing rev**, including
 //!   undo and redo; revs are never reused.
 //! - Edits sharing a gesture id coalesce into one undo step.
-//! - Every edit is acknowledged ([`EditAck`]), no-ops and rejections included.
+//! - Every change is acknowledged ([`EditAck`]), no-ops and rejections included.
 //! - Acks and history live in the `Document`, outside undo: Ctrl+Z never changes
 //!   checks; `ack`/`unack` are the only way.
+//! - There are two of these for one open piece. The coordinator's is the one
+//!   that counts. The window makes every [`Change`] in a copy at once, where
+//!   the next change builds on it, and the coordinator's answer takes the
+//!   copy's place: two changes in a row never undo each other, however long
+//!   the first one's answer takes.
 
 use ll_model::edit::{Applied, Edit, EditError, apply_since};
 use ll_model::ids::ModelRev;
@@ -22,10 +27,35 @@ pub const UNDO_CAP: usize = 200;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GestureId(pub u64);
 
-/// How an edit ended (sent to the UI as `EditAck`).
+/// A change to the document.
+#[derive(Clone, Debug)]
+pub enum Change {
+    /// An undoable edit.
+    Edit {
+        /// The edit.
+        edit: Edit,
+        /// The drag or typing gesture it's part of.
+        gesture: Option<GestureId>,
+    },
+    /// Undo one step.
+    Undo,
+    /// Redo one step.
+    Redo,
+    /// "Cut as is".
+    Ack {
+        /// The issue.
+        issue: IssueId,
+        /// Shell-supplied timestamp text.
+        at: String,
+    },
+    /// "Undo check".
+    Unack(IssueId),
+}
+
+/// How a change ended (sent to the UI as `EditAck`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditOutcome {
-    /// Committed as this rev.
+    /// It was made, and this is the rev now (a check keeps the rev).
     Applied(ModelRev),
     /// Nothing changed.
     NoOp,
@@ -37,18 +67,19 @@ pub enum EditOutcome {
     Failed,
 }
 
-/// The acknowledgement for one edit.
+/// The acknowledgement for one change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditAck {
-    /// The UI's edit sequence number.
+    /// The UI's number for the change.
     pub seq: u64,
     /// What happened.
     pub outcome: EditOutcome,
 }
 
-/// The document and its undo history. Cloning is cheap (≤ 200 `Arc`s), which
-/// the coordinator uses to roll back after a panic.
-#[derive(Clone)]
+/// The document and its undo history. Cloning is cheap (≤ 200 `Arc`s): the
+/// coordinator rolls back to a clone after a panic, and sends the window one
+/// after every change.
+#[derive(Clone, Debug)]
 pub struct Timeline {
     doc: Document,
     rev: ModelRev,
@@ -61,10 +92,15 @@ pub struct Timeline {
 impl Timeline {
     /// Starts from a loaded document at rev 1.
     pub fn new(doc: Document) -> Self {
+        Self::at(doc, ModelRev(1))
+    }
+
+    /// Starts from a document opened at `rev`, with nothing to undo.
+    pub fn at(doc: Document, rev: ModelRev) -> Self {
         Self {
             doc,
-            rev: ModelRev(1),
-            next_rev: 2,
+            rev,
+            next_rev: rev.0 + 1,
             past: VecDeque::new(),
             future: Vec::new(),
             open_gesture: None,
@@ -75,11 +111,7 @@ impl Timeline {
     /// (or the next one that's free: revs are never reused).
     pub fn open(&mut self, doc: Document, at: ModelRev) -> ModelRev {
         let rev = ModelRev(at.0.max(self.next_rev));
-        *self = Self {
-            rev,
-            next_rev: rev.0 + 1,
-            ..Self::new(doc)
-        };
+        *self = Self::at(doc, rev);
         rev
     }
 
@@ -112,14 +144,29 @@ impl Timeline {
         }
     }
 
+    /// Makes one change.
+    pub fn change(&mut self, change: &Change) -> EditOutcome {
+        let to = match change {
+            Change::Edit { edit, gesture } => return self.edit(edit, *gesture),
+            Change::Undo => self.undo(),
+            Change::Redo => self.redo(),
+            Change::Ack { issue, at } => {
+                self.ack(*issue, at.clone());
+                Some(self.rev)
+            }
+            Change::Unack(issue) => self.unack(issue).then_some(self.rev),
+        };
+        to.map_or(EditOutcome::NoOp, EditOutcome::Applied)
+    }
+
     /// Applies an edit. Edits with the same `gesture` as the open gesture
     /// coalesce into its undo step.
-    pub fn edit(&mut self, seq: u64, edit: &Edit, gesture: Option<GestureId>) -> EditAck {
+    pub fn edit(&mut self, edit: &Edit, gesture: Option<GestureId>) -> EditOutcome {
         let continuing = gesture.is_some() && gesture == self.open_gesture;
         // What the gesture began with, or what's there now.
         let began = self.past.back().filter(|_| continuing);
         let since = began.unwrap_or(&self.doc.project);
-        let outcome = match apply_since(since, &self.doc.project, edit) {
+        match apply_since(since, &self.doc.project, edit) {
             Err(e) => EditOutcome::Rejected(e),
             Ok(Applied::NoOp) => EditOutcome::NoOp,
             Ok(Applied::Changed(root)) => {
@@ -130,8 +177,7 @@ impl Timeline {
                 self.future.clear();
                 EditOutcome::Applied(self.commit_root(root))
             }
-        };
-        EditAck { seq, outcome }
+        }
     }
 
     /// Ends a gesture: the next edit starts a new undo step.
@@ -204,7 +250,7 @@ mod tests {
         let mut t = timeline();
         let mut revs = vec![t.rev()];
         for n in [13_i64, 14] {
-            if let EditOutcome::Applied(r) = t.edit(n.unsigned_abs(), &folds(n), None).outcome {
+            if let EditOutcome::Applied(r) = t.edit(&folds(n), None) {
                 revs.push(r);
             }
         }
@@ -233,7 +279,7 @@ mod tests {
             }
         };
         let mut t = timeline();
-        t.edit(1, &at(200), None);
+        t.edit(&at(200), None);
         let front = Arc::clone(t.document().project.piece.layers.last().unwrap());
         let hub = ParamKey("hub".into());
         let yours = Edit::SetParam {
@@ -242,14 +288,14 @@ mod tests {
             key: hub.clone(),
             value: ParamValue::Len(Um::new_checked(61_237).unwrap()),
         };
-        t.edit(2, &yours, None);
+        t.edit(&yours, None);
         let was = Arc::clone(&t.document().project);
         let g = GestureId(7);
         let sizes = (1..=20)
             .map(|k| 200 + 3 * k)
             .chain((0..20).rev().map(|k| 200 + 3 * k));
-        for (seq, mm) in (3..).zip(sizes) {
-            t.edit(seq, &at(mm), Some(g));
+        for mm in sizes {
+            t.edit(&at(mm), Some(g));
             let now = t.document().project.piece.layers.last().unwrap();
             // It goes along with the size, as the web's own hub does.
             let hub = now.bands[0].params[&hub].number().unwrap();
@@ -266,9 +312,9 @@ mod tests {
     fn a_gesture_is_one_undo_step() {
         let mut t = timeline();
         let g = GestureId(1);
-        for (seq, n) in [(1, 13), (2, 14), (3, 15)] {
+        for n in [13, 14, 15] {
             assert!(matches!(
-                t.edit(seq, &folds(n), Some(g)).outcome,
+                t.edit(&folds(n), Some(g)),
                 EditOutcome::Applied(_)
             ));
         }
@@ -281,37 +327,28 @@ mod tests {
     #[test]
     fn noops_and_rejections_are_acknowledged() {
         let mut t = timeline();
-        assert_eq!(
-            t.edit(7, &folds(12), None),
-            EditAck {
-                seq: 7,
-                outcome: EditOutcome::NoOp
-            }
-        );
+        assert_eq!(t.edit(&folds(12), None), EditOutcome::NoOp);
         let bad = Edit::RemoveLayer {
             layer: LayerId::new(42),
         };
-        assert!(matches!(
-            t.edit(8, &bad, None).outcome,
-            EditOutcome::Rejected(_)
-        ));
+        assert!(matches!(t.edit(&bad, None), EditOutcome::Rejected(_)));
         assert_eq!(t.depth(), (0, 0));
     }
 
     #[test]
     fn a_new_edit_clears_redo() {
         let mut t = timeline();
-        t.edit(1, &folds(13), None);
+        t.edit(&folds(13), None);
         t.undo();
         assert_eq!(t.depth(), (0, 1));
-        t.edit(2, &folds(20), None);
+        t.edit(&folds(20), None);
         assert_eq!(t.depth(), (1, 0));
     }
 
     #[test]
     fn undo_never_changes_checks() {
         let mut t = timeline();
-        t.edit(1, &folds(13), None);
+        t.edit(&folds(13), None);
         let issue = IssueId([3; 32]);
         t.ack(issue, "2026-11-22T10:00".into());
         t.undo();
@@ -327,7 +364,7 @@ mod tests {
     fn undo_is_capped() {
         let mut t = timeline();
         for n in 0..(UNDO_CAP as i64 + 25) {
-            t.edit(n.unsigned_abs(), &folds(100 + n), None);
+            t.edit(&folds(100 + n), None);
         }
         assert_eq!(t.depth().0, UNDO_CAP);
     }

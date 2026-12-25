@@ -10,7 +10,7 @@ use crate::io;
 use crate::theme::colors;
 use eframe::egui;
 use egui::{Align2, Area, Frame, Id, Label, Margin, Order, Rect, Sense, Ui, Vec2, pos2};
-use ll_engine::coordinator::Msg;
+use ll_engine::document::Change;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -174,13 +174,13 @@ impl App {
     /// Takes the last change back.
     pub(super) fn undo(&mut self) {
         self.notices.changed();
-        self.engine.send(Msg::Undo);
+        self.change(Change::Undo);
     }
 
     /// Makes the change that was taken back last again.
     pub(super) fn redo(&mut self) {
         self.notices.changed();
-        self.engine.send(Msg::Redo);
+        self.change(Change::Redo);
     }
 
     /// Draws the notices, the newest at the bottom, over everything else.

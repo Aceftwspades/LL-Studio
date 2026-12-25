@@ -146,17 +146,19 @@ fn escape_time(c: &mut Criterion) {
 }
 
 use ll_engine::coordinator::{Coordinator, Msg, Update};
+use ll_engine::document::Change;
 
 fn twist_edit(seq: u64, twist: i64) -> Msg {
-    Msg::Edit {
+    let edit = ll_model::edit::Edit::SetParam {
+        layer: LayerId::new(7),
+        band: BandId::new(106),
+        key: ParamKey("twist".into()),
+        value: ParamValue::Int(twist),
+    };
+    let gesture = None;
+    Msg::Change {
         seq,
-        edit: ll_model::edit::Edit::SetParam {
-            layer: LayerId::new(7),
-            band: BandId::new(106),
-            key: ParamKey("twist".into()),
-            value: ParamValue::Int(twist),
-        },
-        gesture: None,
+        change: Change::Edit { edit, gesture },
     }
 }
 
@@ -225,8 +227,8 @@ fn coordinator_messages(c: &mut Criterion) {
     drop(drain(&mut coord, first));
     g.bench_function("undo_redo_cached_7_layers", |b| {
         b.iter(|| {
-            let a = coord.handle_guarded(Msg::Undo);
-            let r = coord.handle_guarded(Msg::Redo);
+            let mut step = |change| coord.handle_guarded(Msg::Change { seq: 1, change });
+            let (a, r) = (step(Change::Undo), step(Change::Redo));
             assert!(
                 a.iter()
                     .chain(&r)

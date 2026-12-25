@@ -30,13 +30,16 @@ pub(crate) struct Engine {
     /// What's about an older one is about another piece: nothing for
     /// whoever has the engine now.
     since: ModelRev,
+    /// In the tests of a busy engine, what it hasn't got to yet.
+    #[cfg(test)]
+    held: std::cell::RefCell<Option<Vec<Msg>>>,
 }
 
 /// The rev an update is about.
 fn rev_of(u: &Update) -> Option<ModelRev> {
     match u {
-        Update::Committed { rev, .. }
-        | Update::Evaluated { rev, .. }
+        Update::Committed { now, .. } => Some(now.rev()),
+        Update::Evaluated { rev, .. }
         | Update::ExportedSheets { rev, .. }
         | Update::Save { rev, .. }
         | Update::Autosave { rev, .. } => Some(*rev),
@@ -83,6 +86,23 @@ impl Engine {
             rx,
             rev,
             since: rev,
+            #[cfg(test)]
+            held: std::cell::RefCell::default(),
+        }
+    }
+
+    /// Busy with something else until [`Engine::go_on`]: whatever it's sent
+    /// waits.
+    #[cfg(test)]
+    pub(crate) fn hold(&self) {
+        *self.held.borrow_mut() = Some(Vec::new());
+    }
+
+    /// Gets to everything it was sent since [`Engine::hold`].
+    #[cfg(test)]
+    pub(crate) fn go_on(&self) {
+        for msg in self.held.take().unwrap_or_default() {
+            self.send(msg);
         }
     }
 
@@ -112,6 +132,11 @@ impl Engine {
 
     /// Sends one message (a closed engine is ignored: the window is closing).
     pub(crate) fn send(&self, msg: Msg) {
+        #[cfg(test)]
+        if let Some(held) = self.held.borrow_mut().as_mut() {
+            held.push(msg);
+            return;
+        }
         let _ignored = self.tx.send(msg);
     }
 

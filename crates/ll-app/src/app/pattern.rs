@@ -198,12 +198,12 @@ impl App {
             let drawn = choice::others(&now, Leap::All, n, salt, wood);
             drawn.into_iter().find_map(|r| {
                 let (edit, piece) = self.remade(&r, keep)?;
-                let shows = piece.layers != self.doc.project.piece.layers;
+                let shows = piece.layers != self.newest().piece.layers;
                 shows.then_some((r, edit, piece))
             })
         });
         let Some((r, edit, piece)) = found else {
-            self.tell(if self.doc.project.piece.locks.is_empty() {
+            self.tell(if self.newest().piece.locks.is_empty() {
                 "What isn't locked under Pattern changes nothing here. Unlock more of it to shuffle."
             } else {
                 "Every layer that would change is locked. Unlock one under Layers to shuffle."
@@ -225,7 +225,7 @@ impl App {
             let these = bands.filter(|b| by_chance(&b.family));
             these.map(|b| b.seed).collect()
         };
-        let seeds = by_chance(&self.doc.project.piece);
+        let seeds = by_chance(&self.newest().piece);
         if seeds.is_empty() {
             let photo = self.recipe().is_some_and(|r| r.style == Style::Photo.id());
             self.tell(if photo {
@@ -236,7 +236,7 @@ impl App {
             return;
         }
         let edit = Edit::Shuffle { salt };
-        let after = match apply(&self.doc.project, &edit) {
+        let after = match apply(self.newest(), &edit) {
             Ok(Applied::Changed(p)) => by_chance(&p.piece),
             _ => seeds.clone(),
         };
@@ -310,6 +310,7 @@ mod tests {
     use crate::app::um;
     use egui::{Modifiers, Role};
     use egui_kittest::kittest::Queryable as _;
+    use ll_engine::key::Lod;
     use ll_model::project::{LockTarget, Project};
     use std::sync::Arc;
 
@@ -361,6 +362,49 @@ mod tests {
         click(&mut h, "The style's own");
         until(&mut h, "none", |a| a.doc.project.piece == was.piece);
         assert_eq!(chosen(&h, "cell"), None);
+    }
+
+    /// With the engine busy (an export takes it a moment, and a slow
+    /// computer longer), what's done shows at once and none of it is lost.
+    #[test]
+    fn changes_made_while_the_engine_is_busy_all_count() {
+        let mut h = open(Style::Lace);
+        let checked = |a: &App| {
+            let done = a
+                .eval
+                .as_ref()
+                .is_some_and(|e| (e.0, e.1) == (a.rev, Lod::Full));
+            done && a.eval.as_ref().unwrap().2.layers.len() == 3
+        };
+        until(&mut h, "checked", checked);
+        let was = project(&h);
+        h.state().engine.hold();
+        type_in(&mut h, "Cells", "14");
+        let cells = Some(ParamValue::Len(um(14_000)));
+        assert_eq!(chosen(&h, "cell"), cells, "shown at once");
+        assert_ne!(project(&h).piece.layers, was.piece.layers);
+        click(&mut h, "Lock Cells");
+        type_in(&mut h, "Lean", "50");
+        assert_eq!(project(&h).recipe.as_ref().unwrap().choices.len(), 2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(2);
+        assert_eq!(chosen(&h, "twist"), None, "undone at once too");
+        type_in(&mut h, "Size", "200");
+        h.state_mut().send_edit(Edit::Rename("For Leo".to_owned()));
+        h.run_steps(2);
+        let here = project(&h);
+        let r = here.recipe.as_ref().unwrap();
+        assert_eq!((r.size, r.choices.len()), (um(200_000), 1));
+        assert!(r.kept.contains("cell"));
+        assert_eq!(here.name, "For Leo");
+        assert_eq!(h.state().now.depth(), (4, 0));
+        assert_eq!(h.state().eval.as_ref().unwrap().0.0, 1, "still busy");
+        // Then the engine gets to it all, and comes to the same.
+        h.state().engine.go_on();
+        until(&mut h, "checked again", checked);
+        let now = project(&h);
+        assert!(here == now && !Arc::ptr_eq(&here, &now), "its answer");
+        assert_eq!(h.state().now.depth(), (4, 0));
     }
 
     #[test]

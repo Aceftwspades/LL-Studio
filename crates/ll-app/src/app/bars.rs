@@ -174,7 +174,7 @@ impl App {
         self.app_buttons(ui);
         let (undo, redo) = document::undo_words(ui.ctx());
         ui.separator();
-        let (back, forth) = self.steps;
+        let (back, forth) = self.now.depth();
         if ui
             .add_enabled(forth > 0, IconButton::new(Icon::ARROW_U_UP_RIGHT, "Redo"))
             .on_hover_text(redo)

@@ -10,7 +10,7 @@ use crate::{controls, io, theme};
 use eframe::egui;
 use egui::Vec2;
 use ll_engine::coordinator::{Msg, Update};
-use ll_engine::document::GestureId;
+use ll_engine::document::{GestureId, Timeline};
 use ll_engine::export::{NestedSheet, PartKind};
 use ll_engine::key::Lod;
 use ll_engine::pipeline::{Evaluation, ProfilesIn};
@@ -197,10 +197,15 @@ pub(crate) struct App {
     /// worked out again.
     profiles_number: u64,
     material: String,
+    /// The newest document: the engine's last answer, with every change made
+    /// here since on top (piece.rs). The next change builds on it.
+    now: Timeline,
+    /// The document this frame shows and its rev: the newest there was when
+    /// the frame began, so that all of a frame is about the same one.
     doc: Arc<Document>,
     rev: ModelRev,
-    /// Steps there are to undo, and to redo.
-    steps: (usize, usize),
+    /// `now` has moved on since.
+    behind: bool,
     /// The open piece's file, and what's known about saving it.
     work: document::Work,
     /// The window's egui context.
@@ -397,9 +402,10 @@ impl App {
                 .material
                 .clone()
                 .unwrap_or_else(|| DEFAULT_MATERIAL.to_owned()),
+            now: Timeline::at(doc.clone(), engine_rev),
             doc: Arc::new(doc),
             rev: engine_rev,
-            steps: (0, 0),
+            behind: false,
             work: document::Work::default(),
             ctx: ctx.clone(),
             want: None,
@@ -788,14 +794,11 @@ impl App {
         let mut checked = false;
         for u in self.engine.poll() {
             match u {
-                Update::Committed {
-                    rev,
-                    document,
-                    steps,
-                } => {
-                    self.rev = rev;
-                    self.doc = document;
-                    self.steps = steps;
+                // One that's behind what's been done here since is passed
+                // over: the answer to that is still to come.
+                Update::Committed { seq, now } if seq == self.seq => {
+                    self.now = now;
+                    self.behind = true;
                 }
                 Update::Evaluated {
                     rev,
@@ -810,14 +813,23 @@ impl App {
                     if newer {
                         self.eval = Some((rev, lod, evaluation));
                     }
-                    checked = (rev, lod) == (self.rev, Lod::Full);
+                    checked = (rev, lod) == (self.now.rev(), Lod::Full);
                 }
                 Update::ExportedSheets {
                     sheets,
                     glue_maps,
                     steps,
                     ..
-                } => self.write_sheets(&sheets, glue_maps, steps),
+                } => {
+                    // Written as what it was exported as: it may have been
+                    // changed since.
+                    let doc = self.work.exporting.take();
+                    let now = doc.map(|d| std::mem::replace(&mut self.doc, d));
+                    self.write_sheets(&sheets, glue_maps, steps);
+                    if let Some(now) = now {
+                        self.doc = now;
+                    }
+                }
                 Update::ExportBlocked(why)
                     if why.contains(&ll_engine::export::Blocked::NotFull) =>
                 {
@@ -850,8 +862,12 @@ impl App {
                     self.fail("Something keeps going wrong: save your work and restart LL Studio.");
                 }
                 Update::Autosave { document, .. } => self.autosave(&document),
-                Update::EditAck(_) | Update::Exported { .. } => {}
+                Update::Committed { .. } | Update::EditAck(_) | Update::Exported { .. } => {}
             }
+        }
+        if std::mem::take(&mut self.behind) {
+            self.doc = Arc::new(self.now.document().clone());
+            self.rev = self.now.rev();
         }
         if checked && std::mem::take(&mut self.work.export_waits) {
             self.export_sheets();
@@ -1007,6 +1023,7 @@ impl App {
             1
         };
         self.export_offcuts = io::offcuts_for(&self.material, self.thickness());
+        self.work.exporting = Some(Arc::new(self.now.document().clone()));
         self.engine.send(Msg::ExportSheets {
             stock: self.sheet(),
             copies,
