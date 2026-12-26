@@ -20,6 +20,7 @@
 //! Lengths are µm; an expression's y runs up, the piece's down.
 
 use crate::field::Grid;
+use crate::room::Room;
 use crate::sdf::Node;
 
 type P = (f64, f64);
@@ -177,13 +178,15 @@ fn turns(n: u32) -> Vec<P> {
 }
 
 impl Part {
-    /// `node`, `s` times its size, over a window of radius `r_max` µm.
-    pub(crate) fn of(node: &Node, r_max: f64) -> Self {
-        Self::scaled(node, r_max, 1.0)
+    /// `node` in a piece's window.
+    pub(crate) fn of(node: &Node, room: &Room) -> Self {
+        Self::scaled(node, room, 1.0)
     }
 
-    fn scaled(node: &Node, r_max: f64, s: f64) -> Self {
-        let of = |n: &Node| Self::scaled(n, r_max, s);
+    /// The same `s` times its size.
+    fn scaled(node: &Node, room: &Room, s: f64) -> Self {
+        let r_max = room.reach;
+        let of = |n: &Node| Self::scaled(n, room, s);
         let all = |v: &[Node]| v.iter().map(of).collect::<Vec<_>>();
         let pi = core::f64::consts::PI;
         match node {
@@ -230,7 +233,21 @@ impl Part {
                 placed(m, of(a))
             }
             Node::Turn(t, a) => placed(Motion::turned((libm::cos(*t), libm::sin(*t))), of(a)),
-            Node::Scale(k, a) => Self::scaled(a, r_max, s * k),
+            Node::Scale(k, a) => Self::scaled(a, room, s * k),
+            Node::Fit(r, a) => {
+                let (x, y) = room.at;
+                // The expression's y is up the piece.
+                let to = Motion {
+                    by: (-x, y),
+                    ..Motion::STILL
+                };
+                let a = Self::scaled(a, room, s * room.r / r);
+                if room.at == (0.0, 0.0) {
+                    a
+                } else {
+                    placed(to, a)
+                }
+            }
             Node::Mirror(a) => {
                 let flip = Motion {
                     x: (-1.0, 0.0),
@@ -852,7 +869,7 @@ mod tests {
                 .filter_map(|n| crate::folk::preset(n))
                 .map(|p| &*p.expression().leak()),
         ) {
-            let whole = Part::of(&parse(text).unwrap(), 100_000.0);
+            let whole = Part::of(&parse(text).unwrap(), &Room::round(100_000.0));
             for k in 0..600 {
                 let q = (
                     rng.range_f64(-100_000.0, 100_000.0),
@@ -921,7 +938,7 @@ mod tests {
             ("circle(200)", 0.0),
             ("move(300, 0, circle(20))", 0.0),
         ] {
-            let shape = Part::of(&parse(text).unwrap(), 70_000.0);
+            let shape = Part::of(&parse(text).unwrap(), &Room::round(70_000.0));
             // A step no node of which falls just on an outline.
             let (r, step) = (70_000.0, 397.31);
             let some = Sampled::new(&shape, level, r, step);

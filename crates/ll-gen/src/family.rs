@@ -1007,7 +1007,7 @@ fn drawn(
             let holes = crate::sdf::windows(
                 &shape,
                 f64::from(level),
-                f64::from(d / 2 - rim),
+                &crate::room::Room::of(outline, rim),
                 d,
                 wall,
                 ctx.min_gap,
@@ -1068,6 +1068,8 @@ fn drawn(
                 scaled(base.rim, d, 200_000).max(8_000),
                 (1_000, d / 2),
             )?;
+            // Cut at a level, or down to a share of the window.
+            let open = p.int("open", 0, (0, 900))?;
             let spec = crate::chladni::WaveSpec {
                 diameter: d,
                 rim,
@@ -1078,7 +1080,12 @@ fn drawn(
                     scaled(base.wavelength, d, 200_000).max(8_000),
                     (5_000, d),
                 )?,
-                level_milli: p.int("level", i64::from(base.level_milli), (-900, 900))?,
+                level_milli: if open > 0 {
+                    base.level_milli
+                } else {
+                    p.int("level", i64::from(base.level_milli), (-900, 900))?
+                },
+                open_milli: open,
                 turn_mdeg: p.int("turn", 0, (-360_000, 360_000))?,
                 wall: p.len("wall", base.wall, (500, 20_000))?,
                 corner: p.len("corner", base.corner, (0, 20_000))?,

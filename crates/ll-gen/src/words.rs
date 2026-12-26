@@ -429,6 +429,11 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
         ("interference", "spread") => w("Drops sit at", "From the middle", Length),
         ("interference", "wavelength") => w("Wavelength", "From crest to crest", Length),
         ("interference", "level") => w("Threshold", "Higher: narrower holes", Percent),
+        ("interference", "open") => w(
+            "Opened",
+            "How much of the window the crests take (0: what's over the threshold)",
+            Percent,
+        ),
 
         ("maze", "rings") => w("Rings", "Of passages (0: a plain layer)", Count),
         ("maze", "centre") => w("Centre", "The open middle's radius", Length),

@@ -28,6 +28,7 @@
 
 use crate::field::{Grid, clear_of, region};
 use crate::lace::{circle, round};
+use crate::level::{Levels, spread};
 use crate::web::HOLE_MIN;
 use ll_core::arrange::faces::Face;
 use ll_core::arrange::{Opened, open_faces};
@@ -95,6 +96,9 @@ pub struct WaveSpec {
     pub wavelength: i32,
     /// The crest level the holes reach down to, thousandths (−900..900).
     pub level_milli: i32,
+    /// How much of the window the crests are cut down to, thousandths, in
+    /// place of a level (0: cut at `level_milli`).
+    pub open_milli: i32,
     /// Rotation, millidegrees.
     pub turn_mdeg: i32,
     /// Narrowest wall between holes.
@@ -116,6 +120,7 @@ impl WaveSpec {
             spread: 30_000,
             wavelength: 24_000,
             level_milli: 0,
+            open_milli: 0,
             turn_mdeg: 0,
             wall: 2_500,
             corner: 0,
@@ -321,6 +326,15 @@ pub fn chladni(
     Ok((hang(spec.diameter, spec.rim, spec.hang_hole), opened))
 }
 
+/// The level `t` of the waves from `src`, kept 0.03 clear of the field's
+/// saddle values inside radius `r` (PLAN §4: a level through a saddle
+/// pinches two crests together at a point).
+fn kept_clear(t: f64, src: &[(f64, f64)], lambda: f64, r: f64) -> f64 {
+    let rough = within(r, |x, y| wave_f(src, lambda, (x, y)));
+    let coarse = Grid::sample((-r, -r), (r, r), 1_000.0, rough);
+    clear_of(t, &coarse.saddles(), SADDLE_CLEAR)
+}
+
 /// Wave interference's holes: the hang hole and the opened crests (bars
 /// as [`chladni`]'s).
 pub fn interference(
@@ -333,12 +347,17 @@ pub fn interference(
     let step = grid_step(spec.wall, gap);
     let src = sources(spec);
     let lambda = f64::from(spec.wavelength.max(1_000));
-    let t = f64::from(spec.level_milli.clamp(-900, 900)) / 1000.0;
-    // Kept 0.03 clear of the field's saddle values (PLAN §4: a level
-    // through a saddle pinches two crests together at a point).
-    let rough = within(r, |x, y| wave_f(&src, lambda, (x, y)));
-    let coarse = Grid::sample((-r, -r), (r, r), 1_000.0, rough);
-    let t = clear_of(t, &coarse.saddles(), SADDLE_CLEAR);
+    let t = if spec.open_milli > 0 {
+        let crests = Levels::of(spread(r), |p| -wave_f(&src, lambda, p));
+        -crests.at(f64::from(spec.open_milli) / 1000.0)
+    } else {
+        kept_clear(
+            f64::from(spec.level_milli.clamp(-900, 900)) / 1000.0,
+            &src,
+            lambda,
+            r,
+        )
+    };
     // The crests {f ≥ t} are {t − f ≤ 0}. A wave's slope changes by no more
     // than (2π/λ)² per µm, and so does the mean of several.
     let f = within(r, |x, y| t - wave_f(&src, lambda, (x, y)));

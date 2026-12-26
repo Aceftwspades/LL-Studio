@@ -13,6 +13,7 @@ use crate::choice::{self, Choice, Chosen};
 use crate::family::scaled;
 use crate::flower::FlowerSpec;
 use crate::lace::round;
+use crate::room::Room;
 use ll_model::ids::{BandId, LayerId};
 use ll_model::project::{
     Assembly, Band, Form, Layer, LayerRole, MakeOptions, Outline, ParamKey, ParamValue, Piece,
@@ -907,29 +908,35 @@ pub(crate) fn chladni(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPla
     })
 }
 
+/// How much of the window a ripple stack opens on its deepest layer and at the
+/// front, thousandths: enough at the back for the holes to go through, and in
+/// front enough wood left between them.
+const RIPPLED: (f64, f64) = (200.0, 650.0);
+/// The shortest waves a ripple stack is made with, crest to crest, µm: shorter
+/// ones have no room for the steps between their layers.
+const RIPPLE: i32 = 18_000;
+
 /// A **ripple** stack (PLAN §4's wave interference on the iso-field stack,
 /// M3b): the same interference field from its point sources on every
-/// layer, each cutting the crests down to its own level, from 0.6 at the
-/// back (the crests' peaks) to 0 at the front (half the field), so the
-/// holes nest and the stack steps down into every crest like contour
-/// lines.
+/// layer, each cutting the crests further down than the one behind it, so
+/// the holes nest and the stack steps down into every crest like contour
+/// lines. Every layer opens as much more of the window as the last did
+/// ([`RIPPLED`]), so each shows, whatever the drops make of it.
 pub(crate) fn ripple(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
     let base = crate::chladni::WaveSpec::ripple_200();
     let (waves, spread) = (pick.number(&choice::WAVES), pick.number(&choice::SPREAD));
+    let wavelength = scaled(base.wavelength, d, 200_000).max(RIPPLE);
+    let (back, front) = RIPPLED;
     stack(n, |i| {
-        let level = round(600.0 * (1.0 - up(i, n)));
         let mut s = vec![
             ("sources", int(pick.number(&choice::DROPS))),
-            ("level", int(level)),
+            ("open", int(round(back + (front - back) * up(i, n)))),
+            ("wavelength", len(part(wavelength, waves).max(8_000))),
             rim(),
             wall(wood),
             hang(),
         ];
-        if waves != 1_000 {
-            let own = scaled(base.wavelength, d, 200_000).max(8_000);
-            s.push(("wavelength", len(part(own, waves).max(8_000))));
-        }
         if spread != 1_000 {
             s.push(("spread", len(part(scaled(base.spread, d, 200_000), spread))));
         }
@@ -937,24 +944,61 @@ pub(crate) fn ripple(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<L
     })
 }
 
+/// The share of its window that the front of a shape's tunnel leaves.
+const FRAME: f64 = 0.12;
+/// A tunnel's shape is shrunk rather than its steps made narrower than this,
+/// µm.
+const NARROW: f64 = 2_000.0;
+
+/// The level of the window over the back layer, and the step from each to the
+/// next, for a tunnel `n` layers deep: from the shape itself (0), `step` µm a
+/// step, while that leaves the front [`FRAME`]. Where it doesn't the steps
+/// are as wide as there's room for; under [`NARROW`] the shape is shrunk for
+/// them, to half its size at most.
+fn steps(of: &crate::level::Levels, n: u32, step: f64) -> (f64, f64) {
+    let many = f64::from(n.saturating_sub(2));
+    let front = (step * many).min(of.at(1.0 - FRAME));
+    let least = of.at(of.below(0.0).min(1.0 - FRAME) / 2.0);
+    let deepest = (front - step.min(NARROW) * many).max(least).min(0.0);
+    let step = if n > 2 {
+        (front - deepest) / many
+    } else {
+        step
+    };
+    (deepest, step)
+}
+
 /// A **shape** tunnel (PLAN §4's SDF graph and its iso-level windows, M3b):
-/// one shape (an expression, see [`crate::sdf`]; none for the default,
-/// scaled to the piece) on every layer, each window the shape grown by a
-/// step more than the one behind it, from the shape itself on the layer in
-/// front of the back; the back cuts the shape shrunk by a step. Separate
-/// parts at the back merge toward the front.
-pub(crate) fn shape(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+/// one shape (an expression, see [`crate::sdf`]; none for the default) on
+/// every layer, each window the shape grown by a step more than the one
+/// behind it, from the shape itself on the layer in front of the back; the
+/// back cuts the shape shrunk by a step. Separate parts at the back merge
+/// toward the front. [`steps`] says how wide the steps are.
+pub(crate) fn shape(
+    layers: u32,
+    outline: &Outline,
+    wood: Wood,
+    pick: Chosen<'_>,
+) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
+    let words = pick.name(&choice::SHAPE);
     // The style's own for words that draw nothing.
-    let expr = Some(pick.name(&choice::SHAPE))
-        .filter(|e| !e.trim().is_empty() && choice::SHAPE.problem(e).is_none());
-    let step = pick.number(&choice::SHAPE_STEP);
+    let words = Some(words.trim())
+        .filter(|e| !e.is_empty() && choice::SHAPE.problem(e).is_none())
+        .unwrap_or(crate::sdf::OWN);
+    let step = f64::from(pick.number(&choice::SHAPE_STEP));
+    let (deepest, step) = crate::sdf::parse(words).map_or((0.0, step), |shape| {
+        let levels = crate::sdf::levels(&shape, &Room::of(outline, MANDALA_RIM));
+        steps(&levels, n, step)
+    });
     stack(n, |i| {
-        let level = step * (i32::try_from(i).unwrap_or(0) - 1);
-        let mut s = vec![("level", len(level)), rim(), wall(wood), hang()];
-        if let Some(expr) = &expr {
-            s.push(("shape", text(expr.trim())));
-        }
+        let s = vec![
+            ("shape", text(words)),
+            ("level", len(round(deepest + step * (f64::from(i) - 1.0)))),
+            rim(),
+            wall(wood),
+            hang(),
+        ];
         ("shape", s, 0)
     })
 }
@@ -1821,7 +1865,10 @@ pub fn ripple_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, sources: u
 /// default), 5 mm a step.
 pub fn shape_piece(layers: u32, diameter: i32, gap: i32, wood: Wood, expr: Option<&str>) -> Piece {
     let made = one(&choice::SHAPE, text(expr.unwrap_or_default()));
-    piece_from(shape(layers, wood, Chosen(&made)), diameter, gap)
+    let round = Outline::Circle {
+        diameter: Um::new_checked(i64::from(diameter)).unwrap_or(Um::ZERO),
+    };
+    piece_from(shape(layers, &round, wood, Chosen(&made)), diameter, gap)
 }
 
 /// A folk paper-cut tunnel, the front grown 3 mm; none for an unknown
@@ -1998,8 +2045,8 @@ mod tests {
         );
         assert_eq!(int(&plan[0].1[0], "turn"), 80_000);
         let ripple = ripple(4, 200_000, Wood::PLY, Chosen::OWN);
-        let levels: Vec<i64> = ripple.iter().map(|(_, b)| int(&b[0], "level")).collect();
-        assert_eq!(levels, vec![600, 400, 200, 0]);
+        let open: Vec<i64> = ripple.iter().map(|(_, b)| int(&b[0], "open")).collect();
+        assert_eq!(open, vec![200, 350, 500, 650]);
         // The holes nest: each layer's inside the one in front.
         let outline = Outline::Circle {
             diameter: Um::new_checked(200_000).unwrap(),
@@ -2022,6 +2069,63 @@ mod tests {
                 "a deeper layer's holes reach past the ones in front"
             );
         }
+    }
+
+    #[test]
+    fn a_shapes_tunnel_has_room_for_all_its_steps() {
+        let round = |d: i32| Outline::Circle {
+            diameter: Um::new_checked(i64::from(d)).unwrap(),
+        };
+        let levels = |n: u32, d: i32, words: &str| -> Vec<i64> {
+            let made = one(&choice::SHAPE, text(words));
+            shape(n, &round(d), Wood::PLY, Chosen(&made))
+                .iter()
+                .map(|(_, b)| match b[0].params.get(&ParamKey("level".into())) {
+                    Some(ParamValue::Len(v)) => v.get().into(),
+                    _ => i64::MAX,
+                })
+                .collect()
+        };
+        // From the shape itself, 5 mm a step.
+        assert_eq!(levels(4, 200_000, ""), [-5_000, 0, 5_000, 10_000]);
+        let choice::Of::Words(own, _) = choice::SHAPE.of else {
+            unreachable!()
+        };
+        for (words, name) in own {
+            let words = if words.is_empty() {
+                crate::sdf::OWN
+            } else {
+                words
+            };
+            let shape = crate::sdf::parse(words).unwrap();
+            let mut shares = Vec::new();
+            for d in [120_000, 200_000, 290_000] {
+                let of = crate::sdf::levels(&shape, &Room::of(&round(d), MANDALA_RIM));
+                shares.push(of.below(0.0));
+                for n in 2..=9 {
+                    let l = levels(n, d, words);
+                    let step = l[1] - l[0];
+                    let what = format!("{name}, {n} layers, {d}: {l:?}");
+                    assert!(
+                        l.windows(2).all(|w| (w[1] - w[0] - step).abs() <= 1),
+                        "{what}"
+                    );
+                    assert!(step >= 1_400, "{what}");
+                    #[expect(clippy::cast_precision_loss, reason = "a length in µm")]
+                    let open = of.below(l[l.len() - 1] as f64);
+                    assert!(open < 1.0 - FRAME + 0.005, "{what}: {open}");
+                }
+            }
+            // As much of the window at every size.
+            assert!(
+                shares.iter().all(|s| (s - shares[1]).abs() < 0.005),
+                "{name}: {shares:?}"
+            );
+        }
+        // One of your own that's larger than the window is shrunk to where all
+        // of its steps are in it.
+        let l = levels(5, 120_000, "circle(60)");
+        assert!(l[4] < -20_000 && l[4] - l[3] >= 1_900, "{l:?}");
     }
 
     #[test]

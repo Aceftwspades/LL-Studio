@@ -722,30 +722,40 @@ pub(crate) const SHAPE: Choice = Choice::new(
 );
 const SHAPES: Names = &[
     ("", "Six stars"),
-    ("star(8, 62, 30)", "Star"),
+    ("fit(82, star(8, 62, 30))", "Star"),
     (
-        "smooth(8, polar(5, move(34, 0, circle(20))), circle(26))",
+        "fit(82, move(0, -5, turn(45, smooth(4, box(56, 56), move(28, 0, circle(28)), \
+         move(0, 28, circle(28))))))",
+        "Heart",
+    ),
+    (
+        "fit(82, turn(90, smooth(8, polar(5, move(34, 0, circle(20))), circle(26))))",
         "Blossom",
     ),
-    ("polar(8, move(38, 0, box(44, 12, 6)))", "Snowflake"),
     (
-        "smooth(6, polar(3, move(26, 0, circle(24))), circle(12))",
+        "fit(82, turn(30, union(polygon(6, 22), polar(6, union(line(0, 0, 60, 0, 9), \
+         line(38, 0, 52, 18, 7), line(38, 0, 52, -18, 7))))))",
+        "Snowflake",
+    ),
+    (
+        "fit(82, turn(90, smooth(6, polar(3, move(26, 0, circle(24))), circle(12))))",
         "Trefoil",
     ),
     (
-        "subtract(circle(54), move(26, 0, circle(44)))",
+        "fit(82, subtract(circle(54), move(26, 0, circle(44))))",
         "Crescent moon",
     ),
     (
-        "union(polar(12, move(50, 0, box(16, 9, 2))), circle(46))",
+        "fit(82, union(polar(12, move(50, 0, box(16, 9, 2))), circle(46)))",
         "Gear",
     ),
-    ("polygon(6, 56)", "Hexagon"),
+    ("fit(82, polygon(6, 56))", "Hexagon"),
 ];
 pub(crate) const SHAPE_STEP: Choice = Choice::number(
     "step",
     "Steps",
-    "How much wider each window is than the one behind it, all round",
+    "How much wider each window is than the one behind it, all round, \
+     where there's room for it",
     Unit::Length,
     span(5_000, (1_500, 10_000), (3_000, 7_000, 1_000)),
 );

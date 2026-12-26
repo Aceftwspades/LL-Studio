@@ -13,6 +13,10 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Ripples and shape tunnels have their steps in other places (Ripples and Shape contours, `--style ripple` and `--style shape`; no stage bump): finish a piece you've begun with the files you have, or cut all its layers again.** Why, and what's new about them, is under Changed.
+  - **A saved project** is cut as before, until you change something under Design, or choose Shuffle or a variation. A shape you pick from the list then is scaled to the piece.
+  - **`ll-cli mandala`** draws the new steps straight away. A shape you write with `--shape` keeps its size in mm unless the piece has no room for its steps. `ll-cli ornament` cuts what it did.
+  - **Checked:** 492 pieces as the last version made them, in every style, round, as rectangles, backlit and in shapes of one's own, are cut line for line as they were.
 - **Eight styles have new patterns (rose windows, Art deco sunbursts, bokeh, region fills, quasicrystals, landscapes, and isohedral and hyperbolic tilings; `--style tracery`, `deco`, `bokeh`, `regionfill`, `quasicrystal`, `landscape`, `isohedral` and `hyperbolic`; no stage bump): don't mix layers of an old piece in one of these styles with new ones.** What's new, and why, is under Changed.
   - **A saved project** keeps the pattern it was made with, and is cut as before. It gets the new one when you change something under Design, or choose Shuffle or a variation. So if you've cut some of its layers, export the others before you do.
   - **`ll-cli mandala`** draws the new one straight away. If you've cut part of a piece from there, finish it with the files you have, or cut it all again.
@@ -1014,6 +1018,21 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - **Listing:** `ll-cli profiles` marks your profiles with `*`. A file it can't use is listed with the reason and skipped, never fatal: broken text, an id that doesn't match the file name, or one saved by a newer LL Studio.
 
 ### Changed
+- **You see every layer of ripples and shape tunnels, small pieces too.** On a 120 mm piece of six layers or more some didn't show at all: the deepest ripples had closed up, or the front of the tunnel had grown to a plain ring.
+  - **Ripples:** each layer opens evenly more of the window than the one behind it, from a fifth of it at the back to about two thirds in front, whatever the drops make of the waves. They used to be cut at even heights of the waves, and hardly any of the window is as high as the highest. On a layer, **Opened** says how much of the window it takes. And the waves are 18 mm from crest to crest at the least (before **Waves**), where a 120 mm piece had them 14 mm apart, with no room between two of them for the steps.
+  - **Shape contours:** the steps are as wide as **Steps** says while the front has room to leave about an eighth of its window as wood. Where it hasn't, the back is cut smaller than the shape, down to half its size, and only then do the steps get narrower. The Six stars on a 120 mm piece of nine layers go down in even steps of 1.7 mm. They had steps of 5 mm on the four deepest layers, and five plain rings in front of them.
+  - **What the layer you see least of shows,** in per cent of the window, on a piece in ply, before and now:
+
+    | Layers | Ripples, 120 mm | Ripples, 160 mm | Ripples, 260 mm | Shape contours, 120 mm | Shape contours, 160 mm | Shape contours, 260 mm |
+    |---|---|---|---|---|---|---|
+    | 5 | 3.5 → 18.7 | 14.7 → 14.4 | 11.3 → 16.8 | 0.8 → 17.8 | 14.9 → 17.9 | 16.9 → 17.2 |
+    | 7 | 0 → 9.5 | 9.3 → 9.1 | 5.4 → 9.9 | 0 → 10.4 | 0.1 → 10.4 | 10.7 → 10.5 |
+    | 9 | 0 → 8.3 | 5.9 → 6.7 | 4.2 → 7.7 | 0 → 7.1 | 0 → 7.2 | 6.9 → 7.2 |
+
+  - **In oak,** which needs walls 4.7 mm thick, the deepest layers of 120 mm ripples with six layers or more still show only 2 to 4 %. Checks tells you, as before.
+- **The shapes in the list fit the piece (Shape, under Pattern in Shape contours).** They were drawn for 200 mm and kept that size on every other, so on a small piece they ran out of the window: a 120 mm Hexagon was a plain ring, and a 290 mm Star had a wide plain border. Now they're scaled to the window. In a shape of your own, a heart say, they stand where there's most room inside its frame, as large as fits there.
+  - **Heart** is new, and **Snowflake** is another one: six arms with two branches each, round a hexagon. Its eight arms used to leave a loose middle that hung on one long bar. **Blossom** and **Trefoil** stand upright now, with one leaf at the top; they lay on their side.
+  - **In a shape you write yourself** a mm is still a mm. `fit(82, …)` round it makes it do as the listed ones do: it's drawn for a window 82 mm in radius, which is that of a 200 mm piece, and scaled from there (USER_GUIDE, section 2).
 - **Layers that are one pattern together change together** (rose windows, sunbursts, quasicrystals, region fills, isohedral and hyperbolic tilings, topographic reliefs and reaction–diffusion). Every layer of these is a step of one figure, so a setting changed on one of them alone left it out of line with the rest.
   - In the inspector, what's about the whole figure (its rim and bars, a relief's steps) now stands under **On all 4 layers in step**: change it there, and it changes on all of them at once, as you drag, in one undo step. The arrow that puts it back does the same. Above it is what's this layer's own: its place, its hang hole, and its walls where the figure doesn't go by them.
   - What's already under Pattern for the whole piece isn't there a second time: a rose window's Windows, Centre and Centre lobes, a tiling's Symmetry, the dice for another draw.

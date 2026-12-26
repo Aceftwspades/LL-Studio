@@ -497,10 +497,11 @@ impl Canon for ComposeIn {
 /// Whether a layer reads the layer in front's S3 (its bridges hide behind
 /// that wood): it has bands that bridge loose pieces
 /// ([`ll_gen::family::BRIDGED`]), and isn't a step of a nested tunnel. A
-/// tunnel's step has one band the same as the front's but for a level
-/// that opens the front wider (a shape's higher, a ripple's lower): its
-/// holes lie inside the front's, so the front's wood never covers them and
-/// waiting for it would only slow the layers down.
+/// tunnel's step has one band the same as the front's but for the setting
+/// that opens the front wider (a shape's level higher, a ripple's lower, or
+/// more of the window opened): its holes lie inside the front's, so the
+/// front's wood never covers them and waiting for it would only slow the
+/// layers down.
 fn reads_front(bands: &[Arc<Band>], front: &[Arc<Band>]) -> bool {
     // An engrave texture is kept to what the layer in front leaves in view.
     if bands.iter().any(|b| b.family == "texture") {
@@ -518,25 +519,33 @@ fn reads_front(bands: &[Arc<Band>], front: &[Arc<Band>]) -> bool {
     let ([b], [f]) = (bands, front) else {
         return true;
     };
-    let level = ll_model::project::ParamKey("level".to_owned());
+    let steps: &[&str] = match b.family.as_str() {
+        "shape" => &["level"],
+        "interference" => &["level", "open"],
+        _ => return true,
+    };
     let without = |x: &Band| {
         let mut p = x.params.clone();
-        p.remove(&level);
+        p.retain(|k, _| !steps.contains(&k.0.as_str()));
         p
     };
     if b.family != f.family || without(b) != without(f) {
         return true;
     }
-    let at = |x: &Band| match x.params.get(&level) {
-        Some(ll_model::project::ParamValue::Int(v)) => Some(*v),
-        Some(ll_model::project::ParamValue::Len(v)) => Some(i64::from(v.get())),
-        _ => None,
+    let at = |x: &Band, key: &str| {
+        let key = ll_model::project::ParamKey(key.to_owned());
+        match x.params.get(&key) {
+            Some(ll_model::project::ParamValue::Int(v)) => *v,
+            Some(ll_model::project::ParamValue::Len(v)) => i64::from(v.get()),
+            _ => 0,
+        }
     };
-    let (lb, lf) = (at(b).unwrap_or(0), at(f).unwrap_or(0));
-    match b.family.as_str() {
-        "shape" => lf < lb,
-        "interference" => lf > lb,
-        _ => true,
+    match (at(b, "open"), at(f, "open")) {
+        (0, 0) if b.family == "shape" => at(f, "level") < at(b, "level"),
+        (0, 0) => at(f, "level") > at(b, "level"),
+        // One cut at a level and one by its share: which is wider?
+        (0, _) | (_, 0) => true,
+        (behind, front) => front < behind,
     }
 }
 
@@ -2861,7 +2870,24 @@ pub(crate) mod tests {
         let (d, gap, wood) = (200_000, 6_000, Wood::PLY);
         // Ripples and shape tunnels open wider toward the front: nothing
         // behind can hide, so no layer waits.
-        assert_eq!(reads(&ripple_piece(5, d, gap, wood, 6)), [false; 4]);
+        let ripples = ripple_piece(5, d, gap, wood, 6);
+        assert_eq!(reads(&ripples), [false; 4]);
+        // As they do in a saved piece, whose ripples are cut at a level.
+        let mut levels = ripples.clone();
+        for (layer, level) in levels.layers.iter_mut().zip([600, 450, 300, 150, 0]) {
+            let band = Arc::make_mut(&mut Arc::make_mut(layer).bands[0]);
+            let key = |k: &str| ll_model::project::ParamKey(k.to_owned());
+            band.params.remove(&key("open"));
+            let level = ll_model::project::ParamValue::Int(level);
+            band.params.insert(key("level"), level);
+        }
+        assert_eq!(reads(&levels), [false; 4]);
+        // One of each beside the other: there's no telling which is wider.
+        levels.layers[2] = Arc::clone(&ripples.layers[2]);
+        assert_eq!(reads(&levels), [false, true, true, false]);
+        let mut turned = ripples;
+        turned.layers.reverse();
+        assert_eq!(reads(&turned), [true; 4]);
         let tunnel = shape_piece(5, d, gap, wood, None);
         assert_eq!(reads(&tunnel), [false; 4]);
         // Chladni layers are different figures: every one reads the front.
@@ -2906,7 +2932,7 @@ pub(crate) mod tests {
         let ripple = ripple_piece(2, 120_000, 6_000, Wood::PLY, 6);
         assert_eq!(
             back_key(&ripple),
-            back_key(&front(ripple.clone(), "level", -100))
+            back_key(&front(ripple.clone(), "open", 700))
         );
         assert_ne!(
             back_key(&ripple),

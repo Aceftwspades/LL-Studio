@@ -305,4 +305,7 @@ says why it matters and what to report. Remove an item once it's answered.
     expect, or whether they'd be better wider. Then make a Topographic relief
     of seven layers and drag Even steps under Pattern from 0 % (the same height
     apart, as on a map) to 100 % (every step as wide as the next): say where
-    you'd leave it. It comes at 60 %.
+    you'd leave it. It comes at 60 %. Last, make Ripples and Shape contours of
+    160 mm with seven layers, and go through the shapes in the list under
+    Pattern (Heart and Snowflake are new): say which you'd cut, and which one
+    you miss.

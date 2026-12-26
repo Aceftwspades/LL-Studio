@@ -1561,7 +1561,7 @@ const ROUGH: i32 = 100;
 /// `outline` with the points left out that hardly show ([`ROUGH`]). Some
 /// drawings have thousands, and where its curves are tighter than the frame is
 /// wide, finding the window among them takes a third of a second.
-fn rough(outline: &Outline) -> Outline {
+pub(crate) fn rough(outline: &Outline) -> Outline {
     let mut rough = outline.clone();
     if let Outline::Silhouette { points, .. } = &mut rough {
         let ring = points.iter().map(|&(x, y)| Point::new(x, y)).collect();

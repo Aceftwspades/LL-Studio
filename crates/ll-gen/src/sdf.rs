@@ -13,7 +13,9 @@
 //!   - placing: `move(x, y, a)`, `turn(deg, a)`, `scale(s, a)`,
 //!     `mirror(a)` (a and its mirror image), `polar(n, a)` (a repeated n
 //!     times round the centre), `grid(dx, dy, a)` (repeated on a lattice),
-//!     `twist(deg, a)` (turned `deg` more for every 10 mm out); a repeat
+//!     `twist(deg, a)` (turned `deg` more for every 10 mm out), `fit(r, a)`
+//!     (a as drawn for a window r mm in radius, scaled to the piece's and,
+//!     in a shape of one's own, put where there's most room); a repeat
 //!     unions each copy with its neighbours exactly, so copies may reach
 //!     into the next sector or cell;
 //!   - fields (scaled to read as distances near their level): `waves(k,
@@ -40,7 +42,9 @@
 
 use crate::field::region;
 use crate::lace::{circle, round};
+use crate::level::Levels;
 use crate::nearby::{Part, Sampled};
+use crate::room::Room;
 use crate::web::HOLE_MIN;
 use ll_core::bridge::{bridge_and_round, cut_back_thin};
 use ll_core::flatten::flatten;
@@ -49,6 +53,10 @@ use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
 /// The default shape, drawn for a 200 mm piece: six five-pointed stars
 /// round a disc, blended into it.
 pub const DEFAULT: &str = "smooth(6, polar(6, move(44, 0, star(5, 20, 9))), circle(24))";
+
+/// The same drawn for that piece's window, 82 mm in radius, and scaled to
+/// another's.
+pub const OWN: &str = "fit(82, smooth(6, polar(6, move(44, 0, star(5, 20, 9))), circle(24)))";
 
 /// The most vertices a layer's windows may have before they're thinned
 /// harder.
@@ -83,6 +91,8 @@ pub enum Node {
     Turn(f64, Box<Node>),
     /// Scaled.
     Scale(f64, Box<Node>),
+    /// Drawn for a window of this radius, and scaled to the one there is.
+    Fit(f64, Box<Node>),
     /// Mirrored left to right.
     Mirror(Box<Node>),
     /// Repeated n times round the centre.
@@ -321,6 +331,10 @@ fn build(name: &str, args: Vec<Arg>) -> Result<Node, ParseError> {
             want(1, 1, "(s, a)")?;
             Node::Scale(pos(nums[0], "s")?, one(&mut nodes))
         }
+        "fit" => {
+            want(1, 1, "(r, a): a as drawn for a window r mm in radius")?;
+            Node::Fit(um(pos(nums[0], "r")?), one(&mut nodes))
+        }
         "mirror" => {
             want(0, 1, "(a)")?;
             Node::Mirror(one(&mut nodes))
@@ -392,20 +406,26 @@ pub fn parse(text: &str) -> Result<Node, ParseError> {
 impl Node {
     /// f at `p` (µm, y up), with `r_max` the reach the fields scale to.
     pub(crate) fn eval(&self, p: (f64, f64), r_max: f64) -> f64 {
-        Part::of(self, r_max).eval(p)
+        Part::of(self, &Room::round(r_max)).eval(p)
     }
 }
 
-/// The windows {f ≤ `level`} inside radius `r_win`, cleaned (see the module
+/// How `shape`'s levels share the window of a piece.
+pub(crate) fn levels(shape: &Node, room: &Room) -> Levels {
+    let shape = Part::of(shape, room);
+    Levels::of(room.places(), |(x, y)| shape.eval((x, -y)))
+}
+
+/// The windows {f ≤ `level`} in a piece's window, cleaned (see the module
 /// notes). `level` is µm; `f` evaluates in the expression's frame (y up).
 #[expect(
     clippy::too_many_arguments,
     reason = "the field's level and the cutting rules"
 )]
-pub fn windows(
+pub(crate) fn windows(
     shape: &Node,
     level: f64,
-    r_win: f64,
+    room: &Room,
     diameter: i32,
     wall: i32,
     gap: i32,
@@ -413,7 +433,8 @@ pub fn windows(
     cover: Option<&[Shape]>,
 ) -> Result<Vec<Shape>, OpError> {
     let fine = (f64::from(wall.min(gap)) / 10.0).clamp(150.0, 400.0);
-    let field = Sampled::new(&Part::of(shape, r_win), level, r_win, fine);
+    let r_win = room.reach;
+    let field = Sampled::new(&Part::of(shape, room), level, r_win, fine);
     let loops = field.grid.loops(0.0, Some(&|x, y| field.at(x, y)));
     let mut simplify = f64::from(tol);
     let mut w = region(&loops, simplify)?;
@@ -450,6 +471,35 @@ mod tests {
     use super::*;
     use ll_core::compose::cut_holes;
     use ll_core::validate::{connectivity, min_gap, min_width};
+
+    #[test]
+    fn a_figure_is_fitted_to_its_window() {
+        let disc = parse("fit(82, circle(41))").unwrap();
+        // Half of any round window.
+        assert!(disc.eval((20_000.0, 0.0), 40_000.0).abs() < 1e-6);
+        assert!(disc.eval((0.0, 60_000.0), 120_000.0).abs() < 1e-6);
+        // In a shape of one's own it's in the middle of the largest circle.
+        let l = [
+            (-100, -100),
+            (0, -100),
+            (0, 0),
+            (100, 0),
+            (100, 100),
+            (-100, 100),
+        ];
+        let um = |v: i64| ll_model::units::Um::new_checked(v).unwrap();
+        let outline = ll_model::project::Outline::Silhouette {
+            w: um(200_000),
+            h: um(200_000),
+            frame: um(10_000),
+            points: std::sync::Arc::new(l.map(|(x, y)| (x * 1_000, y * 1_000)).to_vec()),
+            regions: std::sync::Arc::default(),
+        };
+        let room = Room::of(&outline, 10_000);
+        assert!(room.at.0 < -20_000.0 && room.at.1 > 20_000.0, "{room:?}");
+        let part = Part::of(&disc, &room);
+        assert!((part.eval((room.at.0, -room.at.1)) + room.r / 2.0).abs() < 1.0);
+    }
 
     #[test]
     fn expressions_parse_or_say_why() {
@@ -526,7 +576,17 @@ mod tests {
             parse("scale(0.6, smooth(6, polar(6, move(44, 0, star(5, 20, 9))), circle(24)))")
                 .unwrap();
         let outline = circle(0, 0, 120_000, true);
-        let w = windows(&shape, 5_000.0, 42_000.0, 120_000, 3_500, 2_500, 10, None).unwrap();
+        let w = windows(
+            &shape,
+            5_000.0,
+            &Room::round(42_000.0),
+            120_000,
+            3_500,
+            2_500,
+            10,
+            None,
+        )
+        .unwrap();
         let m = cut_holes(std::slice::from_ref(&outline), &[], 10, 2_500)
             .unwrap()
             .material;
@@ -562,7 +622,17 @@ mod tests {
             "{far}"
         );
         assert!(parse("julia(0.285, 0.01, 30)").is_err(), "dust is refused");
-        let w = windows(&n, 3_000.0, 88_000.0, 200_000, 2_500, 2_500, 10, None).unwrap();
+        let w = windows(
+            &n,
+            3_000.0,
+            &Room::round(88_000.0),
+            200_000,
+            2_500,
+            2_500,
+            10,
+            None,
+        )
+        .unwrap();
         assert!(!w.is_empty());
     }
 
@@ -572,7 +642,17 @@ mod tests {
         let outline = circle(0, 0, 200_000, true);
         let mut ahead: Option<Vec<Shape>> = None;
         for level in [9_000.0, 4_000.0, 0.0] {
-            let w = windows(&shape, level, 88_000.0, 200_000, 2_500, 2_500, 10, None).unwrap();
+            let w = windows(
+                &shape,
+                level,
+                &Room::round(88_000.0),
+                200_000,
+                2_500,
+                2_500,
+                10,
+                None,
+            )
+            .unwrap();
             assert!(!w.is_empty());
             let m = cut_holes(std::slice::from_ref(&outline), &[], 10, 2_500)
                 .unwrap()
@@ -595,7 +675,17 @@ mod tests {
         }
         // A ring makes an island of its middle: bridged back.
         let ring = parse("ring(8, circle(30))").unwrap();
-        let w = windows(&ring, 0.0, 88_000.0, 200_000, 2_500, 2_500, 10, None).unwrap();
+        let w = windows(
+            &ring,
+            0.0,
+            &Room::round(88_000.0),
+            200_000,
+            2_500,
+            2_500,
+            10,
+            None,
+        )
+        .unwrap();
         let m = cut_holes(std::slice::from_ref(&outline), &[], 10, 2_500)
             .unwrap()
             .material;

@@ -407,7 +407,7 @@ fn styled(
             .unwrap_or_else(|| recipe::lace(layers, d, wood, Chosen::OWN)),
         Style::Chladni => recipe::chladni(layers, wood, pick),
         Style::Ripple => recipe::ripple(layers, d, wood, pick),
-        Style::Shape => recipe::shape(layers, wood, pick),
+        Style::Shape => recipe::shape(layers, outline, wood, pick),
         Style::Folk => recipe::folk(layers, wood, pick),
         Style::Maze => recipe::maze(layers, d, wood, pick),
         Style::Quasicrystal => recipe::multigrid(layers, d, wood, pick),

@@ -96,7 +96,9 @@ USAGE:
                                         star(n,outer,inner), line(x1,y1,x2,y2,w); union(..),
                                         intersect(..), subtract(a,b), smooth(k,..), ring(w,a);
                                         move(x,y,a), turn(deg,a), scale(s,a), mirror(a),
-                                        polar(n,a), grid(dx,dy,a), twist(deg per 10 mm,a);
+                                        polar(n,a), grid(dx,dy,a), twist(deg per 10 mm,a),
+                                        fit(r,a) (drawn for a window r in radius, scaled to
+                                        the piece's);
                                         waves(k,spread,wavelength), chladni(n,m). e.g.
                                         'smooth(6, polar(6, move(44,0, star(5,20,9))), circle(24))'
                                         rosette --bands, innermost first: petals, zigzag, scallop,
