@@ -147,6 +147,8 @@ pub(crate) struct Options {
     pub(crate) sky: Option<ll_gen::recipe::Sky>,
     /// `--no-trees`: a landscape's ridges bare.
     pub(crate) no_trees: bool,
+    /// `--trees`: what trees stand on them otherwise.
+    pub(crate) trees: Option<ll_gen::landscape::Growth>,
     /// Glued flat (with registration pins) instead of spaced.
     pub(crate) glued: bool,
     /// Outline fence rings (glued).
@@ -330,6 +332,7 @@ impl Default for Options {
             seed: 1,
             sky: None,
             no_trees: false,
+            trees: None,
             folk: None,
             glued: false,
             fence: false,
@@ -539,7 +542,11 @@ fn drawn(o: &Options, wood: Wood) -> Piece {
                 faceted: o.faceted,
                 sky: sky(o),
                 lit: lit_sky(o).is_some(),
-                trees: !o.no_trees,
+                trees: if o.no_trees {
+                    None
+                } else {
+                    o.trees.or(ll_gen::landscape::Growth::named("firs"))
+                },
                 seed: o.seed,
             },
         )
@@ -2085,6 +2092,14 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                         .ok_or("--sky must be sun, rings, moon or empty")?,
                 );
             }
+            "--trees" => {
+                o.trees = Some(
+                    val.and_then(|v| ll_gen::landscape::Growth::named(v))
+                        .ok_or(
+                            "--trees must be firs, forest, broadleaf, cypresses, mixed or plain",
+                        )?,
+                );
+            }
             "--seed" => {
                 o.seed = val
                     .and_then(|v| v.parse().ok())
@@ -2492,11 +2507,15 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     if o.landscape && o.finish.is_none() {
         o.finish = Some("ombre".to_owned());
     }
-    if !o.landscape && (o.faceted || o.sky.is_some() || o.no_trees || o.seed != 1) {
+    let scene = o.faceted || o.sky.is_some() || o.trees.is_some() || o.no_trees;
+    if !o.landscape && (scene || o.seed != 1) {
         return Err(
-            "--faceted, --sky, --no-sun, --no-trees and --seed go with --style landscape"
+            "--faceted, --sky, --no-sun, --trees, --no-trees and --seed go with --style landscape"
                 .to_owned(),
         );
+    }
+    if o.trees.is_some() && o.no_trees {
+        return Err("--trees and --no-trees don't go together".to_owned());
     }
     let framed = o.import_opts.frame == ll_engine::byo::Frame::Border;
     if o.import.is_none() && framed {

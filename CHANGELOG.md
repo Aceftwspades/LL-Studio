@@ -332,6 +332,20 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 - **Arc fitting fix (finalize stage 1→2): regenerate any `ll-cli ornament` file made before this change, and don't cut the old one.** The arc fitter checked that each fitted arc passed through the polyline's points, but not what it did *between* them. Where points bunched at the ends of a stretch, it could fit a small arc that bulged outward. On the default ornament this left visible 1–1.5 mm bumps near the petal tips and many arcs 0.02–0.1 mm off. Each arc is now also checked against every edge it replaces: it must stay within 0.02 mm of the edge, or 2 × the 0.01 mm fitting tolerance. The ornament is now 412 segments with 143 arcs, up from 275; the extra segments are short straight lines where an arc wouldn't fit closely enough.
 
 ### Added
+- **Real trees stand on a landscape's hills (Trees, under Pattern; `--trees` on the command line).** They were plain triangles.
+  - **Firs** is how a landscape comes now: boughs in two to five tiers, the more the taller the tree, and no two alike. They stand close together in groups of up to five.
+  - **Forest:** smaller firs all along the ridges, with a clearing round the cabin.
+  - **Broadleaf:** round crowns with a bumpy edge, on trunks as wide as they need to be to hold them. Each stands on fairly level ground and clear of the next, so the air under the crowns stays open.
+  - **Cypresses:** slender ones in rows, as someone planted them.
+  - **Firs and broadleaf** by turns.
+  - **The ridges behind have trees too,** the nearer half of them, smaller the farther they are, on pieces of 160 mm and more. That gives a scene much of its depth.
+  - **Small pieces have trees as well.** Under 150 mm hardly any pine was tall enough to be cut. Now the trees are larger beside the hills there.
+  - **Rocks** lie where the ground is level, on pieces of 190 mm and more, and **the cabin** has eaves and a chimney. Nothing stands right beside it any more, and trees no longer grow out of the steep sides of a round frame.
+  - **All of it is drawn for a laser:** no gap finer than the wood can have, and round where a point would char away. In walnut or oak, a tree too small for their thicker walls is left off; the rest of the scene stays as it is.
+  - **Shuffle and Variations** give you other trees too. Lock Trees to keep the ones you have. **Life** still turns off trees, cabin, birds and all, and stays as you say.
+  - **Under a ridge's own settings** are how many groups of trees it has, what kind and how tall, and the same for the rocks, the cabin's width and its chimney. Try twelve groups of broadleaf trees.
+  - **A landscape you've saved keeps its plain pines** until you change something under Design. They're still there as "Plain points" (Kind of tree, under a ridge; `--trees plain`).
+  - **Checked:** 9,600 landscapes in ply, basswood, walnut and oak, round, as rectangles, in an egg and in a heart, from 120 to 290 mm, with two to nine layers, every sky and every kind of tree, by day and lit from behind. None has an error, and no hole or wall is too small for its wood. In six of them (forests of 120 mm with eight layers, in walnut and oak) one ridge hardly shows, and Checks says so.
 - **Landscapes have four skies to choose from (Sky, under Pattern; `--sky` on the command line).** The sky was plain wood with a small round hole for a sun, or without it. Now it's as much of the scene as the hills.
   - **Sun with rings** is how a landscape comes now. The sun sets where the hills dip, about a quarter of it behind them, and the sky goes down to it in rings, each cut through a layer of its own: one ring with three to five layers, two with six to eight, three with nine. They're all equally wide, at least as wide as the sun's radius (half of it when the piece is lit from behind, where the sun is larger), and every one shows past the hills and the frame. Where a small piece hasn't the room for so many, there are fewer. The rings take the place of ridges, so the piece has as many layers as you ask for.
   - **Sun** is the sun alone, in one layer of sky.

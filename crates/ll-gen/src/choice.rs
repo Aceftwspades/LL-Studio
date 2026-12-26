@@ -1016,13 +1016,26 @@ pub(crate) const SKY: Choice = Choice::new(
         ("empty", "Empty"),
     ]),
 );
-pub(crate) const TREES: Choice = Choice::new(
+pub(crate) const LIFE: Choice = Choice::new(
     "trees",
     "Life",
-    "Pines, a cabin and birds",
+    "Trees, rocks, a cabin and birds",
     Of::Name(&[("trees", "Trees and birds"), ("none", "None")]),
 )
 .stays();
+pub(crate) const TREES: Choice = Choice::new(
+    "kind",
+    "Trees",
+    "On the nearest ridges",
+    Of::Name(&[
+        ("firs", "Firs"),
+        ("forest", "Forest"),
+        ("broadleaf", "Broadleaf"),
+        ("cypresses", "Cypresses"),
+        ("mixed", "Firs and broadleaf"),
+    ]),
+)
+.when(When::Is("trees", &["trees"]));
 
 // Ornaments.
 pub(crate) const ORNAMENT_MOTIFS: Choice = Choice::new(
@@ -1094,7 +1107,7 @@ impl Style {
             Style::Kolam => &[KOLAM_DOTS, LOOPS, KOLAM_TURN, ROLL],
             Style::Topo => &[ROLL, EVEN_STEPS],
             Style::Lsystem => &[PLANT, PLANTS, REACH],
-            Style::Landscape => &[ROLL, RIDGES, SKY, TREES],
+            Style::Landscape => &[ROLL, RIDGES, SKY, LIFE, TREES],
             Style::Vortex => &[VORTEX_SIDES, VORTEX_STEP, VORTEX_WINDOW, BACK],
             Style::Aligned => &[ALIGNED_SPOKES, ALIGNED_RINGS, ALIGNED_WINDOW],
             Style::Ornament => &[ORNAMENT_MOTIFS, ORNAMENT_FOLDS],

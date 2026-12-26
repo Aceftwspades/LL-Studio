@@ -273,7 +273,7 @@ impl Style {
             Style::Shape => "One shape's outline, growing step by step toward the front.",
             Style::Folk => "Petals and dots, as in Polish paper-cuts, opening toward the front.",
             Style::Landscape => {
-                "A sun and birds over mountains and hills, stained darker toward the front."
+                "A sun and birds over mountains and wooded hills, stained darker toward the front."
             }
             Style::Maze => "Round mazes one behind another, the coarse one in front.",
             Style::Quasicrystal => {

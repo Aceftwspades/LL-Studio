@@ -317,3 +317,10 @@ says why it matters and what to report. Remove an item once it's answered.
     target, whether the stars are too many or too small, and whether the birds
     look like birds. Try nine layers too (three rings), and Variations. If you
     cut one: 130 mm with four layers takes one sheet.
+41. **Trees for landscapes (M7).** Make a New piece in Landscape, 260 mm with
+    seven layers, and go through Trees under Pattern: firs, forest, broadleaf,
+    cypresses, and both. Say which you'd hang, whether the forest is too much
+    of it, and whether the rocks read as rocks. Look at a small one too (130 mm
+    with four layers takes one sheet). If you cut one, look at the trunks and at
+    the tips of the firs: whether anything charred away or broke when you
+    lifted it off the bed.

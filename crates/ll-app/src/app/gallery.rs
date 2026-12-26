@@ -110,7 +110,7 @@ const fn also(style: Style) -> &'static str {
         Style::OpArt => "optical checker illusion chess",
         Style::Bokeh => "halftone dots light lamp",
         Style::Shape => "formula heart star outline",
-        Style::Landscape => "mountain sea sun forest bird scene",
+        Style::Landscape => "mountain sun moon star forest tree fir bird scene",
         Style::Topo => "map island terrain height contour",
         Style::Photo => "picture portrait face dog cat",
     }

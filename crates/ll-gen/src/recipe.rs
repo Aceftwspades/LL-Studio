@@ -13,6 +13,7 @@ use crate::choice::{self, Choice, Chosen};
 use crate::family::scaled;
 use crate::flower::FlowerSpec;
 use crate::lace::round;
+use crate::landscape::Growth;
 use crate::room::Room;
 use ll_model::ids::{BandId, LayerId};
 use ll_model::project::{
@@ -1519,8 +1520,9 @@ pub struct Scene {
     pub sky: Sky,
     /// Light comes through that from behind, so it's larger.
     pub lit: bool,
-    /// Pines on the nearest ridges, in odd groups.
-    pub trees: bool,
+    /// The trees on the nearest ridges, with rocks and a cabin beside them, and
+    /// birds by day; `None` for bare hills and nothing in the air.
+    pub trees: Option<Growth>,
     /// The skylines' and trees' seed.
     pub seed: u64,
 }
@@ -1537,7 +1539,9 @@ impl Scene {
             faceted: pick.name(&choice::RIDGES) == "faceted",
             sky: Sky::named(&pick.name(&choice::SKY)).unwrap_or(Sky::Rings),
             lit: false,
-            trees: pick.name(&choice::TREES) == "trees",
+            trees: (pick.name(&choice::LIFE) == "trees")
+                .then(|| Growth::named(&pick.name(&choice::TREES)))
+                .flatten(),
             seed: pick.seed(0, 1),
         }
     }
@@ -1612,8 +1616,12 @@ pub fn landscape(layers: u32, outline: Outline, gap: i32, wood: Wood, scene: Sce
             ("faceted", int(s.faceted)),
             ("ridged", int(s.ridged)),
             ("trees", int(s.trees)),
+            ("kind", text(s.kind.name())),
             ("tree", len(s.tree)),
+            ("rocks", int(s.rocks)),
+            ("rock", len(s.rock)),
             ("cabin", len(s.cabin)),
+            ("chimney", int(s.chimney)),
             ("wall", len(s.wall)),
             ("whole", int(s.whole)),
         ];
@@ -1643,6 +1651,7 @@ fn heavens(
         seed,
         ..
     } = scene;
+    let birds = trees.is_some();
     // Room for any wood's walls and gaps.
     const WOOD: Wood = Wood {
         min_gap: 2_800,
@@ -1704,8 +1713,8 @@ fn heavens(
             ("star", len((height / 26).clamp(7_500, 10_000))),
             ("star_y", int(low)),
         ]);
-    } else if trees {
-        // Birds, if the scene has life in it: 3 or 5.
+    } else if birds {
+        // If the scene has life in it: 3 or 5.
         let flock = crate::landscape::Flock {
             count: if seed % 2 == 0 { 3 } else { 5 },
             size: (height * 12 / 100).max(crate::landscape::BIRD),
@@ -2183,19 +2192,16 @@ mod tests {
     }
 
     #[test]
-    fn a_landscapes_sky_is_the_same_in_every_wood() {
+    fn a_landscape_is_the_same_in_every_wood() {
         // A layer of another wood is taken from the scene made for that.
         let of = |outline: &Outline, wood: Wood, scene: Scene| {
-            let (mut sky, layers) = sky_of(&landscape(6, outline.clone(), 6_000, wood, scene));
-            let walls: Vec<_> = sky
-                .iter_mut()
-                .map(|s| s.remove(&ParamKey("wall".into())))
-                .collect();
-            assert!(
-                walls.iter().all(|w| *w == Some(len(wood.wall))),
-                "{walls:?}"
-            );
-            (sky, layers)
+            let p = landscape(6, outline.clone(), 6_000, wood, scene);
+            let all = p.layers.iter().map(|l| {
+                let mut s = l.bands[0].params.clone();
+                assert_eq!(s.remove(&ParamKey("wall".into())), Some(len(wood.wall)));
+                s
+            });
+            all.collect::<Vec<_>>()
         };
         for (outline, sky) in frames(180_000)
             .iter()
@@ -2203,10 +2209,11 @@ mod tests {
         {
             for (lit, seed) in [(false, 1), (true, 2), (false, 3)] {
                 let scene = Scene {
+                    faceted: false,
                     sky,
                     lit,
+                    trees: Some(Growth::ALL[usize::try_from(seed).unwrap()].1),
                     seed,
-                    ..Scene::default()
                 };
                 let ply = of(outline, Wood::PLY, scene);
                 for wood in [Wood::of(2_200, 2_500, 1_500), Wood::of(2_500, 2_800, 1_800)] {

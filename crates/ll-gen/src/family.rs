@@ -1795,6 +1795,7 @@ fn drawn(
             })
         }
         "landscape" => {
+            use crate::landscape::Trees;
             let (_, h) = outline.size();
             // The back of a scene is its sky: a backdrop, with a sun or a
             // moon, stars and birds cut through it if asked. It can be a few
@@ -1810,6 +1811,29 @@ fn drawn(
                     ..BandHoles::default()
                 });
             }
+            // What stands on it first, then the ridge itself. What there's
+            // none of has no more to set.
+            let trees = p.count("trees", 0, (0, 12))?;
+            let tall = h / 6;
+            let (kind, tree) = if trees > 0 {
+                let about = "must be firs, broadleaf, cypresses, mixed or plain";
+                // Plain for a project saved before there were any others.
+                (
+                    p.choice("kind", "plain", about, Trees::named)?,
+                    p.len("tree", tall, (0, h))?,
+                )
+            } else {
+                // (A cabin keeps clear of them even so.)
+                (Trees::Plain, p.given("tree", tall))
+            };
+            let rocks = p.count("rocks", 0, (0, 8))?;
+            let rock = if rocks > 0 {
+                p.len("rock", h / 14, (2_000, h / 4))?
+            } else {
+                0
+            };
+            let cabin = p.len("cabin", 0, (0, h / 3))?;
+            let chimney = cabin > 0 && p.count("chimney", 0, (0, 1))? == 1;
             let spec = crate::landscape::Spec {
                 rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, h / 3))?,
                 horizon: p.int("horizon", 500, (0, 1_000))?,
@@ -1823,9 +1847,13 @@ fn drawn(
                 ridged: p.count("ridged", 0, (0, 1))? == 1,
                 wall: p.len("wall", 2_500, (500, 20_000))?,
                 seed: band.seed,
-                trees: p.count("trees", 0, (0, 12))?,
-                tree: p.len("tree", h / 6, (0, h))?,
-                cabin: p.len("cabin", 0, (0, h / 3))?,
+                trees,
+                kind,
+                tree,
+                rocks,
+                rock,
+                cabin,
+                chimney,
                 whole: p.count("whole", 0, (0, 1))? == 1,
             };
             let sky = crate::landscape::sky(outline, &spec, ctx.min_gap, &ctx.grain, ctx.tol)

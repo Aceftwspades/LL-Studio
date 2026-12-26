@@ -13,6 +13,7 @@ use ll_core::hold::{Holding, weak};
 use ll_engine::key::Lod;
 use ll_engine::pipeline::{Evaluator, ProfilesIn};
 use ll_engine::streetmap::Drawn;
+use ll_gen::landscape::Growth;
 use ll_gen::recipe::{
     Wood, aligned_piece, apollonian_piece, guilloche_piece, islamic_piece, mandala_piece,
     rosette_piece, sunflower_piece, voronoi_piece, vortex_piece,
@@ -120,7 +121,12 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
                 sky: ll_gen::recipe::Sky::ALL
                     [(layers as usize + usize::try_from(diameter / 10_000).unwrap_or(0)) % 4],
                 lit: diameter / 40_000 % 2 == 1,
-                trees: true,
+                trees: Some(
+                    Growth::ALL[(2 * layers as usize
+                        + usize::try_from(diameter / 10_000).unwrap_or(0))
+                        % 6]
+                    .1,
+                ),
                 seed: u64::from(layers) * 1_000 + u64::try_from(diameter).unwrap_or(0),
             },
         ),
@@ -282,7 +288,9 @@ fn landscape_scenes_are_clean() {
                             faceted: k % 2 == 1,
                             sky,
                             lit: (k as u64 + seed) % 2 == 1,
-                            trees: true,
+                            trees: Some(
+                                Growth::ALL[(k + usize::try_from(seed).unwrap_or(0)) % 6].1,
+                            ),
                             seed,
                         },
                     );

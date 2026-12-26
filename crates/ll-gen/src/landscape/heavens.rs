@@ -567,8 +567,8 @@ impl Plan {
 
 #[cfg(test)]
 mod tests {
-    use super::super::plan;
-    use super::super::tests::{drawn, open_past, windows};
+    use super::super::tests::{drawn, kind_of, open_past, windows};
+    use super::super::{Growth, plan};
     use super::*;
     use ll_core::ops::total_area2;
 
@@ -634,7 +634,15 @@ mod tests {
             {
                 let of = format!("{rings} of {layers} layers, {:?}", outline.size());
                 let deep = u32::try_from(rings).unwrap();
-                let plan = plan(layers - deep, &outline, 18_000, 2_500, false, true, 5);
+                let plan = plan(
+                    layers - deep,
+                    &outline,
+                    18_000,
+                    2_500,
+                    false,
+                    Growth::named("firs"),
+                    5,
+                );
                 let focal = plan.layers[1].unwrap().focal;
                 let (r, down, ring) = plan
                     .ringed(focal, 4_700, rings, lit)
@@ -680,7 +688,15 @@ mod tests {
         let mut smaller = 0;
         for outline in outlines().iter().chain([&small]) {
             for seed in 1..=4 {
-                let plan = plan(4, outline, 18_000, 2_500, seed % 2 == 0, true, seed);
+                let plan = plan(
+                    4,
+                    outline,
+                    18_000,
+                    2_500,
+                    seed % 2 == 0,
+                    kind_of(seed),
+                    seed,
+                );
                 let focal = plan.layers[1].unwrap().focal;
                 let largest = crate::lace::round(3.2 * plan.sun_size());
                 let sizes = (0..8).map(|k| largest * (10 - k) / 10);
@@ -702,7 +718,7 @@ mod tests {
         // In a heart either lobe can be the wider one by a hair.
         let heart = heart();
         for seed in 1..=12 {
-            let plan = plan(5, &heart, 18_000, 2_500, false, true, seed);
+            let plan = plan(5, &heart, 18_000, 2_500, false, kind_of(seed), seed);
             let focal = plan.layers[1].unwrap().focal;
             let down = plan.sunset(focal, 11_000, 4_700);
             let sun = plan.sun(focal, down, 11_000, 4_700).unwrap();
@@ -745,7 +761,7 @@ mod tests {
     fn stars_and_birds_keep_a_wall_from_all_the_rest() {
         for outline in outlines() {
             let win = window(&outline, 18_000, 20).unwrap();
-            let plan = plan(5, &outline, 18_000, 2_500, false, true, 3);
+            let plan = plan(5, &outline, 18_000, 2_500, false, kind_of(3), 3);
             let (across, down) = plan.moonrise(333, 9_000, 4_700).unwrap();
             let moon = plan.sun(across, down, 9_000, 4_700).unwrap();
             let (count, low) = plan.starry(15_000.0);
@@ -803,7 +819,7 @@ mod tests {
     #[test]
     fn birds_and_stars_go_through_every_layer_of_a_sky() {
         for outline in outlines() {
-            let plan = plan(4, &outline, 18_000, 2_500, false, true, 5);
+            let plan = plan(4, &outline, 18_000, 2_500, false, kind_of(1), 5);
             let focal = plan.layers[1].unwrap().focal;
             let (r, down, ring) = plan.ringed(focal, 4_700, 2, false).unwrap();
             let sun = plan.sun(focal, down, r, 4_700).unwrap();
