@@ -866,12 +866,12 @@ pub(crate) const TIER: Choice = Choice::number(
 // Hyperbolic tilings.
 pub(crate) const TILES: Choice = Choice::new(
     "tiles",
-    "Front tiles",
+    "Tiles",
     "How many sides they have, and how many meet at a corner",
     Of::Name(&[
+        ("5,4", "Pentagons, four at a corner"),
         ("6,4", "Hexagons, four at a corner"),
         ("8,3", "Octagons, three at a corner"),
-        ("5,4", "Pentagons, four at a corner"),
         ("4,5", "Squares, five at a corner"),
         ("7,3", "Heptagons, three at a corner"),
         ("3,7", "Triangles, seven at a corner"),
@@ -879,14 +879,11 @@ pub(crate) const TILES: Choice = Choice::new(
         ("5,5", "Pentagons, five at a corner"),
     ]),
 );
-pub(crate) const TILES_BEHIND: Choice = Choice::new(
-    "behind",
-    "Behind them",
-    "What the other layers have",
-    Of::Name(&[
-        ("others", "Other tiles on every layer"),
-        ("same", "The same, turned"),
-    ]),
+pub(crate) const IN_THE_MIDDLE: Choice = Choice::new(
+    "middle",
+    "In the middle",
+    "What the tiles are round",
+    Of::Name(&[("tile", "A tile"), ("corner", "A corner")]),
 );
 
 // Leaf veins.
@@ -902,17 +899,19 @@ pub(crate) const VEIN_CELLS: Choice = cells(900, 1_600);
 // Isohedral tessellations.
 pub(crate) const SYMMETRY: Choice = Choice::new(
     "symmetry",
-    "Front tiles",
-    "How each tile becomes the next on the front layer; every layer behind it has another way",
+    "Symmetry",
+    "How each tile becomes the next",
     Of::Name(&[
+        ("p6", "Sixth turns (p6)"),
         ("p4", "Quarter turns (p4)"),
         ("p3", "Third turns (p3)"),
-        ("pgg", "Glides and half turns (pgg)"),
-        ("p6", "Sixth turns (p6)"),
         ("p2", "Half turns (p2)"),
-        ("cm", "Mirrors (cm)"),
         ("p31m", "Third turns, mirrored (p31m)"),
+        ("p4g", "Quarter turns, mirrored (p4g)"),
+        ("cm", "Mirrors (cm)"),
+        ("pgg", "Glides and half turns (pgg)"),
         ("pg", "Glides (pg)"),
+        ("p1", "Shifts (p1)"),
     ]),
 );
 pub(crate) const BEND: Choice = Choice::number(
@@ -1065,9 +1064,9 @@ impl Style {
             Style::Knot => &[LOBES, STRAND, KNOT_WINDOW],
             Style::Tracery => &[LIGHTS, FOILS, OCULUS],
             Style::Deco => &[RAYS, SUN, TIER],
-            Style::Hyperbolic => &[TILES, TILES_BEHIND],
+            Style::Hyperbolic => &[TILES, IN_THE_MIDDLE],
             Style::Growth => &[ROLL, VEINS, VEIN_CELLS],
-            Style::Isohedral => &[SYMMETRY, BEND, TILE_SIZE, ROLL],
+            Style::Isohedral => &[ROLL, SYMMETRY, BEND, TILE_SIZE],
             Style::RegionFill => &[ROLL, STRINGS, FILL_CELLS],
             Style::Kolam => &[KOLAM_DOTS, LOOPS, KOLAM_TURN, ROLL],
             Style::Topo => &[ROLL],
@@ -1486,6 +1485,7 @@ mod tests {
             Style::Reaction,
             Style::RegionFill,
             Style::Quasicrystal,
+            Style::Isohedral,
         ];
         for one in one_for_all {
             // The back may be plain wood.

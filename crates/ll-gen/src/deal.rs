@@ -3,7 +3,8 @@
 //! as much to show as the next, and parts side by side are on different ones.
 //!
 //! A few draws by chance, each bettered by moving one part at a time or
-//! swapping two for as long as that helps; the best of them is taken.
+//! swapping two for as long as that helps; one of the best of them is taken,
+//! by chance too, so that another roll is another draw where there's a choice.
 
 use ll_model::rng::Rng;
 
@@ -26,7 +27,11 @@ impl Part {
 }
 
 /// How many draws are tried.
-const DRAWS: u32 = 6;
+const DRAWS: u32 = 12;
+
+/// How much worse than the best of them a draw may be to be as good: about
+/// what it costs when one layer has a sixth less to show than it should.
+const NEARLY: f64 = 0.15;
 
 /// How many rounds of moves and swaps a draw is bettered for at most.
 const ROUNDS: u32 = 40;
@@ -35,23 +40,27 @@ const ROUNDS: u32 = 40;
 /// can be on none.
 pub(crate) fn deal(parts: &[Part], seed: u64) -> Vec<Option<usize>> {
     let mut rng = Rng::new(seed);
-    let mut best: (f64, Vec<Option<usize>>) = (f64::MIN, vec![None; parts.len()]);
+    let mut one_of = |n: usize| {
+        let most = u64::try_from(n).unwrap_or(1).max(1);
+        usize::try_from(rng.below(most)).unwrap_or(0)
+    };
+    let mut drawn: Vec<(f64, Vec<Option<usize>>)> = Vec::new();
     for _ in 0..DRAWS {
         let mut on: Vec<Option<usize>> = parts
             .iter()
             .map(|p| {
                 let can: Vec<usize> = (0..p.shows.len()).filter(|&l| p.fits(l)).collect();
-                let most = u64::try_from(can.len()).unwrap_or(1).max(1);
-                let k = usize::try_from(rng.below(most)).unwrap_or(0);
-                can.get(k).copied()
+                can.get(one_of(can.len())).copied()
             })
             .collect();
-        let score = better(parts, &mut on);
-        if score > best.0 {
-            best = (score, on);
-        }
+        drawn.push((better(parts, &mut on), on));
     }
-    best.1
+    let best = drawn.iter().map(|d| d.0).fold(f64::MIN, f64::max);
+    drawn.retain(|d| d.0 >= best - NEARLY);
+    // Each once, however often it was drawn.
+    drawn.sort_by(|a, b| a.1.cmp(&b.1));
+    drawn.dedup_by(|a, b| a.1 == b.1);
+    drawn.swap_remove(one_of(drawn.len())).1
 }
 
 /// Moves one part or swaps two until nothing gains by it; the score then.
@@ -177,10 +186,13 @@ mod tests {
             let most = shows.iter().copied().fold(0.0, f64::max);
             assert!(least > 0.45 * most, "{layers}: {shows:?}");
             assert!(on.windows(2).all(|w| w[0] != w[1]), "{layers}: {on:?}");
-            // The same roll deals the same, another one something else (but
-            // that two layers can only take turns).
+            // The same roll deals the same, another one something else, as far
+            // as there's a choice (two layers can only take turns).
             assert_eq!(deal(&parts, 7), on);
-            assert!(layers == 2 || deal(&parts, 8) != on);
+            let mut ways: Vec<Vec<Option<usize>>> = (0..20).map(|s| deal(&parts, s)).collect();
+            ways.sort();
+            ways.dedup();
+            assert!(ways.len() >= if layers == 2 { 2 } else { 10 }, "{ways:?}");
         }
     }
 

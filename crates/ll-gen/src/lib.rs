@@ -43,6 +43,7 @@ pub mod reaction;
 mod recent;
 pub mod recipe;
 pub mod regionfill;
+pub mod relief;
 pub mod rosette;
 pub mod sdf;
 mod sides;

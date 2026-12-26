@@ -14,7 +14,7 @@ use ll_gen::recipe::{Wood, mandala_piece};
 use ll_gen::style::Style;
 use ll_io::svg_layers::{self, Dpi, How};
 use ll_model::issue::{IssueCode, IssueId, Severity};
-use ll_model::project::{LayerRole, Piece};
+use ll_model::project::{LayerRole, Outline, Piece};
 use ll_model::words::count;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -459,6 +459,23 @@ fn drawn(o: &Options, wood: Wood) -> Piece {
     } else {
         o.rect.map_or(o.diameter, |(w, h, _)| w.min(h))
     };
+    let um = |v: i32| ll_model::units::Um::new_checked(i64::from(v)).unwrap_or_default();
+    // Its own outline, unless it's round.
+    let outline = if let Some((pts, w, h, frame)) = &o.silhouette {
+        Some(Outline::Silhouette {
+            w: um(*w),
+            h: um(*h),
+            frame: um(*frame),
+            points: std::sync::Arc::new(pts.clone()),
+            regions: std::sync::Arc::new(o.regions.clone()),
+        })
+    } else {
+        o.rect.map(|(w, h, r)| Outline::RoundedRect {
+            w: um(w),
+            h: um(h),
+            r: um(r),
+        })
+    };
     let photo = o
         .photo
         .as_deref()
@@ -508,15 +525,11 @@ fn drawn(o: &Options, wood: Wood) -> Piece {
     } else if o.maze {
         ll_gen::recipe::maze_piece(o.layers, d, gap, wood)
     } else if o.landscape {
-        let (w, h) = match (&o.silhouette, o.rect) {
-            (Some((_, w, h, _)), _) => (*w, *h),
-            (None, Some((w, h, _))) => (w, h),
-            (None, None) => (o.diameter, 0),
-        };
-        ll_gen::recipe::landscape_piece(
+        ll_gen::recipe::landscape(
             o.layers,
-            w,
-            h,
+            outline.clone().unwrap_or(Outline::Circle {
+                diameter: um(o.diameter),
+            }),
             gap,
             wood,
             ll_gen::recipe::Scene {
@@ -575,26 +588,9 @@ fn drawn(o: &Options, wood: Wood) -> Piece {
     if o.glued {
         p.assembly = ll_model::project::Assembly::Glued;
     }
-    if let Some((w, h, r)) = o.rect {
-        let um = |v: i32| ll_model::units::Um::new_checked(i64::from(v)).unwrap_or_default();
-        p.outline = ll_model::project::Outline::RoundedRect {
-            w: um(w),
-            h: um(h),
-            r: um(r),
-        };
+    if let Some(outline) = outline {
+        p.outline = outline;
         ll_gen::recipe::without_hang_holes(&mut p);
-    }
-    if let Some((pts, w, h, frame)) = &o.silhouette {
-        let um = |v: i32| ll_model::units::Um::new_checked(i64::from(v)).unwrap_or_default();
-        p.outline = ll_model::project::Outline::Silhouette {
-            w: um(*w),
-            h: um(*h),
-            frame: um(*frame),
-            points: std::sync::Arc::new(pts.clone()),
-            regions: std::sync::Arc::new(o.regions.clone()),
-        };
-        ll_gen::recipe::without_hang_holes(&mut p);
-        ll_gen::recipe::fit_sun(&mut p);
     }
     // Bring-your-own layers: the drawing's outline and layers, as drawn.
     if let Some((layers, _)) = &o.import

@@ -289,10 +289,12 @@ impl Style {
             }
             Style::Deco => "Fans and chevrons from the 1920s, spread like a sunburst.",
             Style::Hyperbolic => {
-                "A tiling whose pieces shrink toward the edge, endlessly many in one circle."
+                "Tiles that shrink toward the edge, endlessly many in one circle, each ring at its own depth."
             }
             Style::Growth => "Veins branching out to the edge, as in a leaf held up to the light.",
-            Style::Isohedral => "One curved tile that fits copies of itself without a gap.",
+            Style::Isohedral => {
+                "One curved tile that fits copies of itself without a gap, sunk to different depths."
+            }
             Style::RegionFill => {
                 "The piece split into parts, each with its own pattern at its own depth."
             }
@@ -367,13 +369,13 @@ fn scaled(r: &Recipe, size: i32) -> Option<Scaled> {
 }
 
 /// A style's piece: `layers` layers in a circle `d` µm across, as `made`
-/// chose; a landscape fills the whole piece, `scene` µm wide and high (round
-/// when the height is 0). `None` for a photo, which needs its picture.
+/// chose; a landscape fills the whole piece, `outline`. `None` for a photo,
+/// which needs its picture.
 fn styled(
     style: Style,
     layers: u32,
     d: i32,
-    scene: (i32, i32),
+    outline: &Outline,
     wood: Wood,
     made: &Choices,
 ) -> Option<Piece> {
@@ -418,9 +420,8 @@ fn styled(
         Style::Lsystem => recipe::lsystem(layers, wood, pick),
         Style::Ornament => return Some(recipe::ornament(d, wood, pick)),
         Style::Landscape => {
-            let (w, h) = scene;
             let scene = recipe::Scene::chosen(pick);
-            return Some(recipe::landscape_piece(layers, w, h, GAP, wood, scene));
+            return Some(recipe::landscape(layers, outline.clone(), GAP, wood, scene));
         }
         Style::Photo => return None,
     };
@@ -460,13 +461,8 @@ pub fn make(r: &Recipe, wood: Wood) -> Option<Piece> {
         let photo = crate::topo::Heights::decode(r.photo.as_deref()?)?;
         recipe::photo_piece(r.layers, size, GAP, wood, &photo)
     } else {
-        let scene = match &shape {
-            Some((_, w, h, _)) => (*w, *h),
-            None if r.rect => (d, size),
-            None => (size, 0),
-        };
-        let mut piece = styled(style, r.layers, d, scene, wood, &r.choices)?;
-        if let Some((points, w, h, regions)) = shape {
+        // Its own outline, unless it's round.
+        let outline = if let Some((points, w, h, regions)) = shape {
             // The frame hides the spacers on a layered piece (the
             // mandalas' rim).
             let frame = if style == Style::Ornament {
@@ -474,21 +470,27 @@ pub fn make(r: &Recipe, wood: Wood) -> Option<Piece> {
             } else {
                 recipe::MANDALA_RIM
             };
-            piece.outline = Outline::Silhouette {
+            Some(Outline::Silhouette {
                 w: um(w),
                 h: um(h),
                 frame: um(frame),
                 points: Arc::new(points),
                 regions: Arc::new(regions),
-            };
-            recipe::without_hang_holes(&mut piece);
-            recipe::fit_sun(&mut piece);
+            })
         } else if r.rect {
-            piece.outline = Outline::RoundedRect {
+            Some(Outline::RoundedRect {
                 w: um(d),
                 h: um(size),
                 r: um(CORNER),
-            };
+            })
+        } else {
+            None
+        };
+        let round = Outline::Circle { diameter: um(d) };
+        let within = outline.as_ref().unwrap_or(&round);
+        let mut piece = styled(style, r.layers, d, within, wood, &r.choices)?;
+        if let Some(outline) = outline {
+            piece.outline = outline;
             recipe::without_hang_holes(&mut piece);
         }
         piece

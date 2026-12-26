@@ -297,17 +297,17 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
         ("multigrid", "n") => w("Directions", "More: more points to the stars", Count),
         ("multigrid", "spacing") => w("Spacing", "Between the lines of one direction", Length),
         ("multigrid", "side") => w("Tile side", "All the tiles' sides are as long", Length),
-        ("multigrid", "levels") => w(
+        ("multigrid" | "isohedral" | "hyperbolic", "levels") => w(
             "Layers in step",
-            "That share their tiles, each going down to a layer of its own (0: this one has lines of its own)",
+            "That share their tiles, each going down to a layer of its own (0: this one has a pattern of its own)",
             Count,
         ),
-        ("multigrid", "level") => w(
+        ("multigrid" | "isohedral" | "hyperbolic", "level") => w(
             "This layer's place",
             "Among them: 1 is the one at the back",
             Count,
         ),
-        ("multigrid", "lit") => w(
+        ("multigrid" | "isohedral" | "hyperbolic", "lit") => w(
             "Let light through",
             "An opening in every tile's floor",
             Switch,
@@ -315,6 +315,7 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
 
         ("hyperbolic", "p") => w("Tile sides", "(0: a plain layer)", Count),
         ("hyperbolic", "q") => w("Tiles at a corner", "", Count),
+        ("hyperbolic", "middle") => w("Corner in the middle", "Rather than a tile", Switch),
 
         ("checker", "pitch") => w("Square size", "Before the bulge", Length),
         ("checker", "bulge") => w("Bulge", "How far the middle swells", Percent),
@@ -491,6 +492,7 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
         ("landscape", "sun_y") => w("Sun down", "From the top", Percent),
         ("landscape", "birds") => w("Birds", "", Count),
         ("landscape", "bird") => w("Bird size", "From wing tip to wing tip", Length),
+        ("landscape", "bird_y") => w("Birds down", "From the top (0: by the sun)", Percent),
         _ => None,
     }
 }

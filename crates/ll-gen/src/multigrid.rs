@@ -20,6 +20,7 @@
 use crate::deal::{Part, deal};
 use crate::lace::{circle, round};
 use crate::recent::Recent;
+use crate::relief::{Place, floors, step};
 use crate::web::{HOLE_MIN, between};
 use ll_core::arrange::faces::{Face, faces};
 use ll_core::arrange::snap::{Path, node};
@@ -28,7 +29,6 @@ use ll_core::flatten::flatten;
 use ll_core::geom::Point;
 use ll_core::ops::{Bool, OpError, Shape, boolean, total_area2};
 use ll_model::rng::Rng;
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -140,12 +140,8 @@ pub struct Tiles {
     pub wall: i32,
     /// Corner radius, µm.
     pub corner: i32,
-    /// How many of the layers that share the tiling are in front of this one.
-    pub behind: u32,
-    /// How many of them there are.
-    pub of: u32,
-    /// Light comes from behind: a tile's floor is a ledge round an opening.
-    pub lit: bool,
+    /// Its place among the layers that share the tiling.
+    pub place: Place,
     /// The roll of how deep the tiles go.
     pub seed: u64,
 }
@@ -175,21 +171,14 @@ type P = (f64, f64);
 /// A geometry failure.
 pub fn relief(spec: &Tiles, min_gap: i32, tol: i32) -> Result<Opened, OpError> {
     let r = spec.diameter / 2 - spec.rim;
-    let of = spec.of.max(1);
-    let behind = spec.behind.min(of - 1);
+    let of = spec.place.of.max(1);
     let tiles = TILINGS.get((r, spec.n, spec.side, of, spec.seed), || {
         tiling(r, spec.n, spec.side, of, spec.seed).map(Arc::new)
     })?;
     let mut all = Opened::default();
     for t in tiles.iter() {
-        if behind >= t.deep && !spec.lit {
+        let Some(come_in) = spec.place.come_in(t.deep, t.step) else {
             continue;
-        }
-        // Behind the ledge it's as open as in front, for light from the side.
-        let come_in = match behind.cmp(&t.deep) {
-            Ordering::Less => f64::from(behind) * t.step,
-            Ordering::Equal => f64::from(behind) * t.step + LEDGE,
-            Ordering::Greater => 0.0,
         };
         let inset = f64::from(spec.wall) / 2.0 + come_in;
         let face = std::slice::from_ref(&t.face);
@@ -200,10 +189,6 @@ pub fn relief(spec: &Tiles, min_gap: i32, tol: i32) -> Result<Opened, OpError> {
     }
     Ok(all)
 }
-
-/// How wide the ledge round a tile's opening is where light comes through
-/// it, µm.
-const LEDGE: f64 = 2_600.0;
 
 /// Tiles alike: the same angle, the same distance from the middle, and where
 /// they take turns, every other one.
@@ -294,29 +279,6 @@ fn tiling(r: i32, n: u32, side: i32, of: u32, seed: u64) -> Result<Vec<Tile>, Op
     Ok(out)
 }
 
-/// How much the layers behind the front one show, `of` in all, of `whole`
-/// µm² of tiles open on `deep` of them whose sides are `room` from their
-/// middles: a step round each and the floor. Nothing where there's no room.
-fn floors(room: f64, deep: u32, of: u32, whole: f64) -> Vec<f64> {
-    let step = step(room, deep);
-    let open = |behind: u32| {
-        let left = room - 1_250.0 - step * f64::from(behind);
-        whole * libm::pow(left.max(0.0) / room, 2.0)
-    };
-    if room < 1_250.0 + FLOOR {
-        return Vec::new();
-    }
-    let shown = |layer: u32| match layer.cmp(&deep) {
-        Ordering::Less => open(layer - 1) - open(layer),
-        Ordering::Equal => open(layer - 1),
-        Ordering::Greater => 0.0,
-    };
-    (1..=of).map(shown).collect()
-}
-
-/// How far a floor's edge is from its middle at the least, µm.
-const FLOOR: f64 = 2_600.0;
-
 /// Whether a tile with its middle at `p` is one of the odd ones of its ring,
 /// which is the same turned by 180°/n: every other one, two that mirror each
 /// other alike.
@@ -337,13 +299,6 @@ fn odd(p: P, n: u32) -> bool {
 fn inradius(n: u32, kind: u32, side: i32) -> f64 {
     let a = core::f64::consts::PI * f64::from(kind) / f64::from(n);
     f64::from(side) * libm::sin(a) / 2.0
-}
-
-/// How far a tile's walls come in on each layer, where it's open on `deep`
-/// of them and its sides are `room` from its middle: less in a narrow tile,
-/// so that its floor shows.
-fn step(room: f64, deep: u32) -> f64 {
-    ((room - 1_250.0 - FLOOR) / f64::from(deep.max(1))).clamp(0.0, 1_200.0)
 }
 
 /// Whether a tile of `a` has a side in common with one of `b`.
@@ -458,9 +413,11 @@ mod tests {
             side: 26_000,
             wall: 2_500,
             corner: 1_500,
-            behind,
-            of,
-            lit: false,
+            place: Place {
+                behind,
+                of,
+                lit: false,
+            },
             seed: 1,
         }
     }
@@ -508,10 +465,8 @@ mod tests {
             before = Some(open);
         }
         // Lit from behind, the last layer has an opening for nearly every one.
-        let lit = Tiles {
-            lit: true,
-            ..tiles(5, 4, 5)
-        };
+        let mut lit = tiles(5, 4, 5);
+        lit.place.lit = true;
         let all = relief(&tiles(5, 0, 5), 2_500, 10).map(|o| o.holes.len());
         let lit = relief(&lit, 2_500, 10).map(|o| o.holes.len());
         let (Ok(all), Ok(lit)) = (all, lit) else {

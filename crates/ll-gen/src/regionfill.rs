@@ -27,6 +27,7 @@
 use crate::deal::{Part, deal};
 use crate::family::Grain;
 use crate::recent::Recent;
+use crate::relief::Place;
 use ll_core::geom::Point;
 use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
 use std::cmp::Ordering;
@@ -88,18 +89,6 @@ pub struct Spec {
     /// Its place among the layers that share its regions; none if they're
     /// its own.
     pub place: Option<Place>,
-}
-
-/// Where a layer stands among those that share their regions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Place {
-    /// How many of them are in front of it.
-    pub behind: u32,
-    /// How many there are.
-    pub of: u32,
-    /// Light comes from behind: what's behind a pattern is open too, where
-    /// it would be plain wood.
-    pub lit: bool,
 }
 
 /// How far apart shared regions are before a layer's bar comes between

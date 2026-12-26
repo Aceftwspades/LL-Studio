@@ -22,11 +22,18 @@
 //! - **Cut clean:** each tile is shrunk by half a bar and cut out; the
 //!   shared clean-up ([`crate::tidy`]) closes narrow gaps and opens thin
 //!   necks (legs and tails cut back to the wood's width rule).
+//! - **In a stack** the layers share one tessellation, its tiles sunk to
+//!   different depths ([`crate::relief`]): those turned alike, and as many
+//!   repeats apart as there have to be, go down together, so the depths
+//!   repeat across the piece as a wallpaper's colours do.
 
 use crate::family::Grain;
+use crate::recent::Recent;
+use crate::relief::{Kin, Place, Sunk, glass, in_window, room, sink};
 use ll_core::geom::Point;
-use ll_core::ops::{Bool, OpError, Shape, boolean, offset};
-use std::collections::BTreeSet;
+use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// The tiling's kind, by its wallpaper group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +98,19 @@ impl Kind {
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.name() == s)
     }
+
+    /// How much a tile with edges 1 long covers.
+    #[must_use]
+    pub const fn area(self) -> f64 {
+        const SIN_60: f64 = 0.866_025_403_784_438_6;
+        match self {
+            Self::P1 | Self::P3 => 3.0 * SIN_60,
+            Self::P2 | Self::Pg | Self::Pgg | Self::P4 => 1.0,
+            Self::Cm => SIN_60,
+            Self::P31m | Self::P6 => SIN_60 / 2.0,
+            Self::P4g => 0.5,
+        }
+    }
 }
 
 /// A tessellation.
@@ -114,6 +134,9 @@ pub struct Spec {
     pub bar: i32,
     /// Wall, µm.
     pub wall: i32,
+    /// Its place among the layers that share its tiles; none if they're its
+    /// own.
+    pub place: Option<Place>,
 }
 
 type P = (f64, f64);
@@ -472,16 +495,25 @@ fn tile(kind: Kind, a: f64, bend: f64, seed: u64) -> (Vec<P>, Vec<Iso>) {
     (ring, maps)
 }
 
+/// The mean of a tile's corners.
+fn middle(ring: &[P]) -> P {
+    #[expect(clippy::cast_precision_loss, reason = "a few dozen corners")]
+    let m = ring.len().max(1) as f64;
+    ring.iter()
+        .fold((0.0, 0.0), |s, p| (s.0 + p.0 / m, s.1 + p.1 / m))
+}
+
+/// A place to a hundredth of a millimetre, to tell tiles apart by.
+fn key(p: P) -> (i64, i64) {
+    #[expect(clippy::cast_possible_truncation, reason = "µm/10 on a piece")]
+    let k = |v: f64| (v / 10.0).round() as i64;
+    (k(p.0), k(p.1))
+}
+
 /// Every copy of the tile whose centre lies within `reach` of the origin:
 /// grown outward from the first by the neighbour maps.
 fn copies(ring: &[P], maps: &[Iso], reach: f64, cap: usize) -> Vec<Iso> {
-    #[expect(clippy::cast_precision_loss, reason = "a few dozen corners")]
-    let m = ring.len().max(1) as f64;
-    let centre = ring
-        .iter()
-        .fold((0.0, 0.0), |s, p| (s.0 + p.0 / m, s.1 + p.1 / m));
-    #[expect(clippy::cast_possible_truncation, reason = "a key, µm/10")]
-    let key = |p: P| ((p.0 / 10.0).round() as i64, (p.1 / 10.0).round() as i64);
+    let centre = middle(ring);
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     let mut queue = std::collections::VecDeque::new();
@@ -509,39 +541,48 @@ fn copies(ring: &[P], maps: &[Iso], reach: f64, cap: usize) -> Vec<Iso> {
     out
 }
 
+/// The outline of the copy `g` of the tile, the whole tiling turned by
+/// `turn` millidegrees.
+fn placed(ring: &[P], g: &Iso, turn: i32) -> Result<Vec<Shape>, OpError> {
+    let turn = (f64::from(turn) / 1_000.0).to_radians();
+    let (ct, st) = (libm::cos(turn), libm::sin(turn));
+    #[expect(clippy::cast_possible_truncation, reason = "µm on a piece")]
+    let mut pts: Vec<Point> = ring
+        .iter()
+        .map(|&p| {
+            let (x, y) = g.at(p);
+            // y up to the piece's y down, turned.
+            let (x, y) = (x * ct - y * st, -(x * st + y * ct));
+            Point::new(x.round() as i32, y.round() as i32)
+        })
+        .collect();
+    pts.dedup();
+    if ll_core::flatten::area2(&pts) < 0 {
+        pts.reverse();
+    }
+    // Self-crossings (a strongly bent edge) settle into one outline.
+    boolean(&[vec![pts]], &[], Bool::Union)
+}
+
 /// The holes the tessellation cuts in its window.
 ///
 /// # Errors
 /// A geometry failure.
 pub fn holes(spec: &Spec, min_gap: i32, grain: &Grain, tol: i32) -> Result<Vec<Shape>, OpError> {
     let r = f64::from(spec.diameter / 2 - spec.rim);
-    let a = f64::from(spec.size.max(4 * spec.bar.max(spec.wall)));
-    let bend = f64::from(spec.bend.clamp(0, 300)) / 1_000.0;
-    let (ring, maps) = tile(spec.kind, a, bend, spec.seed);
-    let reach = r + 2.0 * a;
-    let turn = (f64::from(spec.turn) / 1_000.0).to_radians();
-    let (ct, st) = (libm::cos(turn), libm::sin(turn));
     let bar = spec.bar.max(spec.wall);
-    let mut glass = Vec::new();
-    for g in copies(&ring, &maps, reach, 20_000) {
-        #[expect(clippy::cast_possible_truncation, reason = "µm on a piece")]
-        let mut pts: Vec<Point> = ring
-            .iter()
-            .map(|&p| {
-                let (x, y) = g.at(p);
-                // y up to the piece's y down, turned.
-                let (x, y) = (x * ct - y * st, -(x * st + y * ct));
-                Point::new(x.round() as i32, y.round() as i32)
-            })
-            .collect();
-        pts.dedup();
-        if ll_core::flatten::area2(&pts) < 0 {
-            pts.reverse();
+    let glass = if let Some(place) = spec.place {
+        glass(&sunk(spec, place.of)?, place, bar, tol)?
+    } else {
+        let a = f64::from(spec.size.max(4 * bar));
+        let bend = f64::from(spec.bend.clamp(0, 300)) / 1_000.0;
+        let (ring, maps) = tile(spec.kind, a, bend, spec.seed);
+        let mut glass = Vec::new();
+        for g in copies(&ring, &maps, r + 2.0 * a, 20_000) {
+            glass.extend(offset(&placed(&ring, &g, spec.turn)?, -bar / 2, tol)?);
         }
-        // Self-crossings (a strongly bent edge) settle into one outline.
-        let tile = boolean(&[vec![pts]], &[], Bool::Union)?;
-        glass.extend(offset(&tile, -bar / 2, tol)?);
-    }
+        glass
+    };
     let window: Vec<Shape> = vec![crate::tidy::circle(r)];
     let stone = boolean(
         &window,
@@ -549,6 +590,122 @@ pub fn holes(spec: &Spec, min_gap: i32, grain: &Grain, tol: i32) -> Result<Vec<S
         Bool::Difference,
     )?;
     crate::tidy::holes(r, &stone, spec.wall, min_gap, grain, tol)
+}
+
+/// What a shared tessellation is made from: the diameter and the rim, the
+/// kind, the edge, its bend, the turn, the roll and the layers. (Not the
+/// bars: they're the wood's, and the layers may be of several.)
+type Of = ((i32, i32), Kind, i32, i32, i32, u64, u32);
+
+/// The tessellations asked for last: every layer of a piece needs the same.
+static TILINGS: Recent<Of, Result<Arc<Vec<Sunk>>, OpError>> = Recent::new(8);
+
+/// The tiles of the tessellation that `of` layers share, each with its depth.
+fn sunk(spec: &Spec, of: u32) -> Result<Arc<Vec<Sunk>>, OpError> {
+    let key = (
+        (spec.diameter, spec.rim),
+        spec.kind,
+        spec.size,
+        spec.bend,
+        spec.turn,
+        spec.seed,
+        of,
+    );
+    TILINGS.get(key, || tiles(spec, of).map(Arc::new))
+}
+
+/// What [`sunk`] keeps.
+fn tiles(spec: &Spec, of: u32) -> Result<Vec<Sunk>, OpError> {
+    let r = f64::from(spec.diameter / 2 - spec.rim);
+    let a = f64::from(spec.size.max(10_000));
+    let bend = f64::from(spec.bend.clamp(0, 300)) / 1_000.0;
+    let (ring, maps) = tile(spec.kind, a, bend, spec.seed);
+    let all = copies(&ring, &maps, r + 2.0 * a, 20_000);
+    let (kin, many) = alike(&all, of);
+    let Some(first) = all.first() else {
+        return Ok(Vec::new());
+    };
+    let first = placed(&ring, first, spec.turn)?;
+    let (whole, room) = (total_area2(&first), room(&first, a)?);
+    let mut kinds = vec![
+        Kin {
+            room,
+            ..Kin::default()
+        };
+        many
+    ];
+    let mut shown = Vec::new();
+    for (g, &k) in all.iter().zip(&kin) {
+        let left = in_window(&placed(&ring, g, spec.turn)?, r, whole)?;
+        shown.push(!left.is_empty());
+        kinds[k].shapes.extend(left);
+    }
+    // Who's beside whom, as far as they're to be seen.
+    let centre = middle(&ring);
+    let at: BTreeMap<(i64, i64), usize> = (all.iter().enumerate())
+        .filter(|(i, _)| shown[*i])
+        .map(|(i, g)| (key(g.at(centre)), kin[i]))
+        .collect();
+    for (i, g) in all.iter().enumerate().filter(|(i, _)| shown[*i]) {
+        for h in &maps {
+            if let Some(&k) = at.get(&key(g.then(h).at(centre)))
+                && k != kin[i]
+            {
+                kinds[kin[i]].beside.insert(k);
+            }
+        }
+    }
+    Ok(sink(kinds, of, spec.seed))
+}
+
+/// Which tiles are to go down together, by number, and how many kinds of
+/// them there are: tiles turned alike, a whole number of repeats of the
+/// pattern apart. Every repeat, if that's as many kinds as `of` layers can
+/// share evenly, or else every second or third.
+fn alike(tiles: &[Iso], of: u32) -> (Vec<usize>, usize) {
+    let way = |g: &Iso| [g.a, g.b, g.c, g.d].map(|v| crate::lace::round(1_000.0 * v));
+    // The first tile of each way.
+    let mut ways: Vec<([i32; 4], P)> = Vec::new();
+    for g in tiles {
+        if !ways.iter().any(|(w, _)| *w == way(g)) {
+            ways.push((way(g), g.t));
+        }
+    }
+    let cross = |u: P, v: P| u.0 * v.1 - u.1 * v.0;
+    let long = |u: P| libm::hypot(u.0, u.1);
+    // The two shortest shifts that carry the tiling onto itself.
+    let mut shifts: Vec<P> = tiles
+        .iter()
+        .filter(|g| ways.first().is_some_and(|(w, _)| *w == way(g)))
+        .map(|g| (g.t.0 - ways[0].1.0, g.t.1 - ways[0].1.1))
+        .filter(|d| long(*d) > 1.0)
+        .collect();
+    shifts.sort_by(|p, q| long(*p).total_cmp(&long(*q)));
+    let u = shifts.first().copied();
+    let v = u.and_then(|u| {
+        let apart = |v: &P| cross(u, *v).abs() > 0.1 * long(u) * long(*v);
+        shifts.iter().copied().find(apart)
+    });
+    let (Some(u), Some(v)) = (u, v) else {
+        return ((0..tiles.len()).collect(), tiles.len());
+    };
+    let of = usize::try_from(of.max(1)).unwrap_or(1);
+    let enough = |k: usize| {
+        let kinds = ways.len() * k * k;
+        kinds >= 2 * of || (kinds >= of && kinds.is_multiple_of(of))
+    };
+    let every = (1..=9).find(|k| enough(*k)).unwrap_or(9);
+    let kind = |g: &Iso| {
+        let w = ways.iter().position(|(w, _)| *w == way(g)).unwrap_or(0);
+        let d = (g.t.0 - ways[w].1.0, g.t.1 - ways[w].1.1);
+        let whole = cross(u, v);
+        let step = |x: f64| {
+            let m = i32::try_from(every).unwrap_or(1);
+            usize::try_from(crate::lace::round(x / whole).rem_euclid(m)).unwrap_or(0)
+        };
+        (w * every + step(cross(d, v))) * every + step(cross(u, d))
+    };
+    (tiles.iter().map(kind).collect(), ways.len() * every * every)
 }
 
 #[cfg(test)]
@@ -632,6 +789,7 @@ mod tests {
                 seed: 3,
                 bar: 3_500,
                 wall: 2_500,
+                place: None,
             };
             let h = holes(&spec, 2_500, &Grain::PLY, 10).unwrap_or_else(|e| unreachable!("{e}"));
             assert!(h.len() > 8, "{}: {} holes", kind.name(), h.len());

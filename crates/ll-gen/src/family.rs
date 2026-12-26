@@ -254,6 +254,20 @@ impl Params<'_> {
             .filter(|n| (range.0..=range.1).contains(n))
             .ok_or_else(|| bad(key, &format!("{v} is outside {}–{}", range.0, range.1)))
     }
+
+    /// Where the layer stands among those that share their tiles or regions;
+    /// none if it has its own.
+    fn place(&self) -> Result<Option<crate::relief::Place>, FamilyError> {
+        let of = self.count("levels", 0, (0, 8))?;
+        if of == 0 {
+            return Ok(None);
+        }
+        Ok(Some(crate::relief::Place {
+            behind: of - self.count("level", of, (1, of))?,
+            of,
+            lit: self.count("lit", 0, (0, 1))? > 0,
+        }))
+    }
 }
 
 fn bad(key: &str, why: &str) -> FamilyError {
@@ -1369,12 +1383,12 @@ fn drawn(
             })
         }
         "multigrid" => {
-            let of = p.count("levels", 0, (0, 8))?;
+            let place = p.place()?;
             let rim = p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?;
             let n = p.count("n", 5, (3, 12))?;
             let wall = p.len("wall", 2_500, (500, 20_000))?;
             let corner = p.len("corner", 1_500, (0, 20_000))?.max(ctx.min_gap / 2);
-            let opened = if of > 0 {
+            let opened = if let Some(place) = place {
                 let spec = crate::multigrid::Tiles {
                     diameter: d,
                     rim,
@@ -1382,9 +1396,7 @@ fn drawn(
                     side: p.len("side", scaled(26_000, d, 260_000), (8_000, d / 2))?,
                     wall,
                     corner,
-                    behind: of - p.count("level", of, (1, of))?,
-                    of,
-                    lit: p.count("lit", 0, (0, 1))? > 0,
+                    place,
                     seed: band.seed,
                 };
                 crate::multigrid::relief(&spec, ctx.min_gap, ctx.tol)
@@ -1529,14 +1541,7 @@ fn drawn(
                 return Ok(BandHoles::default());
             }
             let wall = p.len("wall", 2_500, (500, 20_000))?;
-            let of = p.count("levels", 0, (0, 8))?;
-            let place = if of > 0 {
-                let behind = of - p.count("level", of, (1, of))?;
-                let lit = p.count("lit", 0, (0, 1))? > 0;
-                Some(crate::regionfill::Place { behind, of, lit })
-            } else {
-                None
-            };
+            let place = p.place()?;
             let spec = crate::regionfill::Spec {
                 diameter: d,
                 rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
@@ -1576,6 +1581,7 @@ fn drawn(
                 seed: band.seed,
                 bar: p.len("bar", (wall * 7 / 5).max(3_500), (wall, 30_000))?,
                 wall,
+                place: p.place()?,
             };
             Ok(BandHoles {
                 shapes: crate::isohedral::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
@@ -1603,8 +1609,10 @@ fn drawn(
                 p: p_sides,
                 q,
                 bar: p.len("bar", (wall * 7 / 5).max(3_500), (wall, 30_000))?,
+                corner: p.count("middle", 0, (0, 1))? > 0,
                 turn: p.int("turn", 0, (-360_000, 360_000))?,
                 wall,
+                place: p.place()?,
             };
             Ok(BandHoles {
                 shapes: crate::hyperbolic::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
@@ -1748,18 +1756,15 @@ fn drawn(
                 }
                 let mut out = BandHoles::default();
                 out.contours.extend(sun.map(|s| s.disc()));
-                out.shapes = crate::landscape::birds(
-                    outline,
-                    rim,
-                    sun,
-                    p.count("birds", 0, (0, 9))?,
-                    p.len("bird", h / 16, (0, h / 4))?,
-                    ctx.min_gap,
-                    wall,
-                    band.seed,
-                    ctx.tol,
-                )
-                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+                let flock = crate::landscape::Flock {
+                    count: p.count("birds", 0, (0, 9))?,
+                    size: p.len("bird", h / 16, (0, h / 4))?,
+                    down: p.int("bird_y", 0, (0, 1_000))?,
+                    seed: band.seed,
+                };
+                out.shapes =
+                    crate::landscape::birds(outline, rim, sun, &flock, ctx.min_gap, wall, ctx.tol)
+                        .map_err(|e| FamilyError::Geometry(e.to_string()))?;
                 return Ok(out);
             }
             let spec = crate::landscape::Spec {
@@ -1862,16 +1867,24 @@ mod tests {
     #[test]
     fn another_seed_is_another_drawing_where_chance_draws_it() {
         for family in FAMILIES {
-            let draw = |seed: u64| {
-                let b = Band {
+            // The one at the back: the front has every tile open.
+            let levels = [
+                ("levels", ParamValue::Int(4)),
+                ("level", ParamValue::Int(1)),
+            ];
+            let shares = crate::words::setting(family, "levels").is_some() && family != "topo";
+            for of in [&[][..], &levels].iter().take(1 + usize::from(shares)) {
+                let with = |seed: u64| Band {
                     seed,
-                    ..band(family, &[])
+                    ..band(family, of)
                 };
-                holes(&b, &circle(200), &CTX).ok()
-            };
-            let (a, b) = (draw(3), draw(4));
-            assert_eq!(a.is_some(), family != "photo", "{family}");
-            assert_eq!(a != b, by_chance(family), "{family}");
+                let draw = |seed: u64| holes(&with(seed), &circle(200), &CTX).ok();
+                let one = draw(3);
+                assert_eq!(one.is_some(), family != "photo", "{family}");
+                // Two rolls may deal the same tiles alike: one of a few won't.
+                let differs = (4..8).any(|seed| draw(seed) != one);
+                assert_eq!(differs, by_chance(family), "{family} {of:?}");
+            }
         }
     }
 

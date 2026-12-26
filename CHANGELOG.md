@@ -13,10 +13,11 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
-- **Bokeh, region fills and quasicrystals have new patterns (`--style bokeh`, `regionfill` and `quasicrystal`; no stage bump): don't mix layers of an old piece in one of these styles with new ones.** What's new, and why, is under Changed.
+- **Six styles have new patterns (bokeh, region fills, quasicrystals, landscapes, and isohedral and hyperbolic tilings; `--style bokeh`, `regionfill`, `quasicrystal`, `landscape`, `isohedral` and `hyperbolic`; no stage bump): don't mix layers of an old piece in one of these styles with new ones.** What's new, and why, is under Changed.
   - **A saved project** keeps the pattern it was made with, and is cut as before. It gets the new one when you change something under Design, or choose Shuffle or a variation. So if you've cut some of its layers, export the others before you do.
   - **`ll-cli mandala`** draws the new one straight away. If you've cut part of a piece from there, finish it with the files you have, or cut it all again.
-  - **Checked:** 144 sets of settings as older projects have them, in these three patterns, are cut line for line as they were.
+  - **Checked:** 492 pieces as the last version made them, in every style, round, as rectangles, backlit and in shapes of one's own, are cut line for line as they were, but for the one layer the next entry is about.
+- **Straight edges that run through the middle of a hyperbolic tiling are straight (`--style hyperbolic`; compose stage 18→19): nothing to cut again, it's only looks, and a new layer fits the ones you've cut.** On a layer of triangles, which a saved piece of seven layers or more can have next to its back, an edge close to a straight line through the middle was drawn as part of a circle kilometres across. Rounding made it wavy by up to 0.6 mm, in one hole near the rim of the 290 mm piece where it was found.
 - **A drawing of your own can come out in another size or shape than it did, if LL Studio read it wrong before (Import layers…, `--import`, and a shape of your own: Drawing in New piece, `--outline-svg`; no stage bump): a saved project keeps what was read, so measure a piece you've made from a drawing before you cut more of it. If its size or shape is wrong, import the drawing again and cut all its layers.** Which drawings it was is under Fixed. One with its width and height in mm, nothing hidden or left unpainted in it and no rounded rectangles is cut as before, to within a hundredth of a millimetre.
 - **A street map made again from its file isn't quite the same line for line (Street map…, `--osm`; no stage bump): nothing to cut again, and a new layer fits the ones you've cut.** Maps are worked out in fewer steps (see Changed). Most edges are within 0.02 mm of where they were, a rounded corner up to 0.3 mm, and now and then a hole that's hardly larger than the smallest a laser can cut is filled, or one that was filled is cut. A map in a saved project stays as it is.
 - **LL Studio tells you of a layer you'd hardly see by a new rule (see Added; reveal stage 3→4): nothing to cut again.** It's only what's said about a piece. No line of it changes.
@@ -1012,16 +1013,20 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - **Listing:** `ll-cli profiles` marks your profiles with `*`. A file it can't use is listed with the reason and skipped, never fatal: broken text, an id that doesn't match the file name, or one saved by a newer LL Studio.
 
 ### Changed
-- **You see every layer of a bokeh, region fill or quasicrystal piece (`--style bokeh`, `regionfill`, `quasicrystal`).** Each layer had a pattern of its own, laid over the others by chance, so the wood of the front ones hid nearly all of what was behind: with five layers or more, the deepest one or two were cut for hardly anything. Now the layers of a piece are made for each other.
+- **You see every layer of six styles that hid some of theirs (bokeh, region fills, quasicrystals, landscapes, and isohedral and hyperbolic tilings).** Each layer had a pattern of its own, laid over the others by chance, so the wood of the front ones hid much of what was behind: with five layers or more, one or two were often cut for hardly anything. Now the layers of a piece are made for each other.
   - **Quasicrystal** is a star of diamonds in the middle of a tiling that never repeats, the same on every layer. Each ring of like tiles goes down to a depth of its own, with a step on every layer it passes, and the front is the net between them. Under Pattern you choose how many **Points** the star has (8, 10, 12, 14 or 16) and how large the **Tiles** are; a **Roll** deals the depths anew. They take the place of Points on every layer, Cells and Turn.
   - **Region fills** have one set of strings for the whole piece. Each part has its pattern on one layer, is open in front of it and plain wood behind, so the parts lie at different depths and none is seen through another. **Strings** says how many cross the piece; more layers add a few.
   - **Bokeh** has discs large and small side by side, like lights out of focus, larger toward the front. They leave about twice as much open as dots of one size did, so you look past the front ones onto those behind.
+  - **Isohedral tilings** are one tessellation for the whole piece: a curved tile in copies that fit without a gap, each let down to a depth of its own with a step on every layer it passes. **Symmetry**, **Bend** and **Tiles** hold for every layer now, where each had a symmetry of its own, and **Roll** deals the depths anew. As it comes the tile is a new one, turned by sixths of a circle (p6).
+  - **Hyperbolic tilings** are one tiling too, each ring of tiles at a depth of its own. As it comes it has pentagons, four at a corner, one of them in the middle and pointing up. **In the middle**, under Pattern, puts a corner there instead, so you get a cross or a star of tiles. It takes the place of Tiles behind.
+  - **Landscapes** have their ridges where each shows about as much as the next, whatever the shape of the piece, with the pines in front of it counted in. They used to stand at even heights, and with seven layers one often hardly looked over the one in front of it. The sky takes about four tenths of the window, and the nearest ridge stays in its lowest fifth. The sun sets with about a quarter of it behind the hills, and the gulls fly clear of the peaks, or there are none where they've no room: some were cut in half by a ridge. How high they fly is a setting of the back layer (**Birds down**).
   - **What the layer you see least of shows,** in per cent of the window, on a 260 mm piece in ply, before and now:
 
-    | Layers | Bokeh | Region fills | Quasicrystal |
-    |---|---|---|---|
-    | 5 | 1.6 → 10.2 | 5.3 → 13.9 | 4.9 → 20.9 |
-    | 7 (6 for bokeh, its most) | 0.4 → 8.2 | 0.6 → 12.4 | 1.1 → 11.5 |
+    | Layers | Bokeh | Region fills | Quasicrystal | Isohedral | Hyperbolic | Landscape |
+    |---|---|---|---|---|---|---|
+    | 5 | 1.6 → 10.2 | 5.3 → 12.0 | 4.9 → 18.1 | 13.9 → 19.2 | 13.5 → 22.0 | 11.5 → 15.1 |
+    | 7 (6 for bokeh, its most) | 0.4 → 8.2 | 0.6 → 12.8 | 1.1 → 11.5 | 9.6 → 8.7 | 10.0 → 13.9 | 2.9 → 9.4 |
+    | 9 | | 0.2 → 8.7 | 0.6 → 5.8 | 3.1 → 5.5 | 2.8 → 9.5 | 2.3 → 6.5 |
 
   - **Lit from behind** (Backlit), the light comes through every tile and every pattern, not only the deepest: their floors are open there but for a narrow ledge, or an opening behind the pattern.
   - **In walnut and oak** the walls are thicker, so the discs and tiles are larger to leave as much open.

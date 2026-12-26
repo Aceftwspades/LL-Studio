@@ -174,13 +174,13 @@ USAGE:
                                         fine at the back and coarse in front, on a backer;
                                         deco: art deco sunbursts, long rays stepped by a stone
                                         ring and short ones with chevrons above, round a sun;
-                                        hyperbolic: {p, q} tilings of the Poincaré disc, the
-                                        tiles shrinking into the rim, biggest in front;
+                                        hyperbolic: a {p, q} tiling of the Poincaré disc, the
+                                        tiles shrinking into the rim, each ring of them at a
+                                        depth of its own;
                                         growth: leaf veins grown in from the rim (space
                                         colonisation), tapered and closed into loops;
-                                        isohedral: tessellations of one bent tile, a wallpaper
-                                        group per layer (p4, p3, pgg, p6, p2, cm, p31m, pg),
-                                        the largest tiles in front;
+                                        isohedral: a tessellation of one bent tile (p6), each
+                                        copy of it at a depth of its own;
                                         regionfill: region fills, strings parting the piece
                                         into regions, each with its own small pattern (orbs,
                                         stripes, scales, honeycomb, waves, diamonds, bricks,
@@ -216,7 +216,8 @@ USAGE:
                                         one way through), coarse in front of fine, on a backer;
                                         landscape: a scene, a plain sky at the back and ridges in
                                         front under seeded skylines (--seed N), peaked mountains
-                                        far off, rolling hills near, leaning left and right in
+                                        far off, rolling hills near, each showing about as much
+                                        as the next, leaning left and right in
                                         turn and dipping at a focal point; --faceted for
                                         straight-sided ridges; a sun cut through the sky at the
                                         focal point, setting behind the farthest ridge (--no-sun

@@ -40,7 +40,9 @@ fn count(n: f64) -> u32 {
 /// `m`; `a` and `b` alone if they're in a line.
 pub(crate) fn arc_through(a: (f64, f64), m: (f64, f64), b: (f64, f64)) -> Vec<(f64, f64)> {
     let d = 2.0 * (a.0 * (m.1 - b.1) + m.0 * (b.1 - a.1) + b.0 * (a.1 - m.1));
-    if d.abs() < 1e-6 {
+    // In a line but for the rounding: its circle would be too large to tell
+    // where the middle of it is.
+    if d.abs() < 0.02 * libm::hypot(b.0 - a.0, b.1 - a.1).max(1e-4) {
         return vec![a, b];
     }
     let sq = |p: (f64, f64)| p.0 * p.0 + p.1 * p.1;
@@ -71,6 +73,20 @@ pub(crate) fn arc_through(a: (f64, f64), m: (f64, f64), b: (f64, f64)) -> Vec<(f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn three_points_in_a_line_are_a_line() {
+        // As the edges are that go through the middle of a round tiling.
+        for turn in 0..360 {
+            let t = f64::from(turn).to_radians();
+            let at = |r: f64| (r * libm::cos(t), r * libm::sin(t));
+            let (a, m, b) = (at(0.0), at(31_234.5), at(74_321.0));
+            assert_eq!(arc_through(a, m, b), vec![a, b], "{turn}°");
+            // And one that bends by half a millimetre is an arc.
+            let m = (m.0 - 500.0 * libm::sin(t), m.1 + 500.0 * libm::cos(t));
+            assert!(arc_through(a, m, b).len() > 5, "{turn}°");
+        }
+    }
 
     #[test]
     fn an_arc_gets_the_sides_it_needs_and_no_more() {

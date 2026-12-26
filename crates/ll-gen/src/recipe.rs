@@ -1024,38 +1024,30 @@ pub(crate) fn growth(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan
 }
 
 /// A **hyperbolic tiling stack** ([`crate::hyperbolic`]), 2–9 layers deep: a
-/// plain backer, then {p, q} tilings of the Poincaré disc, the biggest tiles
-/// in front ({6,4}, then {8,3}, {5,4}, {4,5}, {7,3}, {3,7}, {4,6}, {5,5}
-/// going back), each turned half a tile's corner.
+/// plain backer, then one {p, q} tiling of the Poincaré disc on every layer,
+/// a net of its edges in front, and each ring of its tiles open down to a
+/// layer of its own.
 pub(crate) fn hyperbolic(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
-    const FRONT_TO_BACK: [(u32, u32); 8] = [
-        (6, 4),
-        (8, 3),
-        (5, 4),
-        (4, 5),
-        (7, 3),
-        (3, 7),
-        (4, 6),
-        (5, 5),
-    ];
     let n = layers.clamp(2, 9);
-    let front = pick.name(&choice::TILES);
-    let first = FRONT_TO_BACK
-        .iter()
-        .position(|(p, q)| format!("{p},{q}") == front)
-        .unwrap_or(0);
-    let same = pick.name(&choice::TILES_BEHIND) == "same";
+    let tiles = pick.name(&choice::TILES);
+    let (p, q): (i64, i64) = tiles
+        .split_once(',')
+        .and_then(|(p, q)| Some((p.parse().ok()?, q.parse().ok()?)))
+        .unwrap_or((5, 4));
+    let corner = i64::from(pick.name(&choice::IN_THE_MIDDLE) == "corner");
     stack(n, |i| {
         if i == 0 {
             return ("hyperbolic", vec![rim(), ("p", int(0))], 0);
         }
-        let behind = usize::try_from(n - 1 - i).unwrap_or(0);
-        let (p, q) = FRONT_TO_BACK[(first + if same { 0 } else { behind }) % 8];
         let s = vec![
             rim(),
             ("p", int(p)),
             ("q", int(q)),
-            ("turn", int(i64::from(i) * 180_000 / i64::from(p) % 360_000)),
+            ("middle", int(corner)),
+            // Pointing up.
+            ("turn", int(-90_000)),
+            ("level", int(i)),
+            ("levels", int(n - 1)),
             wall(wood),
         ];
         ("hyperbolic", s, 0)
@@ -1170,29 +1162,30 @@ pub(crate) fn regionfill(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> V
 }
 
 /// An **isohedral tessellation stack** ([`crate::isohedral`]), 2–9 layers
-/// deep: a plain backer, then one tiling per layer, each in its own
-/// wallpaper group (p4, p3, pgg, p6, p2, cm, p31m, pg from the front), the
-/// tiles largest in front, each layer's edges bent by its own seed and
-/// turned.
+/// deep: a plain backer, then one bent tile that covers every layer alike, a
+/// net of its edges in front, and each copy of it open down to a layer of its
+/// own.
 pub(crate) fn isohedral(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
-    const FRONT_TO_BACK: [&str; 8] = ["p4", "p3", "pgg", "p6", "p2", "cm", "p31m", "pg"];
+    use crate::isohedral::Kind;
     let n = layers.clamp(2, 9);
-    let front = pick.name(&choice::SYMMETRY);
-    let first = FRONT_TO_BACK.iter().position(|g| *g == front).unwrap_or(0);
+    let group = pick.name(&choice::SYMMETRY);
+    let kind = Kind::parse(&group).unwrap_or(Kind::P6);
+    // As much to a tile in every kind, and enough on a small piece for its
+    // floor to show.
+    let side = (f64::from(d) * 0.115).max(24_000.0);
+    let edge = round(side / libm::sqrt(kind.area()));
+    let edge = part(edge, pick.number(&choice::TILE_SIZE));
+    let seed = pick.seed(0, 29);
     stack(n, |i| {
-        let seed = pick.seed(i, 29 + u64::from(i) * 104_729);
         if i == 0 {
             return ("isohedral", vec![rim(), ("size", len(0))], seed);
         }
-        #[expect(clippy::cast_possible_truncation, reason = "µm")]
-        let size = (f64::from(d) * (0.08 + 0.05 * up(i, n))).round() as i32;
-        let size = part(size.max(14_000), pick.number(&choice::TILE_SIZE)).max(14_000);
-        let group = FRONT_TO_BACK[(first + usize::try_from(n - 1 - i).unwrap_or(0)) % 8];
         let mut s = vec![
             rim(),
-            ("group", text(group)),
-            ("size", len(size)),
-            ("turn", int(i64::from(i) * 23_000)),
+            ("group", text(kind.name())),
+            ("size", len(edge)),
+            ("level", int(i)),
+            ("levels", int(n - 1)),
             wall(wood),
         ];
         if !pick.is_own(&choice::BEND) {
@@ -1444,11 +1437,26 @@ impl Scene {
     }
 }
 
-/// A **landscape scene** ([`crate::landscape`]) `w` × `h` µm (a circle
-/// `w` across when `h` is 0), `layers` deep (2–9: a plain sky at the back,
-/// ridges in front, the nearest lowest), spaced `gap` µm, seeded `seed`;
-/// made as `scene` says.
+/// A **landscape scene** ([`landscape`]) `w` × `h` µm, or a circle `w` across
+/// when `h` is 0.
 pub fn landscape_piece(layers: u32, w: i32, h: i32, gap: i32, wood: Wood, scene: Scene) -> Piece {
+    let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
+    let outline = if h > 0 {
+        Outline::RoundedRect {
+            w: um(w),
+            h: um(h),
+            r: um(6_000),
+        }
+    } else {
+        Outline::Circle { diameter: um(w) }
+    };
+    landscape(layers, outline, gap, wood, scene)
+}
+
+/// A **landscape scene** ([`crate::landscape`]) in `outline`, `layers` deep
+/// (2–9: a plain sky at the back, ridges in front, the nearest lowest),
+/// spaced `gap` µm; made as `scene` says.
+pub fn landscape(layers: u32, outline: Outline, gap: i32, wood: Wood, scene: Scene) -> Piece {
     let Scene {
         faceted,
         sun,
@@ -1456,37 +1464,44 @@ pub fn landscape_piece(layers: u32, w: i32, h: i32, gap: i32, wood: Wood, scene:
         seed,
     } = scene;
     let n = layers.clamp(2, 9);
-    let height = if h > 0 { h } else { w } - 2 * MANDALA_RIM;
-    let mut plan = crate::landscape::plan(n, height, MANDALA_RIM, wood.wall, faceted, seed);
-    if !trees {
-        for s in plan.iter_mut().flatten() {
-            s.trees = 0;
-            s.cabin = 0;
-        }
-    }
+    let height = outline.size().1 - 2 * MANDALA_RIM;
+    let plan = crate::landscape::plan(n, &outline, MANDALA_RIM, wood.wall, faceted, trees, seed);
     let sky = || -> Cut {
         let mut s = vec![("backdrop", int(1)), rim(), wall(wood)];
+        // The sun sets behind the hills at the focal point. In a drawn shape
+        // it's as much smaller as it needs to be, or left out where there's no
+        // room for one 8 mm across.
+        let focal = plan.layers.iter().flatten().next().map_or(500, |s| s.focal);
+        let at = |r: i32, down: i32| plan.sun(focal, down, r, wood.wall);
+        let r = core::iter::successors(sun.then_some(height * 9 / 100), |r| Some(r * 9 / 10))
+            .take_while(|r| *r >= 4_000)
+            .find(|r| at(*r, 330).is_some())
+            .unwrap_or(0);
+        let down = plan.sunset(focal, r, wood.wall);
         if trees {
             // Birds, if the scene has life in it: 3 or 5.
+            let flock = crate::landscape::Flock {
+                count: if seed % 2 == 0 { 3 } else { 5 },
+                size: height * 12 / 100,
+                down: 0,
+                seed,
+            };
+            // Over the hills, or none.
+            let clear = plan.clear(at(r, down), &flock, wood.min_gap, wood.wall);
             s.extend([
-                ("birds", int(if seed % 2 == 0 { 3 } else { 5 })),
-                ("bird", len(height * 12 / 100)),
+                ("birds", int(clear.map_or(0, |_| flock.count))),
+                ("bird", len(flock.size)),
+                ("bird_y", int(clear.unwrap_or(0))),
             ]);
         }
         if sun {
-            // On the focal point, a third of the way down, so the farthest
-            // ridge's dip half hides it.
-            let focal = plan.iter().flatten().next().map_or(500, |s| s.focal);
-            s.extend([
-                ("sun", len(height * 9 / 100)),
-                ("sun_x", int(focal)),
-                ("sun_y", int(330)),
-            ]);
+            s.extend([("sun", len(r)), ("sun_x", int(focal)), ("sun_y", int(down))]);
         }
         ("landscape", s, seed)
     };
-    let layers = stack(u32::try_from(plan.len()).unwrap_or(n), |i| {
+    let layers = stack(u32::try_from(plan.layers.len()).unwrap_or(n), |i| {
         let Some(s) = plan
+            .layers
             .get(usize::try_from(i).unwrap_or(0))
             .and_then(Option::as_ref)
         else {
@@ -1510,14 +1525,9 @@ pub fn landscape_piece(layers: u32, w: i32, h: i32, gap: i32, wood: Wood, scene:
         ];
         ("landscape", ridge, s.seed)
     });
-    let mut p = piece_from(layers, w, gap);
-    if h > 0 {
-        let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
-        p.outline = Outline::RoundedRect {
-            w: um(w),
-            h: um(h),
-            r: um(6_000),
-        };
+    let mut p = piece_from(layers, outline.pattern_diameter(), gap);
+    if !matches!(outline, Outline::Circle { .. }) {
+        p.outline = outline;
         without_hang_holes(&mut p);
     }
     p
@@ -1583,37 +1593,6 @@ pub fn without_hang_holes(piece: &mut Piece) {
     }
 }
 
-/// Makes a landscape's sun as much smaller as its drawn shape needs, or
-/// leaves it out where the shape has no room for one 8 mm across.
-pub fn fit_sun(piece: &mut Piece) {
-    let key = |k: &str| ParamKey(k.into());
-    let outline = piece.outline.clone();
-    let of = |b: &Band, k: &str| match b.params.get(&key(k)) {
-        Some(ParamValue::Len(v)) => v.get(),
-        Some(ParamValue::Int(v)) => i32::try_from(*v).unwrap_or(0),
-        _ => 0,
-    };
-    for layer in &mut piece.layers {
-        for b in &mut Arc::make_mut(layer).bands {
-            let r = of(b, "sun");
-            if b.family != "landscape" || r <= 0 {
-                continue;
-            }
-            let (rim, x, y, wall) = (of(b, "rim"), of(b, "sun_x"), of(b, "sun_y"), of(b, "wall"));
-            let fits =
-                |r: &i32| crate::landscape::sun(&outline, rim, x, y, *r, wall, FIT_TOL).is_some();
-            let r = core::iter::successors(Some(r), |r| Some(r * 9 / 10))
-                .take_while(|r| *r >= 4_000)
-                .find(fits)
-                .unwrap_or(0);
-            Arc::make_mut(b).params.insert(key("sun"), len(r));
-        }
-    }
-}
-
-/// How finely a drawn shape is measured for its sun, µm.
-const FIT_TOL: i32 = 20;
-
 /// The aligned through-hole motif (PLAN §5.0, backlit): a `dots` band on
 /// every layer, a ring of round holes in the rim at the same places, so
 /// light shines straight through the rim too.
@@ -1650,13 +1629,17 @@ pub fn with_regions(piece: &mut Piece, regions: &[(String, String, usize)]) {
     }
 }
 
-/// Opens the floors of a quasicrystal's tiles and what's behind the patterns
-/// of region fills, plain wood where no light comes from there.
+/// Opens the floors of the tiles that a piece's layers share, and what's
+/// behind the patterns of region fills: plain wood where no light comes from
+/// there.
 fn let_light_through(piece: &mut Piece) {
     let key = |k: &str| ParamKey(k.into());
     for layer in &mut piece.layers {
         for band in &mut Arc::make_mut(layer).bands {
-            let shares = matches!(&*band.family, "regionfill" | "multigrid");
+            let shares = matches!(
+                &*band.family,
+                "regionfill" | "multigrid" | "isohedral" | "hyperbolic"
+            );
             if shares && band.params.contains_key(&key("levels")) {
                 Arc::make_mut(band).params.insert(key("lit"), int(1));
             }
@@ -1975,6 +1958,8 @@ mod tests {
         for mut p in [
             multigrid_piece(4, 200_000, 3_000, Wood::PLY),
             regionfill_piece(4, 200_000, 3_000, Wood::PLY),
+            isohedral_piece(4, 200_000, 3_000, Wood::PLY),
+            hyperbolic_piece(4, 200_000, 3_000, Wood::PLY),
         ] {
             assert_eq!(lit(&p), vec![false; 4]);
             backlit(&mut p);
