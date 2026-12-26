@@ -2,6 +2,7 @@
 //! ([`Stock`]), as its project has them. New pieces and Home's tools go by
 //! the usual wood: the one that was chosen last.
 
+use super::cost::Job;
 use super::{App, Screen, Style, stain_for};
 use ll_engine::coordinator::Msg;
 use ll_engine::key::Lod;
@@ -85,6 +86,19 @@ impl App {
     pub(super) fn usual_stock(&self, n: usize, stain: Option<&str>) -> Option<Stock> {
         let layers = std::iter::repeat_n(None, n);
         Some(Stock::new(self.usual()?, layers).stained(stain))
+    }
+
+    /// What a piece of the usual wood takes to cut depends on that.
+    pub(super) fn usual_job(&self) -> Option<Job> {
+        let s = self.usual_stock(0, None)?;
+        Some(Job {
+            stock: self.sheet(),
+            copies: 1,
+            woods: s.for_export(),
+            software: self.software,
+            cuts: s.cuts(),
+            motion: self.motion(),
+        })
     }
 
     /// The wood at hand, by its id: the open piece's own in the editor, the

@@ -206,50 +206,49 @@ fn nearest(p: P, a: P, b: P) -> P {
     (a.0 + t * dx, a.1 + t * dy)
 }
 
-/// Road ends that stop closer than a gap and a wall (band edge to band edge)
-/// to another road, without touching it, extended to its centre line: a gap
-/// that narrow can't be cut clean, and on a map it reads as a junction.
-/// How many were joined.
-fn snap_ends(lines: &mut [(Road, Vec<P>)], map: &Map) -> usize {
+/// What joins road ends that stop closer than a gap and a wall (band edge to
+/// band edge) to another road, without touching it, to its centre line: a
+/// gap that narrow can't be cut clean, and on a map it reads as a junction.
+fn joins(lines: &[(Road, Vec<P>)], map: &Map) -> Vec<(Road, Vec<P>)> {
     let clear = f64::from(map.min_gap + map.wall);
-    let mut joins: Vec<(usize, bool, (f64, f64))> = Vec::new();
-    for (i, (ri, li)) in lines.iter().enumerate() {
-        if li.len() < 2 {
-            continue;
-        }
-        for start in [true, false] {
-            let p = if start { li[0] } else { li[li.len() - 1] };
-            let mut best: Option<(f64, (f64, f64))> = None;
-            for (j, (rj, lj)) in lines.iter().enumerate() {
-                if i == j {
+    // Where the lines are, for those far off to be passed over.
+    let around = |l: &[P]| {
+        let low = |(a, b): P, p: &P| (a.min(p.0), b.min(p.1));
+        let high = |(a, b): P, p: &P| (a.max(p.0), b.max(p.1));
+        let (lo, hi) = (f64::MAX, f64::MIN);
+        (l.iter().fold((lo, lo), low), l.iter().fold((hi, hi), high))
+    };
+    let boxes: Vec<(P, P)> = lines.iter().map(|(_, l)| around(l)).collect();
+    let mut out = Vec::new();
+    for (i, (class, line)) in lines.iter().enumerate() {
+        let ends = match line[..] {
+            [first, .., last] => [first, last],
+            _ => continue,
+        };
+        for p in ends {
+            // How far the nearest road is, and where.
+            let mut best: Option<(f64, P)> = None;
+            for (j, (other, along)) in lines.iter().enumerate() {
+                let half = f64::midpoint(width(*class, map), width(*other, map));
+                let (lo, hi) = boxes[j];
+                let off = (lo.0 - p.0).max(p.0 - hi.0).max(lo.1 - p.1).max(p.1 - hi.1);
+                if i == j || off > half + clear {
                     continue;
                 }
-                for s in lj.windows(2) {
+                for s in along.windows(2) {
                     let q = nearest(p, s[0], s[1]);
-                    let d = libm::hypot(q.0 - p.0, q.1 - p.1);
-                    let gap = d - f64::midpoint(width(*ri, map), width(*rj, map));
+                    let gap = libm::hypot(q.0 - p.0, q.1 - p.1) - half;
                     if best.is_none_or(|(b, _)| gap < b) {
                         best = Some((gap, q));
                     }
                 }
             }
-            if let Some((gap, q)) = best
-                && gap > 0.0
-                && gap < clear
-            {
-                joins.push((i, start, q));
+            if let Some((_, q)) = best.filter(|(gap, _)| *gap > 0.0 && *gap < clear) {
+                out.push((*class, vec![p, q]));
             }
         }
     }
-    for &(i, start, q) in &joins {
-        let l = &mut lines[i].1;
-        if start {
-            l.insert(0, q);
-        } else {
-            l.push(q);
-        }
-    }
-    joins.len()
+    out
 }
 
 /// The outline (and, inset by `by`, a window) as a ring, µm, y down.
@@ -281,28 +280,28 @@ fn rings(shapes: &[Shape]) -> Vec<Vec<(i32, i32)>> {
         .collect()
 }
 
-/// `wood`, a map's roads or its land with a ring of the frame round them, so
-/// it cuts clean.
-///
-/// Holes narrower than a gap stay wood and their corners are rounded (the
-/// wood closed by half a gap), and wood thinner than its width rule is cut
-/// back (opened by its grain ellipse), by turns until neither changes, the
-/// opening last: a street ending a hair short of another would otherwise be
-/// joined to it by a thin waist. (The ring is there so that where wood meets
-/// the frame isn't an edge.)
-fn settled(wood: &[Shape], map: &Map) -> Result<Vec<Shape>, OpError> {
+/// `wood`, a map's roads or its land with a ring of the frame round them,
+/// without its narrowest gaps and thinnest walls: holes narrower than a gap
+/// stay wood and their corners are rounded (the wood closed by half a gap),
+/// and wood thinner than its width rule is cut back (opened by its grain
+/// ellipse), in that order: a street ending a hair short of another would
+/// otherwise be joined to it by a thin waist. (The ring is there so that
+/// where wood meets the frame isn't an edge.)
+fn tidied(wood: &[Shape], map: &Map) -> Result<Vec<Shape>, OpError> {
     let half_gap = map.min_gap / 2 + 20;
-    let mut cur = wood.to_vec();
-    for _ in 0..4 {
-        let closed = offset(&offset(&cur, half_gap, 10)?, -half_gap, 10)?;
-        let next = ll_gen::landscape::open_land(&closed, map.wall, &map.grain, 10)?;
-        let moved = total_area2(&boolean(&next, &cur, Bool::Difference)?)
-            + total_area2(&boolean(&cur, &next, Bool::Difference)?);
-        cur = next;
-        if moved == 0 {
-            break;
-        }
-    }
+    let closed = offset(&offset(wood, half_gap, 10)?, -half_gap, 10)?;
+    ll_gen::landscape::open_land(&closed, map.wall, &map.grain, 10)
+}
+
+/// `wood`, a map's roads or its land with a ring of the frame round them, so
+/// that it cuts clean.
+fn settled(wood: &[Shape], map: &Map) -> Result<Vec<Shape>, OpError> {
+    finished(&tidied(wood, map)?, map)
+}
+
+/// `wood`, which is [`tidied`], with what its two steps leave for each other
+/// to do done as well.
+fn finished(wood: &[Shape], map: &Map) -> Result<Vec<Shape>, OpError> {
     // A gap still narrower than the wood allows (two road ends a hair
     // apart) is filled: a disc of wood joining them, closed in so it
     // meets the roads smoothly. Checked as the validator will, but a
@@ -310,7 +309,7 @@ fn settled(wood: &[Shape], map: &Map) -> Result<Vec<Shape>, OpError> {
     // not there. And where two holes nearly meet, closing them in puts a
     // sliver of wood between them: `settle` makes it a wall.
     let settle = |wood: &[Shape]| ll_gen::tidy::settle(wood, map.wall, map.min_gap, &map.grain, 10);
-    cur = settle(&cur)?;
+    let mut cur = settle(wood)?;
     for _ in 0..3 {
         let narrow = ll_core::validate::min_gap(&cur, map.min_gap + 40, 10)?;
         if narrow.is_empty() {
@@ -338,6 +337,12 @@ fn settled(wood: &[Shape], map: &Map) -> Result<Vec<Shape>, OpError> {
     Ok(cur)
 }
 
+/// How many metres a degree goes at the latitude `lat`: north, and east.
+#[must_use]
+pub fn degree(lat: f64) -> (f64, f64) {
+    (110_574.0, 111_320.0 * libm::cos(lat.to_radians()))
+}
+
 /// Where a map's places lie on the piece.
 struct Onto {
     /// The middle, degrees.
@@ -347,14 +352,104 @@ struct Onto {
 }
 
 impl Onto {
+    fn new(map: &Map) -> Self {
+        let half = f64::from(if map.h == 0 { map.w } else { map.w.min(map.h) } / 2 - map.rim);
+        Self {
+            centre: map.centre,
+            k: half / map.radius_m,
+        }
+    }
+
     fn line(&self, line: &Line) -> Vec<P> {
         let (lat0, lon0) = self.centre;
-        let east = 111_320.0 * libm::cos(lat0.to_radians());
-        let north = 110_574.0;
+        let (north, east) = degree(lat0);
         line.iter()
             .map(|&(lat, lon)| ((lon - lon0) * east * self.k, -(lat - lat0) * north * self.k))
             .collect()
     }
+}
+
+/// The `roads` that belong on a map as big as this one and come within
+/// `beyond` µm of its window, as they lie on the piece.
+fn near(roads: &[(Road, Line)], map: &Map, beyond: f64) -> Vec<(Road, Vec<P>)> {
+    let onto = Onto::new(map);
+    let services = 2.0 * map.radius_m <= SERVICE_MAX_M;
+    roads
+        .iter()
+        .filter(|(r, _)| *r != Road::Service || services)
+        .map(|(r, l)| (*r, onto.line(l)))
+        .filter(|(_, l)| comes_within(l, window_reach(map) + beyond))
+        .map(|(r, l)| (r, simplify(&l, SIMPLIFY)))
+        .collect()
+}
+
+/// A road on a [`sketch`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sketched {
+    /// Its class.
+    pub road: Road,
+    /// How wide it is, µm.
+    pub width: f64,
+    /// Its middle line, µm from the middle of the piece.
+    pub line: Vec<(f64, f64)>,
+}
+
+/// The roads of a map as lines, to look at until it's made: no further than
+/// its window reaches, and the widest last.
+#[must_use]
+pub fn sketch(roads: &[(Road, Line)], map: &Map) -> Vec<Sketched> {
+    let reach = window_reach(map);
+    if reach <= 0.0 || map.radius_m <= 0.0 {
+        return Vec::new();
+    }
+    let mut lines = near(roads, map, 0.0);
+    lines.sort_by_key(|(r, _)| std::cmp::Reverse(*r));
+    let mut out = Vec::new();
+    for (road, line) in lines {
+        let mut end = |line: Vec<P>| {
+            if line.len() > 1 {
+                let width = width(road, map);
+                out.push(Sketched { road, width, line });
+            }
+        };
+        let mut now: Vec<P> = Vec::new();
+        for s in line.windows(2) {
+            let Some((from, to)) = within(s[0], s[1], reach) else {
+                continue;
+            };
+            let at = |t: f64| {
+                let way = |a: f64, b: f64| a + (b - a) * t;
+                (way(s[0].0, s[1].0), way(s[0].1, s[1].1))
+            };
+            // It comes in here, or it starts.
+            if from > 0.0 || now.is_empty() {
+                now = vec![at(from)];
+            }
+            now.push(at(to));
+            if to < 1.0 {
+                end(std::mem::take(&mut now));
+            }
+        }
+        end(now);
+    }
+    out
+}
+
+/// The part of the way from `a` to `b` that's no further than `r` from the
+/// middle: from where to where, of 1.
+fn within(a: P, b: P, r: f64) -> Option<(f64, f64)> {
+    let way = (b.0 - a.0, b.1 - a.1);
+    let long = way.0 * way.0 + way.1 * way.1;
+    let to_middle = -(a.0 * way.0 + a.1 * way.1);
+    let off = a.0 * a.0 + a.1 * a.1 - r * r;
+    let square = to_middle * to_middle - long * off;
+    if long <= 0.0 || square <= 0.0 {
+        return None;
+    }
+    let half = square.sqrt();
+    let from = ((to_middle - half) / long).max(0.0);
+    let to = ((to_middle + half) / long).min(1.0);
+    (from < to).then_some((from, to))
 }
 
 /// Whether `line` comes within `r` of the middle, µm.
@@ -476,21 +571,34 @@ fn mapped_water(
     boolean(&wet, &[], Bool::Union)
 }
 
-/// The classes of road there are in the window, the widest first, each with
-/// how much of the window it takes up beside those before it (twice µm², as
-/// [`total_area2`] has it).
-fn takes(near: &[(Road, Vec<P>)], framed: &Framed, map: &Map) -> Result<Vec<(Road, i64)>, OpError> {
+/// A class of road that's on the map.
+struct Class {
+    road: Road,
+    /// Its roads and those of every wider class, in the window and a little
+    /// into the frame.
+    roads: Vec<Shape>,
+    /// How much of the window it takes up beside the wider ones (twice µm²,
+    /// as [`total_area2`] has it).
+    adds: i64,
+}
+
+/// The classes of road there are in the window, the widest first.
+fn classes(near: &[(Road, Vec<P>)], framed: &Framed, map: &Map) -> Result<Vec<Class>, OpError> {
     let crossing = near.iter().filter(|(_, l)| crosses(l, map));
-    let classes: std::collections::BTreeSet<Road> = crossing.map(|(r, _)| *r).collect();
-    let mut roads: Vec<Shape> = Vec::new();
-    let mut out = Vec::new();
-    for class in classes {
-        let before = total_area2(&roads);
-        for (_, line) in near.iter().filter(|(r, _)| *r == class) {
-            roads.extend(band(line, width(class, map)));
+    let there: std::collections::BTreeSet<Road> = crossing.map(|(r, _)| *r).collect();
+    let mut out: Vec<Class> = Vec::new();
+    let mut before = 0;
+    for road in there {
+        let of_it = near.iter().filter(|(r, _)| *r == road);
+        let bands = of_it.flat_map(|(_, line)| band(line, width(road, map)));
+        let mut roads = boolean(&bands.collect::<Vec<_>>(), &framed.joining, Bool::Intersect)?;
+        if let Some(wider) = out.last() {
+            roads = boolean(&roads, &wider.roads, Bool::Union)?;
         }
-        roads = boolean(&roads, &framed.window, Bool::Intersect)?;
-        out.push((class, total_area2(&roads) - before));
+        let takes = total_area2(&boolean(&roads, &framed.window, Bool::Intersect)?);
+        let adds = takes - before;
+        before = takes;
+        out.push(Class { road, roads, adds });
     }
     Ok(out)
 }
@@ -574,11 +682,10 @@ impl Framed {
         })
     }
 
-    /// `roads` in the window, with the ring of frame round them, [`settled`].
-    fn laid(&self, roads: &[Shape], map: &Map) -> Result<Vec<Shape>, OpError> {
-        let united = boolean(roads, &[], Bool::Union)?;
-        let clipped = boolean(&united, &self.joining, Bool::Intersect)?;
-        settled(&boolean(&clipped, &self.ring, Bool::Union)?, map)
+    /// `roads` in the window, with the ring of frame round them.
+    fn laid(&self, roads: &[Shape]) -> Result<Vec<Shape>, OpError> {
+        let clipped = boolean(roads, &self.joining, Bool::Intersect)?;
+        boolean(&clipped, &self.ring, Bool::Union)
     }
 
     /// The roads of `wood` that reach the frame, and those that don't.
@@ -637,8 +744,10 @@ fn cut_water(
 /// for what hangs by too little there: a long pier's, say. On land there are
 /// none but those that a loose town is held by: they'd be streets that aren't
 /// there.
+///
+/// `water` is `wet` with the strips of land beside it.
 fn bars_over(
-    wet: &[Shape],
+    (wet, water): (&[Shape], &[Shape]),
     roads: &[Shape],
     isles: &[Shape],
     framed: &Framed,
@@ -649,8 +758,13 @@ fn bars_over(
     // The openings between the roads that are water for the most part, and
     // those an island's roads stand in.
     let openings = boolean(&framed.window, roads, Bool::Difference)?;
+    let near: Vec<Extent> = wet.iter().chain(&beside).map(|w| extent(&w[0])).collect();
     let mut at_sea: Vec<Shape> = Vec::new();
     for opening in &openings {
+        let here = extent(&opening[0]);
+        if !near.iter().any(|n| meet(*n, here)) {
+            continue;
+        }
         let one = std::slice::from_ref(opening);
         if 2 * area(one, wet)? > total_area2(one) || area(one, &beside)? > 0 {
             at_sea.push(opening.clone());
@@ -660,8 +774,7 @@ fn bars_over(
         return Ok(Vec::new());
     }
     // The bridger likes a bar best behind a layer's wood, and goes a long way
-    // round for it: here that's the water, with the strips of land beside it.
-    let water = offset(wet, 2 * map.wall, 10)?;
+    // round for it: here that's the water.
     let tied = bridge_holes(
         &framed.sheet,
         &at_sea,
@@ -669,7 +782,7 @@ fn bars_over(
         20,
         ll_gen::web::HOLE_MIN,
         f64::from(map.w.max(map.h)),
-        Some((&water, 0)),
+        Some((water, 0)),
         10,
     )?;
     // And of the bars across those, the ones that cross water, and those that
@@ -687,17 +800,23 @@ fn bars_over(
     Ok(over)
 }
 
-/// The bands of `lines` as wide as what hangs by them in `wood` asks for.
-/// `None` where nothing there reaches too far.
-fn holding(lines: &[(Road, Vec<P>)], wood: &[Shape], map: &Map) -> Option<Vec<Shape>> {
+/// Those of the roads `lines` that more hangs by in `wood` than their width
+/// can hold, as wide there as that asks for.
+fn holding(lines: &[(Road, Vec<P>)], wood: &[Shape], map: &Map) -> Vec<Shape> {
     let wall = f64::from(map.wall);
-    let held = Hold::new(wood, &[], &[], map.wall).filter(|h| !h.hanging().is_empty())?;
-    let bands = lines.iter().flat_map(|(r, line)| {
-        let at = divided(line, 2.0 * wall).into_iter();
-        let half = |p| width(*r, map).max(neck(held.beyond(p), wall)) / 2.0;
-        tapered(&at.map(|p| (p, half(p))).collect::<Vec<_>>())
-    });
-    Some(bands.collect())
+    let held = Hold::new(wood, &[], &[], map.wall).filter(|h| !h.hanging().is_empty());
+    let Some(held) = held else {
+        return Vec::new();
+    };
+    let mut wide = Vec::new();
+    for (r, line) in lines {
+        let usual = width(*r, map) / 2.0;
+        let half = |p: P| (p, usual.max(neck(held.beyond(p), wall) / 2.0));
+        let at: Vec<(P, f64)> = divided(line, 2.0 * wall).into_iter().map(half).collect();
+        let more = at.windows(2).filter(|s| s[0].1.max(s[1].1) > usual);
+        wide.extend(more.flat_map(tapered));
+    }
+    wide
 }
 
 /// Those of `bars` that tie something on the back plate too, where the water
@@ -739,13 +858,24 @@ fn apart(piece: &[Point], others: &[&[Point]]) -> f64 {
     .fold(f64::MAX, f64::min)
 }
 
+/// From where to where something goes, across and down, µm.
+type Extent = [(i32, i32); 2];
+
+fn extent(ring: &[Point]) -> Extent {
+    [|p: &Point| p.x, |p: &Point| p.y].map(|of| {
+        let (lo, hi) = (ring.iter().map(of).min(), ring.iter().map(of).max());
+        (lo.unwrap_or(0), hi.unwrap_or(0))
+    })
+}
+
+fn meet(a: Extent, b: Extent) -> bool {
+    a.iter().zip(&b).all(|(a, b)| a.0 <= b.1 && b.0 <= a.1)
+}
+
 /// How far `ring` goes, across or up and down, µm.
 fn size(ring: &[Point]) -> f64 {
-    let span = |of: fn(&Point) -> i32| {
-        let (lo, hi) = (ring.iter().map(of).min(), ring.iter().map(of).max());
-        f64::from(hi.unwrap_or(0) - lo.unwrap_or(0))
-    };
-    span(|p| p.x).max(span(|p| p.y))
+    let [across, down] = extent(ring).map(|(lo, hi)| hi - lo);
+    f64::from(across.max(down))
 }
 
 /// `wet` without the islets that aren't worth the bar they'd hang on: those
@@ -805,23 +935,13 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
     if half <= 0.0 || map.radius_m <= 0.0 {
         return Err("the map has no room inside its frame".to_owned());
     }
-    let onto = Onto {
-        centre: map.centre,
-        k: half / map.radius_m,
-    };
-    let services = 2.0 * map.radius_m <= SERVICE_MAX_M;
     // Those on the map, or just off it.
-    let near: Vec<(Road, Vec<P>)> = roads
-        .iter()
-        .filter(|(r, _)| *r != Road::Service || services)
-        .map(|(r, l)| (*r, onto.line(l)))
-        .filter(|(_, l)| comes_within(l, window_reach(map) + BEYOND))
-        .map(|(r, l)| (r, simplify(&l, SIMPLIFY)))
-        .collect();
+    let near = near(roads, map, BEYOND);
     let framed = Framed::new(map).map_err(geometry)?;
     let most = map.layers.clamp(2, 4) as usize - 1;
-    let classes = takes(&near, &framed, map).map_err(geometry)?;
-    let road_layers = deal(&classes, total_area2(&framed.window), most);
+    let classes = classes(&near, &framed, map).map_err(geometry)?;
+    let adds: Vec<(Road, i64)> = classes.iter().map(|c| (c.road, c.adds)).collect();
+    let road_layers = deal(&adds, total_area2(&framed.window), most);
     let mut notes = Vec::new();
     if (1..most).contains(&road_layers.len()) {
         notes.push(format!(
@@ -830,6 +950,7 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
             most + 1
         ));
     }
+    let onto = Onto::new(map);
     let mapped = mapped_water(water, &near, (&onto, map), &mut notes).map_err(geometry)?;
     let mut wet = cut_water(&mapped, &[], &framed, map).map_err(geometry)?;
     let islets = without_islets(&mut wet, &near, map);
@@ -842,25 +963,26 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
     // The towns on land that reach nothing else on the map, by that layer.
     let mut towns: Vec<Shape> = Vec::new();
     let mut cut: Vec<RoadLayer> = Vec::new();
-    for classes in road_layers {
-        let mut lines: Vec<(Road, Vec<P>)> = near
-            .iter()
-            .filter(|(r, _)| classes.contains(r))
-            .cloned()
-            .collect();
-        short = short.max(snap_ends(&mut lines, map));
-        let mut bands = Vec::new();
-        for (r, line) in &lines {
-            bands.extend(band(line, width(*r, map)));
-        }
-        if bands.is_empty() {
+    for on in road_layers {
+        let Some(finest) = classes.iter().find(|c| Some(&c.road) == on.last()) else {
             continue;
+        };
+        let of_them = near.iter().filter(|(r, _)| on.contains(r));
+        let mut lines: Vec<(Road, Vec<P>)> = of_them.cloned().collect();
+        let joins = joins(&lines, map);
+        short = short.max(joins.len());
+        let bands = joins.iter().flat_map(|(r, l)| band(l, width(*r, map)));
+        let roads: Vec<Shape> = finest.roads.iter().cloned().chain(bands).collect();
+        lines.extend(joins);
+        let laid = framed.laid(&roads).map_err(geometry)?;
+        let mut cur = tidied(&laid, map).map_err(geometry)?;
+        // Now it's known how far what hangs by a road reaches.
+        let wide = holding(&lines, &cur, map);
+        if !wide.is_empty() {
+            let laid = framed.laid(&[cur, wide].concat()).map_err(geometry)?;
+            cur = tidied(&laid, map).map_err(geometry)?;
         }
-        let mut cur = framed.laid(&bands, map).map_err(geometry)?;
-        // Then how far what hangs by a road reaches is known.
-        if let Some(bands) = holding(&lines, &cur, map) {
-            cur = framed.laid(&bands, map).map_err(geometry)?;
-        }
+        cur = finished(&cur, map).map_err(geometry)?;
         // Pieces the crop leaves loose (not reaching the window's edge) go,
         // but for an island's roads and a whole town's.
         let (mut roads, astray) = framed.held(&cur).map_err(geometry)?;
@@ -893,15 +1015,14 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
         {
             continue;
         }
-        // Named by the finest class actually on it.
-        let only_rail = lines.iter().all(|(r, _)| *r == Road::Rail);
-        let name = match lines.iter().map(|(r, _)| *r).max() {
-            Some(Road::Major) => "Motorways",
-            Some(Road::Main) => "Main roads",
-            Some(Road::Rail) if only_rail => "Rail",
-            Some(Road::Rail) => "Main roads and rail",
-            Some(Road::Street) => "Streets",
-            _ => "All roads",
+        // Named by the finest class on it.
+        let name = match finest.road {
+            Road::Major => "Motorways",
+            Road::Main => "Main roads",
+            Road::Rail if on.len() == 1 => "Rail",
+            Road::Rail => "Main roads and rail",
+            Road::Street => "Streets",
+            Road::Service => "All roads",
         };
         cut.push(RoadLayer {
             name,
@@ -915,26 +1036,28 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
     // fit it too, and stand behind each other.
     let mut bars: Vec<Shape> = Vec::new();
     if !wet.is_empty() || !towns.is_empty() {
+        let water = offset(&wet, 2 * map.wall, 10).map_err(geometry)?;
         for layer in cut.iter_mut().rev() {
-            let with = |bars: &[Shape]| {
-                let roads = [&layer.roads, bars].concat();
-                framed.laid(&roads, map).map_err(geometry)
+            let with = |roads: &[Shape], more: &[Shape]| {
+                let laid = framed.laid(&[roads, more].concat()).map_err(geometry)?;
+                settled(&laid, map).map_err(geometry)
             };
             let mut roads = layer.roads.clone();
             if !bars.is_empty() {
-                roads = with(&bars)?;
+                roads = with(&roads, &bars)?;
             }
-            let more = bars_over(&wet, &roads, &layer.isles, &framed, map).map_err(geometry)?;
+            let sea = (&wet[..], &water[..]);
+            let more = bars_over(sea, &roads, &layer.isles, &framed, map).map_err(geometry)?;
             if !more.is_empty() {
+                roads = with(&roads, &more)?;
                 bars.extend(more);
-                roads = with(&bars)?;
             }
             // What hangs from an island's roads is known only now.
-            if !layer.isles.is_empty()
-                && let Some(mut wood) = holding(&layer.lines, &roads, map)
-            {
-                wood.extend(bars.iter().cloned());
-                roads = framed.laid(&wood, map).map_err(geometry)?;
+            if !layer.isles.is_empty() {
+                let wide = holding(&layer.lines, &roads, map);
+                if !wide.is_empty() {
+                    roads = with(&roads, &wide)?;
+                }
             }
             layer.roads = framed.held(&roads).map_err(geometry)?.0;
         }
@@ -967,7 +1090,7 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
     let mut out: Vec<DrawnLayer> = vec![("Back plate".to_owned(), rings(&plate))];
     out.extend(cut.iter().map(|l| (l.name.to_owned(), rings(&l.roads))));
     if out.len() < 2 {
-        return Err("no road crosses the map's window: check the centre and radius".to_owned());
+        return Err("there's no road in that part of the map".to_owned());
     }
     if short > 0 {
         notes.push(format!(
@@ -1061,6 +1184,46 @@ mod tests {
             min_gap: 2_500,
             grain: ll_gen::family::Grain::PLY,
         }
+    }
+
+    /// Lines lie where the map will have their roads, stop at its window and
+    /// have the widest last.
+    #[test]
+    fn a_sketch_has_the_roads_of_the_window() {
+        let reach = f64::from(100_000 - 18_000);
+        let onto = reach / 600.0;
+        let across = line(&[(-900.0, 50.0), (0.0, 50.0), (900.0, 50.0)]);
+        // In and out and in again, off the map, and a lane on a big map.
+        let loops = line(&[(0.0, 0.0), (0.0, 900.0), (200.0, 900.0), (200.0, 0.0)]);
+        let roads = [
+            (Road::Major, across),
+            (Road::Street, loops),
+            (Road::Street, line(&[(-900.0, 700.0), (900.0, 700.0)])),
+            (Road::Service, line(&[(-100.0, -100.0), (100.0, -100.0)])),
+        ];
+        let near = |a: P, b: P| libm::hypot(a.0 - b.0, a.1 - b.1) < 5.0;
+        let lines = sketch(&roads, &map());
+        let classes: Vec<Road> = lines.iter().map(|l| l.road).collect();
+        assert_eq!(
+            classes,
+            [Road::Service, Road::Street, Road::Street, Road::Major]
+        );
+        for l in &lines {
+            assert!(l.line.iter().all(|p| libm::hypot(p.0, p.1) < reach + 1.0));
+            assert!((l.width - width(l.road, &map())).abs() < 1e-9);
+        }
+        // (North is up, and y goes down.)
+        let up = [(0.0, 0.0), (0.0, -reach)];
+        assert!(lines[1].line.len() == 2 && lines[1].line.iter().zip(up).all(|(a, b)| near(*a, b)));
+        let half = libm::sqrt(reach * reach - 2_500.0 * onto * onto);
+        let (first, last) = (lines[3].line[0], lines[3].line[lines[3].line.len() - 1]);
+        assert!(near(first, (-half, -50.0 * onto)) && near(last, (half, -50.0 * onto)));
+        let far = Map {
+            radius_m: 1_100.0,
+            ..map()
+        };
+        assert!(sketch(&roads, &far).iter().all(|l| l.road != Road::Service));
+        assert!(sketch(&roads, &Map { w: 30_000, ..map() }).is_empty());
     }
 
     fn drawn(roads: &[(Road, Line)], water: &Water, map: &Map) -> Drawn {

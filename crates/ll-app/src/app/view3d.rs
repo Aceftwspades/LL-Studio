@@ -6,7 +6,7 @@ use super::App;
 use super::canvas::nothing_yet;
 use super::notices::Do;
 use super::stock;
-use crate::controls::{Controls, floating};
+use crate::controls::{Controls, Tip, dragged, floating};
 use crate::io;
 use eframe::egui;
 use eframe::egui_wgpu::wgpu;
@@ -171,10 +171,10 @@ impl App {
             let l = ui.label("Exploded").id;
             ui.add(egui::Slider::new(&mut v.explode, 0.0..=1.0).show_value(false))
                 .labelled_by(l)
-                .on_hover_text("Spread the layers apart to see how the piece goes together");
+                .tip("Spread the layers apart to see how the piece goes together");
             let mut cut = v.cut.is_some();
             ui.check(&mut cut, "Cut away")
-                .on_hover_text("Slice the piece to see its layers in section");
+                .tip("Slice the piece to see its layers in section");
             if cut {
                 let mut c = v.cut.unwrap_or(0.5);
                 let r = ui.add(egui::Slider::new(&mut c, 0.0..=1.0).show_value(false));
@@ -184,7 +184,7 @@ impl App {
                 v.cut = None;
             }
             ui.check(&mut v.wall, "Wall")
-                .on_hover_text("The wall the piece hangs on, and its shadow on it");
+                .tip("The wall the piece hangs on, and its shadow on it");
             let make = &self.doc.project.piece.make;
             let lit = !make.led_rings.is_empty()
                 || make.front_wash.is_some()
@@ -193,21 +193,21 @@ impl App {
                 || make.backlight_strip.is_some();
             if lit {
                 ui.check(&mut v.night, "Lit")
-                    .on_hover_text("At night with the LEDs on in warm white: each ring lights the layers behind it and throws the lace in front onto them, a light board lights the diffuser, an edge-lit back the back panel");
+                    .tip("At night with the LEDs on in warm white: each ring lights the layers behind it and throws the lace in front onto them, a light board lights the diffuser, an edge-lit back the back panel");
             } else {
                 v.night = false;
             }
             let mut smoke = v.halo > 0.0;
             if ui
                 .check(&mut smoke, "Smoke stain")
-                .on_hover_text("The tan stain the laser's smoke leaves round the cuts on the face it enters; untick it for masked work")
+                .tip("The tan stain the laser's smoke leaves round the cuts on the face it enters; untick it for masked work")
                 .changed()
             {
                 v.halo = if smoke { View::default().halo } else { 0.0 };
             }
             if ui
                 .button("Save picture")
-                .on_hover_text("A 2400 × 1800 px PNG of this view, in the piece's own folder")
+                .tip("A 2400 × 1800 px PNG of this view, in the piece's own folder")
                 .clicked()
             {
                 match self.save_picture() {
@@ -237,7 +237,7 @@ impl App {
         if let Some(ms) = v.frame_ms {
             let id = ui.scope_id().with("caption");
             ui.interact(at, id, egui::Sense::hover())
-                .on_hover_text(format!("{ms:.0} ms a frame on this computer"));
+                .tip(format!("{ms:.0} ms a frame on this computer"));
         }
     }
 
@@ -266,7 +266,7 @@ impl App {
         // full size again once the view settles.
         let mut moving = response.dragged();
         if response.dragged() {
-            let d = response.drag_delta();
+            let d = dragged(response);
             v.yaw = (v.yaw + d.x * 0.008).clamp(-1.3, 1.3);
             v.pitch = (v.pitch + d.y * 0.008).clamp(-1.3, 1.3);
         }

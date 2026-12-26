@@ -11,7 +11,7 @@ use super::document::{Leave, Want};
 use super::keys;
 use super::notices::Do;
 use super::{App, Screen, View, ground, scrolled, side_panel};
-use crate::controls::{BESIDE, Controls, IconButton, Primary, Tone, floating, keys_of};
+use crate::controls::{BESIDE, Controls, IconButton, Primary, Tip, Tone, floating, keys_of};
 use crate::icon::Icon;
 use crate::theme::{self, colors};
 use crate::{dialogs, io};
@@ -27,6 +27,7 @@ use ll_export::svg::Op;
 use ll_export::svg::write::Document;
 use ll_io::exports::Export;
 use ll_mesh::Mesh2D;
+use ll_model::words::capital;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -227,12 +228,7 @@ pub(super) fn um(mm: f64) -> i32 {
 fn told(line: &str) -> (Option<Tone>, String) {
     for (head, tone) in [("warning: ", Tone::Warning), ("note: ", Tone::Info)] {
         if let Some(rest) = line.strip_prefix(head) {
-            let mut c = rest.chars();
-            let first = c.next().map(char::to_uppercase);
-            return (
-                Some(tone),
-                first.into_iter().flatten().chain(c).collect::<String>(),
-            );
+            return (Some(tone), capital(rest));
         }
     }
     (None, line.to_owned())
@@ -248,7 +244,7 @@ pub(super) fn file_row(
     ui.row(label, |ui, id| {
         if !dialogs::SYSTEM {
             let e = TextEdit::singleline(path).hint_text(hint);
-            ui.field(e).labelled_by(id).on_hover_text(about);
+            ui.field(e).labelled_by(id).tip(about);
             return false;
         }
         let at = std::path::Path::new(path.trim());
@@ -262,7 +258,7 @@ pub(super) fn file_row(
         let b = Button::new((Icon::FOLDER_OPEN.atom(BESIDE), words));
         let size = vec2(ui.available_width(), 0.0);
         let r = ui.add(b.truncate().min_size(size));
-        r.labelled_by(id).on_hover_text(hover).clicked()
+        r.labelled_by(id).tip(hover).clicked()
     })
 }
 
@@ -368,7 +364,7 @@ impl App {
                         self.bed_notice(ui);
                     }
                     let r = ui.add_enabled(ready, Primary("Export"));
-                    let r = r.on_hover_text("Write the cut files to a folder of their own in the LL Studio folder, for your laser software");
+                    let r = r.tip("Write the cut files to a folder of their own in the LL Studio folder, for your laser software");
                     if r.clicked() {
                         self.export_tool(&made);
                     }
@@ -398,7 +394,7 @@ impl App {
             let key = keys_of(ui.ctx(), &keys::CLOSE);
             if ui
                 .add(IconButton::new(Icon::HOUSE, "Home"))
-                .on_hover_text(format!("Home ({key})"))
+                .tip(format!("Home ({key})"))
                 .clicked()
             {
                 self.leave_for(Leave::Home);

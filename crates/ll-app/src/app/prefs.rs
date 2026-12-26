@@ -7,7 +7,7 @@ use super::App;
 use super::first_run::NO_WOOD;
 use super::notices::Do;
 use super::wood::AIR;
-use crate::controls::{Controls, IconButton, Tone};
+use crate::controls::{Controls, IconButton, Tip, Tone};
 use crate::icon::Icon;
 use crate::io;
 use crate::theme::{self, SCALES, THEMES};
@@ -123,7 +123,7 @@ impl App {
             });
             r.response
                 .labelled_by(id)
-                .on_hover_text("How large everything in the window is, words and all");
+                .tip("How large everything in the window is, words and all");
             self.scale_interface(to);
         });
     }
@@ -135,7 +135,7 @@ impl App {
             let r = ui
                 .field(e)
                 .labelled_by(id)
-                .on_hover_text("Your projects, and a folder for each piece's files");
+                .tip("Your projects, and a folder for each piece's files");
             if r.lost_focus() {
                 self.set_folder(self.export_dir.clone());
             }
@@ -158,7 +158,7 @@ impl App {
                     }
                 }
             });
-            r.response.labelled_by(label).on_hover_text(
+            r.response.labelled_by(label).tip(
                 "Kerf, speeds and cutting times go by it. Picking another one also picks its software and air assist, below",
             );
         });
@@ -179,7 +179,7 @@ impl App {
             });
             r.response
                 .labelled_by(id)
-                .on_hover_text("The steps under Cut it say when to switch it on");
+                .tip("The steps under Cut it say when to switch it on");
             if to != now {
                 self.shell.air_assist = Some(to.to_owned());
                 io::save_shell(&self.shell);
@@ -199,7 +199,7 @@ impl App {
         });
         r.response
             .labelled_by(label)
-            .on_hover_text("What opens the cut files: each one tells its layers apart its own way");
+            .tip("What opens the cut files: each one tells its layers apart its own way");
         if self.software != was {
             self.shell.set_laser_software(self.software);
             io::save_shell(&self.shell);
@@ -220,7 +220,7 @@ impl App {
             });
             r.response
                 .labelled_by(id)
-                .on_hover_text("Without one, Make offers no printed parts");
+                .tip("Without one, Make offers no printed parts");
             if has != was {
                 self.shell.printer = Some(if has { "x2d" } else { "none" }.to_owned());
                 io::save_shell(&self.shell);
@@ -246,7 +246,7 @@ impl App {
             .desired_rows(2)
             .desired_width(f32::INFINITY)
             .hint_text("Bambu PLA Basic=19.99\nBambu PETG HF=21.99");
-        let r = ui.field(e).labelled_by(l).on_hover_text(
+        let r = ui.field(e).labelled_by(l).tip(
             "A filament to a line, name=price, in your currency. A line's name (Bambu PLA Basic) prices all its colours; a full name (Bambu PLA Basic Black) that colour. The bill of materials then says what the printed parts cost",
         );
         if r.lost_focus() && *prices != self.shell.filament_prices {
@@ -288,7 +288,7 @@ impl App {
                         Icon::ARROW_COUNTER_CLOCKWISE,
                         "Not measured",
                     ))
-                    .on_hover_text(format!("Back to {} mm: not measured yet", mm(f.default)))
+                    .tip(format!("Back to {} mm: not measured yet", mm(f.default)))
                     .clicked()
             {
                 to = None;
@@ -341,7 +341,7 @@ impl App {
         let name = format!("Save the test print for {}", setting.to_lowercase());
         if ui
             .add(IconButton::new(Icon::DOWNLOAD_SIMPLE, &name))
-            .on_hover_text(format!("{name}, for Bambu Studio"))
+            .tip(format!("{name}, for Bambu Studio"))
             .clicked()
         {
             self.save_test_print(print);

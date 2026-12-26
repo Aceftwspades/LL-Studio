@@ -9,7 +9,7 @@ use super::document::select_all;
 use super::notices::Do;
 use super::pattern::shown;
 use super::{App, keys, place_word, wood};
-use crate::controls::{BESIDE, Controls, IconButton, Tone, hover, known_by, number};
+use crate::controls::{BESIDE, Controls, IconButton, Tip, Tone, hover, known_by, number};
 use crate::icon::Icon;
 use crate::theme::{self, colors};
 use eframe::egui;
@@ -168,7 +168,7 @@ impl App {
                     ui,
                 ));
                 let about = keys::with(ui.ctx(), "Show every layer", &keys::EVERY_LAYER);
-                if ui.link("Show all").on_hover_text(about).clicked() {
+                if ui.link("Show all").tip(about).clicked() {
                     self.show_every_layer();
                 }
             });
@@ -207,7 +207,7 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 if ui
                     .add_enabled(n > 1, IconButton::new(Icon::TRASH, "Delete"))
-                    .on_hover_text("Delete the selected layer (Undo brings it back)")
+                    .tip("Delete the selected layer (Undo brings it back)")
                     .on_disabled_hover_text("A piece has at least one layer")
                     .clicked()
                 {
@@ -215,7 +215,7 @@ impl App {
                 }
                 if ui
                     .add_enabled(n < MOST, IconButton::new(Icon::COPY, "Duplicate"))
-                    .on_hover_text("A copy of the selected layer, just in front of it")
+                    .tip("A copy of the selected layer, just in front of it")
                     .on_disabled_hover_text(format!("A piece has at most {MOST} layers"))
                     .clicked()
                 {
@@ -228,7 +228,7 @@ impl App {
                 };
                 if ui
                     .add_enabled(i > 0, IconButton::new(Icon::ARROW_DOWN, "Move back"))
-                    .on_hover_text("Move it one place back (or drag it in the list)")
+                    .tip("Move it one place back (or drag it in the list)")
                     .on_disabled_hover_text("It's the back layer")
                     .clicked()
                 {
@@ -236,7 +236,7 @@ impl App {
                 }
                 if ui
                     .add_enabled(i + 1 < n, IconButton::new(Icon::ARROW_UP, "Move forward"))
-                    .on_hover_text("Move it one place forward (or drag it in the list)")
+                    .tip("Move it one place forward (or drag it in the list)")
                     .on_disabled_hover_text("It's the front layer")
                     .clicked()
                 {
@@ -387,7 +387,7 @@ impl App {
         if n > 1 {
             about.push_str("\nDrag it to another place in the stack, or double-click to name it");
         }
-        row.on_hover_text(about);
+        row.tip(about);
         rect
     }
 
@@ -416,7 +416,7 @@ impl App {
             )
         };
         let b = IconButton::new(icon, &name).small().color(faint);
-        if ui.add(b).on_hover_text(about).clicked() && !self.hidden.remove(&layer.id) {
+        if ui.add(b).tip(about).clicked() && !self.hidden.remove(&layer.id) {
             self.hidden.insert(layer.id);
         }
         let solo = self.solo == Some(layer.id);
@@ -434,7 +434,7 @@ impl App {
             Some(k) => keys::with(ui.ctx(), about, &k),
             None => about.to_owned(),
         };
-        if ui.add(b).on_hover_text(about).clicked() {
+        if ui.add(b).tip(about).clicked() {
             self.solo = (!solo).then_some(layer.id);
         }
         // Of a drawing of your own there's nothing that Shuffle could change.
@@ -459,7 +459,7 @@ impl App {
         let b = IconButton::new(icon, &name)
             .small()
             .color(if locked { text } else { faint });
-        if ui.add(b).on_hover_text(about).clicked() {
+        if ui.add(b).tip(about).clicked() {
             let locks = seed_locks(layer);
             self.in_one_step(locks.into_iter().map(|target| Edit::SetLock {
                 target,
@@ -588,12 +588,12 @@ impl App {
                     }
                     for (wood, name, state) in &woods {
                         let r = ui.selectable_label(own.as_ref() == Some(wood), name);
-                        if r.on_hover_text(state).clicked() {
+                        if r.tip(state).clicked() {
                             to = Some(Some(wood.clone()));
                         }
                     }
                 });
-                r.response.labelled_by(id).on_hover_text(ABOUT);
+                r.response.labelled_by(id).tip(ABOUT);
             });
             to
         });
@@ -754,7 +754,7 @@ impl App {
                     "Changed by you. Click to put it back as the recipe made it"
                 };
                 let mut end = ui.new_child(UiBuilder::new().id_salt("button").max_rect(at));
-                if end.add(b).on_hover_text(about).clicked() {
+                if end.add(b).tip(about).clicked() {
                     self.send_edit(back);
                 }
             }
@@ -817,7 +817,7 @@ impl App {
         if by_chance(&band.family)
             && ui
                 .add(IconButton::new(Icon::DICE_FIVE, "Re-roll"))
-                .on_hover_text("Re-roll: the same settings, another draw")
+                .tip("Re-roll: the same settings, another draw")
                 .clicked()
         {
             self.send_edit(Edit::RerollBand {
@@ -992,7 +992,7 @@ fn pattern_picker(ui: &mut Ui, label: egui::Id, band: &Band) -> Option<&'static 
     );
     r.response
         .labelled_by(label)
-        .on_hover_text("Another pattern for this layer: its rim, walls and hang hole stay");
+        .tip("Another pattern for this layer: its rim, walls and hang hole stay");
     to.filter(|f| *f != now)
 }
 
@@ -1019,11 +1019,11 @@ fn motif_rows(ui: &mut Ui, t: &str) -> Option<String> {
             });
             r.response
                 .labelled_by(id)
-                .on_hover_text("Its motif. Ring 1 is the innermost");
+                .tip("Its motif. Ring 1 is the innermost");
             let name = format!("Remove ring {}", k + 1);
             if ui
                 .add_enabled(n > 1, IconButton::new(Icon::MINUS, &name))
-                .on_hover_text(&name)
+                .tip(&name)
                 .clicked()
             {
                 out = Some(k);

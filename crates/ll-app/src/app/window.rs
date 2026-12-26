@@ -3,7 +3,7 @@
 //! opened from another gives way to it again when it's closed.
 
 use super::App;
-use crate::controls::{IconButton, Primary};
+use crate::controls::{IconButton, Primary, Tip, dragged};
 use crate::icon::Icon;
 use crate::theme::{self, colors};
 use eframe::egui;
@@ -42,7 +42,7 @@ impl Window {
         match self {
             Self::Preferences => 500.0,
             Self::Results => 560.0,
-            Self::StreetMap => 600.0,
+            Self::StreetMap => 900.0,
             Self::Keys => 640.0,
             Self::Import | Self::Subject => 660.0,
             Self::NewPiece => 1_080.0,
@@ -52,7 +52,11 @@ impl Window {
     /// How tall its body is, for one that lays it out and scrolls it
     /// itself; the others are as tall as what's in them.
     fn height(self) -> Option<f32> {
-        (self == Self::NewPiece).then_some(700.0)
+        match self {
+            Self::NewPiece => Some(700.0),
+            Self::StreetMap => Some(520.0),
+            _ => None,
+        }
     }
 
     /// Whether it has a row of buttons.
@@ -290,9 +294,9 @@ fn header(ui: &mut Ui, name: &str) -> (Vec2, bool) {
     );
     let cross = ui
         .put(at, IconButton::new(Icon::X, "Close"))
-        .on_hover_text("Close (Esc)");
+        .tip("Close (Esc)");
     line(ui);
-    (r.drag_delta(), cross.clicked())
+    (dragged(&r), cross.clicked())
 }
 
 /// A line across, where the window's parts meet.
@@ -465,6 +469,20 @@ mod tests {
         assert!(h.state().windows.top().is_some());
     }
 
+    /// What a button says on hover goes when a window opens over it.
+    #[test]
+    fn no_tip_shows_through_a_window() {
+        let mut h = screen(vec2(1440.0, 1_400.0), "dark");
+        let under = h.get_by_label("Vortex").rect().center();
+        h.hover_at(under);
+        h.run_steps(12);
+        let about = super::super::Style::Vortex.about();
+        assert!(h.query_by_label(about).is_some());
+        open(&mut h, Window::NewPiece);
+        assert!(h.state().windows.top().is_some());
+        assert!(h.query_by_label(about).is_none());
+    }
+
     #[test]
     fn a_window_is_dragged_by_its_name() {
         let mut h = screen(vec2(1440.0, 900.0), "dark");
@@ -472,6 +490,11 @@ mod tests {
         let cross = |h: &Screen| h.get_by_label("Close").rect().center();
         let was = cross(&h);
         let head = was - vec2(120.0, 0.0);
+        // Pressed as soon as the pointer gets there from far off: the way
+        // there isn't part of it.
+        h.hover_at(pos2(10.0, 10.0));
+        h.run_steps(2);
+        h.input_mut().events.push(egui::Event::PointerMoved(head));
         h.drag_at(head);
         h.run_steps(2);
         for k in 1..=4_u8 {
@@ -481,7 +504,7 @@ mod tests {
         h.drop_at(head + vec2(80.0, 40.0));
         h.run_steps(3);
         let moved = cross(&h) - was;
-        assert!((moved - vec2(80.0, 40.0)).length() < 8.0, "{moved:?}");
+        assert!((moved - vec2(80.0, 40.0)).length() < 1.5, "{moved:?}");
     }
 
     /// On the smallest window the app has, in both themes: its cross and its

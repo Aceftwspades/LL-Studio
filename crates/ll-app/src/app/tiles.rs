@@ -4,7 +4,7 @@
 
 use super::App;
 use super::tools::{Made, Not, Thing, um};
-use crate::controls::{Controls, amount, tally};
+use crate::controls::{Controls, Tip, amount, tally};
 use eframe::egui;
 use egui::Ui;
 use ll_core::geom::Point;
@@ -182,8 +182,7 @@ impl App {
             let combo = egui::ComboBox::from_id_salt("tiling").selected_text(now);
             let r = ui.pick(combo, |ui| {
                 for (t, name, about) in sets {
-                    ui.selectable_value(&mut s.tiling, t, name)
-                        .on_hover_text(about);
+                    ui.selectable_value(&mut s.tiling, t, name).tip(about);
                 }
             });
             r.response.labelled_by(id);
@@ -241,9 +240,7 @@ impl App {
             amount(ui, border, &mut s.border, 4.0..=40.0, MM);
             ui.add_enabled_ui(!s.puzzle, |ui| {
                 ui.check(&mut s.whole, "Whole tiles only")
-                    .on_hover_text(
-                        "The border follows whole tiles, instead of cutting through them",
-                    )
+                    .tip("The border follows whole tiles, instead of cutting through them")
                     .on_disabled_hover_text("A puzzle's tiles are always whole");
             });
         });
@@ -266,18 +263,18 @@ impl App {
                 let spares = ("Spares", "Extra tiles of each kind, for the ones that chip");
                 tally(ui, spares, &mut s.spares, 0..=20);
                 ui.check(&mut s.tray, "Tray")
-                    .on_hover_text("A ring round the solution, 0.5 mm to spare, glued on a base; engraved NOT A TOY · 14+");
+                    .tip("A ring round the solution, 0.5 mm to spare, glued on a base; engraved NOT A TOY · 14+");
                 ui.check(&mut s.boxed, "Box")
-                    .on_hover_text("A finger-jointed box with a lift-off lid that holds the set; engraved NOT A TOY · 14+");
+                    .tip("A finger-jointed box with a lift-off lid that holds the set; engraved NOT A TOY · 14+");
             } else {
                 ui.check(&mut s.two_woods, "Two woods")
-                    .on_hover_text("Cut the panel twice, in two woods, and swap one kind of tile between them");
+                    .tip("Cut the panel twice, in two woods, and swap one kind of tile between them");
             }
             let own_way = matches!(s.tiling, Tiling::Hats | Tiling::Spectres { .. });
             s.arcs &= !own_way;
             ui.add_enabled_ui(!own_way, |ui| {
                 ui.check(&mut s.arcs, "Matching arcs")
-                    .on_hover_text("Score the matching arcs on the tiles (Conway's on kites and darts, Penrose's on rhombs): they join into curves running across the panel")
+                    .tip("Score the matching arcs on the tiles (Conway's on kites and darts, Penrose's on rhombs): they join into curves running across the panel")
                     .on_disabled_hover_text("Hats and spectres don't need them: their shape alone keeps the tiling from repeating");
             });
         });

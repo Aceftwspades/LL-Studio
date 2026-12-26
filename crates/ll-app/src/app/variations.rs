@@ -10,7 +10,7 @@ use super::notices::Do;
 use super::pattern::{Drawn, Stuck, few};
 use super::pictures::{Of, in_a_few_words};
 use super::{App, Style, View, Workspace, stock};
-use crate::controls::{BESIDE, IconButton, across};
+use crate::controls::{BESIDE, IconButton, Tip, across};
 use crate::icon::Icon;
 use crate::io;
 use crate::theme::{self, colors, over};
@@ -28,6 +28,7 @@ use ll_gen::choice::{self, Leap};
 use ll_model::edit::Edit;
 use ll_model::history::{Design, HistoryEntry};
 use ll_model::project::{Piece, Project};
+use ll_model::words::capital;
 use std::sync::Arc;
 
 /// How many other draws there are beside the piece.
@@ -418,7 +419,7 @@ impl App {
         let mut press = None;
         ui.horizontal(|ui| {
             ui.set_height(24.0);
-            ui.label(theme::small("Earlier", ui)).on_hover_text(
+            ui.label(theme::small("Earlier", ui)).tip(
                 "What Shuffle and Variations drew and what was there before, the last one first. Those with a star are saved with the piece, and the last hundred others stay until you close it",
             );
         });
@@ -526,14 +527,12 @@ fn header(ui: &mut Ui, more: bool) -> Option<Press> {
     let mut press = None;
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         let x = ui.add(IconButton::new(Icon::X, "Back to the piece"));
-        if x.on_hover_text("Back to the piece (Esc)").clicked() {
+        if x.tip("Back to the piece (Esc)").clicked() {
             press = Some(Press::Close);
         }
         let again = Button::new((Icon::DICE_FIVE.atom(BESIDE), "Another eight"));
         let r = ui.add_enabled(more, again);
-        if r.on_hover_text("Eight others of the piece as it is")
-            .clicked()
-        {
+        if r.tip("Eight others of the piece as it is").clicked() {
             press = Some(Press::Again);
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -609,7 +608,7 @@ impl Card<'_> {
             ui.painter().rect_stroke(at, 8.0, line, StrokeKind::Inside);
         }
         let star = self.star(ui, place, at, over_it || r.has_focus());
-        let r = r.on_hover_text(&self.about);
+        let r = r.tip(&self.about);
         Pressed {
             taken: r.clicked(),
             star: star.clicked().then_some(!self.starred),
@@ -642,7 +641,7 @@ impl Card<'_> {
                 p.circle_stroke(at.center(), STAR / 2.0, Stroke::new(2.0, c.accent[0]));
             }
         }
-        r.on_hover_text(if on {
+        r.tip(if on {
             "Take its star away"
         } else {
             "Give it a star: it stays under Earlier, and is saved with the piece"
@@ -668,13 +667,6 @@ fn star(p: &Painter, rect: Rect, ink: Color32, on: bool) {
     }
     // Its edge, smooth.
     Icon::STAR.paint(p, rect, ink);
-}
-
-/// `words` with a capital.
-fn capital(words: &str) -> String {
-    let mut rest = words.chars();
-    let first = rest.next().into_iter().flat_map(char::to_uppercase);
-    first.chain(rest).collect()
 }
 
 /// `words` in the middle of at most two lines, `wide` at most.
@@ -1107,15 +1099,6 @@ mod tests {
         assert!(h.state().newest().design().same(&was));
         let said = h.state().notices.last().to_owned();
         assert!(said.contains("Update LL Studio to change it"), "{said}");
-    }
-
-    #[test]
-    fn a_caption_has_a_capital() {
-        let all = ["another draw", "Cells 14 mm", "épaisseur", ""];
-        assert_eq!(
-            all.map(capital),
-            ["Another draw", "Cells 14 mm", "Épaisseur", ""]
-        );
     }
 
     /// Whatever the room: as large as they'd go, inside it unless they'd be

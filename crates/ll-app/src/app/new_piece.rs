@@ -4,18 +4,17 @@
 //! photo or an SVG on the window opens it with that file filled in.
 
 use super::document::{Opening, Want};
-use super::pictures::{self, Of};
-use super::preview::Preview;
+use super::pictures::Of;
+use super::preview::{Preview, Problem, Settings, Stamp, kept, stamp};
 use super::tools::file_row;
-use super::wood::sheet_words;
-use super::{App, Style, cost, made_document, scrolled, stain_for, stock, um};
-use crate::controls::{Controls, Primary, Tone, amount, floating, tally};
+use super::{App, Style, made_document, scrolled, stain_for, stock, um};
+use crate::controls::{Controls, Tip, amount, floating, tally};
 use crate::theme::{self, colors};
 use crate::{dialogs, io};
 use eframe::egui;
 use egui::{
-    Align2, ComboBox, Frame, Key, Label, Margin, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
-    UiBuilder, Vec2, pos2, vec2,
+    Align2, ComboBox, Frame, Key, Label, Margin, Rect, RichText, ScrollArea, Stroke, Ui, UiBuilder,
+    pos2,
 };
 use ll_gen::photo::{DEPTH_DETAIL, PHOTO_MAX, with_depth, with_subject};
 use ll_gen::recipe::Wood;
@@ -23,7 +22,6 @@ use ll_gen::texture::Kind;
 use ll_gen::topo::Heights;
 use ll_model::project::Document;
 use ll_model::recipe::Recipe;
-use std::path::Path;
 use std::sync::Arc;
 
 /// The sizes a new piece can have, in mm: an ornament's small.
@@ -123,27 +121,6 @@ impl New {
     }
 }
 
-/// Why there's no piece.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Problem {
-    /// There's something to choose first.
-    Missing(&'static str),
-    Wrong(String),
-}
-
-impl From<String> for Problem {
-    fn from(e: String) -> Self {
-        Self::Wrong(e)
-    }
-}
-
-/// A file as it was at that time.
-type Stamp = (String, u64);
-
-fn stamp(path: &str) -> Stamp {
-    (path.to_owned(), io::modified_ms(Path::new(path)))
-}
-
 /// What's been read for the last piece: reading a photo, or estimating its
 /// depth, takes longer than everything else about the next.
 #[derive(Default)]
@@ -151,20 +128,6 @@ pub(super) struct Kept {
     light: Option<(Stamp, Heights)>,
     depth: Option<(Stamp, Heights)>,
     drawing: Option<((Stamp, i32), Arc<ll_model::recipe::Shape>)>,
-}
-
-/// What `slot` holds for `key`, read now if it's something else's.
-fn kept<K: PartialEq, T>(
-    slot: &mut Option<(K, T)>,
-    key: K,
-    read: impl FnOnce() -> Result<T, String>,
-) -> Result<&T, String> {
-    if slot.as_ref().is_none_or(|(k, _)| *k != key) {
-        *slot = Some((key, read()?));
-    }
-    slot.as_ref()
-        .map(|(_, v)| v)
-        .ok_or_else(|| "It couldn't be kept.".to_owned())
 }
 
 impl Kept {
@@ -243,8 +206,18 @@ fn photo_depth(path: &str) -> Result<Heights, String> {
     Heights::from_levels(n, n, d, PHOTO_MAX).ok_or_else(|| "the depth came back empty".to_owned())
 }
 
+/// Made in that wood.
+impl Settings for (New, Wood) {
+    type Kept = Kept;
+    type Also = ();
+
+    fn make(&self, kept: &mut Kept) -> Result<(Document, ()), Problem> {
+        make(&self.0, self.1, kept).map(|doc| (doc, ()))
+    }
+}
+
 /// The piece that `new` describes, in `wood`; or why there's none.
-pub(super) fn make(new: &New, wood: Wood, kept: &mut Kept) -> Result<Document, Problem> {
+fn make(new: &New, wood: Wood, kept: &mut Kept) -> Result<Document, Problem> {
     let (mm, layers) = new.measures();
     let many = !new.single();
     let photo = if new.style == Style::Photo {
@@ -357,11 +330,11 @@ impl App {
         let preview = self.preview.get_or_insert_with(|| Preview::new(&ctx));
         // (Not while there's a question over it: the answer may put it away.)
         if !asking {
-            preview.follow(&self.new, wood, limits, &ctx);
+            preview.follow((self.new.clone(), wood), limits, &ctx);
         }
         let n = preview
             .piece()
-            .map_or(0, |p| p.0.project.piece.layers.len());
+            .map_or(0, |p| p.0.doc.project.piece.layers.len());
         let stock = self.usual_stock(n, stain_for(style));
         let tones = stock.map_or_else(Vec::new, |s| stock::tones(&s));
         let (thickness, along_x) = (self.thickness(), !self.shell.grain_y);
@@ -373,14 +346,7 @@ impl App {
                 if !seen {
                     self.pictures.show(ui, &Of::Style(style.id()), 0, rect);
                 }
-                if p.working() {
-                    let at = Rect::from_center_size(
-                        rect.right_top() + vec2(-20.0, 20.0),
-                        Vec2::splat(18.0),
-                    );
-                    ui.put(at, egui::Spinner::new().size(18.0))
-                        .on_hover_text("Working it out");
-                }
+                p.wheel(ui, rect);
                 matches!(p.problem(), Some(Problem::Missing(_)))
             }
             None => false,
@@ -407,46 +373,13 @@ impl App {
         ui.label(theme::strong(style.name()).size(16.0));
         let about = RichText::new(style.about()).color(c.secondary);
         ui.add(Label::new(about).wrap());
-        let sheet = self.sheet();
-        let job = self.usual_stock(0, None).map(|s| cost::Job {
-            stock: sheet,
-            copies: 1,
-            woods: s.for_export(),
-            software: self.software,
-            cuts: s.cuts(),
-            motion: self.motion(),
-        });
-        let known = self.preview.as_ref().filter(|p| p.is_of(style));
-        let Some((doc, whole)) = known.and_then(Preview::piece) else {
-            // As much room as it will take.
-            ui.label(theme::small(" ", ui));
-            return;
-        };
-        let piece = Arc::clone(&doc.project.piece);
-        let whole = whole.map(Arc::clone).zip(job);
-        let mut words = pictures::in_a_few_words(&piece);
-        let mut too_big = false;
-        if let Some(p) = &mut self.preview {
-            let takes = match whole {
-                Some((e, job)) => p.costs.of(ui.ctx(), &piece, &e, job),
-                None => None,
-            };
-            match takes {
-                Some(cost::Takes::Cut(cost)) => {
-                    words.push_str(" · ");
-                    words.push_str(&cost.words());
-                }
-                Some(cost::Takes::TooBig) => too_big = true,
-                Some(cost::Takes::Unknown) | None => {}
+        let job = self.usual_job();
+        match &mut self.preview {
+            Some(p) if p.is_of(style) => p.facts(ui, job),
+            // As much room as they will take.
+            _ => {
+                ui.label(theme::small(" ", ui));
             }
-        }
-        ui.add(Label::new(theme::small(words, ui)).wrap());
-        if too_big {
-            let sheet = sheet_words(sheet);
-            ui.notice(
-                Tone::Warning,
-                format!("It doesn't fit {sheet} sheets. Make it smaller, or set your sheets' size under Design."),
-            );
         }
     }
 
@@ -522,7 +455,7 @@ impl App {
     fn photo_rows(&mut self, ui: &mut Ui) {
         ui.row("Depth", |ui, _| {
             ui.check(&mut self.new.depth, "Depth planes")
-                .on_hover_text("Lay the photo out by how near things are instead: the nearest share of the picture on the front layer, each layer behind it the next share back, light and shade breaking each plane's edge. LL Studio estimates the depth on this computer (Depth Anything V2 Small, which comes with the install); it takes a few seconds");
+                .tip("Lay the photo out by how near things are instead: the nearest share of the picture on the front layer, each layer behind it the next share back, light and shade breaking each plane's edge. LL Studio estimates the depth on this computer (Depth Anything V2 Small, which comes with the install); it takes a few seconds");
         });
         ui.row("Subject", |ui, _| {
             let path = self.new.photo.trim();
@@ -530,7 +463,7 @@ impl App {
             let words = if picked { "Change…" } else { "Pick it…" };
             let pick = ui
                 .add_enabled(!path.is_empty(), egui::Button::new(words))
-                .on_hover_text("Click on what the photo is of, and it comes forward onto the front layers while the rest is set back. LL Studio picks it out on this computer (MobileSAM, which comes with the install)")
+                .tip("Click on what the photo is of, and it comes forward onto the front layers while the rest is set back. LL Studio picks it out on this computer (MobileSAM, which comes with the install)")
                 .on_disabled_hover_text("Choose a photo first");
             if pick.clicked() {
                 self.pick_subject();
@@ -565,10 +498,10 @@ impl App {
             );
         });
         ui.row("Light", |ui, _| {
-            ui.check(&mut new.backlit, "Backlit").on_hover_text(
+            ui.check(&mut new.backlit, "Backlit").tip(
                 "No back layer: a diffuser stands behind the piece and light comes through",
             );
-            ui.check(&mut new.dots, "Dots").on_hover_text(
+            ui.check(&mut new.dots, "Dots").tip(
                 "A ring of small holes through every layer's rim, lined up: backlit, a halo of light dots",
             );
         });
@@ -583,7 +516,7 @@ impl App {
             });
             r.response
                 .labelled_by(id)
-                .on_hover_text("Engraved on the back layer where the layers in front let it show");
+                .tip("Engraved on the back layer where the layers in front let it show");
         });
     }
 
@@ -593,41 +526,18 @@ impl App {
         let Some(p) = &mut self.preview else {
             return;
         };
-        let missing = matches!(p.problem(), Some(Problem::Missing(_)));
-        let create = ui.add_enabled(!missing && !p.wanted(), Primary("Create"));
-        if create
-            .on_hover_text("Make the piece and open it (Enter)")
-            .clicked()
-        {
-            p.want();
-        }
-        let c = colors(ui);
-        match p.problem() {
-            _ if p.wanted() => {
-                ui.spinner();
-                ui.label(if slow {
-                    "Estimating how near everything in the photo is…"
-                } else {
-                    "Making it…"
-                });
-            }
-            Some(Problem::Missing(words)) => {
-                ui.add(Label::new(theme::small(*words, ui)).wrap());
-            }
-            Some(Problem::Wrong(words)) => {
-                let (at, _) = ui.allocate_exact_size(Vec2::splat(17.0), Sense::hover());
-                Tone::Error.icon().paint(ui.painter(), at, c.error);
-                ui.add(Label::new(RichText::new(words).color(c.error)).wrap());
-            }
-            None => {
-                let words = "Everything here can be changed afterwards, as you watch.";
-                ui.add(Label::new(theme::small(words, ui)).wrap());
-            }
-        }
+        let button = ("Create", "Make the piece and open it (Enter)");
+        let busy = if slow {
+            "Estimating how near everything in the photo is…"
+        } else {
+            "Making it…"
+        };
+        let about = "Everything here can be changed afterwards, as you watch.";
+        p.foot(ui, button, busy, about);
         // The window closes once the piece is open: an unsaved one asks
         // first, and can be kept.
-        if let Some((doc, worked)) = p.take() {
-            self.open_piece(Opening::made(doc).worked_out(worked));
+        if let Some((fresh, worked)) = p.take() {
+            self.open_piece(Opening::made(fresh.doc.clone()).worked_out(worked));
         }
     }
 }
@@ -637,7 +547,7 @@ mod tests {
     use super::super::testing;
     use super::super::window::Window;
     use super::*;
-    use egui::Role;
+    use egui::{Role, vec2};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
     use ll_engine::key::Lod;
@@ -714,13 +624,13 @@ mod tests {
             h.state().preview.as_ref().is_some_and(Preview::settled)
         });
         let shown = h.state().preview.as_ref().and_then(Preview::piece);
-        let (doc, e) = shown.unwrap();
-        let (doc, e) = (Arc::clone(doc), Arc::clone(e.unwrap()));
+        let (of, e) = shown.unwrap();
+        let (piece, e) = (Arc::clone(&of.doc.project.piece), Arc::clone(e.unwrap()));
         h.key_press(Key::Enter);
         h.run_steps(2);
         let app = h.state();
         assert!(app.windows.top().is_none() && app.preview.is_none());
-        assert!(Arc::ptr_eq(&app.doc.project.piece, &doc.project.piece));
+        assert!(Arc::ptr_eq(&app.doc.project.piece, &piece));
         // All there at once: not one layer is worked out anew.
         let (rev, lod, now) = app.eval.as_ref().unwrap();
         assert_eq!((*rev, *lod), (app.rev, Lod::Full));
@@ -862,22 +772,5 @@ mod tests {
         };
         let plain = make(&plain, Wood::PLY, &mut Kept::default()).unwrap();
         assert_eq!(doc, plain);
-    }
-
-    #[test]
-    fn a_file_is_read_once_until_it_changes() {
-        let mut slot = None;
-        let mut reads = 0;
-        for at in [1_u64, 1, 1, 2, 2] {
-            let v = kept(&mut slot, at, || {
-                reads += 1;
-                Ok(at * 10)
-            });
-            assert_eq!(v, Ok(&(at * 10)));
-        }
-        assert_eq!(reads, 2);
-        // One that can't be read isn't kept for the last one.
-        assert!(kept(&mut slot, 3, || Err("gone".to_owned())).is_err());
-        assert_eq!(kept(&mut slot, 2, || Err("gone".to_owned())), Ok(&20));
     }
 }

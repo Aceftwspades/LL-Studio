@@ -21,7 +21,7 @@ use super::preview::Worked;
 use super::tools::Tool;
 use super::window::{Window, choice, dialog, dialog_that_stays, list};
 use super::{App, Screen, Style, View, Workspace, stock};
-use crate::controls::{Controls, Primary, Tone, keys_of};
+use crate::controls::{Controls, Primary, Tip, Tone, keys_of};
 use crate::dialogs::{self, Ask};
 use crate::engine::Engine;
 use crate::io::{self, ProjectFile, SaveError, Sources};
@@ -782,18 +782,14 @@ impl App {
                         if file.is_some_and(io::exists)
                             && ui
                                 .button("Open the saved one")
-                                .on_hover_text(
-                                    "The project as you last saved it, without these changes",
-                                )
+                                .tip("The project as you last saved it, without these changes")
                                 .clicked()
                         {
                             pick = Some((k, Do::Saved));
                         }
                         if ui
                             .button("Discard")
-                            .on_hover_text(
-                                "Kept for 7 days: Find a command, Recover discarded work",
-                            )
+                            .tip("Kept for 7 days: Find a command, Recover discarded work")
                             .clicked()
                         {
                             pick = Some((k, Do::Discard));
@@ -804,7 +800,7 @@ impl App {
             ui.separator();
             later = ui
                 .button("Not now")
-                .on_hover_text("They're offered again the next time LL Studio starts")
+                .tip("They're offered again the next time LL Studio starts")
                 .clicked();
         });
         // Esc puts them off too; a click beside the question doesn't.
@@ -1009,7 +1005,7 @@ impl App {
                 ui.menu_button("Open recent", |ui| {
                     for r in recent.iter().map(Path::new).filter(|p| io::exists(p)) {
                         let b = ui.button(io::stem(r));
-                        if b.on_hover_text(r.display().to_string()).clicked() {
+                        if b.tip(r.display().to_string()).clicked() {
                             self.open_file(r);
                         }
                     }
@@ -1226,7 +1222,7 @@ impl App {
             ui.set_width(ui.max_rect().width());
             for f in self.projects.newest(12) {
                 let b = ui.button(format!("{} · {}", f.name, ago(f.at)));
-                if b.on_hover_text(f.path.display().to_string()).clicked() {
+                if b.tip(f.path.display().to_string()).clicked() {
                     done = Some(Some(f.path.clone()));
                 }
             }

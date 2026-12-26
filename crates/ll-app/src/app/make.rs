@@ -5,7 +5,7 @@
 //! ([`normalise`]) and the fits measured for the printer ([`App::settle`]).
 
 use super::App;
-use crate::controls::{Controls, IconButton, Tone};
+use crate::controls::{Controls, IconButton, Tip, Tone};
 use crate::icon::Icon;
 use crate::io;
 use crate::theme;
@@ -149,7 +149,7 @@ fn strip_list(
             last = line;
         }
         let r = ui.selectable_label(now == Some(st.id), rest);
-        if r.on_hover_text(st.note).clicked() {
+        if r.tip(st.note).clicked() {
             to = Some(st);
         }
     }
@@ -170,7 +170,7 @@ fn ring_row(ui: &mut Ui, label: &str, ring: &mut Option<Ring>, about: &str) {
                 to = Some(Some(st));
             }
         });
-        r.response.labelled_by(id).on_hover_text(about);
+        r.response.labelled_by(id).tip(about);
         if let Some(st) = to {
             *ring = st.map(|st| Ring {
                 gap: 0,
@@ -231,7 +231,7 @@ impl App {
             if own
                 && ui
                     .add(IconButton::new(Icon::ARROW_COUNTER_CLOCKWISE, "Automatic"))
-                    .on_hover_text(format!("Back to its own: {} mm", mm(default)))
+                    .tip(format!("Back to its own: {} mm", mm(default)))
                     .clicked()
             {
                 *value = None;
@@ -254,10 +254,10 @@ impl App {
         let mut gaps = None;
         if stacked {
             ui.section("Marks and tabs", true, |ui| {
-                ui.check(&mut m.labels, "Layer numbers").on_hover_text(
+                ui.check(&mut m.labels, "Layer numbers").tip(
                     "Scored at the bottom of each rim, except the front (1 = back)",
                 );
-                ui.check(&mut m.tabs, "Micro-tabs").on_hover_text(
+                ui.check(&mut m.tabs, "Micro-tabs").tip(
                     "Each layer behind the front stays in its sheet by 4 small uncut tabs until you cut it free",
                 );
             });
@@ -345,7 +345,7 @@ impl App {
                 m.frame_wall_um = (um != ll_print::frame::WALL).then_some(um);
             }
             let mut on = m.frame_chamfer_um.is_some();
-            let r = ui.check(&mut on, "Chamfered front edge").on_hover_text(
+            let r = ui.check(&mut on, "Chamfered front edge").tip(
                 "Bevels the frame's front outer edge at 45°: it prints face down without supports, and the first layer's squash doesn't show",
             );
             if r.changed() {
@@ -369,14 +369,14 @@ impl App {
                 "A back panel, cut on the laser and screwed to the printed frame's back edge (M3 screws into heat-set inserts in its walls), so the stack stays in without glue; with a doubled keyhole plate on it to hang the piece by".to_owned()
             };
             ui.check(&mut m.frame_back, "Back panel and hanger")
-                .on_hover_text(about)
+                .tip(about)
                 .on_disabled_hover_text(format!(
                     "The screws need a stack at least {} mm deep, and the panel (the frame's outer edge) has to fit the sheet",
                     mm(ll_print::frame::INSERT_MIN_DEPTH)
                 ));
         });
         if m.frame_back && printer {
-            ui.check(&mut m.printed_keyhole, "Printed keyhole insert").on_hover_text(
+            ui.check(&mut m.printed_keyhole, "Printed keyhole insert").tip(
                 "One printed PETG insert instead of the two plates cut on the laser (keyhole.3mf). Glue it on with epoxy or CA",
             );
         }
@@ -454,7 +454,7 @@ impl App {
                 let combo = ComboBox::from_id_salt("wled_board").selected_text(now.name);
                 let r = ui.pick(combo, |ui| {
                     for c in ll_model::led::CONTROLLERS {
-                        let r = ui.selectable_label(now.id == c.id, c.name).on_hover_text(format!(
+                        let r = ui.selectable_label(now.id == c.id, c.name).tip(format!(
                             "WLED 0.15: {} LED outputs, {} segments",
                             c.outputs, c.segments
                         ));
@@ -464,7 +464,7 @@ impl App {
                         }
                     }
                 });
-                r.response.labelled_by(id).on_hover_text(
+                r.response.labelled_by(id).tip(
                     "The board WLED runs on. Export writes wled/: its settings, presets, depth map and a wled-effects-studio project, checked against this board's outputs and segments",
                 );
             });
@@ -477,7 +477,7 @@ impl App {
         if printer {
             let t = self.shell.diffuser_um;
             let t = mm(t.unwrap_or(ll_print::diffuser::THICKNESS));
-            ui.check(&mut m.printed_diffuser, "Printed diffuser").on_hover_text(format!(
+            ui.check(&mut m.printed_diffuser, "Printed diffuser").tip(format!(
                 "Print the diffuser in white PLA ({t} mm, solid; a test print in Preferences finds the best for your printer) instead of buying opal acrylic, where it fits the printer's bed (diffuser.3mf)"
             ));
         }
@@ -497,7 +497,7 @@ impl App {
                     to = Some(Some(st.id.to_owned()));
                 }
             });
-            r.response.labelled_by(id).on_hover_text(
+            r.response.labelled_by(id).tip(
                 "A board behind the diffuser, cut to the piece's shape, with runs of this strip scored on it one LED pitch apart (light_board.svg)",
             );
             if let Some(to) = to {
@@ -505,7 +505,7 @@ impl App {
             }
         });
         if m.backlight_strip.is_some() {
-            ui.check(&mut m.baffles, "Pixel baffles").on_hover_text(
+            ui.check(&mut m.baffles, "Pixel baffles").tip(
                 "An egg-crate of slats between the LEDs, up to the diffuser, so each lights its own square: crisp pixels instead of an even glow (baffles_1.svg…). Paint them black",
             );
             self.own_mm(
@@ -534,7 +534,7 @@ impl App {
         own: i32,
     ) -> Option<Vec<i32>> {
         ui.add_space(4.0);
-        ui.label(theme::strong("Gaps and LED rings")).on_hover_text(
+        ui.label(theme::strong("Gaps and LED rings")).tip(
             "Each gap between two layers, the front's at the top: its own depth, and a ring of LEDs in it if you like, a strip stuck on its edge round the inside of the frame or the combs, facing in. Picking a strip makes its gap deep enough. Strips' widths vary: measure yours",
         );
         let clearance = m.led_clearance();
@@ -574,7 +574,7 @@ impl App {
                         to = Some(Some(("custom".to_owned(), Some(10_000))));
                     }
                 });
-                r.response.labelled_by(id).on_hover_text(format!(
+                r.response.labelled_by(id).tip(format!(
                     "The LEDs between layers {} and {}",
                     k + 1,
                     k + 2
@@ -625,7 +625,7 @@ impl App {
                 m.led_clearance_um = Some(um);
             }
             if m.printed_frame {
-                ui.check(&mut m.ring_grooves, "Ring grooves").on_hover_text(
+                ui.check(&mut m.ring_grooves, "Ring grooves").tip(
                     "A groove round the printed frame's wall at each ring: the strip presses in, flush with the wall, and stays put without tape",
                 );
             }
@@ -645,7 +645,7 @@ impl App {
                 let e = TextEdit::singleline(text)
                     .desired_width(wide)
                     .hint_text("PLA Basic Jade White");
-                ui.field(e).labelled_by(id).on_hover_text(
+                ui.field(e).labelled_by(id).tip(
                     "What the combs, the printed frame and the jig corners print in: Bambu PLA Basic Black, Bambu PLA Basic Jade White, Bambu PETG HF Black, or any colour in your Bambu Studio's catalogue by its name (PLA Matte Ash Gray). The bill of materials, estimates, steps and 3MF follow it",
                 );
                 if ui.button("Use").clicked() {
@@ -671,7 +671,7 @@ impl App {
                 ui.spacing_mut().button_padding.x = 8.0;
                 for i in 0..piece.layers.len() {
                     let on = m.printed(i).is_some();
-                    let r = ui.add(Button::selectable(on, (i + 1).to_string())).on_hover_text(format!(
+                    let r = ui.add(Button::selectable(on, (i + 1).to_string())).tip(format!(
                         "Print layer {} as a plate as thick as the wood instead of cutting it (L{}_plate.3mf)",
                         i + 1,
                         i + 1
@@ -691,7 +691,7 @@ impl App {
                     }
                 }
             });
-            ui.check(&mut m.relief, "Colour relief").on_hover_text(
+            ui.check(&mut m.relief, "Colour relief").tip(
                 "Export also writes relief.3mf: the whole piece as one print, face up, a band of colour per layer (one filament change each, nothing overhangs). Give each band its filament in the slicer",
             );
         } else if !parts {
@@ -732,22 +732,21 @@ fn holding_rows(ui: &mut Ui, m: &mut MakeOptions, piece: &Piece, printer: bool) 
             m.frame = false;
         }
         if m.combs {
-            ui.check(&mut m.comb_ribs, "Crush ribs in the comb slots").on_hover_text(
+            ui.check(&mut m.comb_ribs, "Crush ribs in the comb slots").tip(
                 "Each slot 0.3 mm wider with a rib on each wall that crushes as the layer goes in: for ply that varies, or when you haven't measured each sheet",
             );
         }
         return;
     }
-    ui.check(&mut m.pins, "Registration pins").on_hover_text(
-        "2 holes for 3 mm dowel in every layer behind the front; they only fit one way round",
-    );
+    ui.check(&mut m.pins, "Registration pins")
+        .tip("2 holes for 3 mm dowel in every layer behind the front; they only fit one way round");
     ui.check(&mut m.glue_map, "Glue zones and map")
-        .on_hover_text("Engraves where the glue goes, and draws a glue map on the assembly sheet");
-    ui.check(&mut m.fence, "Outline fence").on_hover_text(
+        .tip("Engraves where the glue goes, and draws a glue map on the assembly sheet");
+    ui.check(&mut m.fence, "Outline fence").tip(
         "An 8 mm ring cut round each layer behind the front: stack the rings on a board to hold the outline while gluing. A round piece too big for a whole ring on the sheet gets it in arcs, glued in courses like brickwork",
     );
     if m.fence && printer {
-        ui.check(&mut m.printed_jig, "Printed jig corners").on_hover_text(
+        ui.check(&mut m.printed_jig, "Printed jig corners").tip(
             "Where the piece is too big for a whole ring and isn't round: print 2 corners as tall as the courses instead of cutting a pair per layer (jig.3mf)",
         );
     }

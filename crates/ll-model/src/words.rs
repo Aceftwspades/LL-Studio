@@ -65,9 +65,24 @@ pub fn without_thickness(wood: &str) -> &str {
         .map_or(wood, str::trim_end)
 }
 
+/// `words` with a capital.
+#[must_use]
+pub fn capital(words: &str) -> String {
+    let mut rest = words.chars();
+    let first = rest.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(rest).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_starts_with_a_capital() {
+        for (words, are) in [("cells 14 mm", "Cells 14 mm"), ("été", "Été"), ("", "")] {
+            assert_eq!(capital(words), are);
+        }
+    }
 
     #[test]
     fn a_wood_without_its_thickness() {

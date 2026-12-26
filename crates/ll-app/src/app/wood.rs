@@ -3,7 +3,7 @@
 //! or a guess; and the walls it needs.
 
 use super::{App, STOCK, stock};
-use crate::controls::{Controls, Tone};
+use crate::controls::{Controls, Tip, Tone};
 use crate::io;
 use crate::theme::{self, colors};
 use eframe::egui;
@@ -94,12 +94,12 @@ pub(super) fn wood_pick(
     let r = ui.pick(ComboBox::from_id_salt(salt).selected_text(name), |ui| {
         for m in woods {
             let r = ui.selectable_label(m.id == now, &m.name);
-            if r.on_hover_text(state_words(m)).clicked() && m.id != now {
+            if r.tip(state_words(m)).clicked() && m.id != now {
                 chosen = Some(m.id.clone());
             }
         }
     });
-    r.response.labelled_by(label).on_hover_text(about);
+    r.response.labelled_by(label).tip(about);
     chosen
 }
 
@@ -311,7 +311,7 @@ impl App {
         }
         for line in now.others() {
             ui.label(theme::small(line, ui))
-                .on_hover_text("Cut from a wood of its own. Each layer has that under Layers");
+                .tip("Cut from a wood of its own. Each layer has that under Layers");
         }
         self.board_rows(ui, now.solid());
         self.sheet_row(ui);
@@ -323,13 +323,13 @@ impl App {
             let tone = if tested { Tone::Ok } else { Tone::Info };
             let (at, _) = ui.allocate_exact_size(egui::Vec2::splat(15.0), egui::Sense::hover());
             tone.icon().paint(ui.painter(), at, tone.color(c));
-            ui.label(theme::small(state_words(own), ui)).on_hover_text(
+            ui.label(theme::small(state_words(own), ui)).tip(
                 "Whether its kerf, walls and speeds were measured on your laser, or are a good guess",
             );
         });
         if ui
             .button("Enter test-cut results")
-            .on_hover_text("After cutting the test file (Home saves it): type in what you measured")
+            .tip("After cutting the test file (Home saves it): type in what you measured")
             .clicked()
         {
             self.enter_results(own.id.clone());
@@ -349,12 +349,12 @@ impl App {
                 }
                 for (plan, name, about) in STAINS {
                     let r = ui.selectable_label(now == Some(plan), name);
-                    if r.on_hover_text(about).clicked() {
+                    if r.tip(about).clicked() {
                         to = Some(Some(plan.to_owned()));
                     }
                 }
             });
-            r.response.labelled_by(id).on_hover_text(
+            r.response.labelled_by(id).tip(
                 "One stain, mixed to a different strength for each layer. The views show it, and the assembly sheet says how to mix it",
             );
         });
@@ -377,7 +377,7 @@ impl App {
             .stock()
             .map_or_else(String::new, |s| s.own().name.clone());
         let about = "Its project names the wood it was made for, and goes back to that on a laser that has settings for it. This makes it a piece of the wood here";
-        let use_it = ui.button(format!("Use {own}")).on_hover_text(about);
+        let use_it = ui.button(format!("Use {own}")).tip(about);
         if use_it.clicked() {
             self.in_one_step(edits);
         }

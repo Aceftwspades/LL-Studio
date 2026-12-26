@@ -4,7 +4,7 @@
 
 use super::Style;
 use super::pictures::{Of, Pictures};
-use crate::controls::{Controls, IconButton, elided, grid};
+use crate::controls::{Controls, IconButton, Tip, elided, grid};
 use crate::icon::Icon;
 use crate::theme::{self, colors, over};
 use eframe::egui;
@@ -247,7 +247,7 @@ impl Gallery {
                 Vec2::splat(22.0),
             );
             let x = ui.put(at, IconButton::new(Icon::X, "Show every style").small());
-            if x.on_hover_text("Show every style").clicked() {
+            if x.tip("Show every style").clicked() {
                 self.reveal();
             }
         }
@@ -411,7 +411,7 @@ fn card(ui: &Ui, pictures: &mut Pictures, (style, rect): (Style, Rect), chosen: 
                 .rect_stroke(rect, 8.0, line, StrokeKind::Inside);
         }
     }
-    r.on_hover_text(style.about())
+    r.tip(style.about())
 }
 
 #[cfg(test)]

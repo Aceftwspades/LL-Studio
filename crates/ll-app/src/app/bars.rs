@@ -6,7 +6,7 @@ use super::rail::Side;
 use super::window::Window;
 use super::{App, View, Workspace, document, keys};
 use crate::controls;
-use crate::controls::{Controls, IconButton, Tone};
+use crate::controls::{Controls, IconButton, Tip, Tone};
 use crate::icon::Icon;
 use crate::theme::{self, colors};
 use eframe::egui;
@@ -48,22 +48,18 @@ impl App {
                 ui.add(Button::new(name).truncate().frame_when_inactive(false))
             })
             .inner;
-        if resp
-            .on_hover_text(format!("{title}\nClick to rename it"))
-            .clicked()
-        {
+        if resp.tip(format!("{title}\nClick to rename it")).clicked() {
             self.ask_name();
         }
         if self.work.newer {
-            ui.weak("to look at only").on_hover_text(
-                "Saved by a newer LL Studio: update LL Studio to change, save or export it",
-            );
+            ui.weak("to look at only")
+                .tip("Saved by a newer LL Studio: update LL Studio to change, save or export it");
             return;
         }
         let unsaved = self.unsaved();
         if ui
             .add_enabled(unsaved, Button::new("Save"))
-            .on_hover_text(keys::save_words(ui.ctx()))
+            .tip(keys::save_words(ui.ctx()))
             .on_disabled_hover_text("Everything is saved")
             .clicked()
         {
@@ -85,7 +81,7 @@ impl App {
         ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
             ui.set_min_size(size);
             if !state.is_empty() {
-                ui.weak(state).on_hover_text(more);
+                ui.weak(state).tip(more);
             }
         });
     }
@@ -111,7 +107,7 @@ impl App {
         let mut left = row(ui, bar, Layout::left_to_right(Align::Center));
         if left
             .add(IconButton::new(Icon::HOUSE, "Home"))
-            .on_hover_text(keys::with(
+            .tip(keys::with(
                 left.ctx(),
                 "Home: close this piece",
                 &keys::CLOSE,
@@ -161,14 +157,14 @@ impl App {
         let find = keys::with(ui.ctx(), "Find a command", &keys::PALETTE);
         if ui
             .add(IconButton::new(Icon::GEAR_SIX, "Preferences"))
-            .on_hover_text(prefs)
+            .tip(prefs)
             .clicked()
         {
             self.open_window(Window::Preferences);
         }
         if ui
             .add(IconButton::new(Icon::MAGNIFYING_GLASS, "Find a command"))
-            .on_hover_text(find)
+            .tip(find)
             .clicked()
         {
             self.open_palette();
@@ -183,7 +179,7 @@ impl App {
         let (back, forth) = self.now.depth();
         if ui
             .add_enabled(forth > 0, IconButton::new(Icon::ARROW_U_UP_RIGHT, "Redo"))
-            .on_hover_text(redo)
+            .tip(redo)
             .on_disabled_hover_text("Nothing to redo")
             .clicked()
         {
@@ -191,7 +187,7 @@ impl App {
         }
         if ui
             .add_enabled(back > 0, IconButton::new(Icon::ARROW_U_UP_LEFT, "Undo"))
-            .on_hover_text(undo)
+            .tip(undo)
             .on_disabled_hover_text("Nothing to undo")
             .clicked()
         {
@@ -246,20 +242,20 @@ impl App {
             for (tone, words) in found {
                 let icon = tone.icon().colored(tone.color(c), controls::BESIDE);
                 let r = ui.add(Button::new((icon, words)).frame_when_inactive(false));
-                if r.on_hover_text(&about).clicked() {
+                if r.tip(&about).clicked() {
                     self.show_checks();
                 }
             }
             ui.label(theme::small(if done { "Checked" } else { "Checking…" }, ui))
-                .on_hover_text("Every change is checked against what your laser and wood can hold");
+                .tip("Every change is checked against what your laser and wood can hold");
             if let Some(share) = share {
                 ui.separator();
                 let words = format!("Light through {:.0}%", share * 100.0);
                 if share < ll_engine::backlit::DARK_SHARE {
                     ui.colored_label(c.warning, words)
-                        .on_hover_text("Under 5% of the window lets light straight through every layer: lit from behind, it will look dark. Use larger openings toward the back, or fewer layers");
+                        .tip("Under 5% of the window lets light straight through every layer: lit from behind, it will look dark. Use larger openings toward the back, or fewer layers");
                 } else {
-                    ui.label(words).on_hover_text(
+                    ui.label(words).tip(
                         "The share of the window where light passes straight through every layer",
                     );
                 }

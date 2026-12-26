@@ -4,7 +4,7 @@
 use super::App;
 use super::document::Want;
 use super::tools::{Made, Not, Thing, file_row, um};
-use crate::controls::{Controls, amount};
+use crate::controls::{Controls, Tip, amount};
 use crate::io;
 use eframe::egui;
 use egui::{TextEdit, Ui};
@@ -95,7 +95,7 @@ impl App {
             ui.row(label, |ui, id| {
                 ui.field(TextEdit::singleline(v).hint_text(hint))
                     .labelled_by(id)
-                    .on_hover_text(about);
+                    .tip(about);
             });
         };
         ui.section("The sky", true, |ui| {
@@ -128,9 +128,9 @@ impl App {
             amount(ui, hole, &mut s.min_hole, 0.8..=5.0, (2, " mm"));
             ui.row("Rim", |ui, _| {
                 ui.check(&mut s.lace, "Lace")
-                    .on_hover_text("A wider rim, cut as lace");
+                    .tip("A wider rim, cut as lace");
                 ui.check(&mut s.moon, "Moon")
-                    .on_hover_text("That night's phase of the moon in the rim");
+                    .tip("That night's phase of the moon in the rim");
             });
             text(
                 ui,

@@ -4,7 +4,7 @@
 
 use super::App;
 use super::tools::{Made, Not, um};
-use crate::controls::{Controls, amount, floating, tally};
+use crate::controls::{Controls, Tip, amount, dragged, floating, tally};
 use crate::theme::colors;
 use eframe::egui;
 use eframe::egui_wgpu::{RenderState, wgpu};
@@ -179,7 +179,7 @@ impl App {
                     let mut to = None;
                     for (m, name, about) in MOUNTS {
                         let r = ui.selectable_label(same(m), name);
-                        if r.on_hover_text(about).clicked() {
+                        if r.tip(about).clicked() {
                             to = Some(m);
                         }
                     }
@@ -197,7 +197,7 @@ impl App {
                 ui.row("Bulb", |ui, id| {
                     ui.field(TextEdit::singleline(&mut s.bulb).desired_width(90.0))
                         .labelled_by(id)
-                        .on_hover_text("A19, A21, G25, G30, G40 or its diameter in mm. LED only");
+                        .tip("A19, A21, G25, G30, G40 or its diameter in mm. LED only");
                 });
             }
         });
@@ -209,10 +209,10 @@ impl App {
             amount(ui, link, &mut s.link, 0.8..=3.0, (2, " mm"));
             if s.shape != Shape::Frustum {
                 ui.check(&mut s.fingers, "Finger-jointed seams")
-                    .on_hover_text("The panels' ends lock into each other, instead of meeting over a glued strip");
+                    .tip("The panels' ends lock into each other, instead of meeting over a glued strip");
             }
             ui.check(&mut s.accept_risk, "It passed the bend test in this wood")
-                .on_hover_text("Oak, padauk and purpleheart crack when they bend: tick this only after your T8b bend test in that wood");
+                .tip("Oak, padauk and purpleheart crack when they bend: tick this only after your T8b bend test in that wood");
         });
     }
 
@@ -277,7 +277,7 @@ impl App {
             );
             if s.look != Look::Wrap {
                 ui.add_space(6.0);
-                ui.check(&mut s.clear, "Clear bulb").on_hover_text(
+                ui.check(&mut s.clear, "Clear bulb").tip(
                     "A clear bulb's filament throws the cuts' shadows sharp; a frosted one's glow blurs them",
                 );
             }
@@ -371,7 +371,7 @@ fn lamp_3d(
     let r = resp.rect;
     let painter = ui.painter_at(r);
     if resp.dragged() {
-        let d = resp.drag_delta();
+        let d = dragged(resp);
         gl.yaw = (gl.yaw + d.x * 0.008).clamp(-1.3, 1.3);
         gl.pitch = (gl.pitch + d.y * 0.008).clamp(-0.6, 1.2);
     }

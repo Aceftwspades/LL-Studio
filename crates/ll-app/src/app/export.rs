@@ -2,7 +2,7 @@
 //! where the files go and which are written, and the one Export button.
 
 use super::{App, Screen, View, document};
-use crate::controls::{Controls, Primary, Tone};
+use crate::controls::{Controls, Primary, Tip, Tone};
 use crate::icon::Icon;
 use crate::{controls, io};
 use eframe::egui;
@@ -15,19 +15,19 @@ impl App {
         self.in_the_way(ui);
         ui.section("Files", true, |ui| self.file_rows(ui));
         ui.section("Also write", true, |ui| {
-            ui.check(&mut self.export_lbrn2, "LightBurn projects").on_hover_text(
+            ui.check(&mut self.export_lbrn2, "LightBurn projects").tip(
                 "Each sheet as a LightBurn project too (.lbrn2): layers 00–03 with the wood's speed, passes and starting powers (100 % cut, 15 % score, 20 % engrave) to check in LightBurn",
             );
-            ui.check(&mut self.export_gcode, "G-code").on_hover_text(
+            ui.check(&mut self.export_gcode, "G-code").tip(
                 "Each sheet as GRBL G-code too (.gcode): laser off on every travel, dynamic power, starting settings. Run it once at power 0 (a dry run) before cutting",
             );
-            ui.check(&mut self.mockup_on_export, "Mock-up picture").on_hover_text(
+            ui.check(&mut self.mockup_on_export, "Mock-up picture").tip(
                 "A 2400 × 1800 picture of the piece in 3D (.png), with the sheets",
             );
         });
         ui.add_space(2.0);
         let r = ui.add_enabled(!self.work.newer, Primary("Export sheets"));
-        if r.on_hover_text(
+        if r.tip(
             "The cut files, one for each sheet, front layer first, the assembly sheet and the printed parts. Exporting again replaces the last export; files of your own in the folder stay",
         )
         .on_disabled_hover_text("Saved by a newer LL Studio: update LL Studio to export it")
@@ -45,7 +45,7 @@ impl App {
         );
         if ui
             .add(Button::new(steps))
-            .on_hover_text("Cut it: the settings for each layer, and the sheets in order")
+            .tip("Cut it: the settings for each layer, and the sheets in order")
             .clicked()
         {
             self.view = View::CutIt;
@@ -73,7 +73,7 @@ impl App {
         ui.horizontal(|ui| {
             if ui
                 .button("Show the checks")
-                .on_hover_text("On the right, under the layers")
+                .tip("On the right, under the layers")
                 .clicked()
             {
                 self.show_checks();
@@ -81,7 +81,7 @@ impl App {
             if errors == 0
                 && ui
                     .button("Accept them all")
-                    .on_hover_text("Cut the piece as it is: accepts every note on it")
+                    .tip("Cut the piece as it is: accepts every note on it")
                     .clicked()
             {
                 self.accept_all();
@@ -105,13 +105,13 @@ impl App {
             ui.scope(|ui| {
                 ui.set_max_width(room);
                 ui.add(Label::new(name.unwrap_or_default()).truncate())
-                    .on_hover_text(format!(
+                    .tip(format!(
                         "{}\nThis piece's own folder. The LL Studio folder it's in is in Preferences",
                         to.display()
                     ));
             });
             if there
-                && ui.button("Show").on_hover_text("Open the folder").clicked()
+                && ui.button("Show").tip("Open the folder").clicked()
                 && let Err(e) = io::reveal(&to.join("00_mandala_assembly.html"))
             {
                 self.fail(e);
@@ -125,7 +125,7 @@ impl App {
             ui.add_enabled_ui(self.names_path.trim().is_empty(), |ui| {
                 ui.num(v)
                     .labelled_by(id)
-                    .on_hover_text("How many to nest on the sheets (an ornament set)")
+                    .tip("How many to nest on the sheets (an ornament set)")
                     .on_disabled_hover_text("One for each name in the list below");
             });
         });
@@ -134,7 +134,7 @@ impl App {
             let e = TextEdit::singleline(&mut self.names_path)
                 .hint_text("a list, if you like")
                 .desired_width(wide);
-            ui.field(e).labelled_by(id).on_hover_text("A CSV with a name in each row (the first column, or the one headed `name`): one copy for each, its name engraved along the bottom of its rim");
+            ui.field(e).labelled_by(id).tip("A CSV with a name in each row (the first column, or the one headed `name`): one copy for each, its name engraved along the bottom of its rim");
             self.browse(ui, document::Want::Names);
         });
     }

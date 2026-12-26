@@ -6,7 +6,7 @@ use super::App;
 use super::document::Want;
 use super::tools::{Made, Not, Thing, file_row, um};
 use super::wood::wood_pick;
-use crate::controls::{Controls, amount};
+use crate::controls::{Controls, Tip, amount};
 use crate::io;
 use eframe::egui;
 use egui::Ui;
@@ -106,9 +106,8 @@ impl App {
                 amount(ui, corner, &mut s.corner, 0.0..=100.0, MM);
             }
             ui.row("Back", |ui, _| {
-                ui.check(&mut s.backer, "Cut a backer").on_hover_text(
-                    "The board's outline again, to glue behind: the pockets go right through",
-                );
+                ui.check(&mut s.backer, "Cut a backer")
+                    .tip("The board's outline again, to glue behind: the pockets go right through");
             });
         });
         let (mut ground, mut insert) = (None, None);

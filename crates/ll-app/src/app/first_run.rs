@@ -5,7 +5,7 @@
 use super::App;
 use super::window::dialog;
 use super::wood::AIR;
-use crate::controls::{Controls, Primary, Radio};
+use crate::controls::{Controls, Primary, Radio, Tip};
 use crate::{io, theme};
 use eframe::egui;
 use egui::{Align, Label, Layout, Ui};
@@ -109,9 +109,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let skip = ui.button("Skip setup");
                     if skip
-                        .on_hover_text(
-                            "Everything can be set later: Find a command, Run setup again",
-                        )
+                        .tip("Everything can be set later: Find a command, Run setup again")
                         .clicked()
                     {
                         go = Some(Go::Out);

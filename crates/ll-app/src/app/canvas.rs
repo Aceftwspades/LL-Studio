@@ -10,7 +10,7 @@
 use super::front::{self, Front};
 use super::tools::Thing;
 use super::{App, View, keys, pictures, place_word, stock};
-use crate::controls::{IconButton, Tone, elided, floating};
+use crate::controls::{IconButton, Tip, Tone, dragged, elided, floating};
 use crate::icon::Icon;
 use crate::theme::{self, colors};
 use eframe::egui;
@@ -219,7 +219,7 @@ fn pixels(size: Vec2, ppp: f32) -> [u32; 2] {
 }
 
 /// A linear colour as egui paints it.
-fn paint([r, g, b]: [f32; 3]) -> Color32 {
+pub(super) fn paint([r, g, b]: [f32; 3]) -> Color32 {
     Rgba::from_rgb(r, g, b).into()
 }
 
@@ -367,7 +367,7 @@ impl App {
                     Some(k) => keys::with(ui.ctx(), about, &k),
                     None => about.to_owned(),
                 };
-                if r.on_hover_text(about).clicked() {
+                if r.tip(about).clicked() {
                     to = view;
                 }
             }
@@ -384,7 +384,7 @@ impl App {
             };
             let panels = IconButton::new(Icon::SIDEBAR, name).on(self.alone);
             let about = keys::with(ui.ctx(), name, &keys::ALONE);
-            if ui.add(panels).on_hover_text(about).clicked() {
+            if ui.add(panels).tip(about).clicked() {
                 self.toggle_panels();
             }
         });
@@ -395,7 +395,7 @@ impl App {
         let keys = keys::zoom_words(ui.ctx());
         if ui
             .add(IconButton::new(Icon::MINUS, "Zoom out"))
-            .on_hover_text(keys.1)
+            .tip(keys.1)
             .clicked()
         {
             self.zoom_by(0.8);
@@ -403,19 +403,17 @@ impl App {
         let percent = format!("{:.0}%", self.zoom_now() * 100.0);
         let size = vec2(44.0, ui.spacing().interact_size.y);
         let r = ui.add_sized(size, egui::Label::new(theme::small(percent, ui)));
-        r.on_hover_text(
-            "100% fits the piece. Scroll or pinch to zoom, drag to move, double-click to fit",
-        );
+        r.tip("100% fits the piece. Scroll or pinch to zoom, drag to move, double-click to fit");
         if ui
             .add(IconButton::new(Icon::PLUS, "Zoom in"))
-            .on_hover_text(keys.0)
+            .tip(keys.0)
             .clicked()
         {
             self.zoom_by(1.25);
         }
         if ui
             .add(IconButton::new(Icon::CORNERS_OUT, "Fit"))
-            .on_hover_text(keys.2)
+            .tip(keys.2)
             .clicked()
         {
             self.zoom_fit();
@@ -459,7 +457,7 @@ impl App {
             return;
         }
         if resp.dragged() {
-            self.pan += resp.drag_delta();
+            self.pan += dragged(resp);
         }
         if let Some(p) = resp.hover_pos() {
             let (dy, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));

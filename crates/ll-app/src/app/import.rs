@@ -5,7 +5,7 @@
 
 use super::App;
 use super::document::{Opening, Want};
-use crate::controls::{Controls, IconButton, Primary, Tone};
+use crate::controls::{Controls, IconButton, Primary, Tip, Tone};
 use crate::icon::Icon;
 use crate::theme::{self, colors};
 use crate::{dialogs, io};
@@ -116,11 +116,7 @@ fn drawn_layers(ui: &mut Ui, layers: &Layers, order: &mut [usize]) {
             tenths(bbox.2 - bbox.0),
             tenths(bbox.3 - bbox.1)
         ));
-        if ui
-            .button("Flip order")
-            .on_hover_text("Front first instead")
-            .clicked()
-        {
+        if ui.button("Flip order").tip("Front first instead").clicked() {
             order.reverse();
         }
     });
@@ -138,7 +134,7 @@ fn drawn_layers(ui: &mut Ui, layers: &Layers, order: &mut [usize]) {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         let move_to = |ui: &mut Ui, on: bool, icon, name, about| {
                             let b = IconButton::new(icon, name).small();
-                            ui.add_enabled(on, b).on_hover_text(about).clicked()
+                            ui.add_enabled(on, b).tip(about).clicked()
                         };
                         let back = "Further back";
                         if move_to(ui, pos > 0, Icon::ARROW_LEFT, back, back) {
@@ -197,13 +193,13 @@ impl App {
         let s = &mut self.import;
         ui.horizontal_wrapped(|ui| {
             ui.check(&mut s.illustrator, "Illustrator file (72 px per inch)")
-                .on_hover_text("For a file whose size is in px or unitless: Illustrator's px are 1/72 in, Inkscape's 1/96");
+                .tip("For a file whose size is in px or unitless: Illustrator's px are 1/72 in, Inkscape's 1/96");
             ui.check(&mut s.border, "LL Studio's frame")
-                .on_hover_text("Replace the drawing's own edge with a solid border inside the outline (18 mm; 6 mm on one layer), so the frame, combs and spacers have wood to sit on");
+                .tip("Replace the drawing's own edge with a solid border inside the outline (18 mm; 6 mm on one layer), so the frame, combs and spacers have wood to sit on");
             ui.check(&mut s.bridge, "Bridge loose pieces")
-                .on_hover_text("Tie islands and cut-off wood back with bridges a wall wide, hidden behind the layer in front where they can be; otherwise they're reported and stop the export");
+                .tip("Tie islands and cut-off wood back with bridges a wall wide, hidden behind the layer in front where they can be; otherwise they're reported and stop the export");
             ui.check(&mut s.glued, "Glued")
-                .on_hover_text("Glue the layers face to face instead of spacing them apart");
+                .tip("Glue the layers face to face instead of spacing them apart");
         });
         ui.add_space(4.0);
         self.read_drawing();
@@ -225,7 +221,7 @@ impl App {
         let ready = matches!(&self.import.read, Some((_, Ok(_))));
         if ui
             .add_enabled(ready, Primary("Make the piece"))
-            .on_hover_text("Open it in the editor, the first layer at the back")
+            .tip("Open it in the editor, the first layer at the back")
             .clicked()
         {
             self.make_imported();

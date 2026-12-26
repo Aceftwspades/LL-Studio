@@ -3,7 +3,7 @@
 
 use super::layers::PICTURE;
 use super::{App, bars, ground, place_word, scrolled};
-use crate::controls::{IconButton, Tone};
+use crate::controls::{IconButton, Tip, Tone};
 use crate::icon::Icon;
 use crate::theme::colors;
 use eframe::egui;
@@ -56,7 +56,7 @@ impl App {
                 let on = self.unfolded == Some(Side::Left) && self.workspace == w;
                 let b = IconButton::new(icon, name).on(on);
                 let r = ui.vertical_centered(|ui| ui.add(b)).inner;
-                if r.on_hover_text(format!("{name}: {about}")).clicked() {
+                if r.tip(format!("{name}: {about}")).clicked() {
                     self.go_to(w);
                     self.unfolded = (!on).then_some(Side::Left);
                 }
@@ -72,7 +72,7 @@ impl App {
             let b = IconButton::new(Icon::STACK, "Show the layers").on(on);
             let r = ui.vertical_centered(|ui| ui.add(b)).inner;
             let about = "Layers: their patterns and settings, and what the checks found";
-            if r.on_hover_text(about).clicked() {
+            if r.tip(about).clicked() {
                 self.unfolded = (!on).then_some(Side::Right);
             }
             if on {
@@ -134,7 +134,7 @@ impl App {
             ui.painter().circle_filled(at, 5.0, back);
             ui.painter().circle_filled(at, 3.5, t.color(c));
         }
-        r.on_hover_text(name).clicked()
+        r.tip(name).clicked()
     }
 
     /// The panel that was opened from a strip, over `canvas`: Esc or a click

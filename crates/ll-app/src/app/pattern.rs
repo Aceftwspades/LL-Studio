@@ -5,7 +5,7 @@
 
 use super::notices::Do;
 use super::{App, Style, View, keys};
-use crate::controls::{BESIDE, Controls, IconButton, Tone, hover};
+use crate::controls::{BESIDE, Controls, IconButton, Tip, Tone, hover};
 use crate::icon::Icon;
 use crate::io;
 use crate::theme::colors;
@@ -112,7 +112,7 @@ impl App {
             let shuffle = Button::new((Icon::SHUFFLE.atom(BESIDE), "Shuffle"));
             if ui
                 .add(shuffle)
-                .on_hover_text(keys::with(
+                .tip(keys::with(
                     ui.ctx(),
                     "Another draw of whatever isn't locked, here and in Layers",
                     &keys::SHUFFLE,
@@ -125,7 +125,7 @@ impl App {
             let vary = (Icon::GRID_NINE.atom(BESIDE), "Variations");
             if ui
                 .add(Button::selectable(on, vary).frame_when_inactive(true))
-                .on_hover_text(keys::with(
+                .tip(keys::with(
                     ui.ctx(),
                     "Eight other draws side by side, each a step away from this one",
                     &keys::VARIATIONS,
@@ -138,7 +138,7 @@ impl App {
                 let own = IconButton::new(Icon::ARROW_COUNTER_CLOCKWISE, "The style's own");
                 if ui
                     .add_enabled(!now.choices.is_empty(), own)
-                    .on_hover_text("Puts every choice back to the style's own")
+                    .tip("Puts every choice back to the style's own")
                     .on_disabled_hover_text("It's all the style's own")
                     .clicked()
                 {
@@ -172,9 +172,7 @@ impl App {
                     let v = v.number().unwrap_or(0);
                     let typed = self.number_box(ui, id, words.about, (v, None), (1.0, ""));
                     let dice = IconButton::new(Icon::DICE_FIVE, "Roll again").small();
-                    let r = ui
-                        .add(dice)
-                        .on_hover_text("Another drawing of the same kind");
+                    let r = ui.add(dice).tip("Another drawing of the same kind");
                     let rolled = r.clicked().then(|| choice::roll(io::now_ms(), v));
                     rolled.or(typed).map(|v| ParamValue::Int(v.max(0)))
                 }
@@ -393,7 +391,7 @@ fn lock(ui: &mut Ui, r: &mut Recipe, c: &Choice) {
         )
     };
     let b = IconButton::new(icon, &name).small().color(hue);
-    if ui.add(b).on_hover_text(about).clicked() && !r.kept.remove(c.key) {
+    if ui.add(b).tip(about).clicked() && !r.kept.remove(c.key) {
         r.kept.insert(c.key.to_owned());
     }
 }

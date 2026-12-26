@@ -292,6 +292,9 @@ One window (`app/new_piece.rs`), two halves: the styles as pictures on the left,
 - **Settings:** Photo's own rows, Shape (Round · Rectangle · Drawing), Size, Layers, Assembly (Spaced · Glued), Light, Back texture. Only what the style has a use for; size and layers are kept from style to style within what each can have.
 - **Create** (Enter) opens the piece that's shown: the engine goes with it, so nothing is worked out twice and the editor has it at once.
 - **Its name** is its style's ("Celtic knot", "Celtic knot 2"), never "Untitled". It follows the style while that is changed under Design, until the piece has a file or a name somebody typed.
+- **Street map** (`app/map.rs`) is made the same way: the settings on the left, the live piece on the right, its facts under the settings and one button. Anything a window makes a piece from can have that (`preview.rs`, `Settings`): it says how to make the piece, on a thread of its own, and what to keep for the next one (the file it read).
+  - **The place is chosen on the map:** drag it, scroll or pinch, as on the canvas (what's under the pointer stays there). While it moves, the roads are drawn as plain lines at full speed; the map is asked for once the hand has been at rest for 0.15 s. Area, Centre and Reaches follow, and can be typed.
+  - **Without a file** the picture's place says how to get one, with a link that opens the browser.
 
 ### 4.3 Explore
 - **Pattern** (Design, between Piece and Wood and finish; `app/pattern.rs`): what makes the style what it is, for the whole piece: one to six rows a style (`ll_gen::choice`), each with what it does on hover, its limits, and a lock.

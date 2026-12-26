@@ -10,7 +10,7 @@ use super::tools::Tool;
 use super::window::Window;
 use super::wood::sheet_words;
 use super::{App, Style, keys, made_document, new_document, um};
-use crate::controls::{BESIDE, Controls, IconButton, PrimaryWith, Tone, across, elided, grid};
+use crate::controls::{BESIDE, Controls, IconButton, PrimaryWith, Tip, Tone, across, elided, grid};
 use crate::icon::Icon;
 use crate::io::{self, Found};
 use crate::theme::{self, colors, over, small, strong};
@@ -372,14 +372,14 @@ impl App {
             let new = ui.add(PrimaryWith(Some(Icon::PLUS), "New piece…"));
             let about = "Choose a style, shape, size and layers";
             let about = keys::with(ui.ctx(), about, &keys::NEW);
-            if new.on_hover_text(about).clicked() {
+            if new.tip(about).clicked() {
                 self.open_window(Window::NewPiece);
             }
             let open = Button::new((Icon::FOLDER_OPEN.atom(BESIDE), "Open…"));
             let open = ui.add(open.min_size(vec2(72.0, 30.0)));
             let about = "Open a project (.llproj); you can also drop one on the window";
             let about = keys::with(ui.ctx(), about, &keys::OPEN);
-            if open.on_hover_text(about).clicked() {
+            if open.tip(about).clicked() {
                 self.open();
             }
         });
@@ -467,7 +467,7 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let x = IconButton::new(Icon::X, "Put Your first cut away").small();
                         let about = "Put it away (Find a command, Your first cut brings it back)";
-                        if ui.add(x).on_hover_text(about).clicked() {
+                        if ui.add(x).tip(about).clicked() {
                             go = Some(Go::Away);
                         }
                     });
@@ -561,7 +561,7 @@ impl App {
                     enter = Some(id.clone());
                 }
                 let x = IconButton::new(Icon::X, "Forget this test cut").small();
-                if ui.add(x).on_hover_text("Forget this test cut").clicked() {
+                if ui.add(x).tip("Forget this test cut").clicked() {
                     forget = Some(k);
                 }
             });
@@ -586,7 +586,7 @@ impl App {
             if self.projects.discarded
                 && ui
                     .button("Recover discarded work…")
-                    .on_hover_text("Work closed without saving in the last 7 days")
+                    .tip("Work closed without saving in the last 7 days")
                     .clicked()
             {
                 self.show_discarded();
@@ -609,7 +609,7 @@ impl App {
                 ui.ctx()
                     .accesskit_node_builder(r.id, |n| n.set_label("Show the LL Studio folder"));
                 let about = format!("Show in folder: {}", self.export_dir);
-                folder = r.on_hover_text(about).clicked();
+                folder = r.tip(about).clicked();
             });
         });
         if folder {
@@ -647,7 +647,7 @@ impl App {
             let menu = |ui: &mut Ui| project_menu(ui, elsewhere);
             let by_menu = more_button(ui, (id, rect), &f.name, menu);
             let by_click = Popup::context_menu(&r).show(menu).and_then(|m| m.inner);
-            let r = r.on_hover_text(f.path.display().to_string());
+            let r = r.tip(f.path.display().to_string());
             let did = by_menu.or(by_click);
             let did = did.or_else(|| r.clicked().then_some(Act::Open));
             if let Some(what) = did {
@@ -716,7 +716,7 @@ impl App {
                 &[&about],
                 s.name,
             );
-            if r.on_hover_text(s.style.about()).clicked() {
+            if r.tip(s.style.about()).clicked() {
                 open = Some(s);
             }
         }

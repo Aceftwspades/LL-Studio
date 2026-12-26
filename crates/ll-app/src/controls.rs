@@ -322,6 +322,37 @@ impl Widget for PrimaryWith<'_> {
     }
 }
 
+/// What a widget says while the pointer rests on it.
+pub(crate) trait Tip {
+    /// Says `about`. (egui's own `on_hover_text` goes on saying it for as
+    /// long as the pointer is where the widget is, whatever has opened over
+    /// it.)
+    fn tip(self, about: impl Into<egui::WidgetText>) -> Self;
+}
+
+impl Tip for Response {
+    fn tip(self, about: impl Into<egui::WidgetText>) -> Self {
+        let on_top = |r: &Self| r.ctx.rect_contains_pointer(r.layer_id, r.rect);
+        if self.is_tooltip_open() && !on_top(&self) {
+            return self;
+        }
+        self.on_hover_text(about)
+    }
+}
+
+/// How far `r` was dragged since the last frame. Its `drag_delta` has the way
+/// the pointer came, too, when it was pressed in the same frame, and never
+/// the bit that told a drag from a click.
+pub(crate) fn dragged(r: &Response) -> Vec2 {
+    if !r.drag_started() {
+        return r.drag_delta();
+    }
+    let ends = r
+        .ctx
+        .input(|i| i.pointer.press_origin().zip(i.pointer.latest_pos()));
+    ends.map_or(Vec2::ZERO, |(from, to)| to - from)
+}
+
 /// A bar that lies over `area`, at the middle of its top or bottom edge, as
 /// wide as what's in it.
 pub(crate) fn floating<R>(
@@ -447,11 +478,7 @@ pub(crate) fn keys_of(ctx: &egui::Context, keys: &egui::KeyboardShortcut) -> Str
 
 /// `about` over `r`, if there's anything to say.
 pub(crate) fn hover(r: Response, about: &str) -> Response {
-    if about.is_empty() {
-        r
-    } else {
-        r.on_hover_text(about)
-    }
+    if about.is_empty() { r } else { r.tip(about) }
 }
 
 /// The number in what was typed into a box that shows `unit`. A comma may
@@ -728,11 +755,7 @@ impl Controls for Ui {
                             None => Button::selectable(on, *name),
                         };
                         let r = ui.add(b);
-                        let r = if about.is_empty() {
-                            r
-                        } else {
-                            r.on_hover_text(*about)
-                        };
+                        let r = if about.is_empty() { r } else { r.tip(*about) };
                         if r.clicked() {
                             *now = *value;
                         }

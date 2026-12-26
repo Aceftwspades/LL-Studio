@@ -249,7 +249,7 @@ pub(crate) struct App {
     /// its window is open, the piece itself (new_piece.rs).
     new: new_piece::New,
     gallery: gallery::Gallery,
-    preview: Option<preview::Preview>,
+    preview: Option<preview::Preview<(new_piece::New, Wood)>>,
     preview_gpu: canvas::Gpu,
     /// Small pictures of styles, samples and projects.
     pictures: pictures::Pictures,
@@ -1562,6 +1562,9 @@ impl eframe::App for App {
         if !self.windows.holds(window::Window::NewPiece) {
             self.preview = None;
         }
+        if !self.windows.holds(window::Window::StreetMap) {
+            self.map.preview = None;
+        }
         if !self.recovery_dialog() {
             self.first_run();
         }
@@ -1926,99 +1929,6 @@ mod tests {
             h.query_by_label("Accept all notes").is_none(),
             "every note is accepted"
         );
-    }
-
-    #[test]
-    fn the_street_map_window_makes_a_map_from_an_osm_file() {
-        // A grid town 100 m apart round (51.5, 0) with a main road across.
-        let (lat0, lon0) = (51.5_f64, 0.0_f64);
-        let dlat = 100.0 / 110_574.0;
-        let dlon = 100.0 / (111_320.0 * libm::cos(lat0.to_radians()));
-        let mut xml = String::from("<osm version=\"0.6\">\n");
-        let mut ways = String::new();
-        let mut id = 0;
-        let mut line = |xml: &mut String, a: (f64, f64), b: (f64, f64), h: &str| {
-            id += 2;
-            xml.push_str(&format!(
-                "<node id=\"{}\" lat=\"{:.7}\" lon=\"{:.7}\"/><node id=\"{}\" lat=\"{:.7}\" lon=\"{:.7}\"/>\n",
-                id, a.0, a.1, id + 1, b.0, b.1
-            ));
-            ways.push_str(&format!(
-                "<way id=\"{id}\"><nd ref=\"{id}\"/><nd ref=\"{}\"/><tag k=\"highway\" v=\"{h}\"/></way>\n",
-                id + 1
-            ));
-        };
-        for i in -6..=6 {
-            let f = f64::from(i);
-            line(
-                &mut xml,
-                (lat0 + f * dlat, lon0 - 7.0 * dlon),
-                (lat0 + f * dlat, lon0 + 7.0 * dlon),
-                "residential",
-            );
-            line(
-                &mut xml,
-                (lat0 - 7.0 * dlat, lon0 + f * dlon),
-                (lat0 + 7.0 * dlat, lon0 + f * dlon),
-                "residential",
-            );
-        }
-        line(
-            &mut xml,
-            (lat0 + 0.5 * dlat, lon0 - 7.0 * dlon),
-            (lat0 + 0.5 * dlat, lon0 + 7.0 * dlon),
-            "primary",
-        );
-        // A lake 160 m across in it, which the streets cross.
-        ways.push_str("<way id=\"900\">");
-        for k in 0..=24 {
-            let a = core::f64::consts::TAU * f64::from(k % 24) / 24.0;
-            let (lat, lon) = (
-                lat0 + (-1.5 + 0.8 * libm::sin(a)) * dlat,
-                lon0 + (1.5 + 0.8 * libm::cos(a)) * dlon,
-            );
-            if k < 24 {
-                xml.push_str(&format!(
-                    "<node id=\"{}\" lat=\"{lat:.7}\" lon=\"{lon:.7}\"/>\n",
-                    901 + k
-                ));
-            }
-            ways.push_str(&format!("<nd ref=\"{}\"/>", 901 + k % 24));
-        }
-        ways.push_str("<tag k=\"natural\" v=\"water\"/></way>\n");
-        xml.push_str(&ways);
-        xml.push_str("</osm>\n");
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/test-map");
-        let path = io::write_bytes(dir, "grid.osm", xml.as_bytes()).unwrap();
-        let mut h = Harness::builder()
-            .with_size(Vec2::new(1440.0, 900.0))
-            .build_eframe(|cc| App::new(&cc.egui_ctx));
-        h.run_steps(2);
-        h.get_by_label("Street map").click_accesskit();
-        h.run_steps(2);
-        h.state_mut().map.path = path;
-        h.state_mut().map_radius_for_test(500.0);
-        h.state_mut().map.title = "Gridton".to_owned();
-        h.run_steps(3);
-        let _ = h.get_by_label("1. Back plate");
-        h.get_by_label("Make the map").click();
-        h.run_steps(3);
-        let app = h.state();
-        assert_eq!(app.screen, Screen::Editor);
-        assert!(app.windows.top().is_none());
-        let layers = app.doc.project.piece.layers.iter();
-        let names: Vec<_> = layers.map(|l| l.name.as_deref()).collect();
-        let are = ["Back plate", "Streets", "Main roads"].map(Some);
-        assert_eq!(names, are);
-        // The lake is a hole in the plate, which gets bars where it needs
-        // them; the roads get none.
-        let bands = |l: usize| &app.doc.project.piece.layers[l].bands[0];
-        assert_eq!(ll_model::imported::rings(bands(0)).unwrap().len(), 2);
-        let bridged = [0, 1, 2].map(|l| ll_model::imported::bridged(bands(l)));
-        assert_eq!(bridged, [true, false, false]);
-        let said = app.notices.last();
-        assert!(said.contains("OpenStreetMap"), "{said}");
-        assert_eq!(app.doc.project.name, "Street map: Gridton");
     }
 
     #[test]

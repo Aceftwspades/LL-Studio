@@ -5,7 +5,7 @@
 //! know: a layer that hardly shows.
 
 use super::App;
-use crate::controls::{BESIDE, Controls, IconButton, Tone};
+use crate::controls::{BESIDE, Controls, IconButton, Tip, Tone};
 use crate::icon::Icon;
 use crate::io;
 use crate::theme::{self, colors};
@@ -18,7 +18,7 @@ use ll_model::edit::Edit;
 use ll_model::imported::{BRIDGE, FAMILY, bridged};
 use ll_model::issue::{IssueCode, IssueId, Severity, hidden};
 use ll_model::project::{Band, ParamKey, ParamValue};
-use ll_model::words::count;
+use ll_model::words::{capital, count};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -54,10 +54,10 @@ fn grouped(list: impl Iterator<Item = (usize, IssueCode, IssueId, Point)>) -> Ve
 
 /// `words` as a sentence.
 fn sentence(words: &str) -> String {
-    let mut c = words.chars();
-    c.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(c).collect::<String>() + "."
-    })
+    if words.is_empty() {
+        return String::new();
+    }
+    capital(words) + "."
 }
 
 impl App {
@@ -131,7 +131,7 @@ impl App {
                 if open > 0 {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let r = ui.button("Accept all notes");
-                        if r.on_hover_text("Cut the piece as it is: accepts every note on it")
+                        if r.tip("Cut the piece as it is: accepts every note on it")
                             .clicked()
                         {
                             self.accept_all();
@@ -197,7 +197,7 @@ impl App {
                             ("Show the place", "Where it is on the piece")
                         };
                         let b = IconButton::new(Icon::TARGET, what).small();
-                        show = ui.add(b).on_hover_text(about).clicked();
+                        show = ui.add(b).tip(about).clicked();
                     });
                 });
                 for words in self.found_words(found) {
@@ -211,14 +211,14 @@ impl App {
                 // The back one holds the piece together, seen or not.
                 if found.code == IssueCode::LayerHidden && found.layer > 0 {
                     let r = ui.button(format!("Delete layer {}", found.layer + 1));
-                    if r.on_hover_text("The piece looks much the same without it, and takes a sheet less to cut (Undo brings it back)")
+                    if r.tip("The piece looks much the same without it, and takes a sheet less to cut (Undo brings it back)")
                         .clicked()
                     {
                         self.delete_layer(found.layer);
                     }
                 }
                 if severity == Severity::Advisory {
-                    let r = ui.check(&mut ok, "Accept").on_hover_text(
+                    let r = ui.check(&mut ok, "Accept").tip(
                         "Cut it as it is: once accepted, a note doesn't hold up the export",
                     );
                     if r.changed() {

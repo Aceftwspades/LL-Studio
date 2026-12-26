@@ -283,3 +283,10 @@ says why it matters and what to report. Remove an item once it's answered.
     layers looks better than one of three. Then give one of its layers
     another name (select it under Layers, or double-click its row), and say
     whether that was where you'd have looked for it.
+38. **The Street map window (M7).** While you make that map: drag it with the
+    trackpad and pinch it (or scroll with two fingers). Say whether it goes
+    the way your fingers do, whether scrolling up should come closer as it
+    does now or the other way round, and about how long it takes until the
+    map is back in wood after you stop. Try the largest `.osm` file you have,
+    too. Then say whether you'd want the same live picture in **Import
+    layers**.

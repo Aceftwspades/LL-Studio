@@ -10,7 +10,7 @@
 use super::App;
 use super::new_piece::Mask;
 use super::window::Window;
-use crate::controls::{Controls, Primary, Tone};
+use crate::controls::{Controls, Primary, Tip, Tone};
 use crate::icon::Icon;
 use crate::io;
 use crate::theme::colors;
@@ -281,7 +281,7 @@ impl App {
         }
         if ui
             .button("No subject")
-            .on_hover_text("Cut the photo by its light and shade (or depth) alone")
+            .tip("Cut the photo by its light and shade (or depth) alone")
             .clicked()
         {
             done = Some(None);
@@ -289,9 +289,7 @@ impl App {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui
                 .add_enabled(ready, Button::new("First guess"))
-                .on_hover_text(
-                    "Start again from the model's own guess: the middle of what's nearest",
-                )
+                .tip("Start again from the model's own guess: the middle of what's nearest")
                 .clicked()
             {
                 p.clicks = p.ready.as_ref().map(|r| vec![r.guess]).unwrap_or_default();

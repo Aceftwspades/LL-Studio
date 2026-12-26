@@ -4,7 +4,7 @@
 
 use super::canvas::TOOLBAR;
 use super::{App, Screen};
-use crate::controls::{BESIDE, IconButton, Tone};
+use crate::controls::{BESIDE, IconButton, Tip, Tone};
 use crate::icon::Icon;
 use crate::io;
 use crate::theme::colors;
@@ -75,13 +75,11 @@ impl Notice {
                     match &self.does {
                         Some(Do::Undo) => pressed = ui.button("Undo").clicked(),
                         Some(Do::Show(_)) => {
-                            let r = ui.button("Show").on_hover_text("Open its folder");
+                            let r = ui.button("Show").tip("Open its folder");
                             pressed = r.clicked();
                         }
                         Some(Do::Recover) => {
-                            let r = ui
-                                .button("Show")
-                                .on_hover_text("Bring it back, or discard it");
+                            let r = ui.button("Show").tip("Bring it back, or discard it");
                             pressed = r.clicked();
                         }
                         None => {}

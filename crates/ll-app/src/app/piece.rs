@@ -11,7 +11,7 @@
 
 use super::notices::Do;
 use super::{App, Style, um};
-use crate::controls::{Controls, known_by};
+use crate::controls::{Controls, Tip, known_by};
 use eframe::egui;
 use egui::{ComboBox, DragValue, Ui};
 use ll_engine::coordinator::Msg;
@@ -24,6 +24,7 @@ use ll_model::history::Design;
 use ll_model::ids::LayerId;
 use ll_model::project::{Assembly, Piece, Project};
 use ll_model::recipe::{Fill, Recipe};
+use ll_model::words::capital;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -247,7 +248,7 @@ impl App {
                         }
                     });
                 });
-                r.response.labelled_by(id).on_hover_text(STYLE);
+                r.response.labelled_by(id).tip(STYLE);
                 if let Some(st) = to.filter(|st| *st != style) {
                     st.id().clone_into(&mut m.style);
                     // Those were this one's.
@@ -293,10 +294,10 @@ impl App {
             }
         }
         ui.row("Light", |ui, _| {
-            ui.check(&mut m.backlit, "Backlit").on_hover_text(
+            ui.check(&mut m.backlit, "Backlit").tip(
                 "No back layer: a diffuser stands behind the piece and light comes through it. The Stack view glows where it passes straight through every layer",
             );
-            ui.check(&mut m.dots, "Dots").on_hover_text(
+            ui.check(&mut m.dots, "Dots").tip(
                 "A ring of small holes through every layer's rim, lined up: lit from behind, a halo of dots",
             );
         });
@@ -310,7 +311,7 @@ impl App {
                     ui.selectable_value(&mut to, Some(k), texture_name(Some(k)));
                 }
             });
-            r.response.labelled_by(id).on_hover_text(
+            r.response.labelled_by(id).tip(
                 "Engraves the back layer where the layers in front let it show. Run the engrave layer before the cuts",
             );
             if to != now {
@@ -378,10 +379,7 @@ impl App {
 
 /// A back texture's name.
 fn texture_name(k: Option<Kind>) -> String {
-    let name = k.map_or("none", Kind::name);
-    let mut c = name.chars();
-    c.next()
-        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+    capital(k.map_or("none", Kind::name))
 }
 
 /// A silhouette's tagged regions (PLAN §8), each its own pattern on its own
@@ -396,7 +394,7 @@ fn regions_rows(ui: &mut Ui, m: &mut Recipe) {
         return;
     }
     ui.add_space(4.0);
-    ui.label(crate::theme::strong("Regions")).on_hover_text(
+    ui.label(crate::theme::strong("Regions")).tip(
         "The shapes in the SVG with an id: each can have a pattern of its own on one layer, with a window in the layers in front of it. Where two overlap, the later one wins",
     );
     // The drawing's names for them may be any words, the panel's own too.

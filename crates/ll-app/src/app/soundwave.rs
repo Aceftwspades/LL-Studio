@@ -4,7 +4,7 @@
 use super::App;
 use super::document::Want;
 use super::tools::{Made, Not, Thing, file_row, um};
-use crate::controls::{Controls, amount, tally};
+use crate::controls::{Controls, Tip, amount, tally};
 use crate::io;
 use eframe::egui;
 use egui::{TextEdit, Ui};
@@ -119,7 +119,7 @@ impl App {
                 ui.row("QR link", |ui, id| {
                     ui.field(TextEdit::singleline(&mut s.qr).hint_text("none"))
                         .labelled_by(id)
-                        .on_hover_text("A link engraved as a QR code on a plate past the right tab. Test it with your phone first. \"QR Code\" is a registered trademark of DENSO WAVE INCORPORATED");
+                        .tip("A link engraved as a QR code on a plate past the right tab. Test it with your phone first. \"QR Code\" is a registered trademark of DENSO WAVE INCORPORATED");
                 });
             }
         });
