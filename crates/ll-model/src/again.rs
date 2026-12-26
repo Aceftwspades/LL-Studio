@@ -11,13 +11,16 @@
 //! - a pattern you picked for a layer stays, with its settings;
 //! - layers you added, took out or moved stay so, unless it's the number of
 //!   layers that was asked for;
-//! - names you gave layers, and locks, stay on what they're on.
+//! - names you gave layers, and locks, stay on what they're on;
+//! - what you changed about a drawing that several layers share
+//!   ([`crate::drawing`]) also holds for layers that are new in it.
 //!
 //! What isn't the pattern's (the assembly, the gaps, all of Make) stays as it
 //! is. A layer's own wood stays in its place: a front in walnut is still in
 //! walnut when there are more layers behind it, and in another style too
 //! ([`Project::stock_for`]).
 
+use crate::drawing;
 use crate::edit::{SHARED, locked_bands};
 use crate::history::Design;
 use crate::ids::{BandId, ElementPath, LayerId, PathSeg};
@@ -348,7 +351,7 @@ impl<'a> Carry<'a> {
             let yours = was.and_then(|w| now.layers.iter().find(|l| l.id == w.id));
             out.push(match was.zip(yours) {
                 Some((was, yours)) => self.layer(was, yours, l, false),
-                None => Arc::clone(l),
+                None => self.joining(l),
             });
         }
         out
@@ -376,9 +379,52 @@ impl<'a> Carry<'a> {
             }
             let over = |(k, _): &(Option<usize>, _)| k.is_some_and(|k| k > to);
             let at = out.iter().position(over).unwrap_or(out.len());
-            out.insert(at, (Some(to), Arc::clone(l)));
+            out.insert(at, (Some(to), self.joining(l)));
         }
         out.into_iter().map(|(_, l)| l).collect()
+    }
+
+    /// A layer that wasn't there before. Where it's one of a drawing's, what
+    /// you changed about that holds for it too.
+    fn joining(&self, to: &Arc<Layer>) -> Arc<Layer> {
+        let mut out = Arc::clone(to);
+        for (k, b) in to.bands.iter().enumerate() {
+            let Some((was, yours, at)) = self.of_its_drawing(&to.bands, k) else {
+                continue;
+            };
+            let own = |k: &ParamKey| !drawing::is_shared(&b.family, k);
+            let mut next = self.band(was, yours, b, &at);
+            next.params.retain(|k, _| !own(k));
+            let kept = b.params.iter().filter(|(k, _)| own(k));
+            next.params
+                .extend(kept.map(|(k, v)| (k.clone(), v.clone())));
+            if next != **b {
+                Arc::make_mut(&mut out).bands[k] = Arc::new(next);
+            }
+        }
+        out
+    }
+
+    /// Another layer of the drawing that the `k`th of `bands` is one of: as
+    /// it was made, and as it is now.
+    fn of_its_drawing(
+        &self,
+        bands: &[Arc<Band>],
+        k: usize,
+    ) -> Option<(&'a Band, &'a Band, ElementPath)> {
+        let of = kind(bands, k);
+        let family = &bands[k].family;
+        let one = |b: &Band| b.family == *family && drawing::in_step(b);
+        if !one(&bands[k]) {
+            return None;
+        }
+        self.made.layers.iter().find_map(|l| {
+            let j = (0..l.bands.len()).find(|j| kind(&l.bands, *j) == of)?;
+            let was = &l.bands[j];
+            let now = self.now.layers.iter().find(|n| n.id == l.id)?;
+            let yours = now.bands.iter().find(|n| n.id == was.id)?;
+            (one(was) && one(yours)).then(|| (&**was, &**yours, path(l.id, was.id)))
+        })
     }
 
     /// Which layer, as it was made, a layer you added is a copy of: the one
@@ -1093,6 +1139,48 @@ mod tests {
         );
         let q = after(&p, [remake(style(5, 200_000, 3), shuffle)]);
         assert_eq!((seed(&q, 1), &q.made), (302, &None));
+    }
+
+    #[test]
+    fn what_you_changed_about_a_drawing_holds_for_its_new_layers() {
+        // A plain back, and then one drawing.
+        let relief = |n: u32| {
+            let mut piece = style(n, 200_000, 0);
+            for (k, l) in (0_i64..).zip(&mut piece.layers).skip(1) {
+                let b = Arc::make_mut(&mut Arc::make_mut(l).bands[0]);
+                (b.family, b.seed) = ("topo".into(), 97);
+                b.params = [("level", k), ("levels", i64::from(n) - 1), ("even", 600)]
+                    .map(|(k, v)| (key(k), ParamValue::Int(v)))
+                    .into();
+            }
+            piece
+        };
+        let each = |p: &Project, k: &str| -> Vec<Option<ParamValue>> {
+            (1..p.piece.layers.len()).map(|l| param(p, l, k)).collect()
+        };
+        let roll = Edit::RerollBand {
+            layer: LayerId::new(2),
+            band: BandId::new(101),
+            seed: 5,
+        };
+        let p = after(&new(3, 200_000), [remake(relief(3), Keep::NOTHING)]);
+        let p = after(&p, [set(2, "even", ParamValue::Int(0)), roll]);
+        let anew = Keep {
+            stack: false,
+            ..Keep::YOURS
+        };
+        for keep in [Keep::YOURS, anew] {
+            let q = after(&p, [remake(relief(6), keep)]);
+            assert_eq!(each(&q, "even"), vec![Some(ParamValue::Int(0)); 5]);
+            assert_eq!(each(&q, "levels"), vec![Some(ParamValue::Int(5)); 5]);
+            let places: Vec<_> = (1..6).map(|k| Some(ParamValue::Int(k))).collect();
+            assert_eq!(each(&q, "level"), places);
+            assert!(q.piece.layers[1..].iter().all(|l| l.bands[0].seed == 5));
+            assert_eq!(param(&q, 0, "even"), None, "the plain back");
+            // Fewer again: what it was.
+            let r = after(&q, [remake(relief(3), keep)]);
+            assert_eq!(r.piece.layers, p.piece.layers);
+        }
     }
 
     #[test]

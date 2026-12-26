@@ -110,7 +110,7 @@ pub struct Issue { pub id: IssueId, pub severity: Severity, pub code: IssueCode,
 pub enum Severity { Hard /* blocks export */, Advisory /* needs ack */, Info /* shown, no ack */ }
 pub struct FixAction { pub id: FixId, pub label: FixLabel, pub edit: Edit, pub base_rev: ModelRev } // rejected if the model moved on
 ```
-- **Edits (undoable, change `project`):** `SetParam`, `SetFamily`, `RerollBand` (a relief's bands together), `Shuffle` (every unlocked seed, for a piece without a recipe), `Remake { piece, recipe, name, stain, keep }` (another size, more layers, other choices, a shuffle), `PutBack { layer, part }`, `Restore { design, name, stain }` (an earlier design), `SetLock(LockTarget, bool)`, `AddLayer`, `RemoveLayer(LayerId)`, `MoveLayer`, `NameLayer { layer, name }`, `SetAssembly`, `SetMake(MakeOptions)`, `SetWood(id)`, `SetStock { layer, stock }` (`None`: the piece's wood again), `SetStain`, `SetMachine`, `SetLaserSoftware`, `SetGrainAxis`, `SetOutline`, `SetFinish`, `ApplyFix(FixAction)`, `Rename`.
+- **Edits (undoable, change `project`):** `SetParam` and `RerollBand` (on layers in step, all of them together), `SetFamily`, `Shuffle` (every unlocked seed, for a piece without a recipe), `Remake { piece, recipe, name, stain, keep }` (another size, more layers, other choices, a shuffle), `PutBack { layer, part }`, `Restore { design, name, stain }` (an earlier design), `SetLock(LockTarget, bool)`, `AddLayer`, `RemoveLayer(LayerId)`, `MoveLayer`, `NameLayer { layer, name }`, `SetAssembly`, `SetMake(MakeOptions)`, `SetWood(id)`, `SetStock { layer, stock }` (`None`: the piece's wood again), `SetStain`, `SetMachine`, `SetLaserSoftware`, `SetGrainAxis`, `SetOutline`, `SetFinish`, `ApplyFix(FixAction)`, `Rename`.
 - **Intents (not undoable):**
   - **Files:** `Open(path)`, `Save`, `SaveAs(path)`, `Close`, `Export(ExportOptions)`.
   - **Work control:** `Cancel(Scope)`, `ViewChange`.
@@ -263,6 +263,10 @@ UI thread (egui)  ── Msg::Ui (unbounded) ──▶  Coordinator thread  ─�
   - At another size, a length you set grows as the style's own does between the two sizes; one the style doesn't give grows with the piece; `SHARED` settings (rim, wall, hang hole) don't.
   - A drag of the size is one gesture, and each step of it starts from the project the drag began with (`edit::apply_since`), so going there and back leaves no trace.
   - `PutBack` puts a layer, a band, its draw or one setting back to `made`.
+- **Layers in step** (`ll_model::drawing`): several layers' bands that are one drawing cut at several depths. They're of one family and one seed and say how many share it (`levels`; a relief's and a reaction–diffusion piece's are in step whenever they share a seed).
+  - An edit about the drawing goes to all of them, and so does putting it back; a layer's own (its `level`, the hang hole, mostly the walls) to that one.
+  - `levels` at 0 takes a layer out of line. Set to the others' again, it takes on what they share.
+  - One that's locked holds them all, and layers that are new when the piece is made again take on what you changed about the drawing.
 - **Choices** (`ll_gen::choice`): each style has a list of them (`Style::choices`), with a unit, limits, and what a draw may give. The recipe keeps only what was chosen; the style's code spreads it over the layers. A choice carries what holds the layers together: windows that nest, one ground for a relief.
 - **Shuffle and locks:**
   - Shuffle draws the choices that aren't in `Recipe::kept` (`choice::others`), makes the piece, and draws again while it equals the one there is. `LockTarget::Seed` keeps a layer as it is.

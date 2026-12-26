@@ -317,6 +317,7 @@ One window (`app/new_piece.rs`), two halves: the styles as pictures on the left,
   - an arrow (↺) at the end of each setting you've changed, of the pattern, and of the layer's name: it puts that much back. No arrow, no change: the rows keep their full width.
   - What can't survive (another style; layers added, moved or taken out when the number of layers changes) goes with a notice that says so and has Undo.
 - **Re-roll**, the dice beside a layer's pattern: a new draw of that layer, only on patterns that chance draws. A relief's layers are one drawing and are drawn again together.
+- **Layers in step** (`ll_model::drawing`): where several layers are one drawing, the inspector has the layer's own settings first and then, under "On all 4 layers in step", those of the drawing, which change on all of them. What the piece's Pattern decides (`choice::decides`, and the draw) isn't repeated in the inspector while it's as the recipe made it.
 - **Variations (V)**, a button beside Shuffle (`app/variations.rs`): a page in the canvas's place with the piece as it is and eight other draws, each a step or two away from it in **what isn't locked under Pattern** (`ll_gen::choice::others`).
   - **Another eight** draws eight more. When a setting, a lock or the wood changes, they're drawn again from there; while you drag they're pale and can't be taken, and the piece itself is live in its card.
   - Each card has the whole piece in its own wood and stain, worked out coarsely (the checks run once it's taken), and says what's different in it, all of it on hover ("Cells 14 mm · Window 40 %"). As many across as makes them largest: three in most windows, five where there's much more width than height.
@@ -650,7 +651,7 @@ Every interactive control reads a ViewModel or ShellState field and emits an Edi
 | Results form | all rows, [Save to …] | `calibration` | `Intent::SaveTestResults` |
 | Project menu | New / Open / Save / Save as / Close / Show in folder | `path`, `saved_rev` | shell `NewPiece`, `Intent::{Open, Save, SaveAs, Close}`, shell `ShowInFolder` |
 | Top bar | undo / redo / palette / ? / ⚙ | `rev` | `Undo`, `Redo` (coordinator), shell palette/help/prefs |
-| Design | every parameter row | `document.project.piece`, `pending` | `Edit::SetParam` (gesture-coalesced) |
+| Design | every parameter row | `document.project.piece`, `pending` | `Edit::SetParam` (gesture-coalesced; a drawing's, on all its layers) |
 | Design | Family ▾ / Source ▾ | piece | `Edit::SetFamily`, `Edit::SetParam(source)` |
 | Design | 🔒 on a row or band | `piece.locks` | `Edit::SetLock` |
 | Design · Pattern | each choice / Roll / own words / The style's own | `recipe.choices` | `Edit::Remake` (gesture-coalesced) |

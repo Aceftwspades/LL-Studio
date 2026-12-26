@@ -20,9 +20,11 @@ use egui::{
 use ll_engine::coordinator::Msg;
 use ll_engine::document::GestureId;
 use ll_engine::pipeline::BandRead;
+use ll_gen::choice::{self, Of};
 use ll_gen::family::{Setting, by_chance};
 use ll_gen::words::{self, Unit, Words};
 use ll_model::again::Since;
+use ll_model::drawing;
 use ll_model::edit::{Edit, Part};
 use ll_model::ids::{ElementPath, LayerId, PathSeg};
 use ll_model::issue::Severity;
@@ -56,8 +58,11 @@ struct Moving(LayerId);
 struct Rows {
     /// The pattern they're for.
     family: String,
-    /// Each setting with the value it has now.
+    /// Each setting with the value it has now: the layer's own, and then
+    /// those of a drawing that it shares with other layers.
     list: Vec<Setting>,
+    /// Where in the list those begin, and how many layers share them.
+    shared: Option<(usize, usize)>,
     /// Whether they can be changed: once the pattern the layer has now has
     /// been drawn.
     live: bool,
@@ -653,13 +658,19 @@ impl App {
                 None
             }
         });
+        // The draw of a drawing on several layers is under Pattern.
+        let there = drawing::in_step(band) && part.is_none() && made.is_some() && {
+            let recipe = self.doc.project.recipe.as_deref();
+            recipe.is_some_and(|r| choice::open(r).iter().any(|c| c.of == Of::Roll))
+        };
+        let dice = by_chance(family) && !there;
         ui.add_space(2.0);
         let known = (layer, (band.id.get(), "its pattern".to_owned()));
         let back = part.map(|part| Edit::PutBack { layer, part });
         self.with_way_back(ui, known, (back, "its pattern"), |app, ui| {
             if offered {
                 ui.row("Pattern", |ui, id| {
-                    if by_chance(family) {
+                    if dice {
                         let button = 26.0 + ui.spacing().item_spacing.x;
                         ui.spacing_mut().combo_width -= button;
                     }
@@ -670,21 +681,37 @@ impl App {
                             family: to.to_owned(),
                         });
                     }
-                    app.reroll(ui, layer, band);
+                    if dice {
+                        app.reroll(ui, layer, band);
+                    }
                 });
             } else {
                 ui.horizontal(|ui| {
                     ui.label(theme::strong(words::family(family).unwrap_or(family)));
-                    app.reroll(ui, layer, band);
+                    if dice {
+                        app.reroll(ui, layer, band);
+                    }
                 });
             }
         });
+        let Rows {
+            family,
+            list,
+            shared,
+            live,
+        } = self.band_settings(band, made.as_deref());
         let made = made.filter(|w| w.family == band.family);
-        let Rows { family, list, live } = self.band_settings(band);
-        for Setting { key, value, range } in list {
+        for (k, Setting { key, value, range }) in list.into_iter().enumerate() {
             let Some(words) = words::setting(&family, &key.0) else {
                 continue;
             };
+            if let Some((_, n)) = shared.filter(|(at, _)| *at == k) {
+                ui.add_space(4.0);
+                ui.label(theme::small(
+                    format!("On all {} in step", count(n, "layer")),
+                    ui,
+                ));
+            }
             let yours = made
                 .as_ref()
                 .filter(|_| live)
@@ -740,7 +767,9 @@ impl App {
     }
 
     /// The rows for the settings of `band`, what's the pattern's own first.
-    fn band_settings(&self, band: &Band) -> Rows {
+    /// Those of a drawing on several layers that are under Pattern aren't
+    /// here too, while they're as the recipe `made` them.
+    fn band_settings(&self, band: &Band, made: Option<&Band>) -> Rows {
         let read = self.read_of(band);
         // Where another pattern was chosen and isn't drawn yet, the old one's
         // rows stay till it is. So they change once, all together, and never
@@ -768,12 +797,42 @@ impl App {
                 });
             }
         }
+        let family = old.map_or(&band.family, |r| &r.family).clone();
+        // The layer as its rows have it.
+        let mut shown = band.clone();
+        if old.is_some() {
+            shown.family.clone_from(&family);
+            let values = list.iter().map(|s| (s.key.clone(), s.value.clone()));
+            shown.params.extend(values);
+        }
+        let mut shared = None;
+        if drawing::in_step(&shown) {
+            let recipe = self.doc.project.recipe.as_deref();
+            let there = recipe.map(choice::open).unwrap_or_default();
+            let made = made.filter(|w| w.family == family);
+            list.retain(|s| {
+                let by = choice::decides(&family, &s.key.0);
+                let as_made = made.is_some_and(|w| match w.params.get(&s.key) {
+                    None if old.is_some() => true,
+                    was => was == shown.params.get(&s.key),
+                });
+                !as_made || !there.iter().any(|c| Some(c.key) == by)
+            });
+            let mates = self.doc.project.piece.in_step(&shown).len() + usize::from(old.is_some());
+            shared = (mates > 1).then_some(mates);
+        }
+        // How many are in step is where a layer steps out of line.
+        let ours = |s: &Setting| {
+            shared.is_some() && s.key.0 != "levels" && drawing::is_shared(&family, &s.key)
+        };
         list.sort_by_key(|s| {
             let last = LAST.iter().position(|l| *l == s.key.0);
-            last.map_or(0, |at| at + 1)
+            (ours(s), last.map_or(0, |at| at + 1))
         });
+        let at = list.iter().position(ours);
         Rows {
-            family: old.map_or(&band.family, |r| &r.family).clone(),
+            shared: at.zip(shared),
+            family,
             list,
             live: read.is_some() && old.is_none(),
         }
@@ -789,13 +848,12 @@ impl App {
         })
     }
 
-    /// Another draw of the same pattern, where chance draws it.
+    /// Another draw of the same pattern, which chance draws.
     fn reroll(&mut self, ui: &mut Ui, layer: LayerId, band: &Band) {
-        if by_chance(&band.family)
-            && ui
-                .add(IconButton::new(Icon::DICE_FIVE, "Re-roll"))
-                .tip("Re-roll: the same settings, another draw")
-                .clicked()
+        if ui
+            .add(IconButton::new(Icon::DICE_FIVE, "Re-roll"))
+            .tip("Re-roll: the same settings, another draw")
+            .clicked()
         {
             self.send_edit(Edit::RerollBand {
                 layer,
@@ -1395,6 +1453,66 @@ mod tests {
         h.run_steps(3);
         until(&mut h, "the old one", |a| {
             title(a).as_deref() == Some("Hakney")
+        });
+    }
+
+    /// What the drawing's layers have for a setting, from the back; the back
+    /// itself is plain.
+    fn each(p: &Project, key: &str) -> Vec<Option<i64>> {
+        let key = ParamKey(key.to_owned());
+        let of = |l: &Arc<Layer>| l.bands[0].params.get(&key).and_then(ParamValue::number);
+        p.piece.layers[1..].iter().map(of).collect()
+    }
+
+    /// The names of the boxes in the right panel.
+    fn boxes(h: &Window) -> Vec<String> {
+        h.query_all_by_role(Role::SpinButton)
+            .filter(|n| n.rect().left() > 1_100.0)
+            .filter_map(|n| n.accesskit_node().label())
+            .collect()
+    }
+
+    #[test]
+    fn layers_that_are_one_drawing_change_together() {
+        let mut h = open(Style::Tracery);
+        let was = project(&h);
+        // Its windows are under Pattern, and only there.
+        let own = ["Layers in step", "Its place", "Hang hole"];
+        let all = ["Bars", "Turn", "Walls", "Rim"];
+        assert_eq!(boxes(&h), [&own[..], &all].concat());
+        let _ = h.get_by_label("On all 3 layers in step");
+        assert!(h.query_by_label("Windows").is_some());
+        type_in(&mut h, "Rim", "22");
+        until(&mut h, "all of them", |a| {
+            each(&a.doc.project, "rim") == [Some(22_000); 3]
+        });
+        // One of its own, and the pattern's with them: one step back each.
+        type_in(&mut h, "Its place", "2");
+        until(&mut h, "the front alone", |a| {
+            each(&a.doc.project, "level") == [Some(1), Some(2), Some(2)]
+        });
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        until(&mut h, "undone", |a| a.doc.project == was);
+        drawn(&mut h);
+        // Out of line it has a window of its own to change.
+        type_in(&mut h, "Layers in step", "0");
+        until(&mut h, "alone", |a| {
+            each(&a.doc.project, "levels") == [Some(3), Some(3), Some(0)]
+        });
+        drawn(&mut h);
+        assert!(h.query_by_label("On all 3 layers in step").is_none());
+        let now = boxes(&h);
+        assert_eq!(now[..4], ["Windows", "Centre lobes", "Centre", "Bars"]);
+        type_in(&mut h, "Rim", "25");
+        until(&mut h, "its rim", |a| {
+            each(&a.doc.project, "rim") == [Some(18_000), Some(18_000), Some(25_000)]
+        });
+        // And back, as the others are.
+        click(&mut h, "Put back Layers in step");
+        until(&mut h, "in line", |a| {
+            each(&a.doc.project, "rim") == [Some(18_000); 3]
         });
     }
 

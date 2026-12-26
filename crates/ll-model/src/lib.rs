@@ -7,6 +7,7 @@
 pub mod again;
 pub mod calibration;
 pub mod canon;
+pub mod drawing;
 pub mod edit;
 pub mod format;
 pub mod geo;

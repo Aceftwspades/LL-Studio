@@ -4,6 +4,7 @@
 //! requests (save, export, acks, …) are `Intent`s, handled by the coordinator.
 
 use crate::again::{Keep, again, restored};
+use crate::drawing;
 use crate::history::Design;
 use crate::ids::{BandId, ElementPath, LayerId, PathSeg};
 use crate::profiles::LaserSoftware;
@@ -19,11 +20,6 @@ use std::sync::Arc;
 /// walls the wood needs, the hang hole (0 on a rectangle, which has its
 /// own) and the region of a drawn shape that it fills.
 pub const SHARED: [&str; 4] = ["rim", "wall", "hang_hole", "region"];
-
-/// The families whose layers are one drawing cut at several depths: their
-/// bands share a seed, and must go on sharing it, or a relief's layers
-/// wouldn't rest on each other.
-const ONE_DRAWING: [&str; 2] = ["topo", "reaction"];
 
 /// Which of your changes [`Edit::PutBack`] undoes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,7 +37,8 @@ pub enum Part {
 /// An undoable change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
-    /// Set one band parameter.
+    /// Set one band parameter. Where it's about a drawing that several layers
+    /// share ([`crate::drawing`]), it's set on all of them.
     SetParam {
         /// Layer.
         layer: LayerId,
@@ -65,7 +62,7 @@ pub enum Edit {
         family: String,
     },
     /// Replace one band's seed (UI: Re-roll band), and that of every band
-    /// that's the same drawing (a relief's layers).
+    /// that's the same drawing.
     RerollBand {
         /// Layer.
         layer: LayerId,
@@ -243,26 +240,66 @@ fn with_band(
     })
 }
 
+fn the_band(piece: &Piece, layer: LayerId, band: BandId) -> Result<&Arc<Band>, EditError> {
+    let l = &piece.layers[layer_index(piece, layer)?];
+    let b = l.bands.iter().find(|b| b.id == band);
+    b.ok_or(EditError::NoSuchBand(band))
+}
+
 /// Gives a band another seed, and every band that's the same drawing with
 /// it.
 fn with_seed(p: &Project, layer: LayerId, band: BandId, seed: u64) -> Result<Project, EditError> {
-    let one = &p.piece.layers[layer_index(&p.piece, layer)?].bands;
-    let one = one
-        .iter()
-        .find(|b| b.id == band)
-        .ok_or(EditError::NoSuchBand(band))?;
+    let one = the_band(&p.piece, layer, band)?;
     let mut next = with_band(p, layer, band, |b| b.seed = seed)?;
-    for l in &p.piece.layers {
-        for b in l.bands.iter().filter(|b| same_drawing(b, one)) {
-            next = with_band(&next, l.id, b.id, |b| b.seed = seed)?;
-        }
+    for (l, b) in p.piece.in_step(one) {
+        next = with_band(&next, l, b, |b| b.seed = seed)?;
     }
     Ok(next)
 }
 
-/// Whether two bands are one drawing, cut at several depths.
-fn same_drawing(a: &Band, b: &Band) -> bool {
-    ONE_DRAWING.contains(&a.family.as_str()) && a.family == b.family && a.seed == b.seed
+/// Gives a band another value of a setting (`None`: the pattern's own). If
+/// it's about a drawing, every layer of that has it from then on.
+fn with_setting(
+    p: &Project,
+    (layer, band): (LayerId, BandId),
+    key: &ParamKey,
+    value: Option<&ParamValue>,
+) -> Result<Project, EditError> {
+    let put = |b: &mut Band| {
+        match value {
+            Some(v) => b.params.insert(key.clone(), v.clone()),
+            None => b.params.remove(key),
+        };
+    };
+    let was = the_band(&p.piece, layer, band)?;
+    let mut next = with_band(p, layer, band, put)?;
+    let now = Arc::clone(the_band(&next.piece, layer, band)?);
+    if !drawing::is_shared(&was.family, key) {
+        return Ok(next);
+    }
+    match (drawing::in_step(was), drawing::in_step(&now)) {
+        (true, true) => {
+            for (l, b) in p.piece.in_step(was) {
+                next = with_band(&next, l, b, put)?;
+            }
+        }
+        // It joins them: it's drawn as they are.
+        (false, true) => {
+            let mut all = p.piece.layers.iter().flat_map(|l| &l.bands);
+            if let Some(other) = all.find(|b| b.id != band && drawing::alike(b, &now)) {
+                next = with_band(&next, layer, band, |b| {
+                    b.seed = other.seed;
+                    b.params.retain(|k, _| !drawing::is_shared(&now.family, k));
+                    let theirs = other.params.iter();
+                    let shared = theirs.filter(|(k, _)| drawing::is_shared(&now.family, k));
+                    b.params.extend(shared.map(|(k, v)| (k.clone(), v.clone())));
+                })?;
+            }
+        }
+        // It leaves them, and they stay as they are.
+        _ => {}
+    }
+    Ok(next)
 }
 
 /// The bands that a shuffle leaves as they are: those whose seed is locked,
@@ -283,7 +320,7 @@ pub(crate) fn locked_bands(piece: &Piece) -> BTreeSet<(LayerId, BandId)> {
     all()
         .filter(|(l, b)| {
             let holds = |(k, x): &(LayerId, &Arc<Band>)| (*k, x.id) == (*l, b.id);
-            locked.iter().any(|x| holds(x) || same_drawing(x.1, b))
+            locked.iter().any(|x| holds(x) || drawing::same(x.1, b))
         })
         .map(|(l, b)| (l, b.id))
         .collect()
@@ -321,11 +358,25 @@ fn put_back(
     part: &Part,
 ) -> Result<Project, EditError> {
     let made = |band: &BandId| was.bands.iter().find(|w| w.id == *band);
+    // What it shares with other layers goes back on all of them.
+    let whole = |p: &Project, w: &Band| -> Result<Project, EditError> {
+        let now = Arc::clone(the_band(&p.piece, layer, w.id)?);
+        let mut next = with_seed(p, layer, w.id, w.seed)?;
+        if now.family == w.family && drawing::in_step(&now) {
+            let keys: BTreeSet<&ParamKey> = now.params.keys().chain(w.params.keys()).collect();
+            for k in keys {
+                if now.params.get(k) != w.params.get(k) && drawing::is_shared(&w.family, k) {
+                    next = with_setting(&next, (layer, w.id), k, w.params.get(k))?;
+                }
+            }
+        }
+        with_band(&next, layer, w.id, |b| b.clone_from(w))
+    };
     match part {
         Part::Layer => {
             let mut next = p.clone();
             for w in &was.bands {
-                next = with_seed(&next, layer, w.id, w.seed)?;
+                next = whole(&next, w)?;
             }
             with_piece(&next, |piece| {
                 let i = layer_index(piece, layer)?;
@@ -339,22 +390,20 @@ fn put_back(
         }
         Part::Band(band) => {
             let w = made(band).ok_or(EditError::NoSuchBand(*band))?;
-            let next = with_seed(p, layer, *band, w.seed)?;
-            with_band(&next, layer, *band, |b| b.clone_from(w))
+            whole(p, w)
         }
         Part::Draw(band) => {
             let w = made(band).ok_or(EditError::NoSuchBand(*band))?;
             with_seed(p, layer, *band, w.seed)
         }
-        Part::Setting(band, key) => with_band(p, layer, *band, |b| {
+        Part::Setting(band, key) => {
             // The family's own, where the recipe says nothing (or it was
             // another family's).
-            let w = made(band).filter(|w| w.family == b.family);
-            match w.and_then(|w| w.params.get(key)) {
-                Some(v) => b.params.insert(key.clone(), v.clone()),
-                None => b.params.remove(key),
-            };
-        }),
+            let now = the_band(&p.piece, layer, *band)?;
+            let w = made(band).filter(|w| w.family == now.family);
+            let value = w.and_then(|w| w.params.get(key));
+            with_setting(p, (layer, *band), key, value)
+        }
     }
 }
 
@@ -373,9 +422,7 @@ pub fn apply_since(since: &Project, p: &Arc<Project>, edit: &Edit) -> Result<App
             band,
             key,
             value,
-        } => with_band(p, *layer, *band, |b| {
-            b.params.insert(key.clone(), value.clone());
-        })?,
+        } => with_setting(p, (*layer, *band), key, Some(value))?,
         Edit::SetFamily {
             layer,
             band,
@@ -401,7 +448,8 @@ pub fn apply_since(since: &Project, p: &Arc<Project>, edit: &Edit) -> Result<App
             for (path, layer, band) in targets {
                 let own = scope_seed(*salt, &path).unwrap_or(*salt);
                 next = with_band(&next, layer, band, |b| {
-                    b.seed = if ONE_DRAWING.contains(&b.family.as_str()) {
+                    // A drawing's layers go on sharing theirs.
+                    b.seed = if drawing::in_step(b) {
                         Rng::new(*salt ^ b.seed).next_u64()
                     } else {
                         own
@@ -778,6 +826,97 @@ pub(crate) mod tests {
             let back = changed(apply(&r, &Edit::PutBack { layer, part }));
             assert_eq!((&back.piece, &back.made), (&from.piece, &None));
         }
+    }
+
+    /// Three layers of one sunburst.
+    fn sunburst() -> Arc<Project> {
+        let mut p = (*sample()).clone();
+        let mut piece = (*p.piece).clone();
+        for (k, l) in (1..).zip(&mut piece.layers) {
+            let b = Arc::make_mut(&mut Arc::make_mut(l).bands[0]);
+            (b.family, b.seed) = ("deco".into(), 4);
+            b.params = [("rays", 8), ("sun", 220), ("level", k), ("levels", 3)]
+                .map(|(k, v)| (ParamKey(k.into()), ParamValue::Int(v)))
+                .into();
+        }
+        p.piece = Arc::new(piece);
+        p.recipe = Some(Arc::new(crate::recipe::Recipe::new(
+            "deco",
+            3,
+            crate::units::Um::new_checked(200_000).unwrap(),
+        )));
+        Arc::new(p)
+    }
+
+    /// What `key` is on each layer.
+    fn each(p: &Project, key: &str) -> Vec<Option<i64>> {
+        let of = |l: &Arc<Layer>| match l.bands[0].params.get(&ParamKey(key.into())) {
+            Some(ParamValue::Int(v)) => Some(*v),
+            _ => None,
+        };
+        p.piece.layers.iter().map(of).collect()
+    }
+
+    #[test]
+    fn layers_in_step_change_together() {
+        let p = sunburst();
+        let (l, b) = (p.piece.layers[1].id, p.piece.layers[1].bands[0].id);
+        let set = |key: &str, v: i64| Edit::SetParam {
+            layer: l,
+            band: b,
+            key: ParamKey(key.into()),
+            value: ParamValue::Int(v),
+        };
+        let back = |part: Part| Edit::PutBack { layer: l, part };
+        let setting = |k: &str| back(Part::Setting(b, ParamKey(k.into())));
+        assert_eq!(p.piece.in_step(&p.piece.layers[0].bands[0]).len(), 3);
+        // What's about the drawing, on all of them; a layer's own on that one.
+        let q = changed(apply(&p, &set("rays", 12)));
+        assert_eq!(each(&q, "rays"), [Some(12); 3]);
+        let q = changed(apply(&q, &set("level", 1)));
+        assert_eq!(each(&q, "level"), [Some(1), Some(1), Some(3)]);
+        let q = changed(apply(&q, &set("bar", 5)));
+        assert_eq!(each(&q, "bar"), [Some(5); 3]);
+        // Put back the same way: one setting, and then the layer's all.
+        let r = changed(apply(&q, &setting("rays")));
+        assert_eq!(each(&r, "rays"), [Some(8); 3]);
+        let r = changed(apply(&q, &back(Part::Layer)));
+        assert_eq!((&r.piece.layers, &r.made), (&p.piece.layers, &None));
+        let r = changed(apply(&q, &back(Part::Band(b))));
+        assert_eq!((&r.piece.layers, &r.made), (&p.piece.layers, &None));
+        // One draw for them all, too.
+        let q = changed(apply(&p, &Edit::Shuffle { salt: 7 }));
+        let seeds: BTreeSet<u64> = q.piece.layers.iter().map(|l| l.bands[0].seed).collect();
+        assert!(seeds.len() == 1 && !seeds.contains(&4));
+    }
+
+    #[test]
+    fn a_layer_steps_out_of_line_and_back() {
+        let p = sunburst();
+        let at = |k: usize| (p.piece.layers[k].id, p.piece.layers[k].bands[0].id);
+        let set = |k: usize, key: &str, v: i64| Edit::SetParam {
+            layer: at(k).0,
+            band: at(k).1,
+            key: ParamKey(key.into()),
+            value: ParamValue::Int(v),
+        };
+        // Out: the others stay in step, and what it changes is its own.
+        let q = changed(apply(&p, &set(1, "levels", 0)));
+        assert_eq!(each(&q, "levels"), [Some(3), Some(0), Some(3)]);
+        assert!(q.piece.in_step(&q.piece.layers[1].bands[0]).is_empty());
+        let q = changed(apply(&q, &set(1, "rays", 20)));
+        let q = changed(apply(&q, &set(0, "rays", 6)));
+        let q = changed(apply(&q, &set(0, "bar", 5)));
+        assert_eq!(each(&q, "rays"), [Some(6), Some(20), Some(6)]);
+        // And back in: it's drawn as they are, in the place it had.
+        let r = changed(apply(&q, &set(1, "levels", 3)));
+        assert_eq!(each(&r, "rays"), [Some(6); 3]);
+        assert_eq!(each(&r, "bar"), [Some(5); 3]);
+        assert_eq!(each(&r, "level"), [Some(1), Some(2), Some(3)]);
+        assert_eq!(r.piece.in_step(&r.piece.layers[1].bands[0]).len(), 3);
+        // More steps than layers: for all of them.
+        let r = changed(apply(&r, &set(0, "levels", 5)));
+        assert_eq!(each(&r, "levels"), [Some(5); 3]);
     }
 
     #[test]

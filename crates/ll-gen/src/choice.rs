@@ -1097,6 +1097,33 @@ pub fn open(r: &Recipe) -> Vec<&'static Choice> {
     all.iter().filter(|c| counts(r, all, c)).collect()
 }
 
+/// The choice, by its key, that says what a setting of `family` is on the
+/// layers that are one drawing ([`ll_model::drawing`]). It's the same on all
+/// of them, so that's the place to change it.
+#[must_use]
+pub fn decides(family: &str, key: &str) -> Option<&'static str> {
+    let c = match (family, key) {
+        ("tracery", "lancets") => &LIGHTS,
+        ("tracery", "foils") => &FOILS,
+        ("tracery", "centre") => &OCULUS,
+        ("deco", "rays") => &RAYS,
+        ("deco", "sun") => &SUN,
+        ("deco", "tier") => &TIER,
+        ("multigrid", "n") => &POINTS,
+        ("multigrid", "side") => &RHOMB_SIZE,
+        ("isohedral", "group") => &SYMMETRY,
+        ("isohedral", "size") => &TILE_SIZE,
+        ("isohedral", "bend") => &BEND,
+        ("hyperbolic", "p" | "q") => &TILES,
+        ("hyperbolic", "middle") => &IN_THE_MIDDLE,
+        ("regionfill", "strings") => &STRINGS,
+        ("topo", "even") => &EVEN_STEPS,
+        ("reaction", "preset") => &REACTION,
+        _ => return None,
+    };
+    Some(c.key)
+}
+
 /// Whether `c`, one of `all`, changes anything about `r` as it stands.
 fn counts(r: &Recipe, all: &[Choice], c: &Choice) -> bool {
     match c.when {
@@ -1422,6 +1449,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The bands of `r`'s piece that are one drawing.
+    fn in_step(r: &Recipe) -> Vec<Arc<ll_model::project::Band>> {
+        let layers = make(r, Wood::PLY).unwrap().layers;
+        let all = layers.iter().flat_map(|l| l.bands.iter().cloned());
+        all.filter(|b| ll_model::drawing::in_step(b)).collect()
+    }
+
+    /// What's about the drawing is the same on all its layers, and what a
+    /// choice says about it is known by that choice.
+    #[test]
+    fn layers_in_step_are_told_by_the_choices() {
+        use ll_model::drawing::is_shared;
+        use ll_model::project::ParamKey;
+        let mut found = BTreeSet::new();
+        for style in styles() {
+            let own = recipe(style);
+            let bands = in_step(&own);
+            let Some(one) = bands.first() else {
+                continue;
+            };
+            let piece = make(&own, Wood::PLY).unwrap();
+            assert_eq!(piece.in_step(one).len(), bands.len(), "{style:?}");
+            // (All but a plain back.)
+            assert!(bands.len() >= 4, "{style:?}: {}", bands.len());
+            for b in &bands {
+                for k in b.params.keys().filter(|k| is_shared(&b.family, k)) {
+                    assert_eq!(b.params.get(k), one.params.get(k), "{style:?} {}", k.0);
+                }
+            }
+            for c in style.choices().iter().filter(|c| c.of != Of::Roll) {
+                for v in some(c) {
+                    let mut r = own.clone();
+                    c.set(&mut r.choices, v);
+                    for (a, b) in bands.iter().zip(in_step(&r)) {
+                        let keys: BTreeSet<&ParamKey> =
+                            a.params.keys().chain(b.params.keys()).collect();
+                        for k in keys {
+                            if a.params.get(k) == b.params.get(k) || !is_shared(&b.family, k) {
+                                continue;
+                            }
+                            let by = decides(&b.family, &k.0);
+                            let open = style.choices().iter().any(|c| Some(c.key) == by);
+                            assert!(open, "{style:?}: {} changes {}", c.key, k.0);
+                            if by == Some(c.key) {
+                                found.insert((b.family.clone(), k.0.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // And each of those does what it's down for.
+        assert_eq!(found.len(), 17, "{found:?}");
     }
 
     #[test]
