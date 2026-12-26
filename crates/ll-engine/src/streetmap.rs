@@ -21,6 +21,8 @@
 //!   hangs by one road is held by that road alone. Where it reaches farther
 //!   than a wall holds, the road is as much wider, tapering toward the end.
 //!   Never a bar on land: on a map that would be a street that isn't there.
+//!   But where a street goes on from a road's end that isn't on the layer,
+//!   it comes forward to hold it (`onward.rs`).
 //! - **Water** is cut through the back plate, a wall clear of the frame, so
 //!   that stays whole: lakes, docks and wide rivers with their islands, the
 //!   sea on the wet side of its coast ([`crate::shore`]), and rivers and
@@ -52,7 +54,9 @@ use ll_model::geo::{Line, Road, Water};
 use ll_model::words::count;
 
 mod names;
+mod onward;
 pub use names::{Names, Stroke, Which, street_names};
+use onward::{Forward, Stretch};
 
 /// Roads are simplified to this on the piece, µm.
 pub const SIMPLIFY: f64 = 200.0;
@@ -374,14 +378,20 @@ impl Onto {
 
 /// The `roads` that belong on a map as big as this one and come within
 /// `beyond` µm of its window, as they lie on the piece.
-fn near(roads: &[(Road, Line)], map: &Map, beyond: f64) -> Vec<(Road, Vec<P>)> {
+fn placed(roads: &[(Road, Line)], map: &Map, beyond: f64) -> impl Iterator<Item = (Road, Vec<P>)> {
     let onto = Onto::new(map);
     let services = 2.0 * map.radius_m <= SERVICE_MAX_M;
+    let reach = window_reach(map) + beyond;
     roads
         .iter()
-        .filter(|(r, _)| *r != Road::Service || services)
-        .map(|(r, l)| (*r, onto.line(l)))
-        .filter(|(_, l)| comes_within(l, window_reach(map) + beyond))
+        .filter(move |(r, _)| *r != Road::Service || services)
+        .map(move |(r, l)| (*r, onto.line(l)))
+        .filter(move |(_, l)| comes_within(l, reach))
+}
+
+/// Those roads ([`placed`]), simplified.
+fn near(roads: &[(Road, Line)], map: &Map, beyond: f64) -> Vec<(Road, Vec<P>)> {
+    placed(roads, map, beyond)
         .map(|(r, l)| (r, simplify(&l, SIMPLIFY)))
         .collect()
 }
@@ -471,6 +481,15 @@ fn window_reach(map: &Map) -> f64 {
     } else {
         libm::hypot(side(map.w), side(map.h))
     }
+}
+
+/// Whether `p` is in the window.
+fn in_window(p: P, map: &Map) -> bool {
+    if map.h == 0 {
+        return libm::hypot(p.0, p.1) < window_reach(map);
+    }
+    let side = |s: i32| f64::from(s / 2 - map.rim);
+    p.0.abs() < side(map.w) && p.1.abs() < side(map.h)
 }
 
 /// Whether any of `line` is in the window.
@@ -720,6 +739,75 @@ struct RoadLayer {
     isles: Vec<Shape>,
 }
 
+/// The roads of a layer, laid out.
+struct Laid {
+    name: &'static str,
+    /// Their middle lines.
+    lines: Vec<(Road, Vec<P>)>,
+    /// How many of those join the end of one to another.
+    short: usize,
+    /// Their wood, with the ring of the frame, loose pieces and all.
+    wood: Vec<Shape>,
+}
+
+impl Class {
+    /// The layer that has the classes `on`, of which this one is the finest,
+    /// of all the roads `near`. If it hasn't got them all, streets come
+    /// `forward` to hold what hangs in it, besides those that already have
+    /// for the layers in front of it.
+    fn laid(
+        &self,
+        on: &[Road],
+        near: &[(Road, Vec<P>)],
+        mut forward: Option<&mut Forward>,
+        framed: &Framed,
+        map: &Map,
+    ) -> Result<Laid, OpError> {
+        let bands = |of: &[Stretch]| -> Vec<Shape> {
+            let of = of.iter();
+            of.flat_map(|(r, l)| band(l, width(*r, map))).collect()
+        };
+        let of_them = near.iter().filter(|(r, _)| on.contains(r));
+        let mut lines: Vec<(Road, Vec<P>)> = of_them.cloned().collect();
+        let mut more = joins(&lines, map);
+        let short = more.len();
+        if let Some(forward) = &forward {
+            more.extend(forward.beside(on));
+        }
+        let roads = [&self.roads[..], &bands(&more)].concat();
+        lines.extend(more);
+        let mut wood = tidied(&framed.laid(&roads)?, map)?;
+        // Now it's known how far what hangs by a road reaches.
+        let mut held = hangs(&wood, map);
+        if let (Some(hold), Some(forward)) = (&held, &mut forward) {
+            let streets = forward.bring(on, hold, map);
+            if !streets.is_empty() {
+                wood = tidied(&framed.laid(&[wood, bands(&streets)].concat())?, map)?;
+                held = hangs(&wood, map);
+                lines.extend(streets);
+            }
+        }
+        let wide = held.map_or_else(Vec::new, |held| holding(&lines, &held, map));
+        if !wide.is_empty() {
+            wood = tidied(&framed.laid(&[wood, wide].concat())?, map)?;
+        }
+        Ok(Laid {
+            // By the finest class on it.
+            name: match self.road {
+                Road::Major => "Motorways",
+                Road::Main => "Main roads",
+                Road::Rail if on.len() == 1 => "Rail",
+                Road::Rail => "Main roads and rail",
+                Road::Street => "Streets",
+                Road::Service => "All roads",
+            },
+            lines,
+            short,
+            wood: finished(&wood, map)?,
+        })
+    }
+}
+
 /// `wet` as holes that cut clean through the back plate, a wall clear of the
 /// frame, so that stays whole, and with `bars` across them. What's between
 /// them is [`settled`] as the roads are: water narrower than a gap is filled,
@@ -803,14 +891,15 @@ fn bars_over(
     Ok(over)
 }
 
-/// Those of the roads `lines` that more hangs by in `wood` than their width
+/// What hangs from what in `wood`, if anything hangs by less than it should.
+fn hangs(wood: &[Shape], map: &Map) -> Option<Hold> {
+    Hold::new(wood, &[], &[], map.wall).filter(|h| !h.hanging().is_empty())
+}
+
+/// Those of the roads `lines` that more hangs by (`held`) than their width
 /// can hold, as wide there as that asks for.
-fn holding(lines: &[(Road, Vec<P>)], wood: &[Shape], map: &Map) -> Vec<Shape> {
+fn holding(lines: &[(Road, Vec<P>)], held: &Hold, map: &Map) -> Vec<Shape> {
     let wall = f64::from(map.wall);
-    let held = Hold::new(wood, &[], &[], map.wall).filter(|h| !h.hanging().is_empty());
-    let Some(held) = held else {
-        return Vec::new();
-    };
     let mut wide = Vec::new();
     for (r, line) in lines {
         let usual = width(*r, map) / 2.0;
@@ -959,36 +1048,37 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
     let islets = without_islets(&mut wet, &near, map);
     // The water with what stands in it: a place there isn't on the mainland.
     let afloat: Vec<Shape> = wet.iter().map(|w| vec![w[0].clone()]).collect();
+    // The front layers first: a street that comes forward to one of them is
+    // on all those behind it. (The layer at the back has them all.)
+    let mut forward = Forward::new(roads);
+    let mut laid: Vec<Laid> = Vec::new();
+    for (k, on) in road_layers.iter().enumerate().rev() {
+        let Some(finest) = classes.iter().find(|c| Some(&c.road) == on.last()) else {
+            continue;
+        };
+        let forward = (k > 0).then_some(&mut forward);
+        laid.push(
+            finest
+                .laid(on, &near, forward, &framed, map)
+                .map_err(geometry)?,
+        );
+    }
+    laid.reverse();
     // Told once for the whole map: the first road layer has every road that
     // the others have.
-    let (mut short, mut loose) = (0, None);
+    let short = laid.first().map_or(0, |l| l.short);
+    let mut loose = None;
     let frame: &[Point] = &framed.window[0][0];
     // The towns on land that reach nothing else on the map, by that layer.
     let mut towns: Vec<Shape> = Vec::new();
     let mut cut: Vec<RoadLayer> = Vec::new();
-    for on in road_layers {
-        let Some(finest) = classes.iter().find(|c| Some(&c.road) == on.last()) else {
-            continue;
-        };
-        let of_them = near.iter().filter(|(r, _)| on.contains(r));
-        let mut lines: Vec<(Road, Vec<P>)> = of_them.cloned().collect();
-        let joins = joins(&lines, map);
-        short = short.max(joins.len());
-        let bands = joins.iter().flat_map(|(r, l)| band(l, width(*r, map)));
-        let roads: Vec<Shape> = finest.roads.iter().cloned().chain(bands).collect();
-        lines.extend(joins);
-        let laid = framed.laid(&roads).map_err(geometry)?;
-        let mut cur = tidied(&laid, map).map_err(geometry)?;
-        // Now it's known how far what hangs by a road reaches.
-        let wide = holding(&lines, &cur, map);
-        if !wide.is_empty() {
-            let laid = framed.laid(&[cur, wide].concat()).map_err(geometry)?;
-            cur = tidied(&laid, map).map_err(geometry)?;
-        }
-        cur = finished(&cur, map).map_err(geometry)?;
+    for Laid {
+        name, lines, wood, ..
+    } in laid
+    {
         // Pieces the crop leaves loose (not reaching the window's edge) go,
         // but for an island's roads and a whole town's.
-        let (mut roads, astray) = framed.held(&cur).map_err(geometry)?;
+        let (mut roads, astray) = framed.held(&wood).map_err(geometry)?;
         let (mut isles, mut off): (Vec<Shape>, Vec<Shape>) = astray
             .into_iter()
             .partition(|piece| an_islands(&piece[0], &afloat, frame));
@@ -1018,15 +1108,6 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
         {
             continue;
         }
-        // Named by the finest class on it.
-        let name = match finest.road {
-            Road::Major => "Motorways",
-            Road::Main => "Main roads",
-            Road::Rail if on.len() == 1 => "Rail",
-            Road::Rail => "Main roads and rail",
-            Road::Street => "Streets",
-            Road::Service => "All roads",
-        };
         cut.push(RoadLayer {
             name,
             lines,
@@ -1056,8 +1137,10 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
                 bars.extend(more);
             }
             // What hangs from an island's roads is known only now.
-            if !layer.isles.is_empty() {
-                let wide = holding(&layer.lines, &roads, map);
+            if !layer.isles.is_empty()
+                && let Some(held) = hangs(&roads, map)
+            {
+                let wide = holding(&layer.lines, &held, map);
                 if !wide.is_empty() {
                     roads = with(&roads, &wide)?;
                 }
@@ -1099,6 +1182,12 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
         notes.push(format!(
             "{} stopping a hair short of another road joined to it",
             count(short, "road end")
+        ));
+    }
+    if forward.count() > 0 {
+        notes.push(format!(
+            "{} of street brought forward, to hold longer roads that end there",
+            count(forward.count(), "stretch")
         ));
     }
     if let Some(loose) = loose.filter(|n| *n > 0) {
@@ -1235,14 +1324,14 @@ mod tests {
 
     /// Whether `layer` of a [`map`] has wood at the place `x` m east and `y`
     /// m north of the middle.
-    fn wood(layer: &DrawnLayer, (x, y): P) -> bool {
+    pub(super) fn wood(layer: &DrawnLayer, (x, y): P) -> bool {
         let k = 82_000.0 / 600.0;
         let ring = |r: &Vec<(i32, i32)>| r.iter().map(|&(x, y)| Point::new(x, y)).collect();
         shore::holds(&[layer.1.iter().map(ring).collect()], (x * k, -y * k))
     }
 
     /// What the checks find wrong with `drawn`.
-    fn faults(drawn: &Drawn) -> Vec<(usize, ll_model::issue::IssueCode, Point)> {
+    pub(super) fn faults(drawn: &Drawn) -> Vec<(usize, ll_model::issue::IssueCode, Point)> {
         let gap = Um::new_checked(6_000).unwrap_or(Um::ZERO);
         let opts = crate::byo::Opts {
             frame: crate::byo::Frame::Border,
@@ -1259,7 +1348,7 @@ mod tests {
             .collect()
     }
 
-    fn says(drawn: &Drawn, words: &str) -> bool {
+    pub(super) fn says(drawn: &Drawn, words: &str) -> bool {
         drawn.notes.iter().any(|n| n.contains(words))
     }
 

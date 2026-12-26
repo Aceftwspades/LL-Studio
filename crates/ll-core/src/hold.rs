@@ -32,6 +32,8 @@
 //!   straight across a hole from where the part is nearest the rest. What
 //!   lies beyond where a bar meets the part still hangs as it did, so a bar
 //!   next to a part's foot is worth nothing to the rest of it.
+//! - **Other ways** ([`Hold::ways`]): what's tied by something else than a
+//!   straight bar, a map's street, is weighed just the same.
 //! - **Wider places:** what still reaches too far from the one place it
 //!   hangs by, because no bar was worth it, asks for a wider place: twice as
 //!   wide for twice the reach, up to [`WIDEST`]. A bar is made as wide as
@@ -241,7 +243,30 @@ pub(crate) struct Neck {
     pub(crate) along: Vec<Vec<(P, f64)>>,
 }
 
-/// A bar that could be added.
+/// Where a place is, for a part that hangs ([`Hold::ways`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// On the part.
+    Part,
+    /// On the wood it hangs from.
+    Rest,
+    /// On neither: in a hole, or on a piece that's loose.
+    Neither,
+}
+
+/// A way that could hold a part that hangs, other than by a bar.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Way {
+    /// Where on the part it starts, µm.
+    pub from: (f64, f64),
+    /// Where on the rest it ends.
+    pub to: (f64, f64),
+    /// What it costs, besides being one: as much as a bar in the open that
+    /// long.
+    pub cost: f64,
+}
+
+/// A bar that could be added, or a [`Way`].
 #[derive(Clone, Copy, Debug)]
 struct Choice {
     cost: f64,
@@ -255,6 +280,8 @@ struct Choice {
     /// How much too far what lies beyond it reaches, still hanging by one
     /// place.
     left: f64,
+    /// Which of the ways it is.
+    way: usize,
 }
 
 /// The square of the distance between two points.
@@ -1005,6 +1032,7 @@ impl Hold {
                     to: self.node[to],
                     held: self.round_at(span.b, 0.0),
                     left: 0.0,
+                    way: 0,
                 });
             }
         }
@@ -1120,6 +1148,61 @@ impl Hold {
     /// `cover` is the wood of the layer in front, less the room it needs to
     /// hide a bar.
     pub(crate) fn further(&self, cover: Option<&Raster>) -> Ties {
+        let added = self.best(|h, most| self.choices(h.node, most, cover));
+        // With all the bars there are to be: what still hangs by one place.
+        let wider = self.hangs.iter().filter_map(|h| self.narrow(h, &added));
+        let wider = wider.collect();
+        Ties {
+            more: added.into_iter().map(|c| (c.span, c.hidden)).collect(),
+            wider,
+        }
+    }
+
+    /// Which ways to lay to what hangs by too little, chosen as further bars
+    /// are. `ways` gives those there are for one part: it's told where a
+    /// place is, and each way comes with what's to be handed back for it.
+    pub fn ways<W>(&self, mut ways: impl FnMut(&dyn Fn(P) -> Side) -> Vec<(Way, W)>) -> Vec<W> {
+        let node = |p: P| {
+            let node = self.cell_at(p).map(|k| self.node[k]);
+            node.filter(|n| *n != NONE && self.enter[*n as usize] != NONE)
+        };
+        let mut all: Vec<Option<W>> = Vec::new();
+        let taken = self.best(|h, _| {
+            let side = |p: P| match node(p) {
+                Some(n) if self.hangs_by(n, h.node) => Side::Part,
+                Some(_) => Side::Rest,
+                None => Side::Neither,
+            };
+            let mut choices = Vec::new();
+            for (way, what) in ways(&side) {
+                let (Some(from), Some(to)) = (node(way.from), node(way.to)) else {
+                    continue;
+                };
+                choices.push(Choice {
+                    cost: way.cost + EACH,
+                    span: Span {
+                        a: way.from,
+                        b: way.to,
+                        len: dist(way.from, way.to),
+                    },
+                    hidden: false,
+                    from,
+                    to,
+                    held: self.round_at(way.to, 0.0),
+                    left: 0.0,
+                    way: all.len(),
+                });
+                all.push(Some(what));
+            }
+            choices
+        });
+        taken.iter().filter_map(|c| all[c.way].take()).collect()
+    }
+
+    /// The best ties for the parts that hang by too little, one part after
+    /// the other: of those that `choices` gives for it, given how long one
+    /// may be.
+    fn best(&self, mut choices: impl FnMut(&By, f64) -> Vec<Choice>) -> Vec<Choice> {
         let mut added: Vec<Choice> = Vec::new();
         // Parts no bar was worth it for: what hangs from one and reaches
         // about as far would fare no better. (It may reach farther, where
@@ -1155,7 +1238,7 @@ impl Hold {
             }
             let longest = LONGEST.max(now.0 / 2.0);
             let most = (over / HIDDEN_COST - EACH).min(longest);
-            let mut choices = self.choices(h.node, most, cover);
+            let mut choices = choices(h, most);
             for c in &mut choices {
                 c.left = beyond(c.from);
             }
@@ -1185,13 +1268,7 @@ impl Hold {
             }
             added.extend(taken);
         }
-        // With all the bars there are to be: what still hangs by one place.
-        let wider = self.hangs.iter().filter_map(|h| self.narrow(h, &added));
-        let wider = wider.collect();
-        Ties {
-            more: added.into_iter().map(|c| (c.span, c.hidden)).collect(),
-            wider,
-        }
+        added
     }
 }
 
@@ -1721,6 +1798,42 @@ mod tests {
         let sheet = barred(&[((0, -130_000), (0, -100_000), 2_500)]);
         let hold = Hold::new(&sheet, &[], &[], 2_500).unwrap();
         assert!(hold.beyond((0.0, -120_000.0)) < 1.0);
+    }
+
+    #[test]
+    fn a_way_is_chosen_as_a_bar_is() {
+        // One arm in from the top to 40 mm past the middle.
+        let sheet = barred(&[((0, -130_000), (0, 40_000), 2_500)]);
+        let hold = Hold::new(&sheet, &[], &[], 2_500).unwrap();
+        let (end, foot, rim) = ((0.0, 39_000.0), (0.0, -125_000.0), (0.0, 140_000.0));
+        let way = |from, cost| Way {
+            from,
+            to: rim,
+            cost,
+        };
+        let chosen = |ways: &[Way]| {
+            hold.ways(|side| {
+                let there = [end, foot, rim, (60_000.0, 0.0)].map(side);
+                assert_eq!(there, [Side::Part, Side::Part, Side::Rest, Side::Neither]);
+                let ways = ways.iter().enumerate();
+                ways.map(|(k, w)| (*w, k)).collect()
+            })
+        };
+        // The cheaper of two as good, however long; none that costs more than
+        // the arm reaches too far; and one at its foot does little for it.
+        let ways = [way(end, 90_000.0), way(end, 60_000.0)];
+        assert_eq!(chosen(&ways), [1]);
+        assert_eq!(chosen(&[way(end, 180_000.0)]), [0_usize; 0]);
+        assert_eq!(chosen(&[way(foot, 20_000.0)]), [0_usize; 0]);
+        // One that ends nowhere isn't one; and held off to one side, the arm
+        // still turns about the line from there to its foot.
+        for to in [(60_000.0, 0.0), (-140_000.0, 0.0)] {
+            let bad = Way {
+                to,
+                ..way(end, 59_000.0)
+            };
+            assert_eq!(chosen(&[bad, way(end, 60_000.0)]), [1]);
+        }
     }
 
     #[test]
