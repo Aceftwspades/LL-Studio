@@ -27,7 +27,6 @@ use ll_model::again::Since;
 use ll_model::drawing;
 use ll_model::edit::{Edit, Part};
 use ll_model::ids::{ElementPath, LayerId, PathSeg};
-use ll_model::issue::Severity;
 use ll_model::project::{Band, Layer, LockTarget, ParamKey, ParamValue};
 use ll_model::units::Um;
 use ll_model::words::{count, without_thickness};
@@ -277,21 +276,6 @@ impl App {
                 }
             });
         });
-    }
-
-    /// The errors, and the notes nobody has accepted, on layer `i`.
-    pub(super) fn found_on(&self, i: usize) -> (usize, usize) {
-        let (mut errors, mut notes) = (0, 0);
-        if let Some((_, _, e)) = &self.eval {
-            for issue in e.issues.iter().filter(|x| x.index == i) {
-                match issue.finding.code.severity() {
-                    Severity::Hard => errors += 1,
-                    Severity::Advisory if !self.doc.acks.contains_key(&issue.id) => notes += 1,
-                    _ => {}
-                }
-            }
-        }
-        (errors, notes)
     }
 
     /// One layer in the list; where it is, for dropping another there.

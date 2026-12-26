@@ -13,7 +13,7 @@ use eframe::egui;
 use egui::{Align, Label, Layout, Ui, Vec2};
 use ll_core::geom::Point;
 use ll_engine::document::Change;
-use ll_engine::pipeline::ProfilesIn;
+use ll_engine::pipeline::{LayerIssue, ProfilesIn};
 use ll_export::svg::write::mm;
 use ll_model::edit::Edit;
 use ll_model::imported::{BRIDGE, FAMILY, bridged};
@@ -114,16 +114,34 @@ fn sentence(words: &str) -> String {
 }
 
 impl App {
+    /// What the checks last found, each with its layer (0 at the back). Until
+    /// they've been through the last change, that's what they found before it:
+    /// the quick look that comes first doesn't know, and an error that's still
+    /// there mustn't vanish and come back.
+    pub(super) fn issues(&self) -> impl Iterator<Item = (usize, &LayerIssue)> {
+        let layers = &self.doc.project.piece.layers;
+        let on = |i: &LayerIssue| layers.iter().position(|l| l.id == i.layer);
+        let all = self.issues.iter().flatten();
+        all.filter_map(move |i| Some((on(i)?, i)))
+    }
+
     /// The errors on the open piece, and the notes nobody has accepted.
     pub(super) fn found(&self) -> (usize, usize) {
+        self.tally(|_| true)
+    }
+
+    /// The same on layer `i` alone.
+    pub(super) fn found_on(&self, i: usize) -> (usize, usize) {
+        self.tally(|layer| layer == i)
+    }
+
+    fn tally(&self, of: impl Fn(usize) -> bool) -> (usize, usize) {
         let (mut errors, mut notes) = (0, 0);
-        if let Some((_, _, e)) = &self.eval {
-            for issue in &e.issues {
-                match issue.finding.code.severity() {
-                    Severity::Hard => errors += 1,
-                    Severity::Advisory if !self.accepted(&issue.id) => notes += 1,
-                    _ => {}
-                }
+        for (_, issue) in self.issues().filter(|(layer, _)| of(*layer)) {
+            match issue.finding.code.severity() {
+                Severity::Hard => errors += 1,
+                Severity::Advisory if !self.accepted(&issue.id) => notes += 1,
+                _ => {}
             }
         }
         (errors, notes)
@@ -150,27 +168,19 @@ impl App {
 
     /// Accepts every note there is.
     pub(super) fn accept_all(&mut self) {
-        let Some((_, _, e)) = &self.eval else {
-            return;
-        };
-        let notes = e
-            .issues
-            .iter()
-            .filter(|i| i.finding.code.severity() == Severity::Advisory);
-        let notes: Vec<IssueId> = notes.map(|i| i.id).collect();
+        let notes = self
+            .issues()
+            .filter(|(_, i)| i.finding.code.severity() == Severity::Advisory);
+        let notes: Vec<IssueId> = notes.map(|(_, i)| i.id).collect();
         self.accept(notes, true);
         self.say("Every note is accepted: the piece is cut as it is");
     }
 
     pub(super) fn checks_panel(&mut self, ui: &mut Ui) {
         let focus = std::mem::take(&mut self.checks_focus);
-        let Some((_, _, e)) = &self.eval else {
-            return;
-        };
         let list = grouped(
-            e.issues
-                .iter()
-                .map(|i| (i.index, i.finding.code, i.id, i.finding.at)),
+            self.issues()
+                .map(|(layer, i)| (layer, i.finding.code, i.id, i.finding.at)),
         );
         if list.is_empty() && !focus {
             return;
@@ -198,7 +208,10 @@ impl App {
             heading.scroll_to_me(Some(Align::TOP));
         }
         if list.is_empty() {
-            ui.weak("Nothing to fix or look at.");
+            ui.weak(match self.issues {
+                Some(_) => "Nothing to fix or look at.",
+                None => "Checking…",
+            });
         }
         for found in &list {
             self.found_row(ui, found);
@@ -305,9 +318,8 @@ impl App {
         let layer = self.doc.project.piece.layers.get(found.layer);
         let limits = self.limits().zip(layer).map(|(l, layer)| *l.of(layer.id));
         let first = found.places.first().map(|p| p.0);
-        let issues = self.eval.iter().flat_map(|(_, _, e)| &e.issues);
-        let mut mine = issues.filter(|i| Some(i.id) == first);
-        let area = mine.next().map_or(0, |i| i.finding.area);
+        let mut mine = self.issues().filter(|(_, i)| Some(i.id) == first);
+        let area = mine.next().map_or(0, |(_, i)| i.finding.area);
         vec![in_words(found.code, found.places.len(), limits, area)]
     }
 
@@ -492,6 +504,50 @@ mod tests {
         h.run_steps(2);
         assert!(h.query_by_label(none).is_some());
         assert!(h.query_by_label("Delete layer 1").is_none());
+    }
+
+    /// The quick look at a change doesn't know what the checks will find: what
+    /// they found before it stays in view until they've been through it.
+    #[test]
+    fn what_was_found_stays_in_view_while_its_checked_again() {
+        use super::super::testing::{click, until, window_with};
+        use egui_kittest::kittest::Queryable as _;
+        use ll_engine::key::Lod;
+        let mut h = window_with(|app| {
+            app.enter(super::super::document::Opening::made(drawing()));
+        });
+        h.set_size(egui::vec2(1440.0, 1500.0));
+        until(&mut h, "it's checked", |a| a.issues.is_some());
+        h.run_steps(2);
+        assert!(h.query_by_label("1 error").is_some());
+        assert!(h.query_by_label("Checked").is_some());
+        h.state_mut().engine.hold();
+        click(&mut h, "Hold it with more bars");
+        // The look is there, and has none of the findings.
+        let app = h.state_mut();
+        let (rev, _, e) = app.eval.take().unwrap();
+        let mut look = ll_engine::pipeline::Evaluation::clone(&e);
+        look.issues.clear();
+        app.eval = Some((rev, Lod::Coarse, Arc::new(look)));
+        h.run_steps(2);
+        assert!(h.query_by_label("Checking…").is_some());
+        assert!(h.query_by_label("1 error").is_some());
+        assert!(h.query_by_label("1 note").is_some());
+        assert!(h.query_by_label("Tie it back with bars").is_some());
+        assert!(h.query_by_label("No errors or notes").is_none());
+        // Of a layer that's gone there's nothing to tell.
+        assert_eq!(h.state().found_on(0), (0, 1));
+        assert_eq!(h.state().found_on(1), (1, 0));
+        let doc = Arc::make_mut(&mut h.state_mut().doc);
+        let project = Arc::make_mut(&mut doc.project);
+        Arc::make_mut(&mut project.piece).layers.remove(0);
+        assert_eq!(h.state().found_on(0), (1, 0));
+        assert_eq!(h.state().found(), (1, 0));
+        // And before they've been through a piece once, nothing's said of it.
+        h.state_mut().issues = None;
+        h.run_steps(2);
+        assert!(h.query_by_label("Checking…").is_some());
+        assert!(h.query_by_label("No errors or notes").is_none());
     }
 
     #[test]

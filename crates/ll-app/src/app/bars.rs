@@ -12,6 +12,7 @@ use crate::theme::{self, colors};
 use eframe::egui;
 use egui::{Align, Button, Layout, Rect, RichText, UiBuilder, vec2};
 use ll_engine::key::Lod;
+use ll_engine::pipeline::LayerIssue;
 use ll_model::issue::Severity;
 use ll_model::words::count;
 
@@ -197,17 +198,11 @@ impl App {
 
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let c = colors(ui);
-        let (mut errs, mut notes, mut hidden, mut solid) = (0, 0, 0, 0);
-        let mut done = false;
+        let (errs, notes) = self.found();
+        let to_know = |i: &LayerIssue| i.finding.code.severity() == Severity::Info;
+        let hidden = self.issues().filter(|(_, i)| to_know(i)).count();
+        let (mut solid, mut done) = (0, false);
         if let Some((r, lod, e)) = &self.eval {
-            for issue in &e.issues {
-                match issue.finding.code.severity() {
-                    Severity::Hard => errs += 1,
-                    Severity::Advisory if self.doc.acks.contains_key(&issue.id) => {}
-                    Severity::Advisory => notes += 1,
-                    Severity::Info => hidden += 1,
-                }
-            }
             solid = e
                 .layers
                 .iter()
@@ -226,7 +221,7 @@ impl App {
             if notes > 0 {
                 found.push((Tone::Warning, count(notes, "note")));
             }
-            if found.is_empty() {
+            if found.is_empty() && self.issues.is_some() {
                 found.push((Tone::Ok, "No errors or notes".to_owned()));
             }
             if hidden > 0 {

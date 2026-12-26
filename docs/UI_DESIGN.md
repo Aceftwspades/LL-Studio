@@ -113,7 +113,7 @@ Tags: **[S]** sourced, **[D]** decision, **[V]** verify, **[✓]** verified.
   - ◧ hides the panels (F, *focus mode*): the piece has the whole window but for the top bar and this toolbar. The same button, F or Esc brings them back; so does whatever shows something in one (Design, Make or Export, a mark on the piece, a command), and another piece starts with them.
   - When a form has no layers, the left section "Layer count & spacing" is replaced by the form's own sections.
 - **Status bar:**
-  - what the checks found, the worst first (a click leads to Checks), and "Checking…" or "Checked";
+  - what the checks found, the worst first (a click leads to Checks), and "Checking…" or "Checked". While they go through a change, what they found before it stays, here, under Checks and in the layer list; a new piece says only "Checking…" until they've been through it;
   - for a backlit piece, the share of the window that lets light straight through.
   - *Not built:* the laser, wood and sheets with the cutting time ("~" for an estimate), progress with [Cancel] for long jobs, icons only below 600 pt of height.
 - **Variations (V)** take the canvas's place until Esc or a pick (§4.3).

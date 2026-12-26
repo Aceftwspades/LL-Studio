@@ -415,6 +415,8 @@ impl App {
             self.engine = Engine::start(o.doc.clone(), &self.ctx);
             self.rev = self.engine.rev();
         }
+        let whole = self.eval.iter().filter(|(.., e)| e.complete());
+        self.issues = whole.map(|(.., e)| e.issues.clone()).next();
         self.now = Timeline::at(o.doc.clone(), self.rev);
         self.through = None;
         // Every piece's revs start at 1: what's drawn is told apart by rev,

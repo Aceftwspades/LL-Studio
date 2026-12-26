@@ -13,7 +13,7 @@ use ll_engine::coordinator::{Msg, Update};
 use ll_engine::document::{GestureId, Timeline};
 use ll_engine::export::{NestedSheet, PartKind};
 use ll_engine::key::Lod;
-use ll_engine::pipeline::{Evaluation, Profiles};
+use ll_engine::pipeline::{Evaluation, LayerIssue, Profiles};
 use ll_engine::stock::Stock;
 use ll_export::builtins::Builtins;
 use ll_gen::recipe::Wood;
@@ -230,6 +230,9 @@ pub(crate) struct App {
     /// The window's title as last set.
     window_title: String,
     eval: Option<(ModelRev, Lod, Arc<Evaluation>)>,
+    /// What the checks last found on this piece ([`Self::issues`]); `None`
+    /// until they've been through it once.
+    issues: Option<Vec<LayerIssue>>,
     /// The through-light share of the last full evaluation (backlit
     /// pieces), with the rev it was worked out for.
     through: Option<(ModelRev, f64)>,
@@ -417,6 +420,7 @@ impl App {
             quitting: false,
             window_title: String::new(),
             eval: None,
+            issues: None,
             through: None,
             render_state: None,
             view3d: view3d::View3D::default(),
@@ -743,6 +747,9 @@ impl App {
                         .as_ref()
                         .is_none_or(|(r, l, _)| (rev, lod) >= (*r, *l));
                     if newer {
+                        if lod == Lod::Full {
+                            self.issues = Some(evaluation.issues.clone());
+                        }
                         self.eval = Some((rev, lod, evaluation));
                     }
                     checked = (rev, lod) == (self.now.rev(), Lod::Full);
