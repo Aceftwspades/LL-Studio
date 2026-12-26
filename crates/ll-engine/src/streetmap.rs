@@ -36,10 +36,11 @@
 //!   that no bridge joins to the frame, or one bridge alone, and long piers.
 //!   They run across the water, and stand behind each other on every layer,
 //!   the back plate's too.
-//! - **Layers**, back first: the back plate, then the roads finest
-//!   class first, each layer dropping the finest class left (service roads,
-//!   streets, then railways), so the front carries the main roads alone and
-//!   each class stands proud of the next.
+//! - **Layers**, back first: the back plate, then all the roads, then the
+//!   wider classes alone, so that each stands proud of the finer ones. Which
+//!   classes a layer leaves off depends on the place ([`deal`]): through
+//!   roads go to the front, and as much as can be shows of the layer that
+//!   shows least. A layer that would hardly show isn't made.
 
 use crate::byo::{Bridge, DrawnLayer};
 use crate::shore;
@@ -60,13 +61,26 @@ pub const SERVICE_MAX_M: f64 = 2_000.0;
 /// river, and how far a road's end reaches for another.
 const BEYOND: f64 = 15_000.0;
 
-/// An island's roads are tied on when they go farther than this, µm: a town,
-/// not a lane or two.
+/// Roads that reach nothing else on the map are tied on when they go farther
+/// than this, µm: a town, not a lane or two.
 const LEAST_TOWN: f64 = 25_000.0;
+
+/// And, on land, when they're this much of all the roads there, in
+/// thousandths. (An island's are, however few.)
+const MUCH_OF_THEM: i64 = 100;
 
 /// A shore that would put more of the roads under water than this has a part
 /// missing. (Long bridges are roads over water too.)
 const DROWNED: f64 = 0.6;
+
+/// What has to show of a road layer past those in front of it, for it to be
+/// worth its sheet: this much of the window, in thousandths. (A little over
+/// what the check asks for, `pipeline::REVEAL_LEAST_PPM`: the roads aren't
+/// tidied yet when it's worked out.)
+const LEAST_SEEN: i64 = 11;
+
+/// And this much of the layer's own roads, in thousandths.
+const LEAST_OF_IT: i64 = 120;
 
 /// A place on the piece, µm from its middle, y down.
 type P = (f64, f64);
@@ -462,6 +476,65 @@ fn mapped_water(
     boolean(&wet, &[], Bool::Union)
 }
 
+/// The classes of road there are in the window, the widest first, each with
+/// how much of the window it takes up beside those before it (twice µm², as
+/// [`total_area2`] has it).
+fn takes(near: &[(Road, Vec<P>)], framed: &Framed, map: &Map) -> Result<Vec<(Road, i64)>, OpError> {
+    let crossing = near.iter().filter(|(_, l)| crosses(l, map));
+    let classes: std::collections::BTreeSet<Road> = crossing.map(|(r, _)| *r).collect();
+    let mut roads: Vec<Shape> = Vec::new();
+    let mut out = Vec::new();
+    for class in classes {
+        let before = total_area2(&roads);
+        for (_, line) in near.iter().filter(|(r, _)| *r == class) {
+            roads.extend(band(line, width(class, map)));
+        }
+        roads = boolean(&roads, &framed.window, Bool::Intersect)?;
+        out.push((class, total_area2(&roads) - before));
+    }
+    Ok(out)
+}
+
+/// Which classes of road each road layer gets, back first: every one of
+/// `classes` (as [`takes`] has them) on the one at the back, and on each in
+/// front the widest of those behind it.
+///
+/// Of all the ways to do that it's the one with the most layers, up to
+/// `most`, that all show ([`LEAST_SEEN`], [`LEAST_OF_IT`]); then one with
+/// through roads and rail alone in front; then the one that leaves most to
+/// see of the layer that shows least.
+fn deal(classes: &[(Road, i64)], window: i64, most: usize) -> Vec<Vec<Road>> {
+    let n = classes.len();
+    // Bit `k` of `cuts`: a layer ends with class `k`, so the next one behind
+    // it begins to show with the class after.
+    let ways = (0..1_u32 << n.saturating_sub(1)).map(|cuts| -> Vec<usize> {
+        let ends = (1..=n).filter(|&k| k == n || cuts >> (k - 1) & 1 == 1);
+        ends.collect()
+    });
+    let worth = ways.filter(|ends| ends.len() <= most).filter_map(|ends| {
+        let (mut from, mut on) = (0, 0);
+        let mut seen: Vec<i64> = Vec::new();
+        for &end in &ends {
+            let shows: i64 = classes[from..end].iter().map(|c| c.1).sum();
+            (from, on) = (end, on + shows);
+            let least = (LEAST_SEEN * window).max(LEAST_OF_IT * on);
+            // (All of them on one layer are worth it, however few.)
+            if ends.len() > 1 && 1_000 * shows < least {
+                return None;
+            }
+            seen.push(shows);
+        }
+        seen.sort_unstable();
+        let through = ends
+            .first()
+            .is_some_and(|&k| classes[k - 1].0 < Road::Street);
+        Some(((ends.len(), through, seen), ends))
+    });
+    let ends = worth.max().map_or_else(Vec::new, |(_, ends)| ends);
+    let with = |&k: &usize| classes[..k].iter().map(|c| c.0).collect();
+    ends.iter().rev().map(with).collect()
+}
+
 /// How wide a street is, and a bar: a hair over a wall, so that [`settled`]
 /// leaves it.
 fn street(map: &Map) -> i32 {
@@ -532,7 +605,8 @@ struct RoadLayer {
     lines: Vec<(Road, Vec<P>)>,
     /// Its roads, a little into the frame.
     roads: Vec<Shape>,
-    /// Those of them that are loose, on an island.
+    /// Those of them that are loose: an island's, or a town's that has no
+    /// road out of the map.
     isles: Vec<Shape>,
 }
 
@@ -559,9 +633,10 @@ fn cut_water(
     Ok(wet)
 }
 
-/// Bars over the water for those of `roads` that are loose there (`isles`,
-/// among them) or hang by too little: an island's, or a long pier's. On land
-/// there are none: there they'd be streets that aren't there.
+/// Bars for the loose ones among the `roads` (`isles`), and over the water
+/// for what hangs by too little there: a long pier's, say. On land there are
+/// none but those that a loose town is held by: they'd be streets that aren't
+/// there.
 fn bars_over(
     wet: &[Shape],
     roads: &[Shape],
@@ -710,6 +785,16 @@ fn an_islands(out: &[Point], afloat: &[Shape], frame: &[Point]) -> bool {
         && size(out) > apart(out, &[frame])
 }
 
+/// Whether the loose roads `piece`, on land, are a town's: much of `all` the
+/// roads on the map (their area, twice µm²), and near enough to the `rest` to
+/// be tied to it. The map would be missing its town without them.
+fn a_town(piece: &Shape, all: i64, rest: &[&[Point]]) -> bool {
+    let out = &piece[0];
+    1_000 * total_area2(std::slice::from_ref(piece)) >= MUCH_OF_THEM * all
+        && size(out) > LEAST_TOWN
+        && size(out) > apart(out, rest)
+}
+
 /// The map's layers (back first) from `roads` (class, places) and `water`.
 ///
 /// # Errors
@@ -734,24 +819,17 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
         .map(|(r, l)| (r, simplify(&l, SIMPLIFY)))
         .collect();
     let framed = Framed::new(map).map_err(geometry)?;
-    // The classes that cross the window, widest first: each road layer
-    // drops the finest left, so no two layers are alike.
-    let mut kept: Vec<Road> = near
-        .iter()
-        .filter(|(_, l)| crosses(l, map))
-        .map(|(r, _)| *r)
-        .collect::<std::collections::BTreeSet<Road>>()
-        .into_iter()
-        .collect();
-    let mut road_layers: Vec<Vec<Road>> = Vec::new();
-    for _ in 1..map.layers.clamp(2, 4) {
-        if kept.is_empty() {
-            break;
-        }
-        road_layers.push(kept.clone());
-        kept.pop();
-    }
+    let most = map.layers.clamp(2, 4) as usize - 1;
+    let classes = takes(&near, &framed, map).map_err(geometry)?;
+    let road_layers = deal(&classes, total_area2(&framed.window), most);
     let mut notes = Vec::new();
+    if (1..most).contains(&road_layers.len()) {
+        notes.push(format!(
+            "{} layers, not {}: another would hardly show",
+            road_layers.len() + 1,
+            most + 1
+        ));
+    }
     let mapped = mapped_water(water, &near, (&onto, map), &mut notes).map_err(geometry)?;
     let mut wet = cut_water(&mapped, &[], &framed, map).map_err(geometry)?;
     let islets = without_islets(&mut wet, &near, map);
@@ -760,6 +838,9 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
     // Told once for the whole map: the first road layer has every road that
     // the others have.
     let (mut short, mut loose) = (0, None);
+    let frame: &[Point] = &framed.window[0][0];
+    // The towns on land that reach nothing else on the map, by that layer.
+    let mut towns: Vec<Shape> = Vec::new();
     let mut cut: Vec<RoadLayer> = Vec::new();
     for classes in road_layers {
         let mut lines: Vec<(Road, Vec<P>)> = near
@@ -781,12 +862,29 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
             cur = framed.laid(&bands, map).map_err(geometry)?;
         }
         // Pieces the crop leaves loose (not reaching the window's edge) go,
-        // but for an island's roads.
+        // but for an island's roads and a whole town's.
         let (mut roads, astray) = framed.held(&cur).map_err(geometry)?;
-        let (isles, off): (Vec<Shape>, Vec<Shape>) = astray
+        let (mut isles, mut off): (Vec<Shape>, Vec<Shape>) = astray
             .into_iter()
-            .partition(|piece| an_islands(&piece[0], &afloat, &framed.window[0][0]));
-        loose = loose.or(Some(off.len()));
+            .partition(|piece| an_islands(&piece[0], &afloat, frame));
+        if loose.is_none() {
+            let all = [&roads, &isles, &off].map(|r| total_area2(r));
+            let held = roads.iter().chain(&isles).flatten().map(Vec::as_slice);
+            let rest: Vec<&[Point]> = held.chain([frame]).collect();
+            let a_town = |piece: &Shape| a_town(piece, all.iter().sum(), &rest);
+            (towns, off) = off.into_iter().partition(a_town);
+            isles.extend(towns.iter().cloned());
+            loose = Some(off.len());
+        } else {
+            // What's of a town that's tied on there is tied on here.
+            for piece in off {
+                let one = std::slice::from_ref(&piece);
+                let there = boolean(one, &towns, Bool::Intersect).map_err(geometry)?;
+                if 2 * total_area2(&there) > total_area2(one) && size(&piece[0]) > LEAST_TOWN {
+                    isles.push(piece);
+                }
+            }
+        }
         roads.extend(isles.iter().cloned());
         // Nothing but the frame.
         if boolean(&roads, &framed.window, Bool::Intersect)
@@ -796,9 +894,11 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
             continue;
         }
         // Named by the finest class actually on it.
+        let only_rail = lines.iter().all(|(r, _)| *r == Road::Rail);
         let name = match lines.iter().map(|(r, _)| *r).max() {
             Some(Road::Major) => "Motorways",
             Some(Road::Main) => "Main roads",
+            Some(Road::Rail) if only_rail => "Rail",
             Some(Road::Rail) => "Main roads and rail",
             Some(Road::Street) => "Streets",
             _ => "All roads",
@@ -810,11 +910,11 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
             isles,
         });
     }
-    // The roads over the water are tied on from the front back. A layer has
-    // all the roads of those in front of it, so their bars fit it too, and
-    // stand behind each other.
+    // The roads over the water and the loose ones are tied on from the front
+    // back. A layer has all the roads of those in front of it, so their bars
+    // fit it too, and stand behind each other.
     let mut bars: Vec<Shape> = Vec::new();
-    if !wet.is_empty() {
+    if !wet.is_empty() || !towns.is_empty() {
         for layer in cut.iter_mut().rev() {
             let with = |bars: &[Shape]| {
                 let roads = [&layer.roads, bars].concat();
@@ -838,6 +938,11 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
             }
             layer.roads = framed.held(&roads).map_err(geometry)?.0;
         }
+    }
+    let mut at_sea = 0;
+    for bar in &bars {
+        let over = boolean(std::slice::from_ref(bar), &wet, Bool::Intersect);
+        at_sea += usize::from(!over.map_err(geometry)?.is_empty());
     }
     let mut plate = framed.sheet.clone();
     let mut bridge = Bridge::None;
@@ -876,10 +981,14 @@ pub fn layers(roads: &[(Road, Line)], water: &Water, map: &Map) -> Result<Drawn,
             count(loose, "road piece")
         ));
     }
-    if !bars.is_empty() {
+    if at_sea > 0 {
+        let bars = count(at_sea, "bar");
+        notes.push(format!("{bars} across the water, to hold the roads there"));
+    }
+    if bars.len() > at_sea {
+        let bars = count(bars.len() - at_sea, "bar");
         notes.push(format!(
-            "{} across the water, to hold the roads there",
-            count(bars.len(), "bar")
+            "{bars} on land, to hold roads that no other road joins to the frame"
         ));
     }
     notes.push(format!(
@@ -1000,6 +1109,89 @@ mod tests {
     }
 
     #[test]
+    fn the_classes_are_dealt_out_so_that_every_layer_shows() {
+        use Road::{Main, Major, Rail, Service, Street};
+        // Of each class, how many thousandths of the window it adds to the
+        // wider ones, on maps of real places; and each layer's finest.
+        let finest = |classes: &[(Road, i64)], most: usize| -> Vec<Road> {
+            let dealt = deal(classes, 1_000, most);
+            // Each layer has all there is up to its finest.
+            for on in &dealt {
+                let all: Vec<Road> = classes.iter().map(|c| c.0).collect();
+                assert_eq!(on[..], all[..on.len()]);
+            }
+            dealt.iter().filter_map(|on| on.last().copied()).collect()
+        };
+        let monaco = [(Main, 124), (Street, 123), (Service, 36)];
+        assert_eq!(finest(&monaco, 1), [Service]);
+        assert_eq!(finest(&monaco, 2), [Service, Main]);
+        assert_eq!(finest(&monaco, 3), [Service, Street, Main]);
+        let moscow = [(Main, 53), (Rail, 47), (Street, 18), (Service, 68)];
+        assert_eq!(finest(&moscow, 2), [Service, Rail]);
+        assert_eq!(finest(&moscow, 3), [Service, Street, Main]);
+        // More would show of both layers with the streets on the front, but
+        // the through roads stand there alone.
+        let baltimore = [(Main, 55), (Rail, 10), (Street, 42), (Service, 82)];
+        assert_eq!(finest(&baltimore, 2), [Service, Rail]);
+        assert_eq!(finest(&baltimore, 3), [Service, Street, Main]);
+        // Of the service roads you'd see 0.3%: they go with the streets.
+        let new_york = [(Major, 38), (Main, 20), (Street, 157), (Service, 3)];
+        assert_eq!(finest(&new_york, 2), [Service, Main]);
+        assert_eq!(finest(&new_york, 3), [Service, Main, Major]);
+        // Few roads on a map of the country are worth a layer, if there's
+        // much of them beside the others.
+        let country = [(Main, 38), (Street, 12), (Service, 11)];
+        assert_eq!(finest(&country, 3), [Service, Street, Main]);
+        let country = [(Main, 38), (Street, 12), (Service, 10)];
+        assert_eq!(finest(&country, 3), [Service, Main]);
+        // Two layers where a third would hardly show, and one for a road or
+        // two.
+        let village = [(Main, 29), (Street, 15), (Service, 5)];
+        assert_eq!(finest(&village, 3), [Service, Main]);
+        let island = [(Main, 14), (Street, 1)];
+        assert_eq!(finest(&island, 3), [Street]);
+        assert_eq!(finest(&[(Service, 2)], 3), [Service]);
+        assert!(finest(&[], 3).is_empty());
+    }
+
+    #[test]
+    fn a_layer_that_would_hardly_show_isnt_made() {
+        // The town's service roads lie under its streets, but for a short
+        // one.
+        let lane = |x: f64| (Road::Service, line(&[(x, 10.0), (x, 90.0)]));
+        let mut roads = town();
+        roads.extend([lane(-300.0), lane(200.0), lane(250.0)]);
+        let drawn = drawn(&roads, &Water::default(), &map());
+        let names: Vec<&str> = drawn.layers.iter().map(|l| l.0.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Back plate", "All roads", "Main roads", "Motorways"]
+        );
+        assert!(
+            wood(&drawn.layers[1], (250.0, 50.0)),
+            "the short one's there"
+        );
+        assert!(!says(&drawn, "hardly show"), "{:?}", drawn.notes);
+        assert_eq!(faults(&drawn), []);
+        // With streets and lanes alone there's one layer of roads.
+        let small = |r: &Road| *r > Road::Main;
+        let roads: Vec<_> = roads.into_iter().filter(|(r, _)| small(r)).collect();
+        let drawn = drawn_as(&roads, 3);
+        let names: Vec<&str> = drawn.layers.iter().map(|l| l.0.as_str()).collect();
+        assert_eq!(names, ["Back plate", "All roads"]);
+        let told = "2 layers, not 3: another would hardly show";
+        assert!(says(&drawn, told), "{:?}", drawn.notes);
+        assert!(!says(&drawn_as(&roads, 2), "hardly show"));
+        assert_eq!(faults(&drawn), []);
+    }
+
+    /// `roads` on a [`map`] of `layers` layers.
+    fn drawn_as(roads: &[(Road, Line)], layers: u32) -> Drawn {
+        let map = Map { layers, ..map() };
+        drawn(roads, &Water::default(), &map)
+    }
+
+    #[test]
     fn a_road_is_there_wherever_its_points_are() {
         // One that runs in a ring ends where it begins, and one that runs
         // straight through may have no point for miles.
@@ -1110,17 +1302,18 @@ mod tests {
         assert_eq!(faults(&drawn), []);
     }
 
-    /// A town of streets on an island 700 m across, all round it the sea.
-    fn island() -> (Vec<(Road, Line)>, Water) {
-        let mut roads = vec![(Road::Main, circle((0.0, 0.0), 300.0))];
+    /// A town of streets on an island 700 m across, all round it the sea,
+    /// its middle `east` m east of the map's.
+    fn island(east: f64) -> (Vec<(Road, Line)>, Water) {
+        let mut roads = vec![(Road::Main, circle((east, 0.0), 300.0))];
         for i in -2..=2 {
             let y = 100.0 * f64::from(i);
             let x = (300.0 * 300.0 - y * y).sqrt();
-            roads.push((Road::Street, line(&[(-x, y), (x, y)])));
-            roads.push((Road::Street, line(&[(y, -x), (y, x)])));
+            roads.push((Road::Street, line(&[(east - x, y), (east + x, y)])));
+            roads.push((Road::Street, line(&[(east + y, -x), (east + y, x)])));
         }
         let coast = Shore {
-            sided: vec![circle((0.0, 0.0), 350.0)],
+            sided: vec![circle((east, 0.0), 350.0)],
             open: Vec::new(),
         };
         let water = Water {
@@ -1150,7 +1343,7 @@ mod tests {
 
     #[test]
     fn an_islands_town_is_tied_on_across_the_water() {
-        let (roads, water) = island();
+        let (roads, water) = island(0.0);
         let drawn = drawn(&roads, &water, &map());
         let names: Vec<&str> = drawn.layers.iter().map(|l| l.0.as_str()).collect();
         assert_eq!(names, ["Back plate", "Streets", "Main roads"]);
@@ -1179,14 +1372,43 @@ mod tests {
         assert!(bars[720], "the bridge in the west");
         assert!((2..=4).contains(&runs(&bars)));
         assert_eq!(faults(&bridged), []);
-        // On land there are none: a street that's loose is left off.
-        let dry = drawn_with(
-            &roads,
-            (Road::Main, line(&[(-900.0, 500.0), (900.0, 500.0)])),
-            &Water::default(),
-        );
-        assert!(says(&dry, "1 road piece left loose"), "{:?}", dry.notes);
-        assert!(!says(&dry, "bar"), "{:?}", dry.notes);
+    }
+
+    #[test]
+    fn a_town_without_a_road_out_of_the_map_is_there_too() {
+        // On dry land, with nothing else on the map.
+        let (roads, _) = island(0.0);
+        let dry = drawn(&roads, &Water::default(), &map());
+        let names: Vec<&str> = dry.layers.iter().map(|l| l.0.as_str()).collect();
+        assert_eq!(names, ["Back plate", "Streets", "Main roads"]);
+        assert!(wood(&dry.layers[1], (100.0, 50.0)));
+        let bars = crossings(&dry.layers[2], 450.0);
+        let told = format!("{} on land", count(runs(&bars), "bar"));
+        assert!(says(&dry, &told), "{told}: {:?}", dry.notes);
+        assert_eq!((dry.bridge, faults(&dry)), (Bridge::None, vec![]));
+        // On an island whose shore comes to the window's edge, so that the
+        // land there is the frame's.
+        for east in [-255.0, -240.0, 270.0] {
+            let (roads, water) = island(east);
+            let near = drawn(&roads, &water, &map());
+            assert!(wood(&near.layers[1], (east + 100.0, 50.0)), "{east} m");
+            assert!(wood(&near.layers[2], (east, 300.0)), "{east} m");
+            assert!(!says(&near, "left off"), "{:?}", near.notes);
+            assert_eq!(faults(&near), [], "{east} m");
+        }
+        // Beside a road through the map as well. But a lane or two by
+        // themselves aren't a town.
+        let through = (Road::Main, line(&[(-900.0, 450.0), (900.0, 450.0)]));
+        let lane = (Road::Street, line(&[(-60.0, 520.0), (60.0, 520.0)]));
+        let both = [roads, vec![lane.clone()]].concat();
+        let both = drawn_with(&both, through.clone(), &Water::default());
+        assert!(wood(&both.layers[1], (100.0, 50.0)));
+        assert!(!wood(&both.layers[1], (0.0, 520.0)));
+        assert!(says(&both, "1 road piece left loose"), "{:?}", both.notes);
+        assert_eq!(faults(&both), []);
+        let lane = drawn(&[lane, through], &Water::default(), &map());
+        assert!(!wood(&lane.layers[1], (0.0, 520.0)));
+        assert!(!says(&lane, "bar"), "{:?}", lane.notes);
     }
 
     fn drawn_with(roads: &[(Road, Line)], one: (Road, Line), water: &Water) -> Drawn {

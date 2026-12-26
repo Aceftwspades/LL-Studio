@@ -2,6 +2,7 @@
 
 use crate::canon::{Canon, CanonError, Encoder, derive};
 use crate::ids::{ElementPath, LayerId, PartId, StageId};
+use crate::words::square_cm;
 use serde::{Deserialize, Serialize};
 
 /// How serious a finding is.
@@ -47,8 +48,9 @@ pub enum IssueCode {
     /// Glued: part of the upper layer is more than 35 mm from any glue (it can
     /// lift or rattle).
     GlueReach,
-    /// Little of a layer shows past the layers in front: under 5% of the
-    /// front window (v2.1 §8.3's invisible layer, a tier-1 aesthetic note).
+    /// Hardly any of a layer shows past the layers in front: under 5% of the
+    /// front window (v2.1 §8.3's invisible layer, a tier-1 aesthetic note),
+    /// and under a tenth of its own wood there.
     LayerHidden,
 }
 
@@ -132,9 +134,7 @@ impl IssueCode {
             IssueCode::GlueReach => {
                 "part of this layer is more than 35 mm from any glue: it may lift or rattle"
             }
-            IssueCode::LayerHidden => {
-                "little of this layer shows past the layers in front (under 5% of the window)"
-            }
+            IssueCode::LayerHidden => "hardly any of this layer shows past the layers in front",
         }
     }
 
@@ -153,6 +153,20 @@ impl IssueCode {
             IssueCode::GlueArea | IssueCode::GlueReach => StageId::Glue,
             IssueCode::LayerHidden => StageId::Reveal,
         }
+    }
+}
+
+/// What's said of a layer of which only `shows` µm² can be seen past those
+/// in front of it ([`IssueCode::LayerHidden`]).
+#[must_use]
+pub fn hidden(shows: i64) -> String {
+    let past = "past the layers in front";
+    // (Under a square 2 mm across: nothing anyone would find.)
+    if shows < 5_000_000 {
+        format!("none of it shows {past}")
+    } else {
+        let shows = square_cm(shows);
+        format!("hardly any of it shows {past}: {shows} in all")
     }
 }
 

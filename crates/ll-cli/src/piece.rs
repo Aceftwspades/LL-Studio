@@ -11,10 +11,11 @@ use ll_engine::export::{Layout, export, layout};
 use ll_engine::key::Lod;
 use ll_engine::pipeline::{Evaluator, ProfilesIn};
 use ll_export::svg::write::{Document, mm};
-use ll_model::issue::{IssueCode, IssueId, Severity};
+use ll_model::issue::{IssueCode, IssueId, Severity, hidden};
 use ll_model::profiles::{AxisKerf, Calibration, FaceKerf, MaterialProfile};
 use ll_model::project::Piece;
 use ll_model::units::Um;
+use ll_model::words::square_cm;
 use std::collections::BTreeSet;
 
 /// Design rules for one run: a built-in material profile plus overrides (µm).
@@ -201,8 +202,9 @@ pub(crate) fn adapt(rules: &Rules, doc: &Document) -> Document {
     ll_export::adapter::adapt(doc, rules.software)
 }
 
-/// One plain-language report line; `part` names the part ("" for a single part).
-pub(crate) fn describe(f: &Finding, part: &str) -> String {
+/// One plain-language report line; `part` names the part ("" for a single
+/// part), and `from` says what a place is measured from ("" on the sheet).
+fn describe(f: &Finding, part: &str, from: &str) -> String {
     let what = match f.code {
         IssueCode::NotConnected => {
             if part.is_empty() {
@@ -222,22 +224,17 @@ pub(crate) fn describe(f: &Finding, part: &str) -> String {
         }
         IssueCode::GlueReach => {
             format!(
-                "{} cm² of it is more than 35 mm from any glue on the layer behind, so it may lift or rattle; the largest such area is",
-                f.area / 100_000_000
+                "{} of it is more than 35 mm from any glue on the layer behind, so it may lift or rattle; the largest such area is",
+                square_cm(f.area)
             )
         }
         IssueCode::ThinBridge => {
-            // Whole square centimetres, or tenths of a small one.
-            let tenths = (f.area + 5_000_000) / 10_000_000;
-            let area = if tenths < 100 {
-                format!("{}.{}", tenths / 10, tenths % 10)
-            } else {
-                (tenths / 10).to_string()
-            };
             format!(
-                "a touch can snap off a part of {area} cm²: it reaches too far for the wall it hangs by"
+                "a touch can snap off a part of {}: it reaches too far for the wall it hangs by",
+                square_cm(f.area)
             )
         }
+        IssueCode::LayerHidden => hidden(f.area),
         code => code.words().to_owned(),
     };
     let mark = match f.code.severity() {
@@ -250,12 +247,12 @@ pub(crate) fn describe(f: &Finding, part: &str) -> String {
     } else {
         format!("{part}: ")
     };
-    if f.code == IssueCode::GlueArea {
+    if matches!(f.code, IssueCode::GlueArea | IssueCode::LayerHidden) {
         // About the whole layer: no place to point at.
         return format!("{mark}: {on}{what}");
     }
     format!(
-        "{mark}: {on}{what} near ({}, {}) mm",
+        "{mark}: {on}{what} near ({}, {}) mm{from}",
         mm(f.at.x),
         mm(f.at.y)
     )
@@ -263,7 +260,7 @@ pub(crate) fn describe(f: &Finding, part: &str) -> String {
 
 /// Report lines for many findings on one part: up to 6 of a kind are listed;
 /// more are one line, the first of them plus how many more there are.
-pub(crate) fn describe_all(findings: &[Finding], part: &str, suffix: &str) -> Vec<String> {
+pub(crate) fn describe_all(findings: &[Finding], part: &str, from: &str) -> Vec<String> {
     let mut codes: Vec<IssueCode> = Vec::new();
     for f in findings {
         if !codes.contains(&f.code) {
@@ -274,14 +271,11 @@ pub(crate) fn describe_all(findings: &[Finding], part: &str, suffix: &str) -> Ve
     for c in codes {
         let same: Vec<&Finding> = findings.iter().filter(|f| f.code == c).collect();
         if same.len() <= 6 {
-            out.extend(
-                same.iter()
-                    .map(|f| format!("{}{suffix}", describe(f, part))),
-            );
+            out.extend(same.iter().map(|f| describe(f, part, from)));
         } else {
             out.push(format!(
-                "{}{suffix}, and {} more like it",
-                describe(same[0], part),
+                "{}, and {} more like it",
+                describe(same[0], part, from),
                 same.len() - 1
             ));
         }
@@ -520,4 +514,34 @@ pub(crate) fn rounded_rect_points(w: i32, h: i32, r: i32) -> Vec<(i32, i32)> {
     }
     pts.dedup();
     pts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_finding_says_where_it_is_if_its_somewhere() {
+        let told = |code: IssueCode, cm2: i64| {
+            let at = Point::new(12_500, -3_000);
+            let area = cm2 * 10_000_000;
+            let found = Finding { code, at, area };
+            let from = " (from the layer's centre)";
+            describe_all(&[found], "layer 2 of 3 (Streets)", from).join("|")
+        };
+        assert_eq!(
+            told(IssueCode::ThinBridge, 64),
+            "note to check: layer 2 of 3 (Streets): a touch can snap off a part of 6.4 cm²: it reaches too far for the wall it hangs by near (12.5, -3) mm (from the layer's centre)"
+        );
+        // These are about the layer as a whole.
+        assert_eq!(
+            told(IssueCode::LayerHidden, 8),
+            "info: layer 2 of 3 (Streets): hardly any of it shows past the layers in front: 0.8 cm² in all"
+        );
+        assert_eq!(
+            told(IssueCode::LayerHidden, 0),
+            "info: layer 2 of 3 (Streets): none of it shows past the layers in front"
+        );
+        assert!(told(IssueCode::GlueArea, 0).ends_with("it may not hold"));
+    }
 }

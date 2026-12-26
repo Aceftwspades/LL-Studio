@@ -388,9 +388,10 @@ fn map_of(material: &str, roads: &[(Road, Line)], water: &Water, cut: Cut) -> Dr
     ll_engine::streetmap::layers(roads, water, &map).expect("a map")
 }
 
-/// What the checks find wrong with the map `drawn` in `material`, `bridge`d.
-/// But a road that ends half a map from anything hangs too far however wide
-/// it is: that's told of, and it's as wide as it gets.
+/// What the checks find wrong with the map `drawn` in `material`, `bridge`d,
+/// and any layer that hardly shows. But a road that ends half a map from
+/// anything hangs too far however wide it is: that's told of, and it's as
+/// wide as it gets.
 fn faults_of_a_map(
     material: &str,
     drawn: &Drawn,
@@ -423,7 +424,7 @@ fn faults_of_a_map(
     };
     e.issues
         .iter()
-        .filter(|i| i.finding.code.severity() != Severity::Info && !widest(i))
+        .filter(|i| !widest(i))
         .map(|i| {
             let (layer, code, at) = (i.index + 1, i.finding.code, i.finding.at);
             format!("{material} {cut:?}, bars {bridge:?}: layer {layer} {code:?} at {at:?}")

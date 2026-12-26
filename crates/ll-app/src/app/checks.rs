@@ -1,7 +1,8 @@
 //! The checks (UI_DESIGN §3.8): what was found on the piece, in plain words
 //! and worst first, one row for each kind of finding on a layer. Show brings
 //! its places into view one after the other; a note is accepted ("cut as
-//! it is"), which the export asks of every note.
+//! it is"), which the export asks of every note. Last comes what's only to
+//! know: a layer that hardly shows.
 
 use super::App;
 use crate::controls::{BESIDE, Controls, IconButton, Tone};
@@ -15,7 +16,7 @@ use ll_engine::document::Change;
 use ll_export::svg::write::mm;
 use ll_model::edit::Edit;
 use ll_model::imported::{BRIDGE, FAMILY, bridged};
-use ll_model::issue::{IssueCode, IssueId, Severity};
+use ll_model::issue::{IssueCode, IssueId, Severity, hidden};
 use ll_model::project::{Band, ParamKey, ParamValue};
 use ll_model::words::count;
 use std::collections::BTreeMap;
@@ -30,17 +31,17 @@ struct Found {
     places: Vec<(IssueId, Point)>,
 }
 
-/// Findings by layer and kind: errors first, then the notes, each from the
-/// back layer to the front.
+/// Findings by layer and kind: errors first, then the notes, then what's to
+/// know, each from the back layer to the front.
 fn grouped(list: impl Iterator<Item = (usize, IssueCode, IssueId, Point)>) -> Vec<Found> {
     let mut by: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for (layer, code, id, at) in list {
-        let severity = code.severity();
-        if severity != Severity::Info {
-            by.entry((severity != Severity::Hard, layer, code))
-                .or_default()
-                .push((id, at));
-        }
+        let rank = match code.severity() {
+            Severity::Hard => 0,
+            Severity::Advisory => 1,
+            Severity::Info => 2,
+        };
+        by.entry((rank, layer, code)).or_default().push((id, at));
     }
     by.into_iter()
         .map(|((_, layer, code), places)| Found {
@@ -155,12 +156,13 @@ impl App {
     fn found_row(&mut self, ui: &mut Ui, found: &Found) {
         let c = colors(ui);
         let ids = || found.places.iter().map(|p| p.0);
-        let hard = found.code.severity() == Severity::Hard;
-        let mut ok = !hard && ids().all(|id| self.accepted(&id));
-        let tone = match (hard, ok) {
-            (true, _) => Tone::Error,
-            (_, true) => Tone::Ok,
-            _ => Tone::Warning,
+        let severity = found.code.severity();
+        let mut ok = ids().all(|id| self.accepted(&id));
+        let tone = match severity {
+            Severity::Hard => Tone::Error,
+            Severity::Info => Tone::Info,
+            Severity::Advisory if ok => Tone::Ok,
+            Severity::Advisory => Tone::Warning,
         };
         let n = found.places.len();
         // Which of its places is in view.
@@ -181,6 +183,10 @@ impl App {
                 let name = format!("Layer {}{place}", found.layer + 1);
                 ui.horizontal(|ui| {
                     ui.label(theme::strong(name.as_str()));
+                    if severity == Severity::Info {
+                        // About the layer as a whole: no place to show.
+                        return;
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (what, about) = if now.is_some() && n > 1 {
                             (
@@ -202,7 +208,16 @@ impl App {
                 {
                     self.in_one_step(edits);
                 }
-                if !hard {
+                // The back one holds the piece together, seen or not.
+                if found.code == IssueCode::LayerHidden && found.layer > 0 {
+                    let r = ui.button(format!("Delete layer {}", found.layer + 1));
+                    if r.on_hover_text("The piece looks much the same without it, and takes a sheet less to cut (Undo brings it back)")
+                        .clicked()
+                    {
+                        self.delete_layer(found.layer);
+                    }
+                }
+                if severity == Severity::Advisory {
                     let r = ui.check(&mut ok, "Accept").on_hover_text(
                         "Cut it as it is: once accepted, a note doesn't hold up the export",
                     );
@@ -261,6 +276,11 @@ impl App {
             (IssueCode::ThinBridge, _) if !one => {
                 "Parts hang by walls too thin for how far they reach: a touch at their far ends can snap them."
                     .to_owned()
+            }
+            (IssueCode::LayerHidden, _) => {
+                let issues = self.eval.iter().flat_map(|(_, _, e)| &e.issues);
+                let mut mine = issues.filter(|i| Some(i.id) == found.places.first().map(|p| p.0));
+                sentence(&hidden(mine.next().map_or(0, |i| i.finding.area)))
             }
             (code, _) => sentence(code.words()),
         };
@@ -327,7 +347,7 @@ mod tests {
         let list = grouped(
             [
                 (2, IssueCode::ThinWall, id(1), at(1)),
-                (0, IssueCode::FaceFilled, id(2), at(2)),
+                (1, IssueCode::LayerHidden, id(2), at(2)),
                 (2, IssueCode::NotConnected, id(3), at(3)),
                 (0, IssueCode::ThinWall, id(4), at(4)),
                 (2, IssueCode::ThinWall, id(5), at(5)),
@@ -344,6 +364,7 @@ mod tests {
                 (2, IssueCode::NotConnected, 1),
                 (0, IssueCode::ThinWall, 1),
                 (2, IssueCode::ThinWall, 2),
+                (1, IssueCode::LayerHidden, 1),
             ]
         );
         assert_eq!(list[2].places, [(id(1), at(1)), (id(5), at(5))]);
@@ -381,6 +402,72 @@ mod tests {
         let spaced = ll_model::project::Assembly::Spaced { gap };
         let made = ll_engine::byo::piece(&layers, spaced, ll_engine::byo::Opts::default());
         super::super::document_of(made.unwrap().piece, "Mine")
+    }
+
+    #[test]
+    fn a_layer_that_hardly_shows_is_told_of_and_can_go() {
+        use super::super::testing::{click, until, window_with};
+        use egui_kittest::kittest::Queryable as _;
+        // Frames 140 mm square round square windows: the third layer's is the
+        // smallest, and the second has nothing in it.
+        let square = |k: i32| {
+            let (a, b) = (k * 1_000, (140 - k) * 1_000);
+            vec![(a, a), (b, a), (b, b), (a, b)]
+        };
+        let frame = |name: &str, k: i32| (name.to_owned(), vec![square(0), square(k)]);
+        let layers = [frame("back", 30), frame("spare", 18), frame("front", 20)];
+        let glued = ll_model::project::Assembly::Glued;
+        let made = ll_engine::byo::piece(&layers, glued, ll_engine::byo::Opts::default());
+        let document = super::super::document_of(made.unwrap().piece, "Mine");
+        let mut h = window_with(|app| {
+            app.enter(super::super::document::Opening::made(document));
+        });
+        h.set_size(egui::vec2(1440.0, 1500.0));
+        let hidden = |n: usize| {
+            move |a: &App| {
+                let e = a
+                    .eval
+                    .as_ref()
+                    .filter(|(r, _, e)| *r == a.rev && e.complete());
+                let told =
+                    |i: &&ll_engine::pipeline::LayerIssue| i.finding.code == IssueCode::LayerHidden;
+                e.is_some_and(|(_, _, e)| e.issues.iter().filter(told).count() == n)
+            }
+        };
+        until(&mut h, "it's told", hidden(1));
+        h.run_steps(2);
+        let none = "None of it shows past the layers in front.";
+        assert!(h.query_by_label(none).is_some());
+        // To know: nothing to accept, no place to show, nothing in the way.
+        assert_eq!(h.state().found(), (0, 0));
+        assert!(h.query_by_label("No errors or notes").is_some());
+        assert!(h.query_by_label("1 layer hardly shows").is_some());
+        assert!(h.query_by_label("Accept").is_none());
+        assert!(h.query_by_label("Show the place").is_none());
+        // It can go, and come back.
+        click(&mut h, "Delete layer 2");
+        until(&mut h, "it's gone", hidden(0));
+        h.run_steps(2);
+        let names = |a: &App| -> Vec<String> {
+            let layers = a.doc.project.piece.layers.iter();
+            layers.filter_map(|l| l.name.clone()).collect()
+        };
+        assert_eq!(names(h.state()), ["back", "front"]);
+        assert!(h.query_by_label("1 layer hardly shows").is_none());
+        assert_eq!(h.state().notices.last(), "Deleted layer 2");
+        h.state_mut().undo();
+        until(&mut h, "it's back", hidden(1));
+        assert_eq!(names(h.state()), ["back", "spare", "front"]);
+        // The one at the back holds the piece together, seen or not.
+        let layer = h.state().doc.project.piece.layers[1].id;
+        h.state_mut().send_edit(Edit::MoveLayer { layer, index: 0 });
+        until(&mut h, "it's at the back", |a| {
+            let first = a.eval.as_ref().and_then(|(_, _, e)| e.issues.first());
+            hidden(1)(a) && first.is_some_and(|i| i.index == 0)
+        });
+        h.run_steps(2);
+        assert!(h.query_by_label(none).is_some());
+        assert!(h.query_by_label("Delete layer 1").is_none());
     }
 
     #[test]

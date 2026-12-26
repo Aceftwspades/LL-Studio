@@ -867,11 +867,8 @@ impl App {
                 continue;
             }
             let tone = match issue.finding.code.severity() {
-                // To know (a cell left solid): a small dot.
-                Severity::Info => {
-                    painter.circle(at, 3.0, c.secondary, Stroke::new(1.0, c.raised));
-                    continue;
-                }
+                // About the layer as a whole: the Checks tell it.
+                Severity::Info => continue,
                 Severity::Hard => Tone::Error,
                 Severity::Advisory if self.accepted(&issue.id) => Tone::Ok,
                 Severity::Advisory => Tone::Warning,

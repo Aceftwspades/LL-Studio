@@ -1764,6 +1764,8 @@ pub struct RevealIn {
     pub layer: Up,
     /// S8 of the next layer in front (none in front of the front).
     pub next: Option<Up>,
+    /// S8 of the front layer (none for the front itself).
+    pub front: Option<Up>,
     /// The piece outline.
     pub outline: Outline,
 }
@@ -1772,8 +1774,11 @@ impl Canon for RevealIn {
     fn canon(&self, e: &mut Encoder) -> Result<(), CanonError> {
         e.field(&self.layer)?;
         e.field(&self.next)?;
+        e.field(&self.front)?;
         e.field(&self.outline)?;
-        e.field(&REVEAL_MIN_PPM)
+        e.field(&REVEAL_MIN_PPM)?;
+        e.field(&REVEAL_OWN_PPM)?;
+        e.field(&REVEAL_LEAST_PPM)
     }
 }
 
@@ -1794,16 +1799,25 @@ pub struct Reveal {
 }
 
 /// A layer showing less than this share of the front window, parts per
-/// million, gets a note (v2.1 §8.3: 5%).
+/// million, may be hidden (v2.1 §8.3: 5%)...
 pub const REVEAL_MIN_PPM: i64 = 50_000;
 
+/// ...and is if that's less than this share of the wood it has in that
+/// window, the rest being behind the layers between: one in thin lines, like
+/// a map's roads, shows little of the window and much of itself...
+pub const REVEAL_OWN_PPM: i64 = 100_000;
+
+/// ...or if next to nothing shows, this share of the window.
+pub const REVEAL_LEAST_PPM: i64 = 10_000;
+
 /// S8: what the layers from the front to this one leave open. What this one
-/// covers of it is what shows of it: a note if that's under
-/// [`REVEAL_MIN_PPM`] of the front window.
+/// covers of it is what shows of it: a note if that's hardly anything
+/// ([`REVEAL_MIN_PPM`]).
 fn reveal(i: &RevealIn) -> Result<Reveal, EvalError> {
     let area = |shapes: &[Shape]| ll_core::ops::total_area2(shapes) / 2;
     let mine = &i.layer.written().material;
-    let Some(next) = i.next.as_ref().map(Up::revealed) else {
+    let ahead = i.next.as_ref().zip(i.front.as_ref());
+    let Some((next, front)) = ahead.map(|(n, f)| (n.revealed(), f.revealed())) else {
         let mut ring = outline_contour(&i.outline).map_or_else(Vec::new, |c| flatten(&c, TOL_FULL));
         if area2(&ring) < 0 {
             ring.reverse();
@@ -1817,9 +1831,15 @@ fn reveal(i: &RevealIn) -> Result<Reveal, EvalError> {
     };
     let open = boolean(&next.open, mine, Bool::Difference)?;
     let shows = area(&next.open) - area(&open);
-    let enough = i128::from(next.window) * i128::from(REVEAL_MIN_PPM);
+    let under =
+        |ppm: i64, of: i64| i128::from(shows) * 1_000_000 < i128::from(ppm) * i128::from(of);
+    let mut hidden = under(REVEAL_MIN_PPM, next.window);
+    if hidden && !under(REVEAL_LEAST_PPM, next.window) {
+        let own = boolean(mine, &front.open, Bool::Intersect)?;
+        hidden = under(REVEAL_OWN_PPM, area(&own));
+    }
     let mut findings = Vec::new();
-    if i128::from(shows) * 1_000_000 < enough {
+    if hidden {
         // Where it shows at all, else anywhere on it.
         let visible = boolean(mine, &next.open, Bool::Intersect)?;
         let mut points = visible.iter().chain(mine).flatten().flatten();
@@ -1834,6 +1854,15 @@ fn reveal(i: &RevealIn) -> Result<Reveal, EvalError> {
         window: next.window,
         findings,
     })
+}
+
+/// Whether layer `i` is there to make the one in front deeper, as those
+/// behind a kumiko lattice are, which have its main lines alone: it's meant
+/// that they don't show.
+fn deepens(piece: &Piece, i: usize) -> bool {
+    let kumiko = |l: &Arc<ll_model::project::Layer>| l.bands.iter().any(|b| b.family == "kumiko");
+    let two = piece.layers.get(i..=i + 1);
+    two.is_some_and(|two| two.iter().all(kumiko))
 }
 
 /// S14 inputs.
@@ -2288,22 +2317,20 @@ impl Evaluator {
         // one back, Full LOD.
         let mut reveals: Vec<Option<Up>> = vec![None; n];
         if lod == Lod::Full && n > 1 {
-            let mut next = None;
             for i in (0..n).rev() {
                 let Some(layer) = written[i].clone() else {
                     break;
                 };
-                let outline = piece.outline.clone();
                 let input = RevealIn {
                     layer,
-                    next,
-                    outline,
+                    next: reveals.get(i + 1).cloned().flatten(),
+                    front: reveals[n - 1].clone(),
+                    outline: piece.outline.clone(),
                 };
-                next = self.need(w, Scope::Layer(i), input, s_reveal)?;
-                if next.is_none() {
+                reveals[i] = self.need(w, Scope::Layer(i), input, s_reveal)?;
+                if reveals[i].is_none() {
                     break;
                 }
-                reveals[i].clone_from(&next);
             }
         }
         // S11: glued pairs, Full LOD (background checks and the glue engrave).
@@ -2362,7 +2389,7 @@ impl Evaluator {
             if let Some(g) = index.checked_sub(1).and_then(|b| glues[b].as_ref()) {
                 findings.extend(g.glue().findings.iter().cloned());
             }
-            if let Some(r) = &reveals[index] {
+            if let Some(r) = reveals[index].as_ref().filter(|_| !deepens(piece, index)) {
                 findings.extend(r.revealed().findings.iter().cloned());
             }
             if let Some(v) = &validated[index] {
@@ -2936,11 +2963,12 @@ pub(crate) mod tests {
             .evaluate(&p, profiles(), Lod::Full)
             .unwrap();
         let wood = |i: usize| &e.layers[i].written.written().material;
-        let mut next: Option<Up> = None;
+        let (mut next, mut front): (Option<Up>, Option<Up>) = (None, None);
         for i in (0..3).rev() {
             let input = RevealIn {
                 layer: e.layers[i].written.clone(),
                 next: next.clone(),
+                front: front.clone(),
                 outline: p.outline.clone(),
             };
             let out = reveal(&input).unwrap();
@@ -2957,6 +2985,7 @@ pub(crate) mod tests {
                 key: StageKey([0; 32]),
                 value: Arc::new(Output::Reveal(out)),
             });
+            front = front.or_else(|| next.clone());
         }
     }
 

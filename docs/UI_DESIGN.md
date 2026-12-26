@@ -256,9 +256,11 @@ No popover: each setting is where its choice is made.
 - **Rows:** one for each kind of finding on a layer, errors first, then notes to check, then what's only good to know:
   - icon · layer · one sentence with the limit in mm · how many places · **Show the place** (each in turn) · the named fix, where there is one (so far: "Thicken its walls to 2.5 mm"; on a drawing or a street map "Tie it back with bars" for a loose piece and "Hold it with more bars" for a part that hangs by too little) · (notes) **Accept**;
   - "Accept all notes" when there's more than one.
+  - **To know** (ⓘ): a layer that hardly shows past those in front, with the cm² that do and **Delete layer 3** (not for the back one, which holds the piece together). Nothing to accept, no place to show.
+- **Status bar:** errors, notes to accept, and "2 layers hardly show"; how many openings are too small to cut and left solid is in the tooltip.
 - **An accepted note stays in its row, ticked**; unticking takes it back (`Msg::Unack`).
 - **Ctrl Z never changes checks:** acks survive undo (ARCHITECTURE §3).
-- **On the piece:** a badge at each place. More than 40 in view are small marks (an error a diamond, a note a dot) until you zoom in; those near the mouse and the one being looked at are badges.
+- **On the piece:** a badge at each place of an error or a note. More than 40 in view are small marks (an error a diamond, a note a dot) until you zoom in; those near the mouse and the one being looked at are badges.
 ### 3.9 Prompts
 - **Unsaved changes:** "Save changes to Lotus Mandala?" [Save] [Don't save] [Cancel], shown on Close project, on Open while dirty, and on closing the window.
 - **Delete layer:** none. The action is undoable and shows a notice with Undo.

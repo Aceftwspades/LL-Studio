@@ -28,6 +28,18 @@ pub fn tenths(um: i32) -> String {
     }
 }
 
+/// An area in µm² as square centimetres: "0.8 cm²", whole ones from ten up
+/// ("112 cm²").
+#[must_use]
+pub fn square_cm(um2: i64) -> String {
+    let tenths = (um2 + 5_000_000) / 10_000_000;
+    if tenths < 100 {
+        format!("{}.{} cm²", tenths / 10, tenths % 10)
+    } else {
+        format!("{} cm²", tenths / 10)
+    }
+}
+
 /// Several things in a row: "Oak", "Oak and Walnut", "Oak, Cherry and
 /// Walnut"; nothing for none.
 #[must_use]
@@ -77,6 +89,15 @@ mod tests {
         assert_eq!(count(0_usize, "sheet"), "0 sheets");
         assert_eq!(count(2_i32, "patch"), "2 patches");
         assert_eq!(count(3_u32, "box"), "3 boxes");
+    }
+
+    #[test]
+    fn areas_are_told_in_square_centimetres() {
+        let told = [0, 4_000_000, 80_000_000, 960_000_000, 11_290_000_000].map(square_cm);
+        assert_eq!(
+            told,
+            ["0.0 cm²", "0.0 cm²", "0.8 cm²", "9.6 cm²", "112 cm²"]
+        );
     }
 
     #[test]

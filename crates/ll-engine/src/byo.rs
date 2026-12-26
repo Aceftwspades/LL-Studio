@@ -499,6 +499,54 @@ mod tests {
         set(&mut q, 1, "trees", ParamValue::Int(0));
         set(&mut q, 2, "horizon", ParamValue::Int(300));
         assert_eq!(hidden(&q), vec![1]);
+        // A kumiko lattice's frame runs on behind it, to make it deep: none
+        // of it shows, and that's as it should be.
+        let kumiko = ll_gen::kumiko::Pattern::Asanoha;
+        let k = ll_gen::recipe::kumiko_piece(4, 200_000, 6_000, wood, kumiko);
+        assert!(hidden(&k).is_empty());
+    }
+
+    #[test]
+    fn a_layer_hardly_shows_when_most_of_it_is_behind_wood() {
+        // A frame round a window 100 mm square; behind it a bar 40 mm wide
+        // across that, from 50 mm down; and behind that another, `wide` µm,
+        // from `top` down.
+        let square = |a: i32, b: i32| vec![(a, a), (b, a), (b, b), (a, b)];
+        let bar = |top: i32, wide: i32| -> Vec<Vec<(i32, i32)>> {
+            let hole = |y0: i32, y1: i32| {
+                let (x0, x1) = (20_000, 120_000);
+                vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            };
+            let (above, below) = (hole(20_000, top), hole(top + wide, 120_000));
+            vec![square(0, 140_000), above, below]
+        };
+        let told = |top: i32, wide: i32| -> Vec<(usize, i64)> {
+            let front = vec![square(0, 140_000), square(20_000, 120_000)];
+            let layers = [bar(top, wide), bar(50_000, 40_000), front];
+            let layers = layers.map(|rings| (String::new(), rings));
+            let piece = piece(&layers, Assembly::Glued, Opts::default());
+            let piece = piece.unwrap_or_else(|e| unreachable!("{e}")).piece;
+            let e = Evaluator::new(1 << 28)
+                .evaluate(&piece, profiles(), Lod::Full)
+                .unwrap_or_else(|e| unreachable!("{e:?}"));
+            let hidden = e
+                .issues
+                .iter()
+                .filter(|i| i.finding.code == ll_model::issue::IssueCode::LayerHidden);
+            // (To the nearest square millimetre.)
+            let area = |a: i64| (a + 500_000) / 1_000_000;
+            hidden.map(|i| (i.index, area(i.finding.area))).collect()
+        };
+        // 1.5 mm of one 30 mm wide: 1.5% of the window, a twentieth of it.
+        assert_eq!(told(48_500, 30_000), [(0, 150)]);
+        // As much of one 3 mm wide is half of it.
+        assert_eq!(told(48_500, 3_000), []);
+        // 6 mm of the wide one is a fifth of it, and 6% of the window.
+        assert_eq!(told(44_000, 30_000), []);
+        // 0.5 mm of the narrow one is a sixth of it, but next to nothing.
+        assert_eq!(told(49_500, 3_000), [(0, 50)]);
+        // And here there's nothing at all.
+        assert_eq!(told(60_000, 3_000), [(0, 0)]);
     }
 
     #[test]

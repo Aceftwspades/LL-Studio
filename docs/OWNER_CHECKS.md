@@ -277,6 +277,9 @@ says why it matters and what to report. Remove an item once it's answered.
     a pier or an island is missing, and whether the slim bars that hold an
     island's roads look right to you or like bridges that aren't there. If
     you've made a map of the same place before, compare the two: roundabouts
-    and loop drives are new as well. Then give one of its layers another name
-    (select it under Layers, or double-click its row), and say whether that
-    was where you'd have looked for it.
+    and loop drives are new as well, and the main roads and railways now
+    stand in front of the streets instead of level with them. Say whether
+    that's the right way round for your place, and whether a map of four
+    layers looks better than one of three. Then give one of its layers
+    another name (select it under Layers, or double-click its row), and say
+    whether that was where you'd have looked for it.

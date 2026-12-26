@@ -201,7 +201,7 @@ impl App {
 
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let c = colors(ui);
-        let (mut errs, mut notes, mut infos) = (0, 0, 0);
+        let (mut errs, mut notes, mut hidden, mut solid) = (0, 0, 0, 0);
         let mut done = false;
         if let Some((r, lod, e)) = &self.eval {
             for issue in &e.issues {
@@ -209,10 +209,10 @@ impl App {
                     Severity::Hard => errs += 1,
                     Severity::Advisory if self.doc.acks.contains_key(&issue.id) => {}
                     Severity::Advisory => notes += 1,
-                    Severity::Info => infos += 1,
+                    Severity::Info => hidden += 1,
                 }
             }
-            infos += e
+            solid = e
                 .layers
                 .iter()
                 .map(|l| l.geom.layer().filled.len())
@@ -233,12 +233,15 @@ impl App {
             if found.is_empty() {
                 found.push((Tone::Ok, "No errors or notes".to_owned()));
             }
+            if hidden > 0 {
+                let show = if hidden == 1 { "shows" } else { "show" };
+                let words = format!("{} hardly {show}", count(hidden, "layer"));
+                found.push((Tone::Info, words));
+            }
             let mut about = "Show the checks (right, under the layers)".to_owned();
-            if infos > 0 {
-                about.push_str(&format!(
-                    "\n{} too small to cut, left solid",
-                    count(infos, "opening")
-                ));
+            if solid > 0 {
+                let openings = count(solid, "opening");
+                about.push_str(&format!("\n{openings} too small to cut, left solid"));
             }
             for (tone, words) in found {
                 let icon = tone.icon().colored(tone.color(c), controls::BESIDE);

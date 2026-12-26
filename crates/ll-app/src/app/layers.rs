@@ -181,6 +181,19 @@ impl App {
         self.checks_panel(ui);
     }
 
+    /// Takes layer `i` out and selects the one behind it; Undo brings it
+    /// back.
+    pub(super) fn delete_layer(&mut self, i: usize) {
+        let Some(id) = self.doc.project.piece.layers.get(i).map(|l| l.id) else {
+            return;
+        };
+        self.send_edit(Edit::RemoveLayer { layer: id });
+        self.hidden.remove(&id);
+        self.solo = self.solo.filter(|s| *s != id);
+        self.selected = i.saturating_sub(1);
+        self.offer(format!("Deleted layer {}", i + 1), Do::Undo);
+    }
+
     /// The panel's name, and what can be done to the selected layer.
     fn layer_tools(&mut self, ui: &mut Ui, layers: &[Arc<Layer>]) {
         let n = layers.len();
@@ -198,11 +211,7 @@ impl App {
                     .on_disabled_hover_text("A piece has at least one layer")
                     .clicked()
                 {
-                    self.send_edit(Edit::RemoveLayer { layer: id });
-                    self.hidden.remove(&id);
-                    self.solo = self.solo.filter(|s| *s != id);
-                    self.selected = i.saturating_sub(1);
-                    self.offer(format!("Deleted layer {}", i + 1), Do::Undo);
+                    self.delete_layer(i);
                 }
                 if ui
                     .add_enabled(n < MOST, IconButton::new(Icon::COPY, "Duplicate"))
