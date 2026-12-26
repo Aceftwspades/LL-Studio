@@ -13,6 +13,7 @@ use eframe::egui;
 use egui::{Align, Label, Layout, Ui, Vec2};
 use ll_core::geom::Point;
 use ll_engine::document::Change;
+use ll_engine::pipeline::ProfilesIn;
 use ll_export::svg::write::mm;
 use ll_model::edit::Edit;
 use ll_model::imported::{BRIDGE, FAMILY, bridged};
@@ -23,17 +24,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// The findings of one kind on one layer.
-struct Found {
+pub(super) struct Found {
     /// The layer, 0 at the back.
-    layer: usize,
-    code: IssueCode,
+    pub(super) layer: usize,
+    pub(super) code: IssueCode,
     /// Each place it was found at.
-    places: Vec<(IssueId, Point)>,
+    pub(super) places: Vec<(IssueId, Point)>,
 }
 
 /// Findings by layer and kind: errors first, then the notes, then what's to
 /// know, each from the back layer to the front.
-fn grouped(list: impl Iterator<Item = (usize, IssueCode, IssueId, Point)>) -> Vec<Found> {
+pub(super) fn grouped(
+    list: impl Iterator<Item = (usize, IssueCode, IssueId, Point)>,
+) -> Vec<Found> {
     let mut by: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for (layer, code, id, at) in list {
         let rank = match code.severity() {
@@ -50,6 +53,56 @@ fn grouped(list: impl Iterator<Item = (usize, IssueCode, IssueId, Point)>) -> Ve
             places,
         })
         .collect()
+}
+
+/// How bad a finding is that nobody has accepted.
+pub(super) fn tone_of(code: IssueCode) -> Tone {
+    match code.severity() {
+        Severity::Hard => Tone::Error,
+        Severity::Advisory => Tone::Warning,
+        Severity::Info => Tone::Info,
+    }
+}
+
+/// What's wrong at so `many` places of a layer, in a sentence: `limits` is
+/// what the wood it's cut from asks for, and `area` how much of the layer
+/// shows, if that's what it's about.
+pub(super) fn in_words(
+    code: IssueCode,
+    many: usize,
+    limits: Option<ProfilesIn>,
+    area: i64,
+) -> String {
+    let one = many == 1;
+    match (code, limits) {
+        (IssueCode::ThinWall, Some(p)) => {
+            let walls = if one { "A wall" } else { "Walls" };
+            let least = mm(p.min_width);
+            if p.grain_milli > 1_000 {
+                let across = i64::from(p.min_width) * i64::from(p.grain_milli) / 1_000;
+                let across = mm(i32::try_from(across).unwrap_or(i32::MAX));
+                format!(
+                    "{walls} too thin for this wood: it needs {least} mm along the grain, {across} mm across it."
+                )
+            } else {
+                format!("{walls} under {least} mm, too thin for this wood.")
+            }
+        }
+        (IssueCode::NarrowGap, Some(p)) => {
+            let gaps = if one { "A gap" } else { "Gaps" };
+            let least = mm(p.min_gap);
+            format!("{gaps} under {least} mm, too narrow to cut cleanly in this wood.")
+        }
+        (IssueCode::NotConnected, _) if !one => {
+            "Pieces would fall out: they aren't connected to the rest of the layer.".to_owned()
+        }
+        (IssueCode::ThinBridge, _) if !one => {
+            "Parts hang by walls too thin for how far they reach: a touch at their far ends can snap them."
+                .to_owned()
+        }
+        (IssueCode::LayerHidden, _) => sentence(&hidden(area)),
+        (code, _) => sentence(code.words()),
+    }
 }
 
 /// `words` as a sentence.
@@ -159,10 +212,8 @@ impl App {
         let severity = found.code.severity();
         let mut ok = ids().all(|id| self.accepted(&id));
         let tone = match severity {
-            Severity::Hard => Tone::Error,
-            Severity::Info => Tone::Info,
             Severity::Advisory if ok => Tone::Ok,
-            Severity::Advisory => Tone::Warning,
+            _ => tone_of(found.code),
         };
         let n = found.places.len();
         // Which of its places is in view.
@@ -250,41 +301,14 @@ impl App {
                 return why;
             }
         }
-        let one = found.places.len() == 1;
         // What the wood the layer is cut from asks for.
         let layer = self.doc.project.piece.layers.get(found.layer);
         let limits = self.limits().zip(layer).map(|(l, layer)| *l.of(layer.id));
-        let words = match (found.code, limits) {
-            (IssueCode::ThinWall, Some(p)) => {
-                let walls = if one { "A wall" } else { "Walls" };
-                let least = mm(p.min_width);
-                if p.grain_milli > 1_000 {
-                    let across = i64::from(p.min_width) * i64::from(p.grain_milli) / 1_000;
-                    let across = mm(i32::try_from(across).unwrap_or(i32::MAX));
-                    format!(
-                        "{walls} too thin for this wood: it needs {least} mm along the grain, {across} mm across it."
-                    )
-                } else {
-                    format!("{walls} under {least} mm, too thin for this wood.")
-                }
-            }
-            (IssueCode::NarrowGap, Some(p)) => {
-                let gaps = if one { "A gap" } else { "Gaps" };
-                let least = mm(p.min_gap);
-                format!("{gaps} under {least} mm, too narrow to cut cleanly in this wood.")
-            }
-            (IssueCode::ThinBridge, _) if !one => {
-                "Parts hang by walls too thin for how far they reach: a touch at their far ends can snap them."
-                    .to_owned()
-            }
-            (IssueCode::LayerHidden, _) => {
-                let issues = self.eval.iter().flat_map(|(_, _, e)| &e.issues);
-                let mut mine = issues.filter(|i| Some(i.id) == found.places.first().map(|p| p.0));
-                sentence(&hidden(mine.next().map_or(0, |i| i.finding.area)))
-            }
-            (code, _) => sentence(code.words()),
-        };
-        vec![words]
+        let first = found.places.first().map(|p| p.0);
+        let issues = self.eval.iter().flat_map(|(_, _, e)| &e.issues);
+        let mut mine = issues.filter(|i| Some(i.id) == first);
+        let area = mine.next().map_or(0, |i| i.finding.area);
+        vec![in_words(found.code, found.places.len(), limits, area)]
     }
 
     /// The change that puts a finding right, when there's one that does: its

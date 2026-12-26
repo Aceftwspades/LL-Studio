@@ -106,21 +106,81 @@ fn known_once(ui: &Ui, name: &(impl std::hash::Hash + std::fmt::Debug)) {
     debug_assert!(first, "two parts of a panel are known by {name:?}");
 }
 
+/// Lays `add` out and, where there's something to put back, a small button
+/// at the end of its line that does: by its name and what it says on hover.
+/// Whether that was pressed. `known` is what it's all known by.
+pub(crate) fn way_back<R>(
+    ui: &mut Ui,
+    known: impl std::hash::Hash + std::fmt::Debug,
+    back: Option<(&str, &str)>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool) {
+    let side = BESIDE + 8.0;
+    let right = ui.max_rect().right();
+    known_by(ui, known, |ui| {
+        // A control that's being dragged keeps its width: the button waits
+        // for the end of the drag.
+        let id = ui.scope_id().with("way back");
+        let held = ui.input(|i| i.pointer.any_down());
+        let before = ui.data(|d| d.get_temp::<bool>(id));
+        let room = before.filter(|_| held).unwrap_or(back.is_some());
+        ui.data_mut(|d| d.insert_temp(id, room));
+        let got = ui.scope(|ui| {
+            if room {
+                let less = side + ui.spacing().item_spacing.x;
+                ui.set_max_width(ui.available_width() - less);
+            }
+            add(ui)
+        });
+        let mut pressed = false;
+        if let Some((name, about)) = back.filter(|_| room) {
+            let tall = ui.spacing().interact_size.y;
+            let line = got.response.rect;
+            // A row's label and box are at the top of what may be more.
+            let mid = line.top() + line.height().min(tall) / 2.0;
+            let at = egui::pos2(right - side / 2.0, mid);
+            let at = Rect::from_center_size(at, vec2(side, tall));
+            let b = IconButton::new(Icon::ARROW_COUNTER_CLOCKWISE, name)
+                .small()
+                .color(colors(ui).accent[0]);
+            let mut end = ui.new_child(UiBuilder::new().id_salt("button").max_rect(at));
+            pressed = end.add(b).tip(about).clicked();
+        }
+        (got.inner, pressed)
+    })
+}
+
 /// On or off, with its words beside it.
 pub(crate) struct Check<'a> {
     on: &'a mut bool,
     words: &'a str,
+    /// What it's called; its words if they're shown.
+    name: &'a str,
 }
 
 impl<'a> Check<'a> {
     pub(crate) fn new(on: &'a mut bool, words: &'a str) -> Self {
-        Self { on, words }
+        Self {
+            on,
+            words,
+            name: words,
+        }
+    }
+
+    /// The box alone, beside what says what it's for; `name` is what screen
+    /// readers call it.
+    pub(crate) fn bare(on: &'a mut bool, name: &'a str) -> Self {
+        Self {
+            on,
+            words: "",
+            name,
+        }
     }
 }
 
 impl Widget for Check<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let mut r = marked(ui, *self.on, self.words, Role::CheckBox);
+        let mut r = marked(ui, *self.on, (self.words, self.name), Role::CheckBox);
         if r.clicked() {
             *self.on = !*self.on;
             r.mark_changed();
@@ -134,13 +194,13 @@ pub(crate) struct Radio<'a>(pub(crate) bool, pub(crate) &'a str);
 
 impl Widget for Radio<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        marked(ui, self.0, self.1, Role::RadioButton)
+        marked(ui, self.0, (self.1, self.1), Role::RadioButton)
     }
 }
 
 /// Words beside a square with a tick in it while they're `on`, or, for one
-/// of a list, a circle with a dot.
-fn marked(ui: &mut Ui, on: bool, words: &str, role: Role) -> Response {
+/// of a list, a circle with a dot; all of it known as `name`.
+fn marked(ui: &mut Ui, on: bool, (words, name): (&str, &str), role: Role) -> Response {
     let side = ui.spacing().icon_width;
     let gap = if words.is_empty() { 0.0 } else { 8.0 };
     let room = (ui.available_width() - side - gap).max(40.0);
@@ -157,7 +217,7 @@ fn marked(ui: &mut Ui, on: bool, words: &str, role: Role) -> Response {
     } else {
         on
     };
-    resp.widget_info(|| WidgetInfo::selected(role, ui.is_enabled(), on, words));
+    resp.widget_info(|| WidgetInfo::selected(role, ui.is_enabled(), on, name));
     if ui.is_rect_visible(rect) {
         let c = colors(ui);
         let over = resp.hovered();

@@ -5,7 +5,7 @@
 //! it's there at once.
 
 use super::Style;
-use super::canvas::{Gpu, Picture, Whose};
+use super::canvas::{Gpu, Picture, Whose, linear};
 use super::cost::{Costs, Job, Takes};
 use super::front::{self, Front};
 use super::pictures::in_a_few_words;
@@ -480,8 +480,8 @@ impl<S: Settings> Preview<S> {
         }
     }
 
-    /// Paints the piece in `rect`: each layer in its colour from `tones`.
-    /// False while there's nothing to see.
+    /// Paints the piece in `rect`: each layer in its colour from `tones`, and
+    /// the layer `out` brought out. False while there's nothing to see.
     pub(super) fn show(
         &self,
         ui: &egui::Ui,
@@ -489,6 +489,7 @@ impl<S: Settings> Preview<S> {
         (rect, ground): (Rect, Color32),
         tones: &[[f32; 3]],
         (thickness, grain_along_x): (i32, bool),
+        out: Option<usize>,
     ) -> bool {
         let Some(s) = &self.shown else {
             return false;
@@ -512,10 +513,15 @@ impl<S: Settings> Preview<S> {
             grains: &grains,
         };
         let at = (middle - rect.min).into();
+        let mut items = front.items(piece.make.backlit, at, |_| true);
+        if let Some(i) = out {
+            let its = [front.back + i, front.burnt + i];
+            front::bring_out(&mut items, its, linear(colors(ui).accent[0]));
+        }
         let picture = Picture {
             rect,
             ground,
-            items: front.items(piece.make.backlit, at, |_| true),
+            items,
             scale,
             pitch: front::pitch(piece, thickness, scale),
             small: true,
@@ -528,7 +534,6 @@ impl<S: Settings> Preview<S> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing;
     use super::*;
 
     #[test]
@@ -591,6 +596,5 @@ mod tests {
         p.want();
         let (of, _) = p.take().unwrap();
         assert_eq!(of.doc.project.piece.layers.len(), 3);
-        let _ = testing::small();
     }
 }

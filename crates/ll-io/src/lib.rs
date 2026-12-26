@@ -21,6 +21,7 @@ pub mod recovery;
 pub mod segment;
 pub mod shelf;
 pub mod slicer;
+mod svg_doc;
 pub mod svg_import;
 pub mod svg_layers;
 pub mod user_profiles;

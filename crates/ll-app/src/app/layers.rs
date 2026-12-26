@@ -9,7 +9,7 @@ use super::document::select_all;
 use super::notices::Do;
 use super::pattern::shown;
 use super::{App, keys, place_word, wood};
-use crate::controls::{BESIDE, Controls, IconButton, Tip, Tone, hover, known_by, number};
+use crate::controls::{Controls, IconButton, Tip, Tone, hover, number, way_back};
 use crate::icon::Icon;
 use crate::theme::{self, colors};
 use eframe::egui;
@@ -32,9 +32,9 @@ use ll_model::words::{count, without_thickness};
 use std::sync::Arc;
 
 /// The most layers a piece can have.
-const MOST: usize = 12;
+pub(super) const MOST: usize = 12;
 /// A row in the list, and the picture in it.
-const ROW: f32 = 46.0;
+pub(super) const ROW: f32 = 46.0;
 pub(super) const PICTURE: f32 = 38.0;
 
 /// The settings that belong to the piece more than to its pattern: they
@@ -99,6 +99,34 @@ fn landing(rows: &[Rect], from: usize, y: f32) -> (usize, f32) {
     let row = n - 1 - from.min(n - 1);
     let to = above - usize::from(row < above);
     (n - 1 - to.min(n - 1), line)
+}
+
+/// What's dragged over the list `rows`, from the front down, whose own place
+/// `place` tells (0: the back): a line where it would go, and on letting go
+/// its place and its new one.
+pub(super) fn drop_on<T: std::any::Any + Send + Sync>(
+    ui: &Ui,
+    rows: &[Rect],
+    place: impl FnOnce(&T) -> Option<usize>,
+) -> Option<(usize, usize)> {
+    let moving = egui::DragAndDrop::payload::<T>(ui.ctx())?;
+    let (from, p) = (place(&moving)?, ui.ctx().pointer_interact_pos()?);
+    let list = rows.first()?.union(*rows.last()?).expand(24.0);
+    if !list.contains(p) {
+        return None;
+    }
+    let (to, line) = landing(rows, from, p.y);
+    if to != from {
+        let stroke = Stroke::new(3.0, colors(ui).accent[0]);
+        ui.painter()
+            .hline(list.shrink(24.0).x_range(), line, stroke);
+    }
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    if !ui.input(|i| i.pointer.any_released()) {
+        return None;
+    }
+    egui::DragAndDrop::clear_payload(ui.ctx());
+    (to != from).then_some((from, to))
 }
 
 impl App {
@@ -471,38 +499,13 @@ impl App {
     /// A layer dragged over the list: where it would go, and on letting go,
     /// there.
     fn drop_layer(&mut self, ui: &Ui, layers: &[Arc<Layer>], rows: &[Rect]) {
-        let Some(moving) = egui::DragAndDrop::payload::<Moving>(ui.ctx()) else {
-            return;
-        };
-        let (Some(from), Some(p)) = (
-            layers.iter().position(|l| l.id == moving.0),
-            ui.ctx().pointer_interact_pos(),
-        ) else {
-            return;
-        };
-        let (Some(top), Some(bottom)) = (rows.first(), rows.last()) else {
-            return;
-        };
-        let list = top.union(*bottom).expand(24.0);
-        if !list.contains(p) {
-            return;
-        }
-        let (to, line) = landing(rows, from, p.y);
-        if to != from {
-            let c = colors(ui);
-            let stroke = Stroke::new(3.0, c.accent[0]);
-            ui.painter().hline(top.x_range(), line, stroke);
-        }
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        if ui.input(|i| i.pointer.any_released()) {
-            egui::DragAndDrop::clear_payload(ui.ctx());
-            if to != from {
-                self.send_edit(Edit::MoveLayer {
-                    layer: moving.0,
-                    index: to,
-                });
-                self.selected = to;
-            }
+        let place = |m: &Moving| layers.iter().position(|l| l.id == m.0);
+        if let Some((from, to)) = drop_on(ui, rows, place) {
+            self.send_edit(Edit::MoveLayer {
+                layer: layers[from].id,
+                index: to,
+            });
+            self.selected = to;
         }
     }
 
@@ -721,45 +724,19 @@ impl App {
         (back, what): (Option<Edit>, &str),
         add: impl FnOnce(&mut Self, &mut Ui) -> R,
     ) -> R {
-        let side = BESIDE + 8.0;
-        let right = ui.max_rect().right();
-        known_by(ui, (layer.get(), known), |ui| {
-            // A control that's being dragged keeps its width: the button
-            // waits for the end of the drag.
-            let id = ui.scope_id().with("way back");
-            let held = ui.input(|i| i.pointer.any_down());
-            let before = ui.data(|d| d.get_temp::<bool>(id));
-            let room = before.filter(|_| held).unwrap_or(back.is_some());
-            ui.data_mut(|d| d.insert_temp(id, room));
-            let got = ui.scope(|ui| {
-                if room {
-                    let less = side + ui.spacing().item_spacing.x;
-                    ui.set_max_width(ui.available_width() - less);
-                }
-                add(self, ui)
-            });
-            if let Some(back) = back.filter(|_| room) {
-                let tall = ui.spacing().interact_size.y;
-                let line = got.response.rect;
-                // A row's label and box are at the top of what may be more.
-                let mid = line.top() + line.height().min(tall) / 2.0;
-                let at = Rect::from_center_size(pos2(right - side / 2.0, mid), vec2(side, tall));
-                let name = format!("Put back {what}");
-                let b = IconButton::new(Icon::ARROW_COUNTER_CLOCKWISE, &name)
-                    .small()
-                    .color(colors(ui).accent[0]);
-                let about = if matches!(back, Edit::SetStock { .. }) {
-                    "A wood of its own. Click to cut it from the piece's again"
-                } else {
-                    "Changed by you. Click to put it back as the recipe made it"
-                };
-                let mut end = ui.new_child(UiBuilder::new().id_salt("button").max_rect(at));
-                if end.add(b).tip(about).clicked() {
-                    self.send_edit(back);
-                }
-            }
-            got.inner
-        })
+        let name = format!("Put back {what}");
+        let about = if matches!(back, Some(Edit::SetStock { .. })) {
+            "A wood of its own. Click to cut it from the piece's again"
+        } else {
+            "Changed by you. Click to put it back as the recipe made it"
+        };
+        let button = back.is_some().then_some((name.as_str(), about));
+        let known = (layer.get(), known);
+        let (got, pressed) = way_back(ui, known, button, |ui| add(self, ui));
+        if let Some(back) = back.filter(|_| pressed) {
+            self.send_edit(back);
+        }
+        got
     }
 
     /// The rows for the settings of `band`, what's the pattern's own first.

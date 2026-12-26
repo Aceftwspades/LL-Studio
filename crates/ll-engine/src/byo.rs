@@ -23,6 +23,7 @@
 use ll_model::ids::{BandId, LayerId};
 use ll_model::project::{Assembly, Form, Layer, LayerRole, MakeOptions, Outline, Piece};
 use ll_model::units::Um;
+use ll_model::words::tenths;
 use std::sync::Arc;
 
 /// How near two outlines' boxes and areas must be to count as the same
@@ -46,6 +47,9 @@ pub struct Opts {
     /// by more, behind the layer in front where they can hide. Elsewhere
     /// they're reported, and a loose piece stops the export.
     pub bridge: Bridge,
+    /// The piece's wider side, µm: the drawing is made larger or smaller to
+    /// suit. None: as drawn.
+    pub across: Option<i32>,
 }
 
 /// Which layers get bars.
@@ -81,6 +85,9 @@ pub struct Built {
     pub piece: Piece,
     /// In words.
     pub notes: Vec<String>,
+    /// The layer whose edge is the piece's, where they don't all have the
+    /// same: the others are clipped to it.
+    pub edge: Option<usize>,
 }
 
 fn area2(r: &[(i32, i32)]) -> i64 {
@@ -108,6 +115,14 @@ fn same(a: &[(i32, i32)], b: &[(i32, i32)]) -> bool {
         .all(|d| d.abs() <= SAME.0);
     let (aa, ab) = (area2(a).abs(), area2(b).abs());
     close && (aa - ab).abs() * 1_000 <= aa.max(1) * SAME.1
+}
+
+/// How large the piece of these layers is drawn (width and height, µm): its
+/// outline is the largest ring of all.
+pub fn drawn_size(layers: &[DrawnLayer]) -> Option<(i32, i32)> {
+    let rings = layers.iter().flat_map(|(_, rings)| rings);
+    let (x0, y0, x1, y1) = bbox(rings.max_by_key(|r| area2(r).abs())?);
+    Some((x1 - x0, y1 - y0))
 }
 
 /// A piece of `layers` (name, rings in µm as drawn, y down; back first),
@@ -164,11 +179,25 @@ pub fn piece(layers: &[DrawnLayer], assembly: Assembly, opts: Opts) -> Result<Bu
             layers[from].0
         ));
     }
-    // Centre on the outline's box.
+    // Centre on the outline's box, and to size.
     let (x0, y0, x1, y1) = bbox(&ring);
     let (cx, cy) = ((x0 + x1) / 2, (y0 + y1) / 2);
+    let own = (x1 - x0).max(y1 - y0);
+    let k = opts
+        .across
+        .map_or(1.0, |across| f64::from(across) / f64::from(own.max(1)));
+    #[expect(clippy::cast_possible_truncation, reason = "a piece's size, in µm")]
+    let to = |v: i32, middle: i32| (f64::from(v - middle) * k).round() as i32;
     for p in &mut ring {
-        *p = (p.0 - cx, p.1 - cy);
+        *p = (to(p.0, cx), to(p.1, cy));
+    }
+    let (x0, y0, x1, y1) = bbox(&ring);
+    if let Some(across) = opts.across.filter(|a| *a != own) {
+        notes.push(format!(
+            "Made {} mm across; it's drawn {}.",
+            tenths(across),
+            tenths(own)
+        ));
     }
     if area2(&ring) < 0 {
         ring.reverse();
@@ -179,7 +208,7 @@ pub fn piece(layers: &[DrawnLayer], assembly: Assembly, opts: Opts) -> Result<Bu
     for (k, (name, rings)) in layers.iter().enumerate() {
         let moved: Vec<Vec<(i32, i32)>> = rings
             .iter()
-            .map(|r| r.iter().map(|&(x, y)| (x - cx, y - cy)).collect())
+            .map(|r| r.iter().map(|&(x, y)| (to(x, cx), to(y, cy))).collect())
             .collect();
         let role = if k + 1 == n {
             LayerRole::Front
@@ -231,7 +260,11 @@ pub fn piece(layers: &[DrawnLayer], assembly: Assembly, opts: Opts) -> Result<Bu
                 .to_owned(),
         );
     }
-    Ok(Built { piece, notes })
+    Ok(Built {
+        piece,
+        notes,
+        edge: (!shared).then_some(from),
+    })
 }
 
 #[cfg(test)]
@@ -298,7 +331,7 @@ mod tests {
             spaced,
             Opts {
                 frame: Frame::Border,
-                bridge: Bridge::None,
+                ..Opts::default()
             },
         )
         .unwrap_or_else(|e| unreachable!("{e}"));
@@ -310,6 +343,53 @@ mod tests {
             |i: usize| ll_core::ops::total_area2(&e.layers[i].written.written().material) / 2;
         assert_eq!(mm2(area(0)), 120 * 120 - 40 * 40);
         assert_eq!(mm2(area(1)), 120 * 120 - 84 * 84 + 20 * 20);
+    }
+
+    #[test]
+    fn a_drawing_is_made_to_the_size_asked_for() {
+        // An outline 120 by 60 mm away from the page's corner, a window in
+        // it, and a smaller layer in front.
+        let ring =
+            |x: i32, y: i32, w: i32, h: i32| vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+        let back = vec![
+            ring(50_000, 20_000, 120_000, 60_000),
+            ring(60_000, 30_000, 30_000, 40_000),
+        ];
+        let layers = [
+            ("back".to_owned(), back),
+            (
+                "front".to_owned(),
+                vec![ring(50_000, 20_000, 60_000, 60_000)],
+            ),
+        ];
+        assert_eq!(drawn_size(&layers), Some((120_000, 60_000)));
+        let made = |across| {
+            let opts = Opts {
+                across,
+                ..Opts::default()
+            };
+            piece(&layers, Assembly::Glued, opts).unwrap_or_else(|e| unreachable!("{e}"))
+        };
+        let of = |b: &Built, i: usize| {
+            let band = &b.piece.layers[i].bands[0];
+            ll_model::imported::rings(band).unwrap_or_default()
+        };
+        let (own, large) = (made(None), made(Some(240_000)));
+        assert_eq!(own.piece.outline.size(), (120_000, 60_000));
+        assert_eq!(large.piece.outline.size(), (240_000, 120_000));
+        assert_eq!(
+            large.notes.last().map(String::as_str),
+            Some("Made 240 mm across; it's drawn 120.")
+        );
+        assert_eq!(made(Some(120_000)).notes, own.notes);
+        // Everything on it moves out from the middle alike.
+        for i in 0..2 {
+            let twice: Vec<Vec<(i32, i32)>> = of(&own, i)
+                .iter()
+                .map(|r| r.iter().map(|&(x, y)| (2 * x, 2 * y)).collect())
+                .collect();
+            assert_eq!(of(&large, i), twice);
+        }
     }
 
     #[test]
@@ -334,8 +414,8 @@ mod tests {
                 &layers,
                 spaced,
                 Opts {
-                    frame: Frame::Drawn,
                     bridge,
+                    ..Opts::default()
                 },
             )
             .unwrap_or_else(|e| unreachable!("{e}"));
@@ -385,6 +465,7 @@ mod tests {
             let opts = Opts {
                 frame: Frame::Drawn,
                 bridge: Bridge::Back,
+                across: None,
             };
             let made = piece(&layers, Assembly::Spaced { gap }, opts);
             let made = made.unwrap_or_else(|e| unreachable!("{e}"));
@@ -423,7 +504,15 @@ mod tests {
         let made = |wide: i32, on: bool| {
             let frame = Frame::Drawn;
             let bridge = if on { Bridge::All } else { Bridge::None };
-            let b = piece(&drawn(wide), Assembly::Glued, Opts { frame, bridge });
+            let b = piece(
+                &drawn(wide),
+                Assembly::Glued,
+                Opts {
+                    frame,
+                    bridge,
+                    across: None,
+                },
+            );
             let b = b.unwrap_or_else(|e| unreachable!("{e}"));
             let e = Evaluator::new(1 << 28).evaluate(&b.piece, profiles(), Lod::Full);
             let e = e.unwrap_or_else(|e| unreachable!("{e:?}"));

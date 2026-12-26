@@ -9,7 +9,7 @@ use crate::theme::{self, colors};
 use eframe::egui;
 use egui::{
     Align2, Area, Context, Frame, Id, Key, Label, Margin, Order, Pos2, Rect, Role, ScrollArea,
-    Sense, Stroke, Ui, UiKind, Vec2, pos2, vec2,
+    Sense, Stroke, Ui, UiBuilder, UiKind, Vec2, pos2, vec2,
 };
 
 /// Kept free round a window.
@@ -42,9 +42,9 @@ impl Window {
         match self {
             Self::Preferences => 500.0,
             Self::Results => 560.0,
-            Self::StreetMap => 900.0,
+            Self::StreetMap | Self::Import => 900.0,
             Self::Keys => 640.0,
-            Self::Import | Self::Subject => 660.0,
+            Self::Subject => 660.0,
             Self::NewPiece => 1_080.0,
         }
     }
@@ -54,7 +54,7 @@ impl Window {
     fn height(self) -> Option<f32> {
         match self {
             Self::NewPiece => Some(700.0),
-            Self::StreetMap => Some(520.0),
+            Self::StreetMap | Self::Import => Some(520.0),
             _ => None,
         }
     }
@@ -189,7 +189,7 @@ impl App {
                     if let Some(h) = w.height() {
                         let size = vec2(wide, h.min(tall));
                         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-                        let all = egui::UiBuilder::new().max_rect(rect);
+                        let all = UiBuilder::new().max_rect(rect);
                         ui.scope_builder(all, |ui| self.window_body(w, ui));
                     } else {
                         ScrollArea::vertical()
@@ -235,6 +235,49 @@ impl App {
         if close {
             self.close_window();
         }
+    }
+
+    /// Enter was pressed, and what has the keyboard has no use of its own for
+    /// it, as a box has for what's typed in it. To be asked before that's laid
+    /// out: it lets the keyboard go when it takes the key.
+    fn enter_is_free(&self, ui: &Ui) -> bool {
+        let pressed = ui.input(|i| i.key_pressed(Key::Enter));
+        pressed && self.keys_free() && ui.memory(|m| m.focused().is_none())
+    }
+
+    /// The body of a window that shows what it makes as it's set up
+    /// ([`super::preview`]): its `settings` on the left, in line with the
+    /// window's name and its button, and the `picture` on the right, which is
+    /// told whether Enter makes it now.
+    pub(super) fn halves(
+        &mut self,
+        ui: &mut Ui,
+        settings: impl FnOnce(&mut Self, &mut Ui),
+        picture: impl FnOnce(&mut Self, &mut Ui, (Rect, bool)),
+    ) {
+        let enter = self.enter_is_free(ui);
+        let all = ui.max_rect();
+        let beside = (all.width() * 0.44).clamp(340.0, 392.0);
+        let (left, right) = all.split_left_right_at_x(all.left() + beside);
+        let c = colors(ui);
+        let ink = Stroke::new(1.0, theme::over(c.raised, c.line, 0.8));
+        ui.painter().vline(left.right(), all.y_range(), ink);
+        ui.scope_builder(UiBuilder::new().max_rect(left), |ui| {
+            ScrollArea::vertical()
+                .id_salt("settings")
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    let margin = Margin::symmetric(16, 12);
+                    Frame::new().inner_margin(margin).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        settings(self, ui);
+                    });
+                });
+        });
+        let right = right.with_min_x(right.left() + 1.0);
+        ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
+            picture(self, ui, (right, enter));
+        });
     }
 
     fn window_name(&self, w: Window) -> String {
@@ -283,7 +326,7 @@ fn header(ui: &mut Ui, name: &str) -> (Vec2, bool) {
     let (rect, r) = ui.allocate_exact_size(size, Sense::drag());
     let words = Rect::from_min_max(rect.min + vec2(16.0, 0.0), rect.max - vec2(52.0, 0.0));
     ui.scope_builder(
-        egui::UiBuilder::new()
+        UiBuilder::new()
             .max_rect(words)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| ui.add(Label::new(theme::strong(name).size(17.0)).truncate()),

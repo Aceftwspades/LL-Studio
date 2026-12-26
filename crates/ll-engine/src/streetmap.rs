@@ -1244,6 +1244,7 @@ mod tests {
         let opts = crate::byo::Opts {
             frame: crate::byo::Frame::Border,
             bridge: drawn.bridge,
+            across: None,
         };
         let made = crate::byo::piece(&drawn.layers, Assembly::Spaced { gap }, opts);
         let piece = made.unwrap_or_else(|e| unreachable!("{e}")).piece;

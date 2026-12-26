@@ -2,10 +2,13 @@
 //! and the largest closed one fitted to a size as a piece outline.
 //!
 //! Reads `path` (every command, absolute and relative; curves and arcs are
-//! flattened), `polygon`, `rect`, `circle` and `ellipse`, with `transform`
-//! (`matrix`, `translate`, `scale`, `rotate`) on any element or group.
-//! Pure: callers read the file and pass the text.
+//! flattened), `polygon`, `polyline`, `rect` (with its rounded corners),
+//! `circle`, `ellipse` and `use`, with `transform` (`matrix`, `translate`,
+//! `scale`, `rotate`, `skewX`, `skewY`) on any element or group. What's
+//! hidden, or neither filled nor drawn, is left out. Pure: callers read the
+//! file and pass the text.
 
+use crate::svg_doc::{Drawing, PX, Under, lines, page};
 use roxmltree::{Document, Node};
 
 /// Why a file couldn't be used.
@@ -99,6 +102,8 @@ pub(crate) fn transform(s: &str) -> Tf {
                     &[1.0, 0.0, 0.0, 1.0, -cx, -cy],
                 )
             }
+            "skewX" => [1.0, 0.0, libm::tan(g(0, 0.0).to_radians()), 1.0, 0.0, 0.0],
+            "skewY" => [1.0, libm::tan(g(0, 0.0).to_radians()), 0.0, 1.0, 0.0, 0.0],
             _ => ID,
         };
         m = mul(&m, &t);
@@ -112,15 +117,6 @@ pub(crate) fn libm_sin(a: f64) -> f64 {
 }
 pub(crate) fn libm_cos(a: f64) -> f64 {
     libm::cos(a)
-}
-
-/// The closed subpaths of path data `d`.
-fn path(d: &str) -> Vec<Vec<P>> {
-    path_ex(d, None)
-        .into_iter()
-        .filter(|(p, _)| p.len() >= 3)
-        .map(|(p, _)| p)
-        .collect()
 }
 
 /// Segments for a curve whose control polygon's largest second difference
@@ -348,72 +344,47 @@ fn arc(p0: P, p1: P, rx: f64, ry: f64, rot: f64, large: bool, sweep: bool, out: 
     }
 }
 
-pub(crate) fn attr(n: &Node<'_, '_>, name: &str) -> f64 {
-    n.attribute(name)
-        .and_then(|v| numbers(v).first().copied())
-        .unwrap_or(0.0)
-}
-
 /// A closed shape and the id it was tagged with (its own, or its nearest
 /// group's).
 type Tagged = (Option<String>, Vec<P>);
 
-fn walk(n: Node<'_, '_>, m: Tf, tag: Option<&str>, out: &mut Vec<Tagged>) {
-    let m = n
-        .attribute("transform")
-        .map_or(m, |t| mul(&m, &transform(t)));
+/// The shapes of `n` and all in it that's shown, under the transform `m`.
+fn walk(
+    d: &Drawing<'_, '_>,
+    n: Node<'_, '_>,
+    over: &Under,
+    tag: Option<&str>,
+    out: &mut Vec<Tagged>,
+) {
+    if over.depth > 64 || d.hides(&n) {
+        return; // (so deep, it's a `use` of itself)
+    }
+    let at = d.at(&n, over);
     let tag = n.attribute("id").or(tag);
-    let ell = |cx: f64, cy: f64, rx: f64, ry: f64| -> Vec<P> {
-        (0..96)
-            .map(|k| {
-                let a = core::f64::consts::TAU * f64::from(k) / 96.0;
-                (cx + rx * libm_cos(a), cy + ry * libm_sin(a))
-            })
-            .collect()
-    };
-    let shapes: Vec<Vec<P>> = match n.tag_name().name() {
-        "path" => n.attribute("d").map(path).unwrap_or_default(),
-        "polygon" => {
-            let v = numbers(n.attribute("points").unwrap_or(""));
-            vec![v.chunks_exact(2).map(|c| (c[0], c[1])).collect()]
+    match n.tag_name().name() {
+        "use" => {
+            let (all, there) = d.used(&n, &at);
+            for t in all {
+                walk(d, t, &there, tag, out);
+            }
+            return;
         }
-        "rect" => {
-            let (x, y, w, h) = (
-                attr(&n, "x"),
-                attr(&n, "y"),
-                attr(&n, "width"),
-                attr(&n, "height"),
-            );
-            vec![vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)]]
-        }
-        "circle" => {
-            let r = attr(&n, "r");
-            vec![ell(attr(&n, "cx"), attr(&n, "cy"), r, r)]
-        }
-        "ellipse" => vec![ell(
-            attr(&n, "cx"),
-            attr(&n, "cy"),
-            attr(&n, "rx"),
-            attr(&n, "ry"),
-        )],
         "defs" | "clipPath" | "mask" | "symbol" | "pattern" => return,
-        _ => Vec::new(),
-    };
-    for s in shapes {
-        if s.len() >= 3 {
-            out.push((
-                tag.map(str::to_owned),
-                s.into_iter().map(|p| apply(&m, p)).collect(),
-            ));
+        _ => {}
+    }
+    for (s, _) in lines(&n, None) {
+        if s.len() >= 3 && at.paint.shows() {
+            let s = s.into_iter().map(|p| apply(&at.m, p)).collect();
+            out.push((tag.map(str::to_owned), s));
         }
     }
     for c in n.children().filter(Node::is_element) {
-        walk(c, m, tag, out);
+        walk(d, c, &at, tag, out);
     }
 }
 
-/// The file's closed shapes, in mm (from width/height and viewBox when the
-/// file says; user units are taken as mm otherwise).
+/// The file's closed shapes, in mm (at 96 px per inch where that's all it
+/// says of its size; both users scale them to a size of their own).
 pub fn shapes(text: &str) -> Result<Vec<Vec<(f64, f64)>>, ImportError> {
     Ok(tagged(text)?.into_iter().map(|(_, s)| s).collect())
 }
@@ -423,37 +394,11 @@ pub fn shapes(text: &str) -> Result<Vec<Vec<(f64, f64)>>, ImportError> {
 fn tagged(text: &str) -> Result<Vec<Tagged>, ImportError> {
     let doc = Document::parse(text).map_err(|e| ImportError::Xml(e.to_string()))?;
     let root = doc.root_element();
-    let unit = |v: &str| -> Option<f64> {
-        let n = numbers(v).first().copied()?;
-        Some(if v.ends_with("mm") {
-            n
-        } else if v.ends_with("cm") {
-            n * 10.0
-        } else if v.ends_with("in") {
-            n * 25.4
-        } else if v.ends_with("pt") {
-            n * 25.4 / 72.0
-        } else {
-            n * 25.4 / 96.0 // px
-        })
-    };
-    let vb: Vec<f64> = root.attribute("viewBox").map(numbers).unwrap_or_default();
-    let mut m = ID;
-    if vb.len() == 4 && vb[2] > 0.0 && vb[3] > 0.0 {
-        let w = root.attribute("width").and_then(unit).unwrap_or(vb[2]);
-        let h = root.attribute("height").and_then(unit).unwrap_or(vb[3]);
-        m = [
-            w / vb[2],
-            0.0,
-            0.0,
-            h / vb[3],
-            -vb[0] * w / vb[2],
-            -vb[1] * h / vb[3],
-        ];
-    }
+    let d = Drawing::of(&doc);
+    let top = d.top(page(&root, PX).to_mm);
     let mut out = Vec::new();
     for c in root.children().filter(Node::is_element) {
-        walk(c, m, None, &mut out);
+        walk(&d, c, &top, None, &mut out);
     }
     if out.is_empty() {
         return Err(ImportError::NoShape);
@@ -649,6 +594,36 @@ mod tests {
         let w = p.iter().map(|q| q.0).fold(f64::MIN, f64::max)
             - p.iter().map(|q| q.0).fold(f64::MAX, f64::min);
         assert!((w - 12.7).abs() < 0.01, "{w}");
+    }
+
+    /// A page that says nothing of its size, or has another shape, doesn't
+    /// squash what's on it; what's hidden isn't the outline; and a shape
+    /// can be used from elsewhere.
+    #[test]
+    fn an_outline_keeps_its_shape() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 300 100">
+<defs><rect id="card" width="80" height="40" rx="10"/></defs>
+<rect width="300" height="100" style="display:none"/><use href="#card" x="10" y="10"/></svg>"##;
+        let (pts, w, h) = silhouette(svg, 200_000).unwrap();
+        assert_eq!((w, h), (200_000, 100_000));
+        // Its corners are round: 25 mm of radius, 10.4 mm off the box's.
+        let corner =
+            |p: &(i32, i32)| libm::hypot(f64::from(100_000 - p.0), f64::from(50_000 - p.1));
+        let near = pts.iter().map(corner).fold(f64::MAX, f64::min);
+        assert!((near - 10_355.0).abs() < 60.0, "{near}");
+    }
+
+    #[test]
+    fn the_unseen_square_of_an_icon_is_no_outline() {
+        // As Material's icons are written.
+        let house = r#"<svg xmlns="http://www.w3.org/2000/svg" height="24" viewBox="0 0 24 24" width="24">
+            <path d="M0 0h24v24H0z" fill="none"/><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>"#;
+        let (points, w, h) = silhouette(house, 200_000).unwrap();
+        assert_eq!((points.len(), w, h), (11, 200_000, 170_000));
+        // One that's skewed: as high as before, and as much wider.
+        let leans = r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="20" height="20" transform="skewX(45)"/></svg>"#;
+        let (_, w, h) = silhouette(leans, 100_000).unwrap();
+        assert_eq!((w, h), (100_000, 50_000));
     }
 
     #[test]

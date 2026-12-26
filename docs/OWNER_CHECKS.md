@@ -93,12 +93,13 @@ says why it matters and what to report. Remove an item once it's answered.
     (Inkscape layers, Illustrator layers, a file per layer, or layers
     laid out side by side) and open it with Home → **Import layers…**
     (or `ll-cli mandala --import FILE.svg`). Say whether the layers come
-    in at the right size and order, whether the notes make sense, and
-    what the checks flag. If an island stops the export, or something
-    big hangs by too little, click the button Checks has for it (**Tie it
-    back with bars**, **Hold it with more bars**) and say whether the bars
-    land where you'd want them.
-    If your rim is too thin for the spacers, try **LL Studio's frame**.
+    in at the right size and order, with the names you gave them, and
+    whether what's told under the piece makes sense. Leave the window
+    open, change something in your drawing program and save: does the
+    piece follow, and is that a good way to work for you? If a piece is
+    loose, or something big hangs by too little, tick **Bridge loose
+    pieces** and say whether the bars land where you'd want them.
+    If your rim is too thin for the spacers, try **Solid border**.
 
 ## Landscapes and street maps (M7)
 
@@ -288,5 +289,4 @@ says why it matters and what to report. Remove an item once it's answered.
     the way your fingers do, whether scrolling up should come closer as it
     does now or the other way round, and about how long it takes until the
     map is back in wood after you stop. Try the largest `.osm` file you have,
-    too. Then say whether you'd want the same live picture in **Import
-    layers**.
+    too.

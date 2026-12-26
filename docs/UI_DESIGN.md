@@ -293,6 +293,12 @@ One window (`app/new_piece.rs`), two halves: the styles as pictures on the left,
 - **Create** (Enter) opens the piece that's shown: the engine goes with it, so nothing is worked out twice and the editor has it at once.
 - **Its name** is its style's ("Celtic knot", "Celtic knot 2"), never "Untitled". It follows the style while that is changed under Design, until the piece has a file or a name somebody typed.
 - **Street map** (`app/map.rs`) is made the same way: the settings on the left, the live piece on the right, its facts under the settings and one button. Anything a window makes a piece from can have that (`preview.rs`, `Settings`): it says how to make the piece, on a thread of its own, and what to keep for the next one (the file it read).
+- **Import layers** (`app/import.rs`): what there's to choose is on the left and all there's to say about the piece on the right, so that nothing under the mouse moves when an answer comes in.
+  - **Left:** the drawing (a button with its file's name; its paths on hover), Size with a way back to the drawing's own, Px to the inch only where the size goes by it, Edge, Assembly (greyed for a single layer), Bridge loose pieces, then the drawing's layers in rows like the editor's (§3.2), the front on top: tick · picture · name · *Layer 3, middle · 26 cuts* · errors and notes · back and forward; a row is dragged to its place. A layer hidden in the drawing starts without a tick.
+  - **Right:** the piece with the checks' marks, and under it a strip 124 px tall: size, sheets and time; what the checks find by layer and kind, the worst first, with what in this window can help; then the reader's notes. Pointing at a row or a line there brings that layer out and leaves only its marks.
+  - The files are looked at once a second: a drawing saved again is read again, and size, order and ticks stay (a layer is known by its name). Another drawing starts at its own size, with its layers as drawn.
+  - Without a drawing, or with one that can't be read, the right half says how to prepare one.
+- **Enter** makes the piece in all three windows, unless a box has the keyboard: then it only ends what's typed there.
   - **The place is chosen on the map:** drag it, scroll or pinch, as on the canvas (what's under the pointer stays there). While it moves, the roads are drawn as plain lines at full speed; the map is asked for once the hand has been at rest for 0.15 s. Area, Centre and Reaches follow, and can be typed.
   - **Without a file** the picture's place says how to get one, with a link that opens the browser.
 

@@ -14,8 +14,8 @@ use crate::theme::{self, colors};
 use crate::{dialogs, io};
 use eframe::egui;
 use egui::{
-    Align, Align2, CursorIcon, FontId, Frame, Key, Label, Layout, Margin, Pos2, Rect, ScrollArea,
-    Sense, Shape, Stroke, TextEdit, Ui, UiBuilder, Vec2, vec2,
+    Align, Align2, CursorIcon, FontId, Label, Layout, Pos2, Rect, Sense, Shape, Stroke, TextEdit,
+    Ui, UiBuilder, Vec2, vec2,
 };
 use ll_engine::byo;
 use ll_engine::streetmap::{self, Drawn, Map};
@@ -202,6 +202,7 @@ impl Settings for Place {
         let opts = byo::Opts {
             frame: byo::Frame::Border,
             bridge: drawn.bridge,
+            across: None,
         };
         let mut piece = byo::piece(&drawn.layers, assembly, opts)?.piece;
         if !self.title.is_empty()
@@ -279,32 +280,10 @@ impl App {
         }
     }
 
-    /// The window's body, all of it: what there's to choose on the left,
-    /// the map itself on the right.
+    /// The window's body: what there's to choose on the left, the map itself
+    /// on the right.
     pub(super) fn map_body(&mut self, ui: &mut Ui) {
-        let all = ui.max_rect();
-        let beside = (all.width() * 0.44).clamp(340.0, 392.0);
-        let (settings, picture) = all.split_left_right_at_x(all.left() + beside);
-        let c = colors(ui);
-        let ink = Stroke::new(1.0, theme::over(c.raised, c.line, 0.8));
-        ui.painter().vline(settings.right(), all.y_range(), ink);
-        ui.scope_builder(UiBuilder::new().max_rect(settings), |ui| {
-            ScrollArea::vertical()
-                .id_salt("map_settings")
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    // In line with the window's name and its button.
-                    let margin = Margin::symmetric(16, 12);
-                    Frame::new().inner_margin(margin).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        self.map_settings(ui);
-                    });
-                });
-        });
-        let picture = picture.with_min_x(picture.left() + 1.0);
-        ui.scope_builder(UiBuilder::new().max_rect(picture), |ui| {
-            self.map_picture(ui, picture);
-        });
+        self.halves(ui, Self::map_settings, Self::map_picture);
     }
 
     fn map_settings(&mut self, ui: &mut Ui) {
@@ -390,12 +369,11 @@ impl App {
     }
 
     /// The map, kept up with what's chosen; or how to come by one.
-    fn map_picture(&mut self, ui: &mut Ui, rect: Rect) {
+    fn map_picture(&mut self, ui: &mut Ui, (rect, enter): (Rect, bool)) {
         let ground = colors(ui).canvas;
         ui.painter().rect_filled(rect, 0.0, ground);
         let ctx = ui.ctx().clone();
         let (place, limits) = (self.place(), self.usual_limits());
-        let free = self.keys_free() && ui.memory(|m| m.focused().is_none());
         let asking = self.work.asking.is_some();
         let on_its_way = (self.map.moved + AT_REST).saturating_sub(io::now_ms());
         let p = (self.map.preview).get_or_insert_with(|| Preview::new(&ctx));
@@ -406,7 +384,7 @@ impl App {
         } else if !asking {
             p.follow(place.clone(), limits, &ctx);
         }
-        if free && ui.input(|i| i.key_pressed(Key::Enter)) {
+        if enter {
             p.want();
         }
         let n = p.piece().map_or(0, |p| p.0.doc.project.piece.layers.len());
@@ -417,7 +395,7 @@ impl App {
             return;
         };
         let gpu = (&mut self.preview_gpu, self.render_state.as_ref());
-        let seen = p.show(ui, gpu, (rect, ground), &tones, board);
+        let seen = p.show(ui, gpu, (rect, ground), &tones, board, None);
         // The file of the map that's asked for has been read.
         let known = p.newest().filter(|of| of.also.path == place.path);
         let mut look = None;
@@ -734,6 +712,39 @@ mod tests {
         h.state_mut().map.preview.as_mut().unwrap().want();
         until(&mut h, "the piece", |a| a.screen == Screen::Editor);
         assert_eq!(h.state().doc.project.name, "Street map");
+    }
+
+    /// Enter in a box ends what's typed there; the next one makes the map.
+    #[test]
+    fn enter_in_a_box_only_ends_what_was_typed() {
+        use egui::{Event, Key, Role};
+        let mut h = window("enter.osm", 500.0);
+        // (Asked for, it would open as soon as it's made.)
+        let still_there = |h: &mut testing::Window| {
+            h.run_steps(1);
+            until(h, "the map", |a| {
+                a.map.preview.as_ref().is_none_or(Preview::settled)
+            });
+            h.run_steps(2);
+            assert_eq!(h.state().windows.top(), Some(Window::StreetMap));
+        };
+        h.get_by_role_and_label(Role::SpinButton, "Reaches").click();
+        h.run_steps(2);
+        h.event(Event::Text("450".to_owned()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        still_there(&mut h);
+        assert!((h.state().map.radius - 450.0).abs() < 1e-6);
+        h.get_by_role_and_label(Role::TextInput, "Title").click();
+        h.run_steps(2);
+        h.event(Event::Text("Gridton".to_owned()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        still_there(&mut h);
+        assert_eq!(h.state().map.title, "Gridton");
+        h.key_press(Key::Enter);
+        until(&mut h, "the piece", |a| a.screen == Screen::Editor);
+        assert_eq!(h.state().doc.project.name, "Street map: Gridton");
     }
 
     /// Another setting doesn't read the file again, nor another title draw

@@ -687,8 +687,10 @@ impl App {
                 return;
             }
             Some(window::Window::Import) => {
-                for p in dropped.iter().filter(|p| is(p, &["svg"])) {
-                    self.import.add(&p.display().to_string());
+                let drawings = dropped.iter().filter(|p| is(p, &["svg"]));
+                let drawings: Vec<String> = drawings.map(|p| p.display().to_string()).collect();
+                if !drawings.is_empty() {
+                    self.import.take(drawings);
                 }
                 return;
             }
@@ -1565,6 +1567,9 @@ impl eframe::App for App {
         if !self.windows.holds(window::Window::StreetMap) {
             self.map.preview = None;
         }
+        if !self.windows.holds(window::Window::Import) {
+            self.import.preview = None;
+        }
         if !self.recovery_dialog() {
             self.first_run();
         }
@@ -1929,37 +1934,6 @@ mod tests {
             h.query_by_label("Accept all notes").is_none(),
             "every note is accepted"
         );
-    }
-
-    #[test]
-    fn the_import_window_makes_a_piece_from_a_drawing() {
-        // Two Inkscape layers: a 120 mm disc with a hole, and a ring on it.
-        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="120mm" height="120mm" viewBox="0 0 120 120"><g inkscape:groupmode="layer" inkscape:label="Back"><circle cx="60" cy="60" r="60"/><circle cx="60" cy="60" r="20"/></g><g inkscape:groupmode="layer" inkscape:label="Front"><circle cx="60" cy="60" r="60"/><circle cx="60" cy="60" r="45"/></g></svg>"##;
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/test-import");
-        let path = io::write_bytes(dir, "two.svg", svg.as_bytes()).unwrap();
-        let mut h = Harness::builder()
-            .with_size(Vec2::new(1440.0, 900.0))
-            .build_eframe(|cc| App::new(&cc.egui_ctx));
-        h.run_steps(2);
-        h.get_by_label("Import layers").click_accesskit();
-        h.run_steps(2);
-        h.state_mut().import.add(&path);
-        h.run_steps(3);
-        assert!(
-            h.query_by_label_contains("2 layers, 120 × 120 mm")
-                .is_some()
-        );
-        let _ = h.get_by_label("1. Back");
-        h.get_by_label("Make the piece").click();
-        h.run_steps(3);
-        let app = h.state();
-        assert_eq!(app.screen, Screen::Editor);
-        assert!(app.windows.top().is_none());
-        let piece = &app.doc.project.piece;
-        assert_eq!(piece.layers.len(), 2);
-        // True size, less the curve flattening (within 0.01 mm).
-        let (w, h) = piece.outline.size();
-        assert!((119_990..=120_000).contains(&w) && (119_990..=120_000).contains(&h));
     }
 
     #[test]

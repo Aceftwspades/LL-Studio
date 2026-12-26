@@ -2,8 +2,9 @@
 //! piece drawn in another program, read from SVG at their true size.
 //!
 //! - **Units:** the file's width and height (mm, cm, in, pt, px) over its
-//!   viewBox; px and unitless at 96 per inch, or 72 for Illustrator files
-//!   ([`Dpi`]). Every transform, nested group and `<use>` applies.
+//!   viewBox; px and unitless at 96 per inch, or 72 in Illustrator's files
+//!   and 90 in an old Inkscape's ([`Dpi`]). Every transform, nested group
+//!   and `<use>` applies.
 //! - **Shapes:** `path` (every command; curves flattened within 0.01 mm),
 //!   `polygon`, `polyline`, `line`, `rect`, `circle`, `ellipse`. Text and
 //!   images are reported and left out. A clip path of one convex shape (a
@@ -15,12 +16,15 @@
 //!   piece whose ends meet within [`SNAP`], or pieces that chain end to end
 //!   within it, close into rings; anything left open is reported.
 //! - **Layers:** Inkscape layers (`inkscape:groupmode="layer"`) by their
-//!   labels; else each top-level group (Illustrator's layers); else the
-//!   whole file is one layer, unless its outer cut lines are two or more
+//!   labels; else each top-level group (Illustrator's layers), or each named
+//!   one in a group that holds the whole drawing; else the whole file is one
+//!   layer, unless its outer cut lines are two or more
 //!   matching outlines apart from each other: then they're layers laid out
 //!   side by side, a layer each (with what's inside it), in reading order
 //!   (the top left one at the back), lined up by their outlines' boxes.
 //!   [`read_files`] takes one file per layer.
+//! - **Hidden** parts are left out and told of, as are shapes with neither a
+//!   fill nor a line; a hidden layer is read and marked as such.
 //! - **Solid and hole** come from nesting: within a layer the rings are
 //!   read even–odd (the outline solid, a hole in it, an island in the
 //!   hole…), whatever the file's fill says, as a laser's cut lines mean.
@@ -28,7 +32,8 @@
 //! Coordinates stay the drawing's (y down, µm), so layers drawn on one page
 //! stay registered.
 
-use crate::svg_import::{ID, P, Tf, apply, attr, mul, numbers, path_ex, transform};
+use crate::svg_doc::{Drawing, Page, Paint, Under, lines, page};
+use crate::svg_import::{P, apply, numbers};
 use ll_model::words::count;
 use roxmltree::{Document, Node};
 
@@ -37,23 +42,94 @@ pub const SNAP: f64 = 0.2;
 /// Curves are flattened within this, mm.
 const TOL: f64 = 0.01;
 const INKSCAPE: &str = "http://www.inkscape.org/namespaces/inkscape";
+/// Affinity Designer's.
+const SERIF: &str = "http://www.serif.com/";
 
-/// How many px make an inch in a file whose size is in px or unitless.
+/// How large a px is, in a file whose size is in px or that has none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Dpi {
-    /// 96: Inkscape, browsers, the SVG standard.
+    /// 96 to the inch: the SVG standard, browsers and Inkscape.
     #[default]
     Css,
-    /// 72: Adobe Illustrator's px.
+    /// 90: Inkscape before 0.92 (2017).
+    OldInkscape,
+    /// 72: Adobe Illustrator, whose px are points.
     Illustrator,
 }
 
 impl Dpi {
-    fn mm_per_px(self) -> f64 {
+    /// All of them, the smallest px first.
+    pub const ALL: [Self; 3] = [Self::Css, Self::OldInkscape, Self::Illustrator];
+
+    /// How many px make an inch.
+    pub const fn per_inch(self) -> u32 {
         match self {
-            Self::Css => 25.4 / 96.0,
-            Self::Illustrator => 25.4 / 72.0,
+            Self::Css => 96,
+            Self::OldInkscape => 90,
+            Self::Illustrator => 72,
         }
+    }
+
+    fn mm_per_px(self) -> f64 {
+        25.4 / f64::from(self.per_inch())
+    }
+
+    /// What a px is in `d`, by the program that wrote it last.
+    fn of(d: &Drawing<'_, '_>) -> Self {
+        let root = d.doc.root_element();
+        if let Some(version) = root.attribute((INKSCAPE, "version")) {
+            let old = numbers(version).first().is_some_and(|v| *v < 0.92);
+            return if old { Self::OldInkscape } else { Self::Css };
+        }
+        // Its two ways to write a file: one says so in a comment, the other
+        // keeps its layers' names in `data-name`.
+        let says = |c: Node<'_, '_>| {
+            c.is_comment() && c.text().is_some_and(|t| t.contains("Adobe Illustrator"))
+        };
+        let names = |n: Node<'_, '_>| n.attribute("data-name").is_some();
+        if d.doc.descendants().any(says) || names(root) || root.children().any(names) {
+            return Self::Illustrator;
+        }
+        Self::Css
+    }
+}
+
+/// How a drawing is read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct How {
+    /// How large a px is; none: what it is in the program that wrote the
+    /// file.
+    pub dpi: Option<Dpi>,
+    /// How many times larger it will be made: its curves are read that much
+    /// finer.
+    pub larger: f64,
+}
+
+impl Default for How {
+    fn default() -> Self {
+        Self {
+            dpi: None,
+            larger: 1.0,
+        }
+    }
+}
+
+/// How many times finer to read the curves of a drawing `own` µm wide that's
+/// made `across`: doubled as often as it takes, so that a size that's only a
+/// little different doesn't have it read anew.
+pub fn finer(own: i32, across: i32) -> f64 {
+    let mut k = 1;
+    while k < 64 && i64::from(own.max(1)) * i64::from(k) < i64::from(across) {
+        k *= 2;
+    }
+    f64::from(k)
+}
+
+impl How {
+    /// How large the units of `d` are, and a px in it.
+    fn page(self, d: &Drawing<'_, '_>) -> (Page, Dpi) {
+        let dpi = self.dpi.unwrap_or_else(|| Dpi::of(d));
+        (page(&d.doc.root_element(), dpi.mm_per_px()), dpi)
     }
 }
 
@@ -71,6 +147,8 @@ pub struct LayerIn {
     /// Cuts drawn twice (or more), kept once: read even–odd, a line drawn
     /// twice would cancel itself out.
     pub doubles: usize,
+    /// It's hidden in the drawing.
+    pub hidden: bool,
 }
 
 /// What a file gave.
@@ -81,6 +159,8 @@ pub struct Layers {
     pub layers: Vec<LayerIn>,
     /// What was left out or assumed, in words.
     pub notes: Vec<String>,
+    /// How large a px was taken to be, if the drawing's size goes by that.
+    pub px: Option<Dpi>,
 }
 
 /// Why a file couldn't be used.
@@ -110,6 +190,22 @@ struct Found {
     clips: usize,
     /// Clip paths applied.
     clipped: usize,
+    /// Hidden parts.
+    hidden: usize,
+    /// Shapes with neither a fill nor a line.
+    bare: usize,
+}
+
+impl Found {
+    /// Adds how many things `other` left out.
+    fn count_in(&mut self, other: &Self) {
+        self.text += other.text;
+        self.images += other.images;
+        self.clips += other.clips;
+        self.clipped += other.clipped;
+        self.hidden += other.hidden;
+        self.bare += other.bare;
+    }
 }
 
 /// Whether ring `r` (closed, 3 points or more) is convex, and if so the
@@ -210,27 +306,24 @@ fn clip_line(l: &[P], clip: &[P], turn: f64) -> Vec<Vec<P>> {
     runs
 }
 
-/// The one convex ring of the clip path `url(#id)` on an element whose
-/// user space is `m`, in drawing mm; `None` if it isn't that (a mask, a
-/// clip in bounding-box units, several shapes, a concave one).
-fn clip_of(doc: &Document<'_>, url: &str, m: Tf, scale: f64, depth: u32) -> Option<(Vec<P>, f64)> {
+/// The one convex ring of the clip path `url(#id)` on an element that
+/// stands `at`, in drawing mm; `None` if it isn't that (a mask, a clip in
+/// bounding-box units, several shapes, a concave one).
+fn clip_of(d: &Drawing<'_, '_>, url: &str, at: &Under, scale: f64) -> Option<(Vec<P>, f64)> {
     let id = url.trim().strip_prefix("url(")?.strip_suffix(')')?;
     let id = id
         .trim()
         .trim_matches(|c| c == '"' || c == '\'')
         .strip_prefix('#')?;
-    let c = doc
-        .descendants()
-        .find(|d| d.tag_name().name() == "clipPath" && d.attribute("id") == Some(id))?;
+    let c = d.by_id(id).filter(|c| c.tag_name().name() == "clipPath")?;
     if c.attribute("clipPathUnits") == Some("objectBoundingBox") {
         return None;
     }
-    let cm = c
-        .attribute("transform")
-        .map_or(m, |t| mul(&m, &transform(t)));
+    let paint = Paint::ANY;
+    let at = d.at(&c, &Under { paint, ..*at });
     let mut f = Found::default();
     for k in c.children().filter(Node::is_element) {
-        walk(doc, k, cm, scale, &mut f, depth + 1);
+        walk(d, k, &at, scale, &mut f);
     }
     let [one] = f.pieces.as_slice() else {
         return None;
@@ -245,23 +338,31 @@ fn clip_of(doc: &Document<'_>, url: &str, m: Tf, scale: f64, depth: u32) -> Opti
     convex(&r).map(|turn| (r, turn))
 }
 
-fn walk(doc: &Document<'_>, n: Node<'_, '_>, m: Tf, scale: f64, out: &mut Found, depth: u32) {
-    if depth > 64 {
+/// What's drawn under `n`, which stands under `over`, where it's shown.
+fn walk(d: &Drawing<'_, '_>, n: Node<'_, '_>, over: &Under, scale: f64, out: &mut Found) {
+    if d.hides(&n) {
+        out.hidden += 1;
+    } else {
+        within(d, n, over, scale, out);
+    }
+}
+
+/// [`walk`] for an element that may itself be hidden.
+fn within(d: &Drawing<'_, '_>, n: Node<'_, '_>, over: &Under, scale: f64, out: &mut Found) {
+    if over.depth > 64 {
         return; // a `use` loop
     }
-    let m = n
-        .attribute("transform")
-        .map_or(m, |t| mul(&m, &transform(t)));
-    if n.attribute("mask").is_some() {
+    let at = d.at(&n, over);
+    if d.cut_by(&n, "mask").is_some() {
         out.clips += 1;
     }
-    if let Some(url) = n.attribute("clip-path") {
-        if let Some((clip, turn)) = clip_of(doc, url, m, scale, depth) {
+    if let Some(url) = d.cut_by(&n, "clip-path") {
+        if let Some((clip, turn)) = clip_of(d, url, &at, scale) {
             // What's under the clip, cut to it: closed rings stay closed
             // (their part inside), open lines keep their runs inside.
             let mut under = Found::default();
-            body(doc, n, m, scale, &mut under, depth);
-            for p in under.pieces {
+            body(d, n, &at, scale, &mut under);
+            for p in &under.pieces {
                 if p.closed {
                     let r = clip_ring(&p.pts, &clip, turn);
                     if r.len() >= 3 {
@@ -279,92 +380,26 @@ fn walk(doc: &Document<'_>, n: Node<'_, '_>, m: Tf, scale: f64, out: &mut Found,
                     }
                 }
             }
-            out.text += under.text;
-            out.images += under.images;
-            out.clips += under.clips;
-            out.clipped += under.clipped + 1;
+            out.count_in(&under);
+            out.clipped += 1;
             return;
         }
         out.clips += 1;
     }
-    body(doc, n, m, scale, out, depth);
+    body(d, n, &at, scale, out);
 }
 
-/// An element's own shapes and its children's, its transform `m` applied.
-fn body(doc: &Document<'_>, n: Node<'_, '_>, m: Tf, scale: f64, out: &mut Found, depth: u32) {
-    let ell = |cx: f64, cy: f64, rx: f64, ry: f64| -> Vec<P> {
-        // Enough sides for the chord error to stay within TOL.
-        let r = rx.max(ry) * scale;
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "clamped"
-        )]
-        let k = (core::f64::consts::PI / libm::acos((1.0 - TOL / r.max(TOL)).clamp(-1.0, 1.0)))
-            .ceil()
-            .clamp(24.0, 4_096.0) as u32;
-        (0..k)
-            .map(|i| {
-                let a = core::f64::consts::TAU * f64::from(i) / f64::from(k);
-                (cx + rx * libm::cos(a), cy + ry * libm::sin(a))
-            })
-            .collect()
-    };
-    let shapes: Vec<(Vec<P>, bool)> = match n.tag_name().name() {
-        "path" => n
-            .attribute("d")
-            .map(|d| path_ex(d, Some(TOL / scale.max(1e-9))))
-            .unwrap_or_default(),
-        "polygon" | "polyline" => {
-            let v = numbers(n.attribute("points").unwrap_or(""));
-            vec![(
-                v.chunks_exact(2).map(|c| (c[0], c[1])).collect(),
-                n.tag_name().name() == "polygon",
-            )]
-        }
-        "line" => vec![(
-            vec![
-                (attr(&n, "x1"), attr(&n, "y1")),
-                (attr(&n, "x2"), attr(&n, "y2")),
-            ],
-            false,
-        )],
-        "rect" => {
-            let (x, y, w, h) = (
-                attr(&n, "x"),
-                attr(&n, "y"),
-                attr(&n, "width"),
-                attr(&n, "height"),
-            );
-            vec![(vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)], true)]
-        }
-        "circle" => {
-            let r = attr(&n, "r");
-            vec![(ell(attr(&n, "cx"), attr(&n, "cy"), r, r), true)]
-        }
-        "ellipse" => vec![(
-            ell(
-                attr(&n, "cx"),
-                attr(&n, "cy"),
-                attr(&n, "rx"),
-                attr(&n, "ry"),
-            ),
-            true,
-        )],
+/// The shapes of an element that stands `at`, and those of what's in it.
+fn body(d: &Drawing<'_, '_>, n: Node<'_, '_>, at: &Under, scale: f64, out: &mut Found) {
+    match n.tag_name().name() {
         "use" => {
-            let href = n
-                .attribute(("http://www.w3.org/1999/xlink", "href"))
-                .or_else(|| n.attribute("href"))
-                .and_then(|h| h.strip_prefix('#'));
-            if let Some(target) =
-                href.and_then(|id| doc.descendants().find(|d| d.attribute("id") == Some(id)))
-            {
-                let shifted = mul(&m, &[1.0, 0.0, 0.0, 1.0, attr(&n, "x"), attr(&n, "y")]);
-                walk(doc, target, shifted, scale, out, depth + 1);
+            let (all, there) = d.used(&n, at);
+            for t in all {
+                walk(d, t, &there, scale, out);
             }
             return;
         }
-        "text" => {
+        "text" | "flowRoot" => {
             out.text += 1;
             return;
         }
@@ -375,51 +410,123 @@ fn body(doc: &Document<'_>, n: Node<'_, '_>, m: Tf, scale: f64, out: &mut Found,
         "defs" | "clipPath" | "mask" | "symbol" | "pattern" | "metadata" | "title" | "desc" => {
             return;
         }
-        _ => Vec::new(),
-    };
-    for (pts, closed) in shapes {
+        _ => {}
+    }
+    let mut own = lines(&n, Some(TOL / scale.max(1e-9)));
+    if !own.is_empty() && !at.paint.shows() {
+        out.bare += 1;
+        own.clear();
+    }
+    for (pts, closed) in own {
         if pts.len() >= 2 {
             out.pieces.push(Piece {
-                pts: pts.into_iter().map(|p| apply(&m, p)).collect(),
+                pts: pts.into_iter().map(|p| apply(&at.m, p)).collect(),
                 closed,
             });
         }
     }
     for c in n.children().filter(Node::is_element) {
-        walk(doc, c, m, scale, out, depth + 1);
+        walk(d, c, at, scale, out);
     }
 }
 
-/// The root's transform to mm, and how many mm a user unit is.
-fn root_transform(root: Node<'_, '_>, dpi: Dpi) -> (Tf, f64) {
-    let px = dpi.mm_per_px();
-    let unit = |v: &str| -> Option<f64> {
-        let n = numbers(v).first().copied()?;
-        let v = v.trim();
-        Some(if v.ends_with("mm") {
-            n
-        } else if v.ends_with("cm") {
-            n * 10.0
-        } else if v.ends_with("in") {
-            n * 25.4
-        } else if v.ends_with("pt") {
-            n * 25.4 / 72.0
-        } else {
-            n * px
-        })
+/// Elements that draw something, or hold some that do.
+const DRAWS: [&str; 15] = [
+    "a", "circle", "ellipse", "flowRoot", "g", "image", "line", "path", "polygon", "polyline",
+    "rect", "svg", "switch", "text", "use",
+];
+
+/// The groups that are the drawing's layers, what's beside them, and what
+/// they all stand under.
+type Groups<'a, 'i> = (Vec<Node<'a, 'i>>, Vec<Node<'a, 'i>>, Under);
+
+/// More groups than a piece has layers: without names, they're no layers.
+const MANY: usize = 12;
+
+/// The drawing's layers, if it has any: Inkscape's; else its groups, if
+/// there are two or more, up to [`MANY`]; else, where one group holds the
+/// whole drawing (Illustrator and Affinity Designer write such), the groups
+/// in that if they have names. (The parts of a motif have none.)
+fn groups<'a, 'i>(d: &Drawing<'a, 'i>, over: Under) -> Option<Groups<'a, 'i>> {
+    let is_layer = |n: &Node<'_, '_>| {
+        n.tag_name().name() == "g" && n.attribute((INKSCAPE, "groupmode")) == Some("layer")
     };
-    let vb: Vec<f64> = root.attribute("viewBox").map(numbers).unwrap_or_default();
-    if vb.len() == 4 && vb[2] > 0.0 && vb[3] > 0.0 {
-        let w = root.attribute("width").and_then(unit).unwrap_or(vb[2] * px);
-        let h = root
-            .attribute("height")
-            .and_then(unit)
-            .unwrap_or(vb[3] * px);
-        let (sx, sy) = (w / vb[2], h / vb[3]);
-        ([sx, 0.0, 0.0, sy, -vb[0] * sx, -vb[1] * sy], sx.max(sy))
-    } else {
-        ([px, 0.0, 0.0, px, 0.0, 0.0], px)
+    let (mut top, mut over) = (d.doc.root_element(), over);
+    for depth in 0..16 {
+        let all = top.children().filter(Node::is_element);
+        let all: Vec<Node<'_, '_>> = all
+            .filter(|n| DRAWS.contains(&n.tag_name().name()))
+            .collect();
+        let inkscape = all.iter().any(is_layer);
+        let (groups, loose): (Vec<_>, Vec<_>) = all.into_iter().partition(|n| {
+            if inkscape {
+                is_layer(n)
+            } else {
+                n.tag_name().name() == "g"
+            }
+        });
+        let named = groups.iter().all(|g| label(g).is_some());
+        let are = if depth == 0 {
+            named || groups.len() <= MANY
+        } else {
+            named && loose.is_empty()
+        };
+        if inkscape || groups.len() >= 2 && are {
+            return Some((groups, loose, over));
+        }
+        let mut both = groups.iter().chain(&loose);
+        let (Some(only), None) = (both.next(), both.next()) else {
+            return None;
+        };
+        let holds = matches!(only.tag_name().name(), "g" | "a" | "svg" | "switch");
+        let cut = ["clip-path", "mask"]
+            .iter()
+            .any(|k| d.cut_by(only, k).is_some());
+        if !holds || cut || d.hides(only) {
+            return None;
+        }
+        over = d.at(only, &over);
+        top = *only;
     }
+    None
+}
+
+/// What the maker of the drawing called a group: a layer's name, or an id
+/// that isn't one the program made up.
+fn label(g: &Node<'_, '_>) -> Option<String> {
+    let own = g
+        .attribute((INKSCAPE, "label"))
+        .or_else(|| g.attribute((SERIF, "id")))
+        .or_else(|| g.attribute("data-name"));
+    if let Some(name) = own.map(str::trim).filter(|n| !n.is_empty()) {
+        return Some(name.to_owned());
+    }
+    let name = as_typed(g.attribute("id")?);
+    let word = name.trim_end_matches(|c: char| c.is_ascii_digit() || matches!(c, '-' | ' '));
+    let made_up = ["g", "group", "path", "vector", "svgid", "surface"];
+    let own = !name.is_empty() && !made_up.contains(&word.to_ascii_lowercase().as_str());
+    own.then_some(name)
+}
+
+/// An id as the name it was made from: Illustrator writes a space as `_` and
+/// other signs by their number, `_x5F_`.
+fn as_typed(id: &str) -> String {
+    let code = |after: &str| -> Option<(char, usize)> {
+        let (hex, _) = after.strip_prefix('x')?.split_once('_')?;
+        let upper = |b: u8| b.is_ascii_digit() || (b'A'..=b'F').contains(&b);
+        let sign = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)?;
+        let is = (2..=4).contains(&hex.len()) && hex.bytes().all(upper) && !sign.is_control();
+        is.then_some((sign, hex.len() + 2))
+    };
+    let (mut name, mut rest) = (String::new(), id);
+    while let Some((before, after)) = rest.split_once('_') {
+        name.push_str(before);
+        let (sign, long) = code(after).unwrap_or((' ', 0));
+        name.push(sign);
+        rest = &after[long..];
+    }
+    name.push_str(rest);
+    name.trim().to_owned()
 }
 
 /// Open pieces chained end to end into rings where their ends meet within
@@ -469,9 +576,19 @@ fn doubles_note(name: &str, n: usize) -> String {
     format!("{name}: {n} drawn twice, kept once (the laser would cut them twice)")
 }
 
-/// What was said about clips.
+/// What's said about clips and what's hidden.
 fn clip_notes(name: &str, f: &Found) -> Vec<String> {
     let mut notes = Vec::new();
+    if f.hidden > 0 {
+        let n = count(f.hidden, "hidden part");
+        notes.push(format!("{name}: {n} left out"));
+    }
+    if f.bare > 0 {
+        let n = count(f.bare, "shape");
+        notes.push(format!(
+            "{name}: {n} left out: no fill and no line, so nothing to see"
+        ));
+    }
     if f.clipped > 0 {
         notes.push(format!(
             "{name}: {} applied: what's under is cut to it",
@@ -525,6 +642,7 @@ fn layer(name: String, pieces: Vec<Piece>) -> LayerIn {
         closed,
         open: left,
         doubles,
+        hidden: false,
     }
 }
 
@@ -694,59 +812,60 @@ fn side_by_side(l: &LayerIn) -> Option<Vec<LayerIn>> {
                     closed: if k == 0 { l.closed } else { 0 },
                     open: if k == 0 { l.open } else { 0 },
                     doubles: if k == 0 { l.doubles } else { 0 },
+                    hidden: false,
                 }
             })
             .collect(),
     )
 }
 
-/// The layers in one SVG file: its Inkscape layers, else its top-level
-/// groups, else the whole file as one layer named `name`, unless it's
-/// matching outlines laid out side by side (a layer each, see
-/// `side_by_side`).
+/// The layers in one SVG file: its Inkscape layers, else its groups (at the
+/// top, or named ones in the one group there), else the whole file as one
+/// layer named `name`, unless it's matching outlines laid out side by side
+/// (a layer each, see `side_by_side`).
 ///
 /// # Errors
 /// Not XML, or no ring in any layer.
-pub fn read(text: &str, name: &str, dpi: Dpi) -> Result<Layers, LayersError> {
+pub fn read(text: &str, name: &str, how: How) -> Result<Layers, LayersError> {
     let doc = Document::parse(text).map_err(|e| LayersError::Xml(e.to_string()))?;
-    let root = doc.root_element();
-    let (m, scale) = root_transform(root, dpi);
-    let tops: Vec<Node<'_, '_>> = root.children().filter(Node::is_element).collect();
-    let is_layer = |n: &Node<'_, '_>| {
-        n.tag_name().name() == "g" && n.attribute((INKSCAPE, "groupmode")) == Some("layer")
-    };
-    let groups: Vec<&Node<'_, '_>> = if tops.iter().any(is_layer) {
-        tops.iter().filter(|n| is_layer(n)).collect()
-    } else {
-        let gs: Vec<&Node<'_, '_>> = tops.iter().filter(|n| n.tag_name().name() == "g").collect();
-        if gs.len() >= 2 { gs } else { Vec::new() }
-    };
+    let d = Drawing::of(&doc);
+    let (page, dpi) = how.page(&d);
+    let unit = page.unit * how.larger;
     let mut found_all = Found::default();
     let mut layers = Vec::new();
-    if groups.is_empty() {
-        for c in &tops {
-            walk(&doc, *c, m, scale, &mut found_all, 0);
-        }
-        layers.push(layer(
-            name.to_owned(),
-            std::mem::take(&mut found_all.pieces),
-        ));
-    } else {
+    let mut notes = Vec::new();
+    let top = d.top(page.to_mm);
+    let groups = groups(&d, top);
+    if let Some((groups, loose, over)) = &groups {
         for (k, g) in groups.iter().enumerate() {
             let mut f = Found::default();
-            walk(&doc, **g, m, scale, &mut f, 0);
-            let label = g
-                .attribute((INKSCAPE, "label"))
-                .or_else(|| g.attribute("id"))
-                .map_or_else(|| format!("{name} {}", k + 1), str::to_owned);
-            layers.push(layer(label, f.pieces));
-            found_all.text += f.text;
-            found_all.images += f.images;
-            found_all.clips += f.clips;
-            found_all.clipped += f.clipped;
+            within(&d, *g, over, unit, &mut f);
+            let label = label(g).unwrap_or_else(|| format!("{name} {}", k + 1));
+            found_all.count_in(&f);
+            layers.push(LayerIn {
+                hidden: d.hides(g),
+                ..layer(label, f.pieces)
+            });
         }
+        let mut beside = Found::default();
+        for n in loose {
+            walk(&d, *n, over, unit, &mut beside);
+        }
+        if !beside.pieces.is_empty() {
+            let n = count(beside.pieces.len(), "shape");
+            notes.push(format!("{name}: {n} left out, not in any of the layers"));
+        }
+        // With all of them hidden, it isn't to say which to leave out.
+        if layers.iter().all(|l| l.hidden) {
+            layers.iter_mut().for_each(|l| l.hidden = false);
+        }
+    } else {
+        for c in doc.root_element().children().filter(Node::is_element) {
+            walk(&d, c, &top, unit, &mut found_all);
+        }
+        let pieces = std::mem::take(&mut found_all.pieces);
+        layers.push(layer(name.to_owned(), pieces));
     }
-    let mut notes = Vec::new();
     if found_all.text > 0 {
         notes.push(format!(
             "{name}: {} left out: turn text into paths to cut it",
@@ -777,7 +896,7 @@ pub fn read(text: &str, name: &str, dpi: Dpi) -> Result<Layers, LayersError> {
             ));
         }
     }
-    if groups.is_empty()
+    if groups.is_none()
         && let [one] = layers.as_slice()
         && let Some(split) = side_by_side(one)
     {
@@ -791,7 +910,8 @@ pub fn read(text: &str, name: &str, dpi: Dpi) -> Result<Layers, LayersError> {
     if layers.is_empty() {
         return Err(LayersError::Empty);
     }
-    Ok(Layers { layers, notes })
+    let px = page.by_px.then_some(dpi);
+    Ok(Layers { layers, notes, px })
 }
 
 /// One layer per file, in the order given (back first): each file's shapes
@@ -799,18 +919,22 @@ pub fn read(text: &str, name: &str, dpi: Dpi) -> Result<Layers, LayersError> {
 ///
 /// # Errors
 /// As [`read`], for any file.
-pub fn read_files(files: &[(&str, &str)], dpi: Dpi) -> Result<Layers, LayersError> {
+pub fn read_files(files: &[(&str, &str)], how: How) -> Result<Layers, LayersError> {
     let mut out = Layers {
         layers: Vec::new(),
         notes: Vec::new(),
+        px: None,
     };
     for (name, text) in files {
         let doc = Document::parse(text).map_err(|e| LayersError::Xml(e.to_string()))?;
-        let root = doc.root_element();
-        let (m, scale) = root_transform(root, dpi);
+        let d = Drawing::of(&doc);
+        let (page, dpi) = how.page(&d);
+        let unit = page.unit * how.larger;
+        out.px = out.px.or(page.by_px.then_some(dpi));
         let mut f = Found::default();
-        for c in root.children().filter(Node::is_element) {
-            walk(&doc, c, m, scale, &mut f, 0);
+        let top = d.top(page.to_mm);
+        for c in doc.root_element().children().filter(Node::is_element) {
+            walk(&d, c, &top, unit, &mut f);
         }
         if f.text > 0 {
             out.notes.push(format!(
@@ -842,13 +966,19 @@ pub fn read_files(files: &[(&str, &str)], dpi: Dpi) -> Result<Layers, LayersErro
         }
         out.layers.push(l);
     }
-    let _ = ID;
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn in_px(dpi: Dpi) -> How {
+        How {
+            dpi: Some(dpi),
+            ..How::default()
+        }
+    }
 
     #[test]
     fn inkscape_layers_in_mm_with_their_labels() {
@@ -860,7 +990,7 @@ mod tests {
           </g>
           <text x="0" y="0">hi</text>
         </svg>"#;
-        let l = read(svg, "piece", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        let l = read(svg, "piece", How::default()).unwrap_or_else(|e| unreachable!("{e}"));
         let names: Vec<&str> = l.layers.iter().map(|x| x.name.as_str()).collect();
         assert_eq!(names, ["Back", "Front"]);
         assert_eq!(
@@ -894,7 +1024,7 @@ mod tests {
           <rect x="10" y="100" width="50" height="50"/><rect x="15" y="105" width="40" height="40"/>
           <circle cx="35" cy="125" r="5"/>
         </svg>"#;
-        let l = read(svg, "sheet", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        let l = read(svg, "sheet", How::default()).unwrap_or_else(|e| unreachable!("{e}"));
         let names: Vec<&str> = l.layers.iter().map(|x| x.name.as_str()).collect();
         assert_eq!(names, ["sheet 1", "sheet 2", "sheet 3"]);
         assert!(
@@ -917,12 +1047,15 @@ mod tests {
         let odd = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200">
           <rect x="10" y="10" width="50" height="50"/><rect x="100" y="10" width="60" height="50"/>
         </svg>"#;
-        let l = read(odd, "two", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        let l = read(odd, "two", How::default()).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(l.layers.len(), 1);
         let one = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200">
           <rect x="10" y="10" width="50" height="50"/><rect x="20" y="20" width="10" height="10"/>
         </svg>"#;
-        assert_eq!(read(one, "one", Dpi::Css).map(|l| l.layers.len()), Ok(1));
+        assert_eq!(
+            read(one, "one", How::default()).map(|l| l.layers.len()),
+            Ok(1)
+        );
     }
 
     #[test]
@@ -937,7 +1070,7 @@ mod tests {
           <path d="M 0 0 H 100 V 100 H 0 Z"/>
           <polygon points="20,20 80,20 20,80"/>
         </svg>"#;
-        let l = read(svg, "twice", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        let l = read(svg, "twice", How::default()).unwrap_or_else(|e| unreachable!("{e}"));
         let x = &l.layers[0];
         // The triangle shares the window's box and two sides, but not its
         // area: it stays.
@@ -966,7 +1099,7 @@ mod tests {
           <rect x="150" y="150" width="20" height="20" clip-path="url(#ell)"/>
           <rect x="150" y="10" width="20" height="20" mask="url(#m)"/>
         </svg>"#;
-        let l = read(svg, "crop", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        let l = read(svg, "crop", How::default()).unwrap_or_else(|e| unreachable!("{e}"));
         let x = &l.layers[0];
         let boxes: Vec<_> = x.rings.iter().map(|r| bbox(r)).collect();
         assert!(
@@ -1019,7 +1152,7 @@ mod tests {
           <path d="M 0 50 L 0 0.05"/>
           <line x1="70" y1="70" x2="90" y2="90"/>
         </svg>"#;
-        let l = read(svg, "cuts", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        let l = read(svg, "cuts", How::default()).unwrap_or_else(|e| unreachable!("{e}"));
         let x = &l.layers[0];
         assert_eq!(x.rings.len(), 1);
         assert_eq!(x.rings[0].len(), 4);
@@ -1040,14 +1173,166 @@ mod tests {
           <g id="Layer_1"><use xlink:href="#sq"/></g>
           <g id="Layer_2"><use xlink:href="#sq" x="0" y="0" transform="scale(0.5)"/></g>
         </svg>"##;
-        let css = read(svg, "f", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        let css = read(svg, "f", How::default()).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(css.layers.len(), 2);
-        assert_eq!(css.layers[0].name, "Layer_1");
+        assert_eq!(css.layers[0].name, "Layer 1");
+        assert_eq!(css.px, Some(Dpi::Css));
         // 96 px at 96 per inch: 25.4 mm.
         assert_eq!(css.layers[0].rings[0][2], (25_400, 25_400));
         assert_eq!(css.layers[1].rings[0][2], (12_700, 12_700));
-        let ai = read(svg, "f", Dpi::Illustrator).unwrap_or_else(|e| unreachable!("{e}"));
+        let ai = read(svg, "f", in_px(Dpi::Illustrator)).unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(ai.layers[0].rings[0][2], (33_867, 33_867));
+    }
+
+    /// How wide a square of 72 units comes out (µm), and whether that goes by
+    /// a px.
+    fn wide(before: &str, attrs: &str) -> (i32, Option<Dpi>) {
+        let ink = "http://www.inkscape.org/namespaces/inkscape";
+        let svg = format!(
+            r#"{before}<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="{ink}" viewBox="0 0 72 72" {attrs}><rect width="72" height="72"/></svg>"#
+        );
+        let l = read(&svg, "f", How::default()).unwrap_or_else(|e| unreachable!("{e}"));
+        let b = bbox(&l.layers[0].rings[0]);
+        (b.2 - b.0, l.px)
+    }
+
+    #[test]
+    fn a_px_is_what_it_is_in_the_program_that_wrote_the_file() {
+        let ai = "<!-- Generator: Adobe Illustrator 23.0.3, SVG Export Plug-In . SVG Version: 6.00 Build 0)  -->";
+        assert_eq!(wide("", ""), (19_050, Some(Dpi::Css)));
+        assert_eq!(wide(ai, ""), (25_400, Some(Dpi::Illustrator)));
+        assert_eq!(
+            wide(ai, r#"width="72px" height="72px""#),
+            (25_400, Some(Dpi::Illustrator))
+        );
+        // Its other way to write a file.
+        assert_eq!(
+            wide("", r#"id="Layer_1" data-name="Layer 1""#),
+            (25_400, Some(Dpi::Illustrator))
+        );
+        // Opened and saved in Inkscape since.
+        let new = r#"inkscape:version="1.2.1 (9c6d41e410, 2022-07-14)""#;
+        assert_eq!(wide(ai, new), (19_050, Some(Dpi::Css)));
+        let old = r#"inkscape:version="0.48.4 r9939""#;
+        assert_eq!(wide("", old), (20_320, Some(Dpi::OldInkscape)));
+        // A size of its own goes before all that.
+        assert_eq!(wide(ai, r#"width="100mm" height="100mm""#), (100_000, None));
+        // An option goes before what the file says.
+        let svg = format!(
+            r#"{ai}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96"/></svg>"#
+        );
+        let l = read(&svg, "f", in_px(Dpi::Css)).unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(l.layers[0].rings[0][2], (25_400, 25_400));
+    }
+
+    /// Each layer's name and how many cuts it has, a hidden one's in
+    /// brackets; and the notes.
+    fn layers_of(inner: &str) -> (String, Vec<String>) {
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" xmlns:serif="http://www.serif.com/" width="100mm" height="100mm" viewBox="0 0 100 100"><style>.st0{{display:none;}}</style><defs><rect id="r" width="90" height="90"/></defs>{inner}</svg>"##
+        );
+        let l = read(&svg, "file", How::default()).unwrap_or_else(|e| unreachable!("{e}"));
+        let names = l.layers.iter().map(|l| {
+            let is = format!("{} {}", l.name, l.rings.len());
+            if l.hidden { format!("({is})") } else { is }
+        });
+        (names.collect::<Vec<_>>().join(", "), l.notes)
+    }
+
+    #[test]
+    fn the_layers_are_the_groups_their_maker_named() {
+        let u = r##"<use href="#r"/>"##;
+        let c = r#"<circle cx="50" cy="50" r="20"/>"#;
+        // Side by side at the top: layers, named or not.
+        let (is, _) = layers_of(&format!(
+            r#"<g id="Back_x5F_plate">{u}{c}</g><g id="g1234">{u}</g><g>{u}</g>"#
+        ));
+        assert_eq!(is, "Back_plate 2, file 2 1, file 3 1");
+        // As Illustrator and Affinity Designer write them: one group round
+        // them all, with a transform of its own.
+        let (is, _) = layers_of(&format!(
+            r#"<title>x</title><g transform="translate(5 5)"><g id="Layer_1">{u}</g><g id="Layer_2" data-name="The front">{u}{c}</g></g>"#
+        ));
+        assert_eq!(is, "Layer 1 1, The front 2");
+        let (is, _) = layers_of(&format!(
+            r#"<switch><foreignObject width="1" height="1"/><g><g id="Artboard1" serif:id="Artboard 1"><g id="Back1" serif:id="Back">{u}</g><g id="Front">{u}</g></g></g></switch>"#
+        ));
+        assert_eq!(is, "Back 1, Front 1");
+        // The parts of a motif aren't layers.
+        let (is, _) = layers_of(&format!(
+            r#"<g id="petals"><g id="g12">{u}</g><g id="g14">{c}</g></g>"#
+        ));
+        assert_eq!(is, "file 2");
+        let (is, _) = layers_of(&format!(
+            r#"<g id="all">{u}<g id="Eye">{c}</g><g id="Ear">{c}</g></g>"#
+        ));
+        assert_eq!(is, "file 2");
+        // Nor are a great many groups without names.
+        let many = |id: &str| -> String {
+            let each = |k| {
+                let (x, r) = (6 * k, 1.0 + 0.1 * f64::from(k));
+                format!(r#"<g {id}{k}"><circle cx="{x}" cy="50" r="{r}"/></g>"#)
+            };
+            (1..=13).map(each).collect()
+        };
+        assert_eq!(layers_of(&many("id=\"g1")).0, "file 13");
+        let named = layers_of(&many("id=\"Ply ")).0;
+        assert_eq!(named.matches(", ").count(), 12);
+        // Inkscape's layers go before any other group, and what's in none of
+        // them is told of.
+        let (is, notes) = layers_of(&format!(
+            r#"<g inkscape:groupmode="layer" inkscape:label="Only one">{u}</g><g>{c}</g>"#
+        ));
+        assert_eq!(is, "Only one 1");
+        assert_eq!(notes, ["file: 1 shape left out, not in any of the layers"]);
+    }
+
+    #[test]
+    fn hidden_layers_are_marked_and_hidden_parts_left_out() {
+        let u = r##"<use href="#r"/>"##;
+        let c = r#"<circle cx="50" cy="50" r="20" class="st0"/>"#;
+        let (is, notes) = layers_of(&format!(
+            r#"<g id="Guides" class="st0">{u}</g><g id="Back" style="display:inline">{u}{c}</g>"#
+        ));
+        assert_eq!(is, "(Guides 1), Back 1");
+        assert_eq!(notes, ["file: 1 hidden part left out"]);
+        // With nothing shown there's no telling which are wanted.
+        let (is, _) = layers_of(&format!(
+            r#"<g id="A" display="none">{u}</g><g id="B" visibility="hidden">{u}</g>"#
+        ));
+        assert_eq!(is, "A 1, B 1");
+    }
+
+    #[test]
+    fn whats_neither_filled_nor_drawn_is_left_out_and_told() {
+        // As Illustrator writes them: an artboard's square with no fill or
+        // line, a cut line without a fill, and a clip path's shape, whose
+        // paint doesn't count.
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+          <defs><style>.cls-1,.cls-3{fill:none;} .cls-2{fill:none;stroke:red;}</style>
+            <clipPath id="c"><rect class="cls-1" x="20" y="20" width="60" height="60"/></clipPath></defs>
+          <rect class="cls-3" width="100" height="100"/>
+          <circle class="cls-2" cx="50" cy="50" r="45"/>
+          <g clip-path="url(#c)"><rect class="cls-2" width="50" height="50"/></g>
+        </svg>"#;
+        let l = read(svg, "art", How::default()).unwrap_or_else(|e| unreachable!("{e}"));
+        let boxes: Vec<_> = l.layers[0].rings.iter().map(|r| bbox(r)).collect();
+        assert_eq!(
+            boxes,
+            [
+                (5_000, 5_000, 95_000, 95_000),
+                (20_000, 20_000, 50_000, 50_000)
+            ]
+        );
+        assert_eq!(
+            l.notes[0],
+            "art: 1 shape left out: no fill and no line, so nothing to see"
+        );
+        // Where nothing in the file is painted, it's all taken as it is.
+        let none = svg.replace("stroke:red;", "");
+        let l = read(&none, "art", How::default()).unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(l.layers[0].rings.len(), 3);
+        assert!(l.notes.iter().all(|n| !n.contains("nothing to see")));
     }
 
     #[test]
@@ -1056,7 +1341,7 @@ mod tests {
         // (sampled finely), however long.
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200">
           <path d="M 0 100 C 0 0 200 0 200 100 Z"/></svg>"#;
-        let l = read(svg, "c", Dpi::Css).unwrap_or_else(|e| unreachable!("{e}"));
+        let l = read(svg, "c", How::default()).unwrap_or_else(|e| unreachable!("{e}"));
         let ring = &l.layers[0].rings[0];
         let bez = |t: f64| {
             let u = 1.0 - t;
@@ -1079,20 +1364,34 @@ mod tests {
             assert!(d <= 0.0115, "{d} mm at {m:?}");
         }
         assert!(ring.len() > 24, "{}", ring.len());
+        let how_fine = |(own, to)| finer(own, to).to_string();
+        assert_eq!(
+            [(100, 40), (100, 100), (100, 101), (100, 390)].map(how_fine),
+            ["1", "1", "2", "4"]
+        );
+        // One that will be made larger is read finer, in the same place.
+        let how = How {
+            larger: 4.0,
+            ..How::default()
+        };
+        let fine = read(svg, "c", how).unwrap_or_else(|e| unreachable!("{e}"));
+        let fine = &fine.layers[0].rings[0];
+        assert!(fine.len() > ring.len() * 3 / 2, "{}", fine.len());
+        assert_eq!(bbox(fine).0, bbox(ring).0);
     }
 
     #[test]
     fn one_file_per_layer() {
         let a = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50"><rect width="50" height="50"/></svg>"#;
         let b = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50"><circle cx="25" cy="25" r="20"/></svg>"#;
-        let l = read_files(&[("back.svg", a), ("front.svg", b)], Dpi::Css)
+        let l = read_files(&[("back.svg", a), ("front.svg", b)], How::default())
             .unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(l.layers.len(), 2);
         assert_eq!(l.layers[1].name, "front.svg");
         assert!(
             read_files(
                 &[("x", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")],
-                Dpi::Css
+                How::default()
             )
             .is_err()
         );

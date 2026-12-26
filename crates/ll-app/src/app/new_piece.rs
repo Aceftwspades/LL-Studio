@@ -341,8 +341,8 @@ impl App {
         let missing = match &self.preview {
             Some(p) => {
                 let gpu = (&mut self.preview_gpu, self.render_state.as_ref());
-                let seen =
-                    p.is_of(style) && p.show(ui, gpu, (rect, ground), &tones, (thickness, along_x));
+                let seen = p.is_of(style)
+                    && p.show(ui, gpu, (rect, ground), &tones, (thickness, along_x), None);
                 if !seen {
                     self.pictures.show(ui, &Of::Style(style.id()), 0, rect);
                 }
@@ -729,7 +729,12 @@ mod tests {
         h.event(egui::Event::Text("200".to_owned()));
         h.run_steps(2);
         h.key_press(Key::Enter);
-        h.run_steps(3);
+        h.run_steps(1);
+        // (Asked for, it would open as soon as it's made.)
+        until(&mut h, "the whole piece", |h| {
+            h.state().preview.as_ref().is_none_or(Preview::settled)
+        });
+        h.run_steps(2);
         assert_eq!(h.state().new.mm, 200);
         assert_eq!(h.state().windows.top(), Some(Window::NewPiece));
         h.key_press(Key::Enter);

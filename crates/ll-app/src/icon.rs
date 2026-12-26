@@ -13,8 +13,6 @@ pub(crate) struct Icon(char);
 impl Icon {
     pub(crate) const ARROW_COUNTER_CLOCKWISE: Self = Self('\u{e038}');
     pub(crate) const ARROW_DOWN: Self = Self('\u{e03e}');
-    pub(crate) const ARROW_LEFT: Self = Self('\u{e058}');
-    pub(crate) const ARROW_RIGHT: Self = Self('\u{e06c}');
     pub(crate) const ARROW_U_UP_LEFT: Self = Self('\u{e08a}');
     pub(crate) const ARROW_U_UP_RIGHT: Self = Self('\u{e08c}');
     pub(crate) const ARROW_UP: Self = Self('\u{e08e}');
@@ -67,11 +65,9 @@ impl Icon {
 
     /// Every icon the app uses.
     #[cfg(test)]
-    const ALL: [Self; 53] = [
+    const ALL: [Self; 51] = [
         Self::ARROW_COUNTER_CLOCKWISE,
         Self::ARROW_DOWN,
-        Self::ARROW_LEFT,
-        Self::ARROW_RIGHT,
         Self::ARROW_U_UP_LEFT,
         Self::ARROW_U_UP_RIGHT,
         Self::ARROW_UP,

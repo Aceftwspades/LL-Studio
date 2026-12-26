@@ -123,6 +123,47 @@ impl Gpu {
         shown.texture
     }
 
+    /// Small pictures of `layers`, `side` points square, one under another:
+    /// each its wood's mesh, that of what's burnt into it, and its colour;
+    /// `scale` points to a µm, on a screen with `ppp` pixels to a point.
+    /// [`of_the_strip`] paints one.
+    #[expect(clippy::cast_precision_loss, reason = "a few layers")]
+    pub(super) fn strip(
+        &mut self,
+        rs: &eframe::egui_wgpu::RenderState,
+        meshes: (Whose, &[&Mesh2D]),
+        layers: &[(usize, Option<usize>, [f32; 3])],
+        (side, scale): (f32, f32),
+        (ppp, grain_along_x): (f32, bool),
+    ) -> Option<egui::TextureId> {
+        let items = layers
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &(mesh, burnt, color))| {
+                let wood = Item {
+                    mesh,
+                    at: [side / 2.0 * ppp, (i as f32 + 0.5) * side * ppp],
+                    level: 1,
+                    color,
+                    skin: Skin::Wood,
+                    grain: [0.0; 2],
+                };
+                let marks = burnt.map(|m| front::marks(wood, m));
+                core::iter::once(wood).chain(marks)
+            });
+        let look = Look {
+            scale: scale * ppp,
+            pitch: 1.5 * ppp,
+            // Clear: the row's own ground shows round it.
+            ground: [0.0; 4],
+            shade: 0.5,
+            grain_along_x,
+        };
+        let size = pixels(vec2(side, side * layers.len() as f32), ppp);
+        let of = (SMALL, size, FilterMode::Nearest);
+        self.draw(rs, meshes, of, items.collect(), look)
+    }
+
     /// Paints `p`.
     pub(super) fn show(
         &mut self,
@@ -223,7 +264,7 @@ pub(super) fn paint([r, g, b]: [f32; 3]) -> Color32 {
     Rgba::from_rgb(r, g, b).into()
 }
 
-fn linear(c: Color32) -> [f32; 4] {
+pub(super) fn linear(c: Color32) -> [f32; 4] {
     let c = Rgba::from(c);
     [c.r(), c.g(), c.b(), c.a()]
 }
@@ -245,6 +286,72 @@ fn on(shapes: &[ll_core::ops::Shape], (x, y): (f64, f64)) -> bool {
         }
     }
     inside
+}
+
+/// Paints picture `i` of the `n` in a [`Gpu::strip`] at `at`, that strong.
+#[expect(clippy::cast_precision_loss, reason = "a few layers")]
+pub(super) fn of_the_strip(
+    ui: &egui::Ui,
+    all: egui::TextureId,
+    (i, n): (usize, usize),
+    at: Rect,
+    strong: f32,
+) {
+    let at = at.round_to_pixels(ui.ctx().pixels_per_point());
+    let (top, bottom) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+    let uv = Rect::from_min_max(pos2(0.0, top), pos2(1.0, bottom));
+    let ink = Color32::WHITE.gamma_multiply(strong);
+    ui.painter_at(at).image(all, at, uv, ink);
+}
+
+/// How the mark of something the checks found is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mark {
+    /// One of so many that they'd hide the pattern.
+    Small,
+    Pin,
+    /// It's the one under the mouse.
+    Near,
+}
+
+impl Mark {
+    /// For one of `n`.
+    pub(super) fn of(n: usize) -> Self {
+        if n > CROWD { Self::Small } else { Self::Pin }
+    }
+
+    /// Which of the marks at `places` the mouse is on, at `p`: the nearest
+    /// within reach.
+    pub(super) fn under(self, places: impl Iterator<Item = Pos2>, p: Pos2) -> Option<usize> {
+        let reach = if self == Self::Small { 8.0 } else { 11.0 };
+        let far = places.map(|at| at.distance(p)).enumerate();
+        far.filter(|(_, d)| *d <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(k, _)| k)
+    }
+
+    /// Paints it at `at`: an error's small one is a diamond, a note's a dot.
+    pub(super) fn paint(self, painter: &egui::Painter, at: Pos2, tone: Tone, c: &theme::Colors) {
+        let color = tone.color(c);
+        let r = match self {
+            Self::Small => {
+                let edge = Stroke::new(1.0, c.raised);
+                if tone == Tone::Error {
+                    let corners = [(0.0, -5.5), (5.5, 0.0), (0.0, 5.5), (-5.5, 0.0)];
+                    let corners = corners.map(|(x, y)| at + vec2(x, y));
+                    painter.add(Shape::convex_polygon(corners.to_vec(), color, edge));
+                } else {
+                    painter.circle(at, 3.5, color, edge);
+                }
+                return;
+            }
+            Self::Pin => 10.0,
+            Self::Near => 12.0,
+        };
+        painter.circle(at, r, c.raised, Stroke::new(1.5, color));
+        let icon = Rect::from_center_size(at, Vec2::splat(r * 1.5));
+        tone.icon().paint(painter, icon, color);
+    }
 }
 
 /// Where a view's picture is on the screen and what it's made of, in
@@ -652,38 +759,25 @@ impl App {
     pub(super) fn layer_pictures(&mut self, ui: &egui::Ui, side: f32) -> Option<egui::TextureId> {
         self.eval.as_ref()?;
         self.update_parts();
-        let ppp = ui.ctx().pixels_per_point();
         let n = self.eval.as_ref().map_or(0, |e| e.2.layers.len());
         let tones = self.tones(n);
-        let items = (0..n)
-            .flat_map(|i| {
-                let wood = Item {
-                    mesh: self.layer_mesh(i),
-                    at: [side / 2.0 * ppp, (i as f32 + 0.5) * side * ppp],
-                    level: 1,
-                    color: tones[i],
-                    skin: Skin::Wood,
-                    grain: [0.0; 2],
-                };
-                [wood, front::marks(wood, self.burnt_mesh(i))]
-            })
-            .collect();
-        let look = Look {
-            scale: self.small_scale(side) * ppp,
-            pitch: 1.5 * ppp,
-            // Clear: the row's own ground shows round it.
-            ground: [0.0; 4],
-            shade: 0.5,
-            grain_along_x: !self.shell.grain_y,
-        };
-        let size = pixels(vec2(side, side * n as f32), ppp);
+        let of = |i: usize| (self.layer_mesh(i), Some(self.burnt_mesh(i)), tones[i]);
+        let layers: Vec<_> = (0..n).map(of).collect();
+        let size = (side, self.small_scale(side));
+        let grain_along_x = !self.shell.grain_y;
         let rs = self.render_state.as_ref()?;
         let (rev, lod, e) = self.eval.as_ref()?;
         let Canvas { gpu, parts } = &mut self.canvas;
         let parts = parts.as_ref()?;
         let whose = Whose::Piece((*rev, *lod), parts.key.clone());
-        let of = (SMALL, size, FilterMode::Nearest);
-        gpu.draw(rs, (whose, &meshes(parts, e)), of, items, look)
+        let ppp = ui.ctx().pixels_per_point();
+        gpu.strip(
+            rs,
+            (whose, &meshes(parts, e)),
+            &layers,
+            size,
+            (ppp, grain_along_x),
+        )
     }
 
     /// Points per µm that fit the piece in a small picture.
@@ -711,11 +805,7 @@ impl App {
         let painter = ui.painter_at(at);
         let k = if shown { 1.0 } else { 0.35 };
         if let Some(id) = all {
-            let ppp = ui.ctx().pixels_per_point();
-            let at = at.round_to_pixels(ppp);
-            let (top, bottom) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
-            let uv = Rect::from_min_max(pos2(0.0, top), pos2(1.0, bottom));
-            painter.image(id, at, uv, Color32::WHITE.gamma_multiply(k));
+            of_the_strip(ui, id, (i, n), at, k);
         } else if let Some(m) = &e.layers[i].mesh {
             let (face, tone) = (m.face(), self.tones(n)[i]);
             let scale = self.small_scale(at.width());
@@ -820,12 +910,7 @@ impl App {
         // The layer under the mouse in Layers, tinted to find it.
         if let Some(i) = self.hover_layer.filter(|_| n > 1) {
             let its = [self.layer_mesh(i), self.burnt_mesh(i)];
-            let accent = linear(colors(ui).accent[0]);
-            for item in items.iter_mut().filter(|item| its.contains(&item.mesh)) {
-                for (v, a) in item.color.iter_mut().zip(accent) {
-                    *v += (a - *v) * 0.55;
-                }
-            }
+            front::bring_out(&mut items, its, linear(colors(ui).accent[0]));
         }
         self.show(
             ui,
@@ -873,40 +958,25 @@ impl App {
             };
             pins.push((issue, at, tone));
         }
-        let crowded = pins.len() > CROWD;
-        // The nearest within reach of the mouse.
-        let reach = if crowded { 8.0 } else { 11.0 };
+        let usual = Mark::of(pins.len());
         let under = resp.hover_pos().and_then(|p| {
-            let near = pins.iter().map(|pin| (pin.0, pin.1.distance(p)));
-            near.filter(|(_, d)| *d <= reach)
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-                .map(|(issue, _)| issue)
+            let places = pins.iter().map(|pin| pin.1);
+            usual.under(places, p).map(|k| pins[k].0)
         });
         // The one under the mouse and the one that's looked at go on top.
         let near = |id: IssueId| under.is_some_and(|u| u.id == id);
         let picked = |id: IssueId| self.looking == Some(id);
         pins.sort_by_key(|(issue, ..)| (near(issue.id), picked(issue.id)));
         for (issue, at, tone) in pins {
-            let (near, picked) = (near(issue.id), picked(issue.id));
-            let color = tone.color(c);
-            if crowded && !near && !picked {
-                let edge = Stroke::new(1.0, c.raised);
-                if tone == Tone::Error {
-                    let corners = [(0.0, -5.5), (5.5, 0.0), (0.0, 5.5), (-5.5, 0.0)];
-                    let corners = corners.map(|(x, y)| at + vec2(x, y));
-                    painter.add(Shape::convex_polygon(corners.to_vec(), color, edge));
-                } else {
-                    painter.circle(at, 3.5, color, edge);
-                }
-                continue;
-            }
-            if picked {
+            let how = match (near(issue.id), picked(issue.id)) {
+                (true, _) => Mark::Near,
+                (false, true) => Mark::Pin,
+                _ => usual,
+            };
+            if picked(issue.id) {
                 painter.circle_stroke(at, 17.0, Stroke::new(2.0, c.accent[0]));
             }
-            let r = if near { 12.0 } else { 10.0 };
-            painter.circle(at, r, c.raised, Stroke::new(1.5, color));
-            let icon = Rect::from_center_size(at, Vec2::splat(r * 1.5));
-            tone.icon().paint(&painter, icon, color);
+            how.paint(&painter, at, tone, c);
         }
         if let Some(issue) = under {
             resp.clone().on_hover_ui_at_pointer(|ui| {
@@ -1184,7 +1254,7 @@ fn name_under(painter: &egui::Painter, ui: &egui::Ui, at: Rect, name: &str, ink:
 /// One mesh in one colour, with egui's own triangles: `scale` points a µm,
 /// its origin at `at`.
 #[expect(clippy::cast_precision_loss, reason = "sizes on a sheet, in µm")]
-fn flat_mesh(painter: &egui::Painter, m: &Mesh2D, at: Pos2, scale: f32, color: Color32) {
+pub(super) fn flat_mesh(painter: &egui::Painter, m: &Mesh2D, at: Pos2, scale: f32, color: Color32) {
     let vertices = m
         .vertices
         .iter()

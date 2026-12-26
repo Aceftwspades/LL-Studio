@@ -72,6 +72,16 @@ impl Front<'_> {
     }
 }
 
+/// The layer with the meshes `its` brought out among `items`, to find it: in
+/// the colour `accent`, linear.
+pub(super) fn bring_out(items: &mut [Item], its: [usize; 2], accent: [f32; 4]) {
+    for item in items.iter_mut().filter(|item| its.contains(&item.mesh)) {
+        for (v, a) in item.color.iter_mut().zip(accent) {
+            *v += (a - *v) * 0.55;
+        }
+    }
+}
+
 /// What's burnt into the layer that's drawn as `wood`: the mesh `burnt`.
 pub(super) fn marks(wood: Item, burnt: usize) -> Item {
     Item {

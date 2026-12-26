@@ -403,6 +403,7 @@ fn faults_of_a_map(
     let opts = ll_engine::byo::Opts {
         frame: ll_engine::byo::Frame::Border,
         bridge,
+        across: None,
     };
     let made = ll_engine::byo::piece(&drawn.layers, Assembly::Spaced { gap }, opts);
     let piece = made.expect("a piece").piece;

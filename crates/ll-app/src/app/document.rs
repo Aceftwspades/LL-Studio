@@ -916,9 +916,8 @@ impl App {
             Want::Map => self.map.path = text,
             Want::Stars => self.stars.path = text,
             Want::Drawing => {
-                for p in paths {
-                    self.import.add(&p.display().to_string());
-                }
+                let paths = paths.iter().map(|p| p.display().to_string());
+                self.import.choose(paths.collect());
             }
         }
     }

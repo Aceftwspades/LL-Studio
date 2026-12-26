@@ -4,6 +4,7 @@
 //! stock-sized sheets, front layer first, one file per sheet.
 
 use crate::piece::{Rules, describe_filled, um};
+use ll_engine::byo::DrawnLayer;
 use ll_engine::export::{NestBlocked, PartKind};
 use ll_engine::key::Lod;
 use ll_engine::pipeline::Evaluator;
@@ -11,6 +12,7 @@ use ll_engine::stock::{Stock, here, walls};
 use ll_export::svg::write::{Document, mm};
 use ll_gen::recipe::{Wood, mandala_piece};
 use ll_gen::style::Style;
+use ll_io::svg_layers::{self, Dpi, How};
 use ll_model::issue::{IssueCode, IssueId, Severity};
 use ll_model::project::{LayerRole, Piece};
 use ll_model::words::count;
@@ -159,7 +161,7 @@ pub(crate) struct Options {
     pub(crate) silhouette: Option<crate::piece::Silhouette>,
     /// `--import FILE…`: bring-your-own layers (PLAN M6), back first: each
     /// layer's name and rings (µm, as drawn); and what the reading said.
-    pub(crate) import: Option<(Vec<ll_engine::byo::DrawnLayer>, Vec<String>)>,
+    pub(crate) import: Option<Drawn>,
     /// `--replace-frame`, `--bridge`: how the drawing is made.
     pub(crate) import_opts: ll_engine::byo::Opts,
     /// `--osm FILE`: a street map; its credit and what the map said (the
@@ -1548,6 +1550,64 @@ pub(crate) fn sheet(val: Option<&String>) -> Result<(i32, i32), String> {
 }
 
 /// Parses options over the defaults; returns (options, output folder).
+/// The layers of a drawing, and what there's to say about them.
+type Drawn = (Vec<DrawnLayer>, Vec<String>);
+
+/// The drawing in `files` (each one's name and text), to be made `across` µm
+/// wide.
+fn drawing(
+    files: &[(String, String)],
+    dpi: Option<Dpi>,
+    across: Option<i32>,
+) -> Result<Drawn, String> {
+    let read = |larger: f64| -> Result<(Drawn, Option<Dpi>), String> {
+        let how = How { dpi, larger };
+        let read = if let [(name, text)] = files {
+            svg_layers::read(text, name, how)
+        } else {
+            let files: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(name, text)| (name.as_str(), text.as_str()))
+                .collect();
+            svg_layers::read_files(&files, how)
+        };
+        let read = read.map_err(|e| format!("--import: {e}"))?;
+        let mut notes = read.notes;
+        let (hidden, shown): (Vec<_>, Vec<_>) = read.layers.into_iter().partition(|l| l.hidden);
+        for l in hidden {
+            notes.push(format!("{} is hidden in the drawing: left out", l.name));
+        }
+        let layers = shown.into_iter().map(|l| (l.name, l.rings)).collect();
+        Ok(((layers, notes), read.px))
+    };
+    let ((mut layers, mut notes), px) = read(1.0)?;
+    if layers.len() > 12 {
+        return Err(format!("--import: {} layers; 12 at most", layers.len()));
+    }
+    if let Some(across) = across {
+        if !(20_000..=600_000).contains(&across) {
+            return Err("--size of an --import must be 20–600 mm".to_owned());
+        }
+        // Its curves as fine as they have to be at that size.
+        let own = ll_engine::byo::drawn_size(&layers).map_or(0, |(w, h)| w.max(h));
+        let finer = svg_layers::finer(own, across);
+        if finer > 1.0 {
+            ((layers, notes), _) = read(finer)?;
+        }
+    } else if let Some(px) = px.filter(|_| dpi.is_none()) {
+        let whose = match px {
+            Dpi::Css => "",
+            Dpi::OldInkscape => ", as Inkscape had it before 0.92",
+            Dpi::Illustrator => ", as Illustrator has it",
+        };
+        notes.push(format!(
+            "the drawing's size is in px, taken as {} to the inch{whose} (--import-dpi says otherwise, --size sets how wide the piece is)",
+            px.per_inch()
+        ));
+    }
+    Ok((layers, notes))
+}
+
 /// The street map from OSM `data` (PLAN M7): its layers into `o.import`,
 /// LL Studio's frame, and the credit. The map's centre is `centre` or the
 /// middle of the data's bounds, its radius `radius` or half the bounds'
@@ -1603,6 +1663,7 @@ fn street_map(
     o.import_opts = ll_engine::byo::Opts {
         frame: ll_engine::byo::Frame::Border,
         bridge,
+        across: None,
     };
     o.map = Some((ll_io::osm::CREDIT.to_owned(), notes));
     Ok(())
@@ -1615,7 +1676,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     let mut fill = false;
     let mut shaped: Option<crate::piece::Shaped> = None;
     let mut imports: Vec<(String, String)> = Vec::new();
-    let mut dpi = ll_io::svg_layers::Dpi::Css;
+    let mut dpi = None;
     let mut osm: Option<ll_io::osm::Osm> = None;
     let (mut osm_radius, mut osm_centre) = (None::<f64>, None::<(f64, f64)>);
     let mut i = 0;
@@ -1755,16 +1816,11 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                 continue;
             }
             "--import-dpi" => {
-                dpi = match val.map(String::as_str) {
-                    Some("96") => ll_io::svg_layers::Dpi::Css,
-                    Some("72") => ll_io::svg_layers::Dpi::Illustrator,
-                    _ => {
-                        return Err(
-                            "--import-dpi is 96 (Inkscape, the default) or 72 (Illustrator)"
-                                .to_owned(),
-                        );
-                    }
-                };
+                let px = val.and_then(|v| v.parse::<u32>().ok());
+                let known = Dpi::ALL.into_iter().find(|d| Some(d.per_inch()) == px);
+                dpi = Some(known.ok_or(
+                    "--import-dpi is 96 (Inkscape, browsers), 90 (Inkscape before 0.92) or 72 (Illustrator)",
+                )?);
             }
             "--outline-svg" => {
                 let f = val.ok_or("--outline-svg needs an SVG file")?;
@@ -2404,26 +2460,10 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     }
     // Bring-your-own layers: one file's layers, or a file per layer.
     if !imports.is_empty() {
-        let read = if let [(name, text)] = imports.as_slice() {
-            ll_io::svg_layers::read(text, name, dpi)
-        } else {
-            let files: Vec<(&str, &str)> = imports
-                .iter()
-                .map(|(n, t)| (n.as_str(), t.as_str()))
-                .collect();
-            ll_io::svg_layers::read_files(&files, dpi)
-        }
-        .map_err(|e| format!("--import: {e}"))?;
-        if read.layers.len() > 12 {
-            return Err(format!(
-                "--import: {} layers; 12 at most",
-                read.layers.len()
-            ));
-        }
-        o.import = Some((
-            read.layers.into_iter().map(|l| (l.name, l.rings)).collect(),
-            read.notes,
-        ));
+        o.import = Some(drawing(&imports, dpi, size)?);
+        o.import_opts.across = size;
+    } else if dpi.is_some() {
+        return Err("--import-dpi goes with --import".to_owned());
     }
     // A landscape is stained atmospherically unless told otherwise: the
     // sky clear, each ridge darker toward the front (v2.1 §8.2), so the
@@ -4464,6 +4504,43 @@ mod tests {
         };
         assert_eq!(frame.get(), 18_000);
         assert!(parse(&args(&["--import", &path, "--import-dpi", "300"])).is_err());
+        // Made to a size; true size otherwise.
+        let (o, _) = parse(&args(&["--import", &path, "--size", "210"])).unwrap();
+        assert_eq!(piece(&o).outline.size(), (210_000, 210_000));
+        assert!(parse(&args(&["--import", &path, "--size", "5"])).is_err());
+        assert!(parse(&args(&["--import-dpi", "72"])).is_err());
+    }
+
+    /// An Illustrator file has 72 px to the inch without being told of, and a
+    /// layer that's hidden in it isn't cut.
+    #[test]
+    fn a_drawing_says_itself_who_wrote_it_and_whats_hidden() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/ll-test-import-ai.svg"
+        )
+        .to_owned();
+        crate::out::write_file(
+            &path,
+            r#"<!-- Generator: Adobe Illustrator 28.6.0, SVG Export Plug-In . SVG Version: 1.2.0 Build 709)  -->
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 612 792"><g>
+              <g id="Guides" display="none"><rect width="612" height="792"/></g>
+              <g id="The_back"><rect x="6" y="6" width="360" height="360" rx="20"/></g>
+              <g id="Front"><rect x="6" y="6" width="360" height="360" rx="20"/><circle cx="186" cy="186" r="100"/></g>
+            </g></svg>"#,
+        )
+        .unwrap();
+        let args = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (o, _) = parse(&args(&["--import", &path])).unwrap();
+        // 360 px are 5 in.
+        assert_eq!(piece(&o).outline.size(), (127_000, 127_000));
+        let (layers, notes) = o.import.unwrap();
+        let names: Vec<&str> = layers.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["The back", "Front"]);
+        let said = |w: &str| notes.iter().any(|n| n.contains(w));
+        assert!(said("Guides is hidden in the drawing") && said("72 to the inch, as Illustrator"));
+        let (o, _) = parse(&args(&["--import", &path, "--import-dpi", "96"])).unwrap();
+        assert_eq!(piece(&o).outline.size(), (95_250, 95_250));
     }
 
     #[test]
