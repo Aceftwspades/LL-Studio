@@ -68,7 +68,7 @@ pub fn sites(outline: &Outline) -> Vec<Site> {
                 })
                 .collect()
         }
-        Outline::RoundedRect { w, h: ht, r } => {
+        Outline::RoundedRect { w, h: ht, r, .. } => {
             let (x, y) = (w.get() / 2, ht.get() / 2);
             let r = r.get().clamp(0, x.min(y));
             // On the straight part of each side, a comb's width clear of the
@@ -431,6 +431,7 @@ mod tests {
             w: um(300_000),
             h: um(200_000),
             r: um(10_000),
+            frame: None,
         });
         assert_eq!(s[0].at, Point::new(150_000, -50_000));
         assert_eq!(s[2].at, Point::new(-150_000, 50_000));

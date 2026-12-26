@@ -78,6 +78,11 @@ pub enum Outline {
         h: Um,
         /// Corner radius.
         r: Um,
+        /// The pattern runs to a solid frame this wide all round, instead of
+        /// staying in a circle in the middle. Missing in older files and not
+        /// written when there's none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame: Option<Um>,
     },
     /// A silhouette (imported shape): a simple polygon, µm, centred on its
     /// bounding box. The pattern is clipped to it inset by `frame`.
@@ -108,18 +113,30 @@ fn no_regions(r: &Arc<Vec<Region>>) -> bool {
 
 impl Outline {
     /// The circle the pattern families draw in, µm: the outline's own
-    /// diameter, or a rounded rectangle's inscribed circle (min(w, h)); a
-    /// rectangle's corners outside it stay solid frame.
+    /// diameter; a rounded rectangle's inscribed circle (min(w, h)), whose
+    /// corners outside it stay solid; or, where a frame cuts the pattern off
+    /// ([`Self::frame`]), one that covers the whole outline.
     pub fn pattern_diameter(&self) -> i32 {
         match self {
             Outline::Circle { diameter } => diameter.get(),
-            Outline::RoundedRect { w, h, .. } => w.get().min(h.get()),
-            // A circle covering the whole shape; the shape clips it.
-            Outline::Silhouette { w, h, .. } => {
+            Outline::RoundedRect {
+                w, h, frame: None, ..
+            } => w.get().min(h.get()),
+            Outline::RoundedRect { w, h, .. } | Outline::Silhouette { w, h, .. } => {
                 let (w, h) = (i64::from(w.get()), i64::from(h.get()));
                 let d = (w * w + h * h).isqrt() + 2;
                 i32::try_from(d).unwrap_or(i32::MAX)
             }
+        }
+    }
+
+    /// How wide the solid frame is that cuts the pattern off, where it runs
+    /// to the edge: in a drawn shape, and in a rectangle it fills.
+    pub fn frame(&self) -> Option<Um> {
+        match self {
+            Outline::Circle { .. } => None,
+            Outline::RoundedRect { frame, .. } => *frame,
+            Outline::Silhouette { frame, .. } => Some(*frame),
         }
     }
 
@@ -668,11 +685,13 @@ mod canon_impls {
                     e.tag(1);
                     e.field(diameter)
                 }
-                Outline::RoundedRect { w, h, r } => {
-                    e.tag(2);
+                Outline::RoundedRect { w, h, r, frame } => {
+                    // Without a frame it keeps the keys it always had.
+                    e.tag(if frame.is_some() { 5 } else { 2 });
                     e.field(w)?;
                     e.field(h)?;
-                    e.field(r)
+                    e.field(r)?;
+                    frame.iter().try_for_each(|f| e.field(f))
                 }
                 Outline::Silhouette {
                     w,

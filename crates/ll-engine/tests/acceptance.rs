@@ -88,7 +88,10 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
         "topo" => ll_gen::recipe::topo_piece(layers, diameter, gap, wood),
         "photo" => ll_gen::recipe::photo_piece(
             layers,
-            diameter,
+            ll_model::project::Outline::Circle {
+                diameter: ll_model::units::Um::new_checked(i64::from(diameter))
+                    .expect("a size in range"),
+            },
             gap,
             wood,
             &ll_gen::photo::sample_portrait(),

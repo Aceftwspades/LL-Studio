@@ -3573,6 +3573,7 @@ mod nested_tests {
             w: um(100_000),
             h: um(120_000),
             r: um(10_000),
+            frame: None,
         };
         // A whole ring fits a 12 in sheet: no locators.
         assert!(!corner_locators(&p, (304_800, 304_800)));
@@ -3680,6 +3681,7 @@ mod nested_tests {
             w: um(100_000),
             h: um(120_000),
             r: um(5_000),
+            frame: None,
         };
         [
             (stack_piece(6_000), big),

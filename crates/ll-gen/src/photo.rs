@@ -4,8 +4,9 @@
 //! so the stack reads as the picture in light and shadow.
 //!
 //! - **Field:** the photo's brightness, scaled 0–1 and averaged down to at
-//!   most 160 samples a side ([`crate::topo::Heights`]), its shorter side
-//!   across the window and its centre at the window's.
+//!   most 160 samples a side ([`crate::topo::Heights`]), its centre at the
+//!   window's and as small as covers all of it: its shorter side across a
+//!   round window.
 //! - **Layers:** each layer's holes are the parts darker than its level;
 //!   the levels sit at brightness quantiles, so each layer opens an equal
 //!   share of the picture: the front opens all but the brightest share,
@@ -17,10 +18,13 @@
 //!   shadow) is bridged back, the bars hidden behind the layer in front
 //!   where they can be.
 
-use crate::chladni::{cells, grid_step, open_and_bridge};
-use crate::topo::Heights;
+use crate::chladni::{cells, cells_in, grid_step, open_and_bridge};
+use crate::landscape::in_frame;
+use crate::room::Room;
+use crate::topo::{Heights, share_under};
 use ll_core::arrange::Opened;
 use ll_core::ops::{OpError, Shape};
+use ll_model::project::Outline;
 
 /// The largest side a photo is kept at (samples).
 pub const PHOTO_MAX: usize = 160;
@@ -28,9 +32,7 @@ pub const PHOTO_MAX: usize = 160;
 /// A photo layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Spec {
-    /// Pattern diameter, µm.
-    pub diameter: i32,
-    /// Solid rim, µm.
+    /// Solid rim, µm (an outline with a frame of its own has that).
     pub rim: i32,
     /// The level: holes where the brightness is under this, ‰ of the
     /// photo's range.
@@ -41,32 +43,43 @@ pub struct Spec {
     pub corner: i32,
 }
 
-/// The layer's holes (opened cells) and cells left solid. `cover` is the
-/// layer in front's wood, for the bridger to hide its bars behind.
+/// How far `outline`'s window goes either way from its middle, µm, if it has
+/// a frame of its own.
+pub(crate) fn window(outline: &Outline) -> Option<(f64, f64)> {
+    let frame = outline.frame()?.get();
+    let (w, h) = outline.size();
+    let half = |v: i32| f64::from((v / 2 - frame).max(1));
+    Some((half(w), half(h)))
+}
+
+/// The layer's holes (opened cells) in `outline`, and cells left solid.
+/// `cover` is the layer in front's wood, for the bridger to hide its bars
+/// behind.
 ///
 /// # Errors
 /// A geometry failure.
 pub fn lace(
     spec: &Spec,
+    outline: &Outline,
     photo: &Heights,
     gap: i32,
     tol: i32,
     cover: Option<&[Shape]>,
 ) -> Result<Opened, OpError> {
-    let r = f64::from(spec.diameter / 2 - spec.rim);
-    let t = f64::from(spec.level_milli.clamp(1, 999)) / 1_000.0;
+    let d = outline.pattern_diameter();
+    let step = grid_step(spec.wall, gap);
     // The holes {L ≤ t} are {L − t ≤ 0}.
-    let f = |x: f64, y: f64| photo.at(x / r, y / r) - t;
-    let faces = cells(&f, r, grid_step(spec.wall, gap), tol)?;
-    open_and_bridge(
-        &faces,
-        spec.diameter,
-        spec.wall,
-        spec.corner,
-        gap,
-        tol,
-        cover,
-    )
+    let t = f64::from(spec.level_milli.clamp(1, 999)) / 1_000.0;
+    let faces = if let Some(half) = window(outline) {
+        let f = |x: f64, y: f64| photo.over(half, (x, y)) - t;
+        let open = in_frame(outline, tol).unwrap_or_default();
+        cells_in(&f, (&open, half), step, tol)?
+    } else {
+        let r = f64::from(d / 2 - spec.rim);
+        let f = |x: f64, y: f64| photo.at(x / r, y / r) - t;
+        cells(&f, r, step, tol)?
+    };
+    open_and_bridge(&faces, d, spec.wall, spec.corner, gap, tol, cover)
 }
 
 /// How much of the brightness range the background keeps when a subject
@@ -234,15 +247,24 @@ fn cat(x: f64, y: f64) -> f64 {
     mix(l, fur, under(0.0, 0.02, edge))
 }
 
-/// The levels (‰) for a stack of `layers` cut from `photo`: layer i (1 the
-/// first in front of the backer) opens the darkest i/(n) of the picture
-/// inside the window, as a brightness quantile.
+/// The levels (‰) for a stack of `layers` cut from `photo` in `outline`:
+/// layer i (1 the first in front of the backer) opens the darkest i/(n) of
+/// the picture inside the window, as a brightness quantile.
 #[must_use]
-pub fn levels(photo: &Heights, layers: u32) -> Vec<i32> {
+pub fn levels(photo: &Heights, outline: &Outline, layers: u32) -> Vec<i32> {
     let n = layers.max(2);
+    let framed = window(outline).map(|half| {
+        let places = Room::of(outline, 0);
+        let mut all: Vec<f64> = places.places().map(|p| photo.over(half, p)).collect();
+        all.sort_by(f64::total_cmp);
+        all
+    });
     (1..n)
         .map(|i| {
-            let q = photo.quantile(f64::from(i) / f64::from(n));
+            let share = f64::from(i) / f64::from(n);
+            let q = framed
+                .as_ref()
+                .map_or_else(|| photo.quantile(share), |all| share_under(all, share));
             #[expect(clippy::cast_possible_truncation, reason = "‰")]
             let m = (q * 1_000.0).round() as i32;
             m.clamp(1, 999)
@@ -255,6 +277,17 @@ mod tests {
     use super::*;
     use crate::tidy::circle;
     use ll_core::ops::{Bool, boolean, total_area2};
+    use ll_model::units::Um;
+
+    fn um(v: i64) -> Um {
+        Um::new_checked(v).unwrap_or_else(|_| unreachable!())
+    }
+
+    fn round() -> Outline {
+        Outline::Circle {
+            diameter: um(200_000),
+        }
+    }
 
     /// A soft dark disc on a light ground, 64 × 64.
     fn photo() -> Heights {
@@ -270,7 +303,7 @@ mod tests {
     #[test]
     fn the_sample_is_a_cat_that_reaches_the_bottom_edge() {
         let c = sample_cat();
-        let lv = levels(&c, 5);
+        let lv = levels(&c, &round(), 5);
         assert!(lv.is_sorted_by(|a, b| a < b), "{lv:?}");
         let front = f64::from(lv[3]) / 1_000.0;
         let (pupil, iris, nose, cheek) = (
@@ -321,7 +354,7 @@ mod tests {
             d.at(-0.95, 0.95)
         );
         // The front layer (the highest level) keeps mostly the near half.
-        let lv = levels(&d, 5);
+        let lv = levels(&d, &round(), 5);
         let front = f64::from(lv[3]) / 1_000.0;
         let kept = |x0: f64, x1: f64| {
             let mut n = 0;
@@ -348,34 +381,80 @@ mod tests {
     #[test]
     fn darker_levels_open_more_and_nest() {
         let p = photo();
-        let lv = levels(&p, 5);
+        let lv = levels(&p, &round(), 5);
         assert_eq!(lv.len(), 4);
         assert!(lv.windows(2).all(|w| w[0] < w[1]), "{lv:?}");
-        let open = |m: i32| {
-            let spec = Spec {
-                diameter: 200_000,
-                rim: 18_000,
-                level_milli: m,
-                wall: 2_500,
-                corner: 1_500,
-            };
-            let o = lace(&spec, &p, 2_500, 10, None).unwrap_or_else(|e| unreachable!("{e}"));
-            total_area2(&o.holes)
-        };
+        let holes = |m: i32| cut(&p, &round(), m);
         // The dark centre opens; a higher level opens more of it.
-        let (a, b) = (open(lv[0]), open(lv[3]));
+        let (a, b) = (total_area2(&holes(lv[0])), total_area2(&holes(lv[3])));
         assert!(a > 0 && b > a, "{a} {b}");
-        // Nothing opens outside the window.
+        // Nothing opens within half a wall of the window's edge, and
+        // something does right up to there.
+        let past = |r: f64| {
+            let out = boolean(&holes(999), &[circle(r)], Bool::Difference)
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            total_area2(&out)
+        };
+        assert_eq!(past(82_000.0 - HALF_WALL + 30.0), 0);
+        assert!(past(82_000.0 - HALF_WALL - 200.0) > 0);
+    }
+
+    /// How far a hole stays from the window's edge, µm: half the wall it
+    /// would have to the next one.
+    const HALF_WALL: f64 = 1_250.0;
+
+    fn cut(photo: &Heights, outline: &Outline, level_milli: i32) -> Vec<Shape> {
         let spec = Spec {
-            diameter: 200_000,
             rim: 18_000,
-            level_milli: lv[3],
+            level_milli,
             wall: 2_500,
             corner: 1_500,
         };
-        let o = lace(&spec, &p, 2_500, 10, None).unwrap_or_else(|e| unreachable!("{e}"));
-        let out = boolean(&o.holes, &[circle(82_000.0)], Bool::Difference)
-            .unwrap_or_else(|e| unreachable!("{e}"));
-        assert_eq!(total_area2(&out), 0);
+        lace(&spec, outline, photo, 2_500, 10, None)
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .holes
+    }
+
+    /// A picture twice as wide as high, dark on the left.
+    #[test]
+    fn a_photo_covers_a_rectangle() {
+        let v: Vec<f64> = (0..40 * 80).map(|k| f64::from(k % 80)).collect();
+        let p = Heights::from_samples(80, 40, v, PHOTO_MAX).unwrap_or_else(|| unreachable!());
+        let rect = |w: i64, h: i64| Outline::RoundedRect {
+            w: um(w),
+            h: um(h),
+            r: um(12_000),
+            frame: Some(um(18_000)),
+        };
+        for o in [
+            rect(280_000, 200_000),
+            rect(200_000, 260_000),
+            rect(290_000, 120_000),
+        ] {
+            let half = window(&o).unwrap_or_else(|| unreachable!());
+            // Half of the picture's dark side opens on the middle layer of
+            // three in front of the backer, whatever part of it is in view.
+            let lv = levels(&p, &o, 4);
+            let holes = cut(&p, &o, lv[1]);
+            #[expect(clippy::cast_precision_loss, reason = "an area")]
+            let share = total_area2(&holes) as f64 / 2.0 / (4.0 * half.0 * half.1);
+            assert!((0.47..0.53).contains(&share), "{o:?}: {share}");
+            // It's the left half, from edge to edge (as near as in a round
+            // piece).
+            let all = holes.iter().flatten().flatten();
+            let (x0, x1) = all
+                .clone()
+                .fold((0, i32::MIN), |(a, b), q| (a.min(q.x), b.max(q.x)));
+            let near = HALF_WALL..HALF_WALL + 200.0;
+            assert!(near.contains(&(half.0 + f64::from(x0))), "{x0}");
+            assert!(x1.abs() < 3_000, "{x1}");
+            let low = all.map(|q| q.y).max().unwrap_or(0);
+            assert!(near.contains(&(half.1 - f64::from(low))), "{low}");
+            // What's round in a picture is round in the piece.
+            let disc = cut(&photo(), &o, levels(&photo(), &o, 6)[0]);
+            let all = disc.iter().flatten().flatten();
+            let (w, h) = all.fold((0, 0), |(w, h), q| (w.max(q.x), h.max(q.y)));
+            assert!(w > 10_000 && (w - h).abs() < 300, "{w} {h}");
+        }
     }
 }

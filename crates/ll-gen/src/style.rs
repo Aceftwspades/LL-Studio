@@ -8,13 +8,13 @@
 use crate::choice::Chosen;
 use crate::recipe::{self, Wood};
 use ll_model::project::{Assembly, Outline, Piece, Region};
-use ll_model::recipe::{Choices, Recipe};
+use ll_model::recipe::{Choices, Layout, Recipe};
 use ll_model::units::Um;
 use std::sync::Arc;
 
 /// The gap between a new piece's layers, µm: two 3 mm spacers.
 pub const GAP: i32 = 6_000;
-/// The largest circle a shape's pattern is drawn in, µm (a 12 in sheet's).
+/// The largest circle a style's settings are for, µm (a 12 in sheet's).
 const LARGEST: i32 = 290_000;
 /// A rectangle's corner radius, µm.
 const CORNER: i32 = 12_000;
@@ -355,6 +355,19 @@ impl Style {
             Style::Moire | Style::Kumiko | Style::Tracery | Style::Deco
         )
     }
+
+    /// How its pattern can lie on a rectangle, its own way first.
+    #[must_use]
+    pub const fn layouts(self) -> &'static [Layout] {
+        match self {
+            // Drawn for the rectangle itself.
+            Style::Landscape | Style::Shape | Style::Photo => &[Layout::Edge],
+            // Whole as they are: cut off, a maze has no way through it, and
+            // the line of a knot or a kolam doesn't close.
+            Style::Maze | Style::Knot | Style::Kolam => &[Layout::Circle, Layout::Edge],
+            _ => &[Layout::Edge, Layout::Circle],
+        }
+    }
 }
 
 /// An SVG outline and its regions, scaled from the size it was read at.
@@ -430,6 +443,7 @@ fn styled(
             };
             return Some(recipe::landscape(layers, outline.clone(), GAP, wood, scene));
         }
+        // (`make` has its picture.)
         Style::Photo => return None,
     };
     let mut piece = recipe::piece_from(plan, d, GAP);
@@ -439,74 +453,81 @@ fn styled(
     Some(piece)
 }
 
+/// Whether `r` makes a rectangle. (A photo laid out in a circle is round:
+/// that's all there was before it could lie edge to edge.)
+#[must_use]
+pub fn is_rect(r: &Recipe) -> bool {
+    r.rect && r.shape.is_none() && (r.style != Style::Photo.id() || r.layout == Layout::Edge)
+}
+
+/// The outline of the piece `r` describes, in `style`, unless it's round.
+fn outline(r: &Recipe, style: Style) -> Option<Outline> {
+    let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
+    // It hides the spacers on a layered piece (the mandalas' rim).
+    let frame = um(if style == Style::Ornament {
+        6_000
+    } else {
+        recipe::MANDALA_RIM
+    });
+    if is_rect(r) {
+        return Some(Outline::RoundedRect {
+            w: r.wide(),
+            h: r.size,
+            r: um(CORNER),
+            frame: (r.layout == Layout::Edge).then_some(frame),
+        });
+    }
+    if style == Style::Photo && r.layout == Layout::Circle {
+        return None;
+    }
+    let (points, w, h, regions) = scaled(r, r.size.get())?;
+    Some(Outline::Silhouette {
+        w: um(w),
+        h: um(h),
+        frame,
+        points: Arc::new(points),
+        regions: Arc::new(regions),
+    })
+}
+
 /// The piece `r` describes, in `wood`: its style in its outline, then its
-/// texture, light and region fills. A rectangle's height is the size (so it
-/// fits wherever the round piece does), the pattern in its inscribed
-/// circle; a shape's pattern is drawn in the circle covering it and
-/// clipped to it. A photo is always round.
+/// texture, light and region fills. A rectangle's height is the size, its
+/// pattern as its layout says: in the circle inside it, or, as a shape's, in
+/// one that covers it and cut off at its frame.
 ///
 /// `None` when the style isn't one this version knows, or a photo's
 /// picture is missing or doesn't read.
 #[must_use]
 pub fn make(r: &Recipe, wood: Wood) -> Option<Piece> {
     let style = Style::from_id(&r.style)?;
-    let size = r.size.get();
-    let shape = scaled(r, size);
-    // A rectangle's pattern circle is its width; a shape's covers it.
-    let d = if let Some((_, w, h, _)) = &shape {
-        let (w, h) = (i64::from(*w), i64::from(*h));
+    let own = outline(r, style);
+    // The circle its settings are for.
+    let d = own.as_ref().map_or(r.size.get(), |o| {
+        let (w, h) = o.size();
+        if o.frame().is_none() {
+            return w.min(h);
+        }
+        let (w, h) = (i64::from(w), i64::from(h));
         i32::try_from((w * w + h * h).isqrt())
-            .unwrap_or(size)
+            .unwrap_or(LARGEST)
             .min(LARGEST)
-    } else if r.rect {
-        size * 3 / 4
-    } else {
-        size
-    };
-    let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
+    });
     // The layers of a landscape whose sky lights up.
     let lit = (style == Style::Landscape && r.backlit)
         .then(|| recipe::Scene::chosen(Chosen(&r.choices)).sky.lit(r.layers))
         .flatten();
+    let within = own.clone().unwrap_or(Outline::Circle { diameter: r.size });
     let mut piece = if style == Style::Photo {
         let photo = crate::topo::Heights::decode(r.photo.as_deref()?)?;
-        recipe::photo_piece(r.layers, size, GAP, wood, &photo)
+        recipe::photo_piece(r.layers, within, GAP, wood, &photo)
     } else {
-        // Its own outline, unless it's round.
-        let outline = if let Some((points, w, h, regions)) = shape {
-            // The frame hides the spacers on a layered piece (the
-            // mandalas' rim).
-            let frame = if style == Style::Ornament {
-                6_000
-            } else {
-                recipe::MANDALA_RIM
-            };
-            Some(Outline::Silhouette {
-                w: um(w),
-                h: um(h),
-                frame: um(frame),
-                points: Arc::new(points),
-                regions: Arc::new(regions),
-            })
-        } else if r.rect {
-            Some(Outline::RoundedRect {
-                w: um(d),
-                h: um(size),
-                r: um(CORNER),
-            })
-        } else {
-            None
-        };
-        let round = Outline::Circle { diameter: um(d) };
-        let within = outline.as_ref().unwrap_or(&round);
         let layers = (lit.unwrap_or(r.layers), lit.is_some());
-        let mut piece = styled(style, layers, d, within, wood, &r.choices)?;
-        if let Some(outline) = outline {
-            piece.outline = outline;
-            recipe::without_hang_holes(&mut piece);
-        }
-        piece
+        styled(style, layers, d, &within, wood, &r.choices)?
     };
+    if let Some(outline) = own {
+        piece.outline = outline;
+        recipe::without_hang_holes(&mut piece);
+    }
     if style != Style::Ornament {
         if let Some(kind) = r.texture.as_deref().and_then(crate::texture::Kind::parse) {
             piece = recipe::with_texture(piece, kind, crate::texture::Tone::Sun);

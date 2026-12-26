@@ -162,6 +162,8 @@ pub(crate) struct Options {
     pub(crate) rect: Option<(i32, i32, i32)>,
     /// A silhouette from an SVG: (vertices, width, height, frame), µm.
     pub(crate) silhouette: Option<crate::piece::Silhouette>,
+    /// `--fill`: a rectangle's pattern runs to a frame this wide, µm.
+    pub(crate) fill: Option<i32>,
     /// `--import FILE…`: bring-your-own layers (PLAN M6), back first: each
     /// layer's name and rings (µm, as drawn); and what the reading said.
     pub(crate) import: Option<Drawn>,
@@ -342,6 +344,7 @@ impl Default for Options {
             finish: None,
             rect: None,
             silhouette: None,
+            fill: None,
             import: None,
             import_opts: ll_engine::byo::Opts::default(),
             map: None,
@@ -458,16 +461,6 @@ pub(crate) fn piece(o: &Options) -> Piece {
 /// The piece, drawn for `wood`.
 fn drawn(o: &Options, wood: Wood) -> Piece {
     let gap = i32::try_from(o.spacers_high).unwrap_or(2) * o.thickness;
-    // A rectangle's pattern is drawn in its inscribed circle; a
-    // silhouette's in the circle covering it (then clipped to the shape).
-    let d = if let Some((_, w, h, _)) = &o.silhouette {
-        let (w, h) = (i64::from(*w), i64::from(*h));
-        i32::try_from((w * w + h * h).isqrt())
-            .unwrap_or(o.diameter)
-            .min(290_000)
-    } else {
-        o.rect.map_or(o.diameter, |(w, h, _)| w.min(h))
-    };
     let um = |v: i32| ll_model::units::Um::new_checked(i64::from(v)).unwrap_or_default();
     // Its own outline, unless it's round.
     let outline = if let Some((pts, w, h, frame)) = &o.silhouette {
@@ -483,7 +476,22 @@ fn drawn(o: &Options, wood: Wood) -> Piece {
             w: um(w),
             h: um(h),
             r: um(r),
+            frame: o.fill.map(um),
         })
+    };
+    let within = outline.clone().unwrap_or(Outline::Circle {
+        diameter: um(o.diameter),
+    });
+    // The circle its pattern is drawn in, a rectangle's inscribed one; or the
+    // one covering it all, where a frame cuts the pattern off.
+    let (w, h) = within.size();
+    let d = if within.frame().is_some() {
+        let (w, h) = (i64::from(w), i64::from(h));
+        i32::try_from((w * w + h * h).isqrt())
+            .unwrap_or(o.diameter)
+            .min(290_000)
+    } else {
+        w.min(h)
     };
     let photo = o
         .photo
@@ -506,7 +514,7 @@ fn drawn(o: &Options, wood: Wood) -> Piece {
             },
         );
     let mut p = if let Some(photo) = &photo {
-        ll_gen::recipe::photo_piece(o.layers, d, gap, wood, photo)
+        ll_gen::recipe::photo_piece(o.layers, within, gap, wood, photo)
     } else if o.topo {
         ll_gen::recipe::topo_piece_from(o.layers, d, gap, wood, o.dem.as_deref())
     } else if o.kolam {
@@ -536,9 +544,7 @@ fn drawn(o: &Options, wood: Wood) -> Piece {
     } else if o.landscape {
         ll_gen::recipe::landscape(
             lit_sky(o).unwrap_or(o.layers),
-            outline.clone().unwrap_or(Outline::Circle {
-                diameter: um(o.diameter),
-            }),
+            within,
             gap,
             wood,
             ll_gen::recipe::Scene {
@@ -2698,19 +2704,17 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
         o.rect = None;
     }
     if fill {
-        // The pattern edge to edge in the rectangle, inside a solid frame:
-        // the rectangle as a silhouette, which clips the pattern to it.
-        let Some((w, h, r)) = o.rect else {
+        // The pattern edge to edge in the rectangle, inside a solid frame.
+        if o.rect.is_none() {
             return Err("--fill needs --outline rect".to_owned());
-        };
+        }
         if svg.is_some() {
             return Err("--fill is for --outline rect, not --outline-svg".to_owned());
         }
         if !(18_000..=40_000).contains(&frame) {
             return Err("--frame must be 18–40 mm (it hides the spacers)".to_owned());
         }
-        o.silhouette = Some((crate::piece::rounded_rect_points(w, h, r), w, h, frame));
-        o.rect = None;
+        o.fill = Some(frame);
     }
     if let Some(text) = &svg {
         let size = size.unwrap_or(200_000);
@@ -2749,7 +2753,6 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
         if r > w.min(h) / 2 {
             return Err("--corner can be at most half the shorter side".to_owned());
         }
-        // The pattern is drawn in the inscribed circle.
         o.diameter = w.min(h);
     } else if !(120_000..=290_000).contains(&o.diameter) {
         return Err("--diameter must be between 120 and 290 mm".to_owned());
@@ -5627,7 +5630,6 @@ mod tests {
         .map(str::to_owned)
         .to_vec();
         let (o, _) = parse(&args).unwrap();
-        assert!(o.rect.is_none() && o.silhouette.is_some());
         let out = run(&o).unwrap();
         assert!(
             out.report.iter().all(|l| l.starts_with("info")),
@@ -5637,10 +5639,18 @@ mod tests {
         // Cells reach the corners: the pattern isn't kept to the 200 mm
         // circle in the middle.
         let p = piece(&o);
-        assert!(matches!(
-            p.outline,
-            ll_model::project::Outline::Silhouette { .. }
-        ));
+        assert!(matches!(p.outline, Outline::RoundedRect { .. }));
+        assert_eq!(
+            p.outline.frame().map(ll_model::units::Um::get),
+            Some(18_000)
+        );
+        assert!(out.assembly_html.contains("200 × 280 mm"));
+        let bad = |change: &[&str]| {
+            let more = change.iter().map(|a| (*a).to_owned());
+            parse(&args.iter().cloned().chain(more).collect::<Vec<_>>()).is_err()
+        };
+        assert!(bad(&["--width", "100"]) && bad(&["--frame", "12"]));
+        assert!(!bad(&["--frame", "24"]));
         assert!(
             parse(&["--fill".to_owned()]).is_err(),
             "--fill needs a rectangle"

@@ -1113,9 +1113,14 @@ pub(crate) fn hyperbolic(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<Layer
 /// then layers cut from `photo`'s brightness (a [`crate::topo::Heights`]),
 /// each opening an equal share more of the picture's dark parts than the
 /// layer behind it, so bright areas stand at the front and shadows go deep.
-fn photo(layers: u32, wood: Wood, photo: &crate::topo::Heights) -> Vec<LayerPlan> {
+fn photo(
+    layers: u32,
+    outline: &Outline,
+    wood: Wood,
+    photo: &crate::topo::Heights,
+) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
-    let levels = crate::photo::levels(photo, n);
+    let levels = crate::photo::levels(photo, outline, n);
     let picture = photo.encode();
     stack(n, |i| {
         if i == 0 {
@@ -1556,6 +1561,7 @@ pub fn landscape_piece(layers: u32, w: i32, h: i32, gap: i32, wood: Wood, scene:
             w: um(w),
             h: um(h),
             r: um(6_000),
+            frame: None,
         }
     } else {
         Outline::Circle { diameter: um(w) }
@@ -2052,15 +2058,19 @@ pub fn hyperbolic_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Pie
     piece_from(hyperbolic(layers, wood, Chosen::OWN), diameter, gap)
 }
 
-/// A photo stack: `photo`'s light and shade.
+/// A photo stack: `photo`'s light and shade in `outline`, all of its window
+/// covered.
 pub fn photo_piece(
     layers: u32,
-    diameter: i32,
+    outline: Outline,
     gap: i32,
     wood: Wood,
     photo: &crate::topo::Heights,
 ) -> Piece {
-    piece_from(self::photo(layers, wood, photo), diameter, gap)
+    let plan = self::photo(layers, &outline, wood, photo);
+    let mut p = piece_from(plan, outline.pattern_diameter(), gap);
+    p.outline = outline;
+    p
 }
 
 /// A topographic relief, **glued**.
@@ -2180,6 +2190,7 @@ mod tests {
                 w: um(size * 3 / 4),
                 h: um(size),
                 r: um(6_000),
+                frame: None,
             },
             Outline::Silhouette {
                 w: um(size),

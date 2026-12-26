@@ -794,6 +794,7 @@ mod tests {
             w: ll_model::units::Um::new_checked(560_000).unwrap(),
             h: ll_model::units::Um::new_checked(300_000).unwrap(),
             r: ll_model::units::Um::new_checked(6_000).unwrap(),
+            frame: None,
         };
         let win = window(&wide, 18_000, 20).unwrap();
         for seed in 0..200 {

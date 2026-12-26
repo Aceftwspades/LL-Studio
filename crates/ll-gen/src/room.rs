@@ -1,5 +1,6 @@
 //! The place there is for a figure in a piece's window: all of a round one,
-//! and in a shape of one's own about the largest circle inside its frame.
+//! and in a shape of one's own, or a rectangle whose pattern runs to its
+//! frame, about the largest circle inside it.
 //! It's what a figure is fitted to (`fit` in [`crate::sdf`]) and what its
 //! steps are shared out over ([`crate::level`]).
 
@@ -24,7 +25,7 @@ pub(crate) struct Room {
     pub(crate) at: P,
     /// Its radius, µm.
     pub(crate) r: f64,
-    /// A shape of one's own, and how wide its frame is, µm.
+    /// The outline, if it isn't round, and how wide its frame is, µm.
     drawn: Option<(Vec<P>, f64)>,
 }
 
@@ -39,17 +40,18 @@ impl Room {
         }
     }
 
-    /// The window of `outline`, inside a rim `rim` µm wide (a shape of one's
-    /// own has its own frame).
+    /// The window of `outline`, inside a rim `rim` µm wide (one whose pattern
+    /// runs to its frame has that).
     pub(crate) fn of(outline: &Outline, rim: i32) -> Self {
         let round = Self::round(f64::from(outline.pattern_diameter() / 2 - rim));
-        let Outline::Silhouette { points, frame, .. } = &crate::landscape::rough(outline) else {
+        let Some(frame) = outline.frame() else {
             return round;
         };
-        let ring: Vec<P> = points
-            .iter()
-            .map(|&(x, y)| (f64::from(x), f64::from(y)))
-            .collect();
+        let to = |&(x, y): &(i32, i32)| (f64::from(x), f64::from(y));
+        let ring: Vec<P> = match &crate::landscape::rough(outline) {
+            Outline::Silhouette { points, .. } => points.iter().map(to).collect(),
+            o => corners(o.size(), 0).iter().map(to).collect(),
+        };
         let frame = f64::from(frame.get());
         let (at, r) = largest(&ring);
         Self {
@@ -68,6 +70,13 @@ impl Room {
                 .is_none_or(|(ring, frame)| inside_by(ring, *p) >= *frame)
         })
     }
+}
+
+/// The corners of a rectangle `size` µm wide and high, `by` µm in from its
+/// sides.
+pub(crate) fn corners(size: (i32, i32), by: i32) -> [(i32, i32); 4] {
+    let (x, y) = (size.0 / 2 - by, size.1 / 2 - by);
+    [(x, -y), (x, y), (-x, y), (-x, -y)]
 }
 
 /// How far inside `ring` the place `p` is, µm: less than 0 outside it.
@@ -163,6 +172,29 @@ mod tests {
         let places: Vec<P> = t.places().collect();
         assert!(places.iter().all(|p| p.0 > -82_000.0 && p.1 < 82_000.0));
         assert!(places.len() > 300, "{}", places.len());
+    }
+
+    #[test]
+    fn a_figure_stands_in_the_middle_of_a_rectangle() {
+        let um = |v: i64| Um::new_checked(v).unwrap();
+        let rect = |frame| Outline::RoundedRect {
+            w: um(280_000),
+            h: um(200_000),
+            r: um(12_000),
+            frame,
+        };
+        // Up to its frame: 244 × 164 mm of it.
+        let all = Room::of(&rect(Some(um(18_000))), 18_000);
+        assert_eq!(all.at, (0.0, 0.0));
+        assert!((all.r - 82_000.0 * FURTHER).abs() < 1.0, "{}", all.r);
+        let places: Vec<P> = all.places().collect();
+        let far = |f: fn(&P) -> f64| places.iter().map(f).fold(0.0, f64::max);
+        let (x, y) = (far(|p| p.0.abs()), far(|p| p.1.abs()));
+        assert!((115_000.0..=122_000.0).contains(&x), "{x}");
+        assert!((75_000.0..=82_000.0).contains(&y), "{y}");
+        // In a circle: as a round piece 200 mm across.
+        let round = Room::of(&rect(None), 18_000);
+        assert!((round.reach - 82_000.0).abs() < 1.0 && round.drawn.is_none());
     }
 
     #[test]

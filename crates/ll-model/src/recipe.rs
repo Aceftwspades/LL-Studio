@@ -27,6 +27,28 @@ fn off(b: &bool) -> bool {
     !*b
 }
 
+/// How a pattern lies on a rectangle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Layout {
+    /// In a circle in the middle, as wide as the shorter side; the corners
+    /// stay solid.
+    #[default]
+    Circle,
+    /// Up to a solid frame all round.
+    Edge,
+}
+
+impl Layout {
+    /// Whether it needn't be written.
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde passes a reference"
+    )]
+    fn is_circle(&self) -> bool {
+        *self == Self::Circle
+    }
+}
+
 /// The choices a piece was made from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recipe {
@@ -37,9 +59,16 @@ pub struct Recipe {
     /// Size, µm: the diameter, a rectangle's height or a shape's longer
     /// side.
     pub size: Um,
-    /// A 3:4 portrait rectangle instead of round.
+    /// A rectangle instead of round.
     #[serde(default, skip_serializing_if = "off")]
     pub rect: bool,
+    /// A rectangle's width, if it isn't three to four of its height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<Um>,
+    /// How the pattern lies on a rectangle. (Older files don't say: it's in a
+    /// circle. A photo in a circle is round, whatever its shape says.)
+    #[serde(default, skip_serializing_if = "Layout::is_circle")]
+    pub layout: Layout,
     /// No back layer: light comes through from a diffuser behind.
     #[serde(default, skip_serializing_if = "off")]
     pub backlit: bool,
@@ -75,6 +104,8 @@ impl Recipe {
             layers,
             size,
             rect: false,
+            width: None,
+            layout: Layout::Circle,
             backlit: false,
             dots: false,
             texture: None,
@@ -84,6 +115,16 @@ impl Recipe {
             choices: Choices::new(),
             kept: BTreeSet::new(),
         }
+    }
+
+    /// How wide it is as a rectangle: as it says, or three to four of its
+    /// height.
+    #[must_use]
+    pub fn wide(&self) -> Um {
+        self.width.unwrap_or_else(|| {
+            let of = i64::from(self.size.get()) * 3 / 4;
+            Um::new_checked(of).unwrap_or(self.size)
+        })
     }
 }
 
@@ -131,6 +172,8 @@ mod tests {
         let um = |v| Um::new_checked(v).unwrap();
         let full = Recipe {
             rect: true,
+            width: Some(um(150_000)),
+            layout: Layout::Edge,
             backlit: true,
             dots: true,
             texture: Some("hatch".into()),
@@ -157,5 +200,18 @@ mod tests {
         };
         let text = ron::to_string(&full).unwrap();
         assert_eq!(ron::from_str::<Recipe>(&text).unwrap(), full);
+    }
+
+    #[test]
+    fn an_older_rectangle_is_three_to_four_with_its_pattern_in_a_circle() {
+        let old = "(style:\"lace\",layers:5,size:260000,rect:true)";
+        let r: Recipe = ron::from_str(old).unwrap();
+        assert_eq!((r.wide().get(), r.layout), (195_000, Layout::Circle));
+        assert_eq!(ron::to_string(&r).unwrap(), old);
+        let wide = Recipe {
+            width: Some(Um::new_checked(290_000).unwrap()),
+            ..r
+        };
+        assert_eq!(wide.wide().get(), 290_000);
     }
 }

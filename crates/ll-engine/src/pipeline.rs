@@ -557,7 +557,9 @@ impl StageInputs for ComposeIn {
 pub fn outline_contour(outline: &Outline) -> Option<Contour> {
     let diameter = match outline {
         Outline::Circle { diameter } => *diameter,
-        Outline::RoundedRect { w, h, r } => return Some(rounded_rect(w.get(), h.get(), r.get())),
+        Outline::RoundedRect { w, h, r, .. } => {
+            return Some(rounded_rect(w.get(), h.get(), r.get()));
+        }
         Outline::Silhouette { points, .. } => return silhouette_contour(points),
     };
     let r = diameter.get() / 2;
@@ -690,7 +692,7 @@ fn rim_dots(outline: &Outline, settings: &[ll_gen::family::Setting]) -> Vec<Cont
         .collect()
 }
 
-/// What one band puts in a silhouette layer.
+/// What one band puts in a layer whose pattern runs to its frame.
 enum Fill {
     /// The family's holes.
     Lace(Vec<Shape>),
@@ -702,7 +704,7 @@ enum Fill {
     Solid,
 }
 
-/// One band of a silhouette layer: what it fills, and where (`None`: the
+/// One band of such a layer: what it fills, and where (`None`: the
 /// base pattern, everywhere this layer's tagged regions aren't), with the
 /// lines and areas it marks on the wood there.
 struct BandFill {
@@ -843,10 +845,11 @@ fn has_own_walls(one: &[Shape], wall: i32, t: i32) -> Result<bool, EvalError> {
     Ok(ll_core::ops::total_area2(&thick) / 2 > least)
 }
 
-/// Compose for a silhouette (PLAN §8): each band's holes (drawn in a circle
-/// covering the shape) clipped to its area inside the frame, and a hang
-/// hole at the top of the shape inside the frame. The lines a band scores
-/// and the areas it engraves are clipped the same.
+/// Compose for a pattern that runs to a solid frame, in a silhouette (PLAN
+/// §8) or a rectangle: each band's holes (drawn in a circle covering the
+/// shape) clipped to its area inside the frame, and a hang hole at the top of
+/// the shape inside the frame. The lines a band scores and the areas it
+/// engraves are clipped the same.
 ///
 /// - **Base bands** (no region) fill the frame's inside, except the regions
 ///   this layer's other bands are tagged with (grown by half a wall).
@@ -858,7 +861,7 @@ fn has_own_walls(one: &[Shape], wall: i32, t: i32) -> Result<bool, EvalError> {
     clippy::too_many_arguments,
     reason = "one call site, all of compose's state"
 )]
-fn compose_silhouette(
+fn compose_framed(
     outline: &Contour,
     bands: Vec<BandFill>,
     mut solid: Vec<Point>,
@@ -877,14 +880,17 @@ fn compose_silhouette(
     }
     // Close the shape by g/2 so no notch in it (a heart's cleft) is
     // narrower than the minimum gap, and open it by w/2 so no point of it
-    // (a star's tip) is thinner than the minimum width.
+    // (a star's tip) is thinner than the minimum width. (A rectangle has
+    // neither.)
     let close = g / 2 + 2 * t;
     let open = setup.min_width / 2 + 2 * t;
     let off = |s: &[Shape], by: i32| ll_core::ops::offset(s, by, t);
-    let body = off(
-        &off(&off(&off(&[vec![ring]], close)?, -close)?, -open)?,
-        open,
-    )?;
+    let mut body = vec![vec![ring]];
+    if matches!(o, Outline::Silhouette { .. }) {
+        for by in [close, -close, -open, open] {
+            body = off(&body, by)?;
+        }
+    }
     let wall = ll_gen::recipe::Wood::of(setup.min_width, g, setup.grain_milli).wall;
     // Hang hole: a wall inside the top of the shape, above its middle
     // (deeper if the frame allows), with the pattern kept a wall away from
@@ -1237,7 +1243,7 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
         });
         drawn.map_err(|e| ll_gen::words::problem(&b.family, &e))
     };
-    if let Outline::Silhouette { frame, .. } = &i.outline {
+    if let Some(frame) = i.outline.frame() {
         let t = tol(lod);
         let (mut fills, mut solid) = (Vec::new(), Vec::new());
         for b in &i.bands {
@@ -1287,7 +1293,7 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
                 engrave,
             });
         }
-        let mut layer = compose_silhouette(
+        let mut layer = compose_framed(
             &outline,
             fills,
             solid,
@@ -1518,10 +1524,24 @@ pub const PIN_HOLE: i32 = 3_100;
 /// left), so the stack only fits together one way round (the rotational key,
 /// PLAN §6.5), clear of the hang hole at the top and the label at the bottom.
 pub fn pin_centres(outline: &Outline) -> Vec<Point> {
-    if matches!(outline, Outline::Silhouette { .. }) {
-        return places(outline).pins;
+    match outline {
+        Outline::Silhouette { .. } => return places(outline).pins,
+        // In its frame: on the right, and on the left as far down as at 150°
+        // but well clear of the corner.
+        Outline::RoundedRect {
+            w,
+            h,
+            frame: Some(_),
+            ..
+        } => {
+            let (x, y) = (w.get() / 2 - SPACER.1, h.get() / 2 - SPACER.1);
+            #[expect(clippy::cast_possible_truncation, reason = "inside the outline")]
+            let down = (f64::from(x) / libm::sqrt(3.0)).round_ties_even() as i32;
+            return vec![Point::new(x, 0), Point::new(-x, down.min(y / 2))];
+        }
+        _ => {}
     }
-    // In the pattern circle's rim (inside a rectangle's frame too).
+    // In the pattern circle's rim (inside a rectangle's corners too).
     let r = f64::from(outline.pattern_diameter() / 2 - SPACER.1);
     // Exact unit vectors for 0° and 150° (y points down: 150° is lower left).
     let at = |cos: f64, sin: f64| {
@@ -1586,7 +1606,7 @@ pub fn spacer_centres(outline: &Outline) -> Vec<Point> {
             let r = r.round_ties_even() as i32;
             (r, r)
         }
-        Outline::RoundedRect { w, h, r } => {
+        Outline::RoundedRect { w, h, r, .. } => {
             let (w, h) = (w.get() / 2, h.get() / 2);
             let r = r.get().clamp(0, w.min(h));
             if r > inset {

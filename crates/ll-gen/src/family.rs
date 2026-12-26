@@ -967,9 +967,9 @@ fn drawn(
                 wall: p.len("wall", base.wall, (500, 20_000))?,
                 corner: p.len("corner", base.corner, (0, 20_000))?,
             };
-            // The shape it follows: its region of a silhouette, else the
-            // silhouette inside its frame, else the pattern circle inside
-            // the rim.
+            // The shape it follows: its region of a silhouette, else what's
+            // inside the piece's frame, else the pattern circle inside the
+            // rim.
             let ring = |mut r: Vec<Point>| -> ll_core::ops::Shape {
                 if ll_core::flatten::area2(&r) < 0 {
                     r.reverse();
@@ -998,6 +998,9 @@ fn drawn(
                             .map_err(geometry)?,
                     }
                 }
+                Outline::RoundedRect {
+                    frame: Some(frame), ..
+                } => vec![of(&crate::room::corners(outline.size(), frame.get()))],
                 _ => {
                     let rim =
                         p.len("rim", scaled(12_000, d, 200_000).max(8_000), (1_000, d / 2))?;
@@ -1149,8 +1152,14 @@ fn drawn(
                 scaled(base.rim, d, 200_000).max(8_000),
                 (1_000, d / 2),
             )?;
+            // Only whole circles are drawn: where a rectangle's frame cuts
+            // them off they go on beyond it, or its corners would be bare.
+            let beyond = match outline {
+                Outline::RoundedRect { frame: Some(_), .. } => d / 2,
+                _ => 0,
+            };
             let spec = crate::doyle::DoyleSpec {
-                diameter: d,
+                diameter: d + beyond,
                 rim,
                 p: p.count("p", base.p, (2, 40))?,
                 q: p.count("q", base.q, (2, 40))?,
@@ -1397,14 +1406,14 @@ fn drawn(
                 _ => return Err(bad("photo", "needs a photo")),
             };
             let spec = crate::photo::Spec {
-                diameter: d,
                 rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
                 level_milli: level,
                 wall: p.len("wall", 2_500, (500, 20_000))?,
                 corner: p.len("corner", 1_500, (0, 20_000))?.max(ctx.min_gap / 2),
             };
-            let opened = crate::photo::lace(&spec, &photo, ctx.min_gap, ctx.tol, ctx.cover)
-                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            let opened =
+                crate::photo::lace(&spec, outline, &photo, ctx.min_gap, ctx.tol, ctx.cover)
+                    .map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
                 shapes: opened.holes,
                 solid: opened.solid,
@@ -1515,6 +1524,11 @@ fn drawn(
                         .ok_or_else(|| bad("heights", "isn't a heightmap"))?,
                 ),
                 Some(_) => return Err(bad("heights", "needs a heightmap's text")),
+            };
+            // In a frame of the outline's own, it covers what's inside that.
+            let heights = match (heights, crate::photo::window(outline)) {
+                (Some(h), Some(half)) => Some(h.laid(half, f64::from(d / 2 - spec.rim))),
+                (h, _) => h,
             };
             if level == 0 {
                 // The backer: whole, scored with the first level's outline.
@@ -2171,6 +2185,7 @@ mod tests {
             w: Um::new_checked(70_000).unwrap(),
             h: Um::new_checked(90_000).unwrap(),
             r: Um::new_checked(5_000).unwrap(),
+            frame: None,
         };
         assert_eq!(
             holes(&band("lace", &[]), &rect, &CTX).unwrap(),

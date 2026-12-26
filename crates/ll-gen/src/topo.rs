@@ -259,14 +259,7 @@ impl Heights {
             }
         }
         inside.sort_by(f64::total_cmp);
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            clippy::cast_precision_loss,
-            reason = "an index into a few thousand samples"
-        )]
-        let k = ((inside.len().saturating_sub(1)) as f64 * q.clamp(0.0, 1.0)).round() as usize;
-        inside.get(k).copied().unwrap_or(0.5)
+        share_under(&inside, q)
     }
 
     /// The grid stretched to `n` × `n` samples (rows top first), each read
@@ -396,6 +389,40 @@ impl Heights {
         if gx < 0.0 || gy < 0.0 || gx > w - 1.0 || gy > h - 1.0 {
             return 0.0;
         }
+        self.sample(gx, gy)
+    }
+
+    /// The height at `p` in a window that goes `half` either way from (0, 0)
+    /// (any unit, y down): the grid's centre at the window's, and no larger
+    /// than it takes to cover all of it. Off the grid, as at its edge.
+    #[must_use]
+    pub fn over(&self, half: (f64, f64), p: (f64, f64)) -> f64 {
+        #[expect(clippy::cast_precision_loss, reason = "a grid's sides")]
+        let (x, y) = ((self.w - 1) as f64 / 2.0, (self.h - 1) as f64 / 2.0);
+        let s = (x / half.0.max(1e-9)).min(y / half.1.max(1e-9));
+        self.sample(
+            (x + p.0 * s).clamp(0.0, 2.0 * x),
+            (y + p.1 * s).clamp(0.0, 2.0 * y),
+        )
+    }
+
+    /// It, laid over such a window ([`Self::over`]) inside a circle `r` in
+    /// radius, for [`Self::at`] to read there.
+    #[must_use]
+    pub fn laid(&self, half: (f64, f64), r: f64) -> Self {
+        /// Samples a side: about as fine as any grid that's kept.
+        const N: usize = 257;
+        let mut v = Vec::with_capacity(N * N);
+        #[expect(clippy::cast_precision_loss, reason = "a few hundred samples")]
+        let at = |k: usize| r * (2.0 * k as f64 / (N - 1) as f64 - 1.0);
+        for j in 0..N {
+            v.extend((0..N).map(|i| self.over(half, (at(i), at(j)))));
+        }
+        Self { w: N, h: N, v }
+    }
+
+    /// The height at column `gx` and row `gy`, on the grid.
+    fn sample(&self, gx: f64, gy: f64) -> f64 {
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -412,6 +439,18 @@ impl Heights {
         let b = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * tx;
         a + (b - a) * ty
     }
+}
+
+/// The value below which share `q` (0–1) of `sorted` lies.
+pub(crate) fn share_under(sorted: &[f64], q: f64) -> f64 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "an index into a few thousand samples"
+    )]
+    let k = ((sorted.len().saturating_sub(1)) as f64 * q.clamp(0.0, 1.0)).round() as usize;
+    sorted.get(k).copied().unwrap_or(0.5)
 }
 
 /// The ground: the seeded island, or real ground from a heightmap.

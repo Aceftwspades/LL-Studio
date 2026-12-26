@@ -76,8 +76,9 @@ pub(crate) struct Options {
     pub(crate) names: Vec<String>,
     /// Sheet size for a set, µm.
     pub(crate) stock: (i32, i32),
-    /// `--outline-svg`: (vertices, width, height, frame), µm.
-    pub(crate) silhouette: Option<crate::piece::Silhouette>,
+    /// Its outline, unless it's round: a rectangle, or a shape
+    /// (`--outline-svg`), the pattern filling it to its frame.
+    pub(crate) outline: Option<Outline>,
 }
 
 /// The flower options the CLI exposes.
@@ -212,7 +213,7 @@ impl Default for Options {
             copies: 1,
             names: Vec::new(),
             stock: (304_800, 304_800),
-            silhouette: None,
+            outline: None,
         }
     }
 }
@@ -602,15 +603,8 @@ pub(crate) fn run(opts: &Options) -> Result<Outcome, String> {
             bands: vec![web_band(2, w)?],
         })];
     }
-    if let Some((pts, w, h, frame)) = &opts.silhouette {
-        let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or_default();
-        p.outline = Outline::Silhouette {
-            w: um(*w),
-            h: um(*h),
-            frame: um(*frame),
-            points: Arc::new(pts.clone()),
-            regions: std::sync::Arc::new(Vec::new()),
-        };
+    if let Some(outline) = &opts.outline {
+        p.outline = outline.clone();
         ll_gen::recipe::without_hang_holes(&mut p);
     }
     let set = (opts.copies > 1).then_some((opts.copies, opts.stock));
@@ -666,6 +660,14 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
     let mut shaped: Option<crate::piece::Shaped> = None;
     // `--outline rect`: (width, height, corner), filled to its frame.
     let mut rect: Option<(i32, i32, i32)> = None;
+    let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or_default();
+    let shape = |(points, w, h): (Vec<(i32, i32)>, i32, i32), frame: i32| Outline::Silhouette {
+        w: um(w),
+        h: um(h),
+        frame: um(frame),
+        points: Arc::new(points),
+        regions: Arc::default(),
+    };
     let mut i = 0;
     while i < args.len() {
         let name = args[i].as_str();
@@ -1047,8 +1049,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
         }
     }
     if let Some((w, h, r)) = rect {
-        // A rectangle filled to its frame (a jali or kumiko screen), as a
-        // silhouette.
+        // A rectangle filled to its frame (a jali or kumiko screen).
         if svg.is_some() || shaped.is_some() {
             return Err("--outline rect can't take --outline-svg or another shape".to_owned());
         }
@@ -1062,7 +1063,15 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
         o.spec.diameter = i32::try_from((wl * wl + hl * hl).isqrt())
             .unwrap_or(290_000)
             .min(290_000);
-        o.silhouette = Some((crate::piece::rounded_rect_points(w, h, r), w, h, frame));
+        if !(0..=w.min(h) / 2).contains(&r) {
+            return Err("--corner can be at most half the shorter side".to_owned());
+        }
+        o.outline = Some(Outline::RoundedRect {
+            w: um(w),
+            h: um(h),
+            r: um(r),
+            frame: Some(um(frame)),
+        });
     }
     if let Some(sh) = shaped {
         if svg.is_some() {
@@ -1079,7 +1088,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
         o.spec.diameter = i32::try_from((wl * wl + hl * hl).isqrt())
             .unwrap_or(290_000)
             .min(290_000);
-        o.silhouette = Some((pts, w, h, frame));
+        o.outline = Some(shape((pts, w, h), frame));
     }
     if let Some(text) = &svg {
         if !(40_000..=290_000).contains(&size) {
@@ -1094,7 +1103,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, Option<String>), String
         o.spec.diameter = i32::try_from((wl * wl + hl * hl).isqrt())
             .unwrap_or(290_000)
             .min(290_000);
-        o.silhouette = Some((pts, w, h, frame));
+        o.outline = Some(shape((pts, w, h), frame));
     }
     if !(20_000..=290_000).contains(&o.spec.diameter) {
         return Err("--diameter must be between 20 and 290 mm".to_owned());
@@ -1223,8 +1232,10 @@ mod tests {
             .to_vec();
             a.extend(extra.iter().map(|s| (*s).to_owned()));
             let (o, _) = parse(&a).unwrap();
-            let (_, w, h, frame) = o.silhouette.clone().unwrap();
-            assert_eq!((w, h, frame), (180_000, 260_000, 10_000));
+            let outline = o.outline.clone().unwrap();
+            assert!(matches!(outline, Outline::RoundedRect { .. }));
+            assert_eq!(outline.size(), (180_000, 260_000));
+            assert_eq!(outline.frame().map(Um::get), Some(10_000));
             let out = run(&o).unwrap();
             assert!(
                 out.report.iter().all(|l| l.starts_with("info")),
@@ -1261,7 +1272,7 @@ mod tests {
             let mut a: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
             a.extend(["--size", "120", "--pattern", pattern].map(str::to_owned));
             let (o, _) = parse(&a).unwrap();
-            let (_, w, h, _) = o.silhouette.clone().unwrap();
+            let (w, h) = o.outline.clone().unwrap().size();
             assert!((w.max(h) - 120_000).abs() <= 2, "{args:?}: {w} × {h}");
             let out = run(&o).unwrap();
             assert!(

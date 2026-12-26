@@ -242,11 +242,34 @@ pub(crate) fn cells(
     below(&grid, &f, r, tol)
 }
 
+/// The regions {f ≤ 0} in a `window` that goes `half` either way from (0, 0),
+/// as faces.
+pub(crate) fn cells_in(
+    f: &dyn Fn(f64, f64) -> f64,
+    (window, half): (&[Shape], (f64, f64)),
+    step: f64,
+    tol: i32,
+) -> Result<Vec<Face>, OpError> {
+    let edge = (half.0 + 2.0 * step, half.1 + 2.0 * step);
+    let grid = Grid::sample((-edge.0, -edge.1), edge, step, f);
+    seen(&grid, f, window, tol)
+}
+
 /// The same of a field that's been sampled.
 fn below(grid: &Grid, f: &dyn Fn(f64, f64) -> f64, r: f64, tol: i32) -> Result<Vec<Face>, OpError> {
-    let shapes = region(&grid.loops(0.0, Some(f)), f64::from(tol))?;
     let disc = vec![flatten(&circle(0, 0, 2 * round(r), false), tol)];
-    Ok(boolean(&shapes, &[disc], Bool::Intersect)?
+    seen(grid, f, &[disc], tol)
+}
+
+/// The regions of a sampled field through a `window`.
+fn seen(
+    grid: &Grid,
+    f: &dyn Fn(f64, f64) -> f64,
+    window: &[Shape],
+    tol: i32,
+) -> Result<Vec<Face>, OpError> {
+    let shapes = region(&grid.loops(0.0, Some(f)), f64::from(tol))?;
+    Ok(boolean(&shapes, window, Bool::Intersect)?
         .into_iter()
         .filter(|s| !s.is_empty())
         .map(|s| Face {

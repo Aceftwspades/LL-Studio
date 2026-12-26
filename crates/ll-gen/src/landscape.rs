@@ -638,8 +638,20 @@ impl Line {
 /// The steps of a drawn window's [`Line`], µm: as fine as a round window's.
 const LINE_STEP: f64 = 1_500.0;
 
-/// The window inside `outline`'s rim, flattened within `tol`.
+/// The window inside `outline`'s own frame ([`window`]): none where it hasn't
+/// one, or no room in it.
+pub(crate) fn in_frame(outline: &Outline, tol: i32) -> Option<Vec<Shape>> {
+    let frame = outline.frame()?;
+    window(outline, frame.get(), tol).map(|w| w.shapes)
+}
+
+/// The window inside `outline`'s rim, or its own frame if that's wider,
+/// flattened within `tol`. Its layers are clipped at such a frame: it's a hair
+/// in from there, so that what's cut here is cut as it is.
 fn window(outline: &Outline, rim: i32, tol: i32) -> Option<Window> {
+    let rim = outline
+        .frame()
+        .map_or(rim, |frame| rim.max(frame.get()) + 4 * tol);
     let arc_steps = |r: i32, turn: f64| -> u32 {
         if r <= 0 {
             return 1;
@@ -671,7 +683,7 @@ fn window(outline: &Outline, rim: i32, tol: i32) -> Option<Window> {
                 .collect();
             Window::new(vec![vec![ring]], None)
         }
-        Outline::RoundedRect { w, h, r } => {
+        Outline::RoundedRect { w, h, r, .. } => {
             let (hw, hh) = (w.get() / 2 - rim, h.get() / 2 - rim);
             if hw <= 0 || hh <= 0 {
                 return None;
@@ -697,15 +709,13 @@ fn window(outline: &Outline, rim: i32, tol: i32) -> Option<Window> {
             out.dedup();
             Window::new(vec![vec![out]], None)
         }
-        Outline::Silhouette { frame, points, .. } => {
+        Outline::Silhouette { points, .. } => {
             let mut ring: Vec<Point> = points.iter().map(|&(x, y)| Point::new(x, y)).collect();
             if area2(&ring) < 0 {
                 ring.reverse();
             }
             let body = vec![vec![ring]];
-            // A hair inside the edge its layer is clipped to, so what's cut
-            // here is cut as it is.
-            let open = offset(&body, -(rim.max(frame.get()) + 4 * tol), tol).ok()?;
+            let open = offset(&body, -rim, tol).ok()?;
             Window::new(open, Some(body))
         }
     }
@@ -2108,6 +2118,7 @@ mod tests {
             w: um(240_000),
             h: um(180_000),
             r: um(6_000),
+            frame: None,
         };
         let trees = Growth::named("firs");
         let plan = plan(6, &outline, 18_000, 2_500, false, trees, 7).layers;
@@ -2177,6 +2188,7 @@ mod tests {
             w: um(195_000),
             h: um(260_000),
             r: um(12_000),
+            frame: None,
         };
         [round, upright, triangle(false)]
     }

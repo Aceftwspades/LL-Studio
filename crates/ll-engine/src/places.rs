@@ -409,6 +409,7 @@ mod tests {
             w: um(w),
             h: um(h),
             r: um(10_000),
+            frame: None,
         };
         for (o, least) in [
             (rect(150_000, 200_000), 20),

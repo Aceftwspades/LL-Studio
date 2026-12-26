@@ -1314,6 +1314,7 @@ mod tests {
             w: Um::new_checked(400_000).unwrap(),
             h: Um::new_checked(200_000).unwrap(),
             r: Um::new_checked(10_000).unwrap(),
+            frame: None,
         };
         // 6 pieces on 2 plates.
         check(&p, 6, 2);
@@ -1326,6 +1327,7 @@ mod tests {
             w: Um::new_checked(250_000).unwrap(),
             h: Um::new_checked(150_000).unwrap(),
             r: Um::new_checked(10_000).unwrap(),
+            frame: None,
         };
         let words = check(&p, 4, 1);
         assert!(words.starts_with("4 pieces on one plate"), "{words}");
