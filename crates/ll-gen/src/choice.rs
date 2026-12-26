@@ -770,27 +770,24 @@ pub(crate) const MAZE_RINGS: Choice = Choice::number(
 );
 
 // Quasicrystals.
-pub(crate) const GRIDS: Choice = Choice::new(
-    "points",
+pub(crate) const POINTS: Choice = Choice::new(
+    "star",
     "Points",
-    "How many the stars have, from the back to the front",
+    "How many the star in the middle has",
     Of::Name(&[
-        ("5,7,8,12", "5, 7, 8 and 12"),
-        ("12,8,7,5", "12, 8, 7 and 5"),
-        ("5", "5 on every layer"),
-        ("7", "7 on every layer"),
-        ("8", "8 on every layer"),
-        ("12", "12 on every layer"),
-        ("5,8", "5 and 8"),
+        ("10", "10"),
+        ("8", "8"),
+        ("12", "12"),
+        ("14", "14"),
+        ("16", "16"),
     ]),
 );
-pub(crate) const GRID_CELLS: Choice = cells(800, 1_500);
-pub(crate) const GRID_TURN: Choice = Choice::number(
-    "turn",
-    "Turn",
-    "Each layer's, from the one behind it",
-    Unit::Angle,
-    span(0, (0, 90_000), (0, 15_000, 5_000)),
+pub(crate) const RHOMB_SIZE: Choice = Choice::number(
+    "cells",
+    "Tiles",
+    "Their size, against the usual",
+    Unit::Percent,
+    usual(800, 1_500),
 );
 
 // Reaction–diffusion.
@@ -937,7 +934,7 @@ pub(crate) const TILE_SIZE: Choice = Choice::number(
 pub(crate) const STRINGS: Choice = Choice::number(
     "strings",
     "Strings",
-    "Across each layer, one or two more on some",
+    "What parts the piece: the more layers, the more are added to these",
     Unit::Count,
     span(2, (1, 6), (1, 4, 1)),
 );
@@ -1063,7 +1060,7 @@ impl Style {
             Style::Shape => &[SHAPE, SHAPE_STEP],
             Style::Folk => &[FOLK, FOLK_GROW],
             Style::Maze => &[ROLL, MAZE_RINGS],
-            Style::Quasicrystal => &[GRIDS, GRID_CELLS, GRID_TURN],
+            Style::Quasicrystal => &[ROLL, POINTS, RHOMB_SIZE],
             Style::Reaction => &[REACTION, ROLL],
             Style::Knot => &[LOBES, STRAND, KNOT_WINDOW],
             Style::Tracery => &[LIGHTS, FOILS, OCULUS],
@@ -1483,19 +1480,41 @@ mod tests {
             let p = make(&r, Wood::PLY).unwrap();
             p.layers.iter().map(|l| l.bands[0].seed).collect()
         };
-        for one in [Style::Topo, Style::Reaction] {
-            let s = seeds(one);
+        // Nor their own strings, or tiles, to layers that share them.
+        let one_for_all = [
+            Style::Topo,
+            Style::Reaction,
+            Style::RegionFill,
+            Style::Quasicrystal,
+        ];
+        for one in one_for_all {
+            // The back may be plain wood.
+            let s = seeds(one).split_off(1);
             assert!(s.windows(2).all(|w| w[0] == w[1]), "{one:?}: {s:?}");
-            assert_ne!(
-                s[0],
-                make(&recipe(one), Wood::PLY).unwrap().layers[0].bands[0].seed
-            );
+            let own = make(&recipe(one), Wood::PLY).unwrap();
+            assert_ne!(s[0], own.layers[1].bands[0].seed, "{one:?}");
         }
         // Where the layers are drawings of their own, no two are alike.
         let mut s = seeds(Style::Maze);
         s.sort_unstable();
         s.dedup();
         assert_eq!(s.len(), 5);
+    }
+
+    #[test]
+    fn what_was_chosen_for_an_older_quasicrystal_does_no_harm() {
+        // Projects from before its layers shared one tiling have these.
+        let mut r = recipe(Style::Quasicrystal);
+        for (k, v) in [
+            ("points", ParamValue::Text("12,8,7,5".to_owned())),
+            ("turn", ParamValue::Int(15_000)),
+        ] {
+            r.choices.insert(k.to_owned(), v);
+        }
+        let own = recipe(Style::Quasicrystal);
+        assert_eq!(make(&r, Wood::PLY), make(&own, Wood::PLY));
+        assert!(differs(&own, &r).is_empty());
+        assert_eq!(others(&r, Leap::All, 4, 1, Wood::PLY).len(), 4);
     }
 
     #[test]

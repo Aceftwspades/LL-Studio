@@ -9,6 +9,10 @@
 //! - **Sizes:** a dot's radius follows its distance from the centre, from
 //!   `dot`/2 at the centre to `dot_edge`/2 at the rim, never under half the
 //!   minimum gap nor a 6 mm² hole.
+//! - **Mixed sizes** ([`mixed`], where `small` is given): large and small dots
+//!   side by side, as lights out of focus. The large ones are placed first,
+//!   then smaller and smaller ones in the gaps they leave, each as large as
+//!   its gap allows, so more of the wood is open than equal dots can.
 //! - Dots stay half a wall inside the rim and the hub; the band's seed
 //!   decides the field, the same seed the same field.
 //!
@@ -29,6 +33,9 @@ pub struct DotSpec {
     pub dot: i32,
     /// Dot diameter at the rim.
     pub dot_edge: i32,
+    /// The smallest dots' diameter where sizes are mixed, the largest being
+    /// `dot` (0: they go by the distance from the centre).
+    pub small: i32,
     /// Narrowest wall between dots.
     pub wall: i32,
     /// Centre hole diameter (0 = none).
@@ -49,6 +56,7 @@ impl DotSpec {
             rim: 12_000,
             dot: 8_000,
             dot_edge: 3_000,
+            small: 0,
             wall: 2_500,
             centre_hole: 0,
             hub: 6_000,
@@ -56,6 +64,54 @@ impl DotSpec {
             seed: 1,
         }
     }
+}
+
+/// How many sizes mixed dots are placed in, and how many places are tried
+/// for each.
+const SIZES: (u32, u32) = (9, 3_000);
+
+/// Dots of mixed sizes as (x, y, r), µm; `min_r` the smallest radius allowed.
+pub fn mixed(spec: &DotSpec, min_r: f64) -> Vec<(f64, f64, f64)> {
+    let wall = f64::from(spec.wall);
+    let r_out = f64::from(spec.diameter / 2 - spec.rim) - wall / 2.0;
+    let r_in = if spec.centre_hole > 0 {
+        f64::from(spec.centre_hole / 2 + spec.hub) + wall / 2.0
+    } else {
+        0.0
+    };
+    if r_out <= r_in {
+        return Vec::new();
+    }
+    let small = (f64::from(spec.small) / 2.0).max(min_r);
+    let large = (f64::from(spec.dot) / 2.0).clamp(small, (r_out - r_in) / 2.0);
+    let mut rng = Rng::new(spec.seed);
+    let mut dots: Vec<(f64, f64, f64)> = Vec::new();
+    let (sizes, tries) = SIZES;
+    let size = |k: u32| large * libm::pow(small / large, f64::from(k) / f64::from(sizes - 1));
+    for k in 0..sizes {
+        // No larger than the size before, no smaller than this one.
+        let (least, most) = (size(k), if k == 0 { large } else { size(k - 1) });
+        // Room for the smaller ones too: this size takes no more than its
+        // share of what's open.
+        let whole = core::f64::consts::PI * (r_out * r_out - r_in * r_in);
+        let mut left = if k + 1 == sizes { whole } else { 0.24 * whole };
+        for _ in 0..tries {
+            let a = rng.range_f64(0.0, core::f64::consts::TAU);
+            let d = libm::sqrt(rng.range_f64(r_in * r_in, r_out * r_out));
+            let p = (d * libm::cos(a), d * libm::sin(a));
+            let edge = (r_out - d).min(if r_in > 0.0 { d - r_in } else { f64::MAX });
+            let room = dots
+                .iter()
+                .map(|q| libm::hypot(q.0 - p.0, q.1 - p.1) - q.2 - wall)
+                .fold(edge, f64::min);
+            if room >= least && left > 0.0 {
+                let r = room.min(most);
+                dots.push((p.0, p.1, r));
+                left -= core::f64::consts::PI * r * r;
+            }
+        }
+    }
+    dots
 }
 
 /// The dots as (x, y, r), µm; `min_r` the smallest radius allowed.
@@ -156,7 +212,12 @@ pub fn dots(spec: &DotSpec, min_r: f64) -> Vec<(f64, f64, f64)> {
 pub fn dotfield(spec: &DotSpec, min_gap: i32) -> Vec<Contour> {
     // The smallest dot: half the minimum gap, and a 6 mm² hole.
     let min_r = (f64::from(min_gap) / 2.0).max(1_400.0);
-    let mut out: Vec<Contour> = dots(spec, min_r)
+    let dots = if spec.small > 0 {
+        mixed(spec, min_r)
+    } else {
+        dots(spec, min_r)
+    };
+    let mut out: Vec<Contour> = dots
         .into_iter()
         .map(|(x, y, r)| circle(round(x), round(y), round(2.0 * r) - 4, false))
         .collect();
@@ -211,6 +272,57 @@ mod tests {
     }
 
     #[test]
+    fn mixed_dots_fill_the_gaps_between_large_ones() {
+        let spec = DotSpec {
+            diameter: 260_000,
+            rim: 18_000,
+            dot: 30_000,
+            small: 6_000,
+            hang_hole: 0,
+            ..DotSpec::field_200()
+        };
+        let d = mixed(&spec, 1_400.0);
+        for (i, a) in d.iter().enumerate() {
+            assert!((3_000.0..=15_000.0).contains(&a.2), "a dot of {}", a.2);
+            assert!(
+                libm::hypot(a.0, a.1) + a.2 <= 112_000.0 - 1_250.0 + 1e-6,
+                "a dot over the rim"
+            );
+            for b in &d[i + 1..] {
+                let gap = libm::hypot(a.0 - b.0, a.1 - b.1) - a.2 - b.2;
+                assert!(gap >= 2_500.0 - 1e-6, "dots {gap:.0} µm apart");
+            }
+        }
+        // Several of the largest, and many of the small ones.
+        let count = |from: f64, to: f64| d.iter().filter(|p| (from..to).contains(&p.2)).count();
+        let sizes = (count(14_000.0, 16_000.0), count(0.0, 5_000.0));
+        assert!(sizes.0 >= 4 && sizes.1 >= 10, "{sizes:?}");
+        // They leave more open than dots of one size in between do.
+        let open = |d: &[(f64, f64, f64)]| -> f64 {
+            d.iter()
+                .map(|p| core::f64::consts::PI * p.2 * p.2)
+                .sum::<f64>()
+        };
+        let even = DotSpec {
+            dot: 16_000,
+            dot_edge: 16_000,
+            small: 0,
+            ..spec
+        };
+        let (all, even) = (open(&d), open(&dots(&even, 1_400.0)));
+        assert!(all > 1.2 * even, "{all:.0} against {even:.0}");
+        // The seed decides the field.
+        assert_eq!(d, mixed(&spec, 1_400.0));
+        assert_ne!(d, mixed(&DotSpec { seed: 2, ..spec }, 1_400.0));
+        // No less where the smallest and the largest are the same.
+        let same = DotSpec {
+            small: 30_000,
+            ..spec
+        };
+        assert!(mixed(&same, 1_400.0).iter().all(|p| p.2 > 14_999.0));
+    }
+
+    #[test]
     fn the_seed_decides_the_field_and_the_sheet_cuts_clean() {
         let a = dotfield(&DotSpec::field_200(), 2_500);
         assert_eq!(a, dotfield(&DotSpec::field_200(), 2_500));
@@ -224,6 +336,13 @@ mod tests {
         assert_ne!(a, b);
         for spec in [
             DotSpec::field_200(),
+            DotSpec {
+                diameter: 160_000,
+                rim: 18_000,
+                dot: 26_000,
+                small: 4_000,
+                ..DotSpec::field_200()
+            },
             DotSpec {
                 diameter: 260_000,
                 rim: 18_000,

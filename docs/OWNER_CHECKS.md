@@ -290,3 +290,11 @@ says why it matters and what to report. Remove an item once it's answered.
     does now or the other way round, and about how long it takes until the
     map is back in wood after you stop. Try the largest `.osm` file you have,
     too.
+39. **Three styles drawn anew (M12).** Make a New piece in each of
+    Quasicrystal, Region fill and Bokeh, 260 mm with five layers, and look at
+    it in the Stack, in 3D and with Backlit on. Say whether you can tell every
+    layer from the next, and which of the three you'd cut. Under Pattern, try
+    Points on the quasicrystal (8 to 16) and Roll on all three. If you cut one,
+    a quasicrystal of 130 mm with four layers takes one sheet: say whether
+    the steps in its tiles (1.2 mm or less on each layer) come out as you'd
+    expect, or whether they'd be better wider.

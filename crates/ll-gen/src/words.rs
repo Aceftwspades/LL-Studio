@@ -296,6 +296,22 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
 
         ("multigrid", "n") => w("Directions", "More: more points to the stars", Count),
         ("multigrid", "spacing") => w("Spacing", "Between the lines of one direction", Length),
+        ("multigrid", "side") => w("Tile side", "All the tiles' sides are as long", Length),
+        ("multigrid", "levels") => w(
+            "Layers in step",
+            "That share their tiles, each going down to a layer of its own (0: this one has lines of its own)",
+            Count,
+        ),
+        ("multigrid", "level") => w(
+            "This layer's place",
+            "Among them: 1 is the one at the back",
+            Count,
+        ),
+        ("multigrid", "lit") => w(
+            "Let light through",
+            "An opening in every tile's floor",
+            Switch,
+        ),
 
         ("hyperbolic", "p") => w("Tile sides", "(0: a plain layer)", Count),
         ("hyperbolic", "q") => w("Tiles at a corner", "", Count),
@@ -349,6 +365,11 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
 
         ("dotfield", "dot") => w("Middle dots", "Across", Length),
         ("dotfield", "dot_edge") => w("Edge dots", "Across", Length),
+        ("dotfield", "small") => w(
+            "Smallest dots",
+            "Across, where large and small ones are mixed (0: they go by the distance from the middle)",
+            Length,
+        ),
 
         ("moire", "form") => w("Lines", "", Name),
         ("moire", "pitch") => w("Spacing", "A bar and the slot beside it", Length),
@@ -398,6 +419,21 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
 
         ("regionfill", "strings") => w("Strings", "Across the piece (0: a plain layer)", Count),
         ("regionfill", "cell") => w("Pattern size", "Between repeats", Length),
+        ("regionfill", "levels") => w(
+            "Layers in step",
+            "That share their strings, each part's pattern being on one of them (0: this one has strings of its own)",
+            Count,
+        ),
+        ("regionfill", "level") => w(
+            "This layer's place",
+            "Among them: 1 is the one at the back",
+            Count,
+        ),
+        ("regionfill", "lit") => w(
+            "Let light through",
+            "Open behind the patterns of the layers in front, where it would be plain wood",
+            Switch,
+        ),
 
         ("shape", "folk") => w("Motif", "", Name),
         ("shape", "shape") => w(

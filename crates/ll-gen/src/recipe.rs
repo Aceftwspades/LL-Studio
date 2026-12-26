@@ -763,21 +763,25 @@ pub(crate) fn doyle(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan>
     })
 }
 
-/// A **bokeh** piece (PLAN §4's dot fields, M3a): a Poisson-disc dot field
-/// on every layer, fine at the back and large at the front, a different
-/// field each, so the front's dots open onto the finer ones behind.
-pub(crate) fn bokeh(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+/// A **bokeh** piece (PLAN §4's dot fields, M3a): a field of discs of mixed
+/// sizes on every layer ([`crate::dotfield::mixed`]), larger toward the
+/// front, a different field each, so the front's open onto those behind.
+pub(crate) fn bokeh(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 6);
     let k = pick.share(&choice::DOTS);
     stack(n, |i| {
         let t = up(i, n);
-        // Centre dots 4 → 14 mm back to front, the rim's 3 → 6 mm.
+        // Lights out of focus, the nearer the larger: up to 16 mm across at
+        // the back of a 260 mm piece, 38 mm in front, with smaller ones in
+        // between. On a small piece, and in a wood that needs thicker walls,
+        // they're larger for its size, so that the walls between them leave
+        // as much open.
+        let d = 260_000.0 * libm::pow(f64::from(d) / 260_000.0, 0.65);
+        let d = d * libm::sqrt(f64::from(wood.wall) / 2_500.0);
+        let of = |back: f64, more: f64| round(d * (back + more * t) * k).max(3_000);
         let s = vec![
-            ("dot", len(round((4_000.0 + 10_000.0 * t) * k).max(3_000))),
-            (
-                "dot_edge",
-                len(round((3_000.0 + 3_000.0 * t) * k).max(3_000)),
-            ),
+            ("dot", len(of(0.062, 0.084).min(40_000))),
+            ("small", len(of(0.018, 0.009))),
             rim(),
             wall(wood),
             hang(),
@@ -1137,22 +1141,27 @@ pub(crate) fn kolam(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<La
 }
 
 /// A **region fill stack** ([`crate::regionfill`]), 2–9 layers deep: a plain
-/// backer, then on each layer a few strings cutting the window into regions,
-/// each filled with its own pattern, the patterns coarse in front and fine
-/// at the back.
-pub(crate) fn regionfill(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
+/// backer, then a few strings cutting the window into regions, the same on
+/// every layer. Each region's pattern is on one of them, open in front of it
+/// and plain wood behind; they're coarse in front and fine at the back.
+pub(crate) fn regionfill(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
-    let strings = i64::from(pick.number(&choice::STRINGS));
+    // Enough regions for every layer to have some.
+    let strings = i64::from(pick.number(&choice::STRINGS)) + i64::from((n + 1) / 3);
+    // One set of strings for every layer.
+    let seed = pick.seed(0, 41);
     stack(n, |i| {
-        let seed = pick.seed(i, 41 + u64::from(i) * 15_485_863);
         if i == 0 {
             return ("regionfill", vec![rim(), ("strings", int(0))], seed);
         }
-        #[expect(clippy::cast_possible_truncation, reason = "µm")]
-        let cell = (6_500.0 + 6_000.0 * up(i, n)).round() as i32;
+        // Finer on a small piece, whose regions are small.
+        let k = (f64::from(d) / 260_000.0).clamp(0.75, 1.15);
+        let cell = round((6_500.0 + 6_000.0 * up(i, n)) * k);
         let s = vec![
             rim(),
-            ("strings", int(strings + i64::from(i % 3))),
+            ("strings", int(strings)),
+            ("level", int(i)),
+            ("levels", int(n - 1)),
             ("cell", len(part(cell, pick.number(&choice::FILL_CELLS)))),
             wall(wood),
         ];
@@ -1330,41 +1339,31 @@ pub(crate) fn reaction(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPl
     })
 }
 
-/// A **quasicrystal stack** ([`crate::multigrid`]), 2–9 layers deep: de
-/// Bruijn multigrids, fine at the back and coarse in front, the families
-/// going 5, 7, 8, 12 as the layers come forward, each symmetric about the
-/// centre.
+/// A **quasicrystal stack** ([`crate::multigrid`]), 2–9 layers deep: one
+/// star tiling on every layer, a net of its sides in front, and each ring of
+/// tiles alike open down to a layer of its own.
 pub(crate) fn multigrid(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
-    let points = pick.name(&choice::GRIDS);
-    let points: Vec<i64> = points.split(',').filter_map(|p| p.parse().ok()).collect();
-    let last = points.len().saturating_sub(1);
+    // As many directions as half the points.
+    let points: f64 = pick.name(&choice::POINTS).parse().unwrap_or(10.0);
+    // The more points, the sharper the tiles, and the longer their sides for
+    // them to have room.
+    let k = pick.share(&choice::RHOMB_SIZE) * libm::pow(points / 10.0, 0.6);
+    let side = round((f64::from(d) * 0.1).max(20_000.0) * k);
+    let seed = pick.seed(0, 1);
     stack(n, |i| {
-        let t = up(i, n);
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_precision_loss,
-            clippy::cast_sign_loss,
-            reason = "an index, µm"
-        )]
-        let (k, spacing) = (
-            ((t * last as f64).round() as usize).min(last),
-            (f64::from(d) * (0.06 + 0.1 * t)).round() as i32,
-        );
-        let mut s = vec![
+        if i == 0 {
+            return plain();
+        }
+        let s = vec![
             rim(),
-            ("n", int(points.get(k).copied().unwrap_or(5))),
-            (
-                "spacing",
-                len(part(spacing, pick.number(&choice::GRID_CELLS)).max(6_000)),
-            ),
+            ("n", int(round(points / 2.0))),
+            ("side", len(side)),
+            ("level", int(i)),
+            ("levels", int(n - 1)),
             wall(wood),
         ];
-        if !pick.is_own(&choice::GRID_TURN) {
-            let turn = i64::from(i) * i64::from(pick.number(&choice::GRID_TURN));
-            s.push(("turn", int(turn % 360_000)));
-        }
-        ("multigrid", s, 0)
+        ("multigrid", s, seed)
     })
 }
 
@@ -1651,6 +1650,20 @@ pub fn with_regions(piece: &mut Piece, regions: &[(String, String, usize)]) {
     }
 }
 
+/// Opens the floors of a quasicrystal's tiles and what's behind the patterns
+/// of region fills, plain wood where no light comes from there.
+fn let_light_through(piece: &mut Piece) {
+    let key = |k: &str| ParamKey(k.into());
+    for layer in &mut piece.layers {
+        for band in &mut Arc::make_mut(layer).bands {
+            let shares = matches!(&*band.family, "regionfill" | "multigrid");
+            if shares && band.params.contains_key(&key("levels")) {
+                Arc::make_mut(band).params.insert(key("lit"), int(1));
+            }
+        }
+    }
+}
+
 /// The backlit variant (PLAN §5.0): the back layer is left out, since a
 /// diffuser takes its place, and the next layer becomes the back. Pieces of
 /// fewer than 3 layers keep all of them.
@@ -1660,6 +1673,7 @@ pub fn backlit(piece: &mut Piece) {
         return;
     }
     piece.layers.remove(0);
+    let_light_through(piece);
     if let Some(first) = piece.layers.first_mut() {
         let mut l = (**first).clone();
         l.role = LayerRole::Back;
@@ -1749,7 +1763,7 @@ pub fn doyle_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
 
 /// A bokeh piece.
 pub fn bokeh_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(bokeh(layers, wood, Chosen::OWN), diameter, gap)
+    piece_from(bokeh(layers, diameter, wood, Chosen::OWN), diameter, gap)
 }
 
 /// A kumiko piece of `pattern`.
@@ -1884,7 +1898,8 @@ pub fn kolam_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
 
 /// A region fill stack.
 pub fn regionfill_piece(layers: u32, diameter: i32, gap: i32, wood: Wood) -> Piece {
-    piece_from(regionfill(layers, wood, Chosen::OWN), diameter, gap)
+    let plan = regionfill(layers, diameter, wood, Chosen::OWN);
+    piece_from(plan, diameter, gap)
 }
 
 /// An isohedral tessellation stack.
@@ -1948,6 +1963,34 @@ mod tests {
     use super::*;
     use crate::family::{Ctx, holes};
     use ll_model::project::Outline;
+
+    #[test]
+    fn light_from_behind_comes_through_tiles_and_fills() {
+        let lit = |p: &Piece| -> Vec<bool> {
+            p.layers
+                .iter()
+                .map(|l| l.bands[0].params.contains_key(&ParamKey("lit".into())))
+                .collect()
+        };
+        for mut p in [
+            multigrid_piece(4, 200_000, 3_000, Wood::PLY),
+            regionfill_piece(4, 200_000, 3_000, Wood::PLY),
+        ] {
+            assert_eq!(lit(&p), vec![false; 4]);
+            backlit(&mut p);
+            assert_eq!(lit(&p), vec![true; 3]);
+        }
+        // Those that share nothing have nothing to open.
+        let mut p = kumiko_piece(
+            4,
+            200_000,
+            3_000,
+            Wood::PLY,
+            crate::kumiko::Pattern::Asanoha,
+        );
+        backlit(&mut p);
+        assert_eq!(lit(&p), vec![false; 3]);
+    }
 
     #[test]
     fn chladni_layers_go_coarse_to_fine_and_ripples_nest() {

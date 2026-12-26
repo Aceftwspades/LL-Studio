@@ -792,7 +792,11 @@ fn drawn(
                 diameter: d,
                 rim,
                 dot: p.len("dot", base.dot, (2_800, 40_000))?,
-                dot_edge: p.len("dot_edge", base.dot_edge, (2_800, 40_000))?,
+                small: p.len("small", 0, (0, 40_000))?,
+                dot_edge: match p.given("small", 0) {
+                    0 => p.len("dot_edge", base.dot_edge, (2_800, 40_000))?,
+                    _ => base.dot_edge,
+                },
                 wall: p.len("wall", base.wall, (500, 20_000))?,
                 centre_hole: p.window(d / 2 - rim, p.given("hub", base.hub))?,
                 hub: p.hub(d / 2 - rim, base.hub)?,
@@ -1365,18 +1369,39 @@ fn drawn(
             })
         }
         "multigrid" => {
-            let spec = crate::multigrid::Spec {
-                diameter: d,
-                rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
-                n: p.count("n", 5, (3, 12))?,
-                spacing: p.len("spacing", scaled(22_000, d, 200_000), (6_000, d / 2))?,
-                wall: p.len("wall", 2_500, (500, 20_000))?,
-                corner: p.len("corner", 1_500, (0, 20_000))?.max(ctx.min_gap / 2),
-                turn_mdeg: p.int("turn", 0, (-360_000, 360_000))?,
-                seed: band.seed,
+            let of = p.count("levels", 0, (0, 8))?;
+            let rim = p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?;
+            let n = p.count("n", 5, (3, 12))?;
+            let wall = p.len("wall", 2_500, (500, 20_000))?;
+            let corner = p.len("corner", 1_500, (0, 20_000))?.max(ctx.min_gap / 2);
+            let opened = if of > 0 {
+                let spec = crate::multigrid::Tiles {
+                    diameter: d,
+                    rim,
+                    n,
+                    side: p.len("side", scaled(26_000, d, 260_000), (8_000, d / 2))?,
+                    wall,
+                    corner,
+                    behind: of - p.count("level", of, (1, of))?,
+                    of,
+                    lit: p.count("lit", 0, (0, 1))? > 0,
+                    seed: band.seed,
+                };
+                crate::multigrid::relief(&spec, ctx.min_gap, ctx.tol)
+            } else {
+                let spec = crate::multigrid::Spec {
+                    diameter: d,
+                    rim,
+                    n,
+                    spacing: p.len("spacing", scaled(22_000, d, 200_000), (6_000, d / 2))?,
+                    wall,
+                    corner,
+                    turn_mdeg: p.int("turn", 0, (-360_000, 360_000))?,
+                    seed: band.seed,
+                };
+                crate::multigrid::lace(&spec, ctx.min_gap, ctx.tol)
             };
-            let opened = crate::multigrid::lace(&spec, ctx.min_gap, ctx.tol)
-                .map_err(|e| FamilyError::Geometry(e.to_string()))?;
+            let opened = opened.map_err(|e| FamilyError::Geometry(e.to_string()))?;
             Ok(BandHoles {
                 shapes: opened.holes,
                 solid: opened.solid,
@@ -1504,6 +1529,14 @@ fn drawn(
                 return Ok(BandHoles::default());
             }
             let wall = p.len("wall", 2_500, (500, 20_000))?;
+            let of = p.count("levels", 0, (0, 8))?;
+            let place = if of > 0 {
+                let behind = of - p.count("level", of, (1, of))?;
+                let lit = p.count("lit", 0, (0, 1))? > 0;
+                Some(crate::regionfill::Place { behind, of, lit })
+            } else {
+                None
+            };
             let spec = crate::regionfill::Spec {
                 diameter: d,
                 rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
@@ -1512,6 +1545,7 @@ fn drawn(
                 seed: band.seed,
                 bar: p.len("bar", (wall * 7 / 5).max(3_500), (wall, 30_000))?,
                 wall,
+                place,
             };
             Ok(BandHoles {
                 shapes: crate::regionfill::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)

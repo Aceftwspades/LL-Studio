@@ -141,7 +141,8 @@ USAGE:
                                         round growing windows in front;
                                         doyle: one Doyle spiral on every layer, its circles
                                         smaller on each layer back: bowls stepping down;
-                                        bokeh: dot fields, fine at the back, large at the front;
+                                        bokeh: discs large and small, like lights out of focus,
+                                        larger toward the front;
                                         opart: two checkerboards swollen by a bulge, the front
                                         opening the even squares and the back the odd (2 layers);
                                         fractal: a Sierpinski carpet or triangle, as fine as the wood
@@ -180,10 +181,10 @@ USAGE:
                                         isohedral: tessellations of one bent tile, a wallpaper
                                         group per layer (p4, p3, pgg, p6, p2, cm, p31m, pg),
                                         the largest tiles in front;
-                                        regionfill: region fills, strings cutting each layer
+                                        regionfill: region fills, strings parting the piece
                                         into regions, each with its own small pattern (orbs,
                                         stripes, scales, honeycomb, waves, diamonds, bricks,
-                                        checks), coarse in front;
+                                        checks) on a layer of its own, coarse in front;
                                         kolam: single-line kolams woven round diamond grids of
                                         dots (mirror curves), few dots in front, more behind;
                                         topo: a glued topographic relief of a seeded island,
@@ -208,8 +209,9 @@ USAGE:
                                         --dem cuts real ground instead, from an elevation grid
                                         (ESRI ASCII .asc, as elevation downloads come), its
                                         shorter side across the window;
-                                        quasicrystal: de Bruijn multigrids (5, 7, 8, 12 families
-                                        of lines; patterns that never repeat), fine to coarse;
+                                        quasicrystal: a ten-pointed star of rhombs in a tiling
+                                        that never repeats (de Bruijn), each ring of them open
+                                        down to a layer of its own;
                                         maze: theta mazes (rings of cells round an open centre,
                                         one way through), coarse in front of fine, on a backer;
                                         landscape: a scene, a plain sky at the back and ridges in

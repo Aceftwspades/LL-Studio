@@ -13,6 +13,10 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
+- **Bokeh, region fills and quasicrystals have new patterns (`--style bokeh`, `regionfill` and `quasicrystal`; no stage bump): don't mix layers of an old piece in one of these styles with new ones.** What's new, and why, is under Changed.
+  - **A saved project** keeps the pattern it was made with, and is cut as before. It gets the new one when you change something under Design, or choose Shuffle or a variation. So if you've cut some of its layers, export the others before you do.
+  - **`ll-cli mandala`** draws the new one straight away. If you've cut part of a piece from there, finish it with the files you have, or cut it all again.
+  - **Checked:** 144 sets of settings as older projects have them, in these three patterns, are cut line for line as they were.
 - **A drawing of your own can come out in another size or shape than it did, if LL Studio read it wrong before (Import layers…, `--import`, and a shape of your own: Drawing in New piece, `--outline-svg`; no stage bump): a saved project keeps what was read, so measure a piece you've made from a drawing before you cut more of it. If its size or shape is wrong, import the drawing again and cut all its layers.** Which drawings it was is under Fixed. One with its width and height in mm, nothing hidden or left unpainted in it and no rounded rectangles is cut as before, to within a hundredth of a millimetre.
 - **A street map made again from its file isn't quite the same line for line (Street map…, `--osm`; no stage bump): nothing to cut again, and a new layer fits the ones you've cut.** Maps are worked out in fewer steps (see Changed). Most edges are within 0.02 mm of where they were, a rounded corner up to 0.3 mm, and now and then a hole that's hardly larger than the smallest a laser can cut is filled, or one that was filled is cut. A map in a saved project stays as it is.
 - **LL Studio tells you of a layer you'd hardly see by a new rule (see Added; reveal stage 3→4): nothing to cut again.** It's only what's said about a piece. No line of it changes.
@@ -1008,6 +1012,19 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - **Listing:** `ll-cli profiles` marks your profiles with `*`. A file it can't use is listed with the reason and skipped, never fatal: broken text, an id that doesn't match the file name, or one saved by a newer LL Studio.
 
 ### Changed
+- **You see every layer of a bokeh, region fill or quasicrystal piece (`--style bokeh`, `regionfill`, `quasicrystal`).** Each layer had a pattern of its own, laid over the others by chance, so the wood of the front ones hid nearly all of what was behind: with five layers or more, the deepest one or two were cut for hardly anything. Now the layers of a piece are made for each other.
+  - **Quasicrystal** is a star of diamonds in the middle of a tiling that never repeats, the same on every layer. Each ring of like tiles goes down to a depth of its own, with a step on every layer it passes, and the front is the net between them. Under Pattern you choose how many **Points** the star has (8, 10, 12, 14 or 16) and how large the **Tiles** are; a **Roll** deals the depths anew. They take the place of Points on every layer, Cells and Turn.
+  - **Region fills** have one set of strings for the whole piece. Each part has its pattern on one layer, is open in front of it and plain wood behind, so the parts lie at different depths and none is seen through another. **Strings** says how many cross the piece; more layers add a few.
+  - **Bokeh** has discs large and small side by side, like lights out of focus, larger toward the front. They leave about twice as much open as dots of one size did, so you look past the front ones onto those behind.
+  - **What the layer you see least of shows,** in per cent of the window, on a 260 mm piece in ply, before and now:
+
+    | Layers | Bokeh | Region fills | Quasicrystal |
+    |---|---|---|---|
+    | 5 | 1.6 → 10.2 | 5.3 → 13.9 | 4.9 → 20.9 |
+    | 7 (6 for bokeh, its most) | 0.4 → 8.2 | 0.6 → 12.4 | 1.1 → 11.5 |
+
+  - **Lit from behind** (Backlit), the light comes through every tile and every pattern, not only the deepest: their floors are open there but for a narrow ledge, or an opening behind the pattern.
+  - **In walnut and oak** the walls are thicker, so the discs and tiles are larger to leave as much open.
 - **How large a px is depends on the program that wrote the drawing (Import layers…, `--import`).** Where a drawing's size is in px, or it has none, LL Studio takes 72 px to the inch for a file from Illustrator, 90 for one from Inkscape before version 0.92 and 96 for any other. It took 96 unless you ticked Illustrator file or gave `--import-dpi 72`, and an Illustrator drawing came out at three quarters of its size if you didn't. The window shows **Px to the inch** when the size goes by it, for you to choose another; the command line says what it took, and `--import-dpi` takes 90 too.
 - **More drawings come in with the layers they were drawn with (Import layers…, `--import`).** Where one group holds all the others, as some programs write it, everything came in as a single layer. Now the groups inside it are the layers, by the names you gave them, and a name with spaces or signs in it reads as you typed it.
 - **LL Studio's frame is called Solid border in the Import layers window.** That's what it is: wood all round, 18 mm wide, over the drawing's own edge.

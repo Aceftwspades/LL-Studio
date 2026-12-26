@@ -47,7 +47,7 @@ pub(crate) struct Options {
     /// `--style doyle`: one Doyle spiral on every layer, its circles stepping
     /// down into bowls.
     pub(crate) doyle: bool,
-    /// `--style bokeh`: dot fields, fine at the back, large at the front.
+    /// `--style bokeh`: discs of mixed sizes, larger toward the front.
     pub(crate) bokeh: bool,
     /// `--style kumiko` (`--kumiko NAME`): the pattern on the front, its
     /// frame alone behind.
@@ -76,7 +76,8 @@ pub(crate) struct Options {
     pub(crate) landscape: bool,
     /// `--style maze`: theta mazes, coarse in front of fine.
     pub(crate) maze: bool,
-    /// `--style quasicrystal`: de Bruijn multigrids, fine to coarse.
+    /// `--style quasicrystal`: de Bruijn's rhomb tiling, its tiles sunk to
+    /// different depths.
     pub(crate) multigrid: bool,
     /// `--style reaction` (`--reaction PRESET`): a grown Turing pattern.
     pub(crate) reaction: Option<ll_gen::reaction::Preset>,

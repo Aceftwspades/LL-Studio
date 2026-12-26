@@ -44,7 +44,7 @@ Everything here is checked against the cut files the tools write. Values marked 
   - **Voronoi**: a net of irregular cells, a different draw on each layer, finer toward the front.
   - **Sunflower**: the same net on the spirals of a sunflower's head, each layer's turned on from the one behind, so they never line up.
   - **Apollonian**: circle packings: the classic gasket at the back, rings of circles round windows growing toward the front.
-  - **Bokeh**: Poisson-disc dot fields, fine at the back and large at the front, a different field on each layer; striking backlit.
+  - **Bokeh**: discs large and small side by side, like lights out of focus, larger toward the front, a different field on each layer; striking backlit. **Dots** under Pattern sets their size.
   - **Doyle spirals**: circles each touching six others, growing outward along crossing spirals, a little smaller on each layer back: every one is a stepped bowl. **Arms** and **Bowls** under Pattern set how many spirals there are and how steep the bowls.
   - **Kumiko**: a Japanese lattice pattern on the front layer, its frame alone on the layers behind; pick one of eleven under Pattern.
   - **Op art**: two layers of a checkerboard swollen by a bulge, the front opening the even squares and the back the odd, so from the front it reads as one checkerboard bulging toward you, half its squares recessed. Stain the two layers apart.
@@ -221,7 +221,7 @@ Topographic reliefs: `ll-cli mandala --style topo` cuts a made-up island in cont
 
 Kolams: `ll-cli mandala --style kolam` weaves a single line round a diamond grid of dots on each layer, as kolams are drawn at thresholds in South India: few dots in front, more behind, the line tied to the rim at its four corners.
 
-Region fills: `ll-cli mandala --style regionfill` crosses each layer with a few smooth strings that cut it into regions, and fills every region with its own small pattern (orbs, stripes, scales, honeycomb, waves, diamonds, bricks or checks), each region keeping a border of wood along its strings; coarse patterns in front, fine at the back.
+Region fills: `ll-cli mandala --style regionfill` crosses the piece with a few smooth strings that part it into regions, the same on every layer, and gives every region its own small pattern (orbs, stripes, scales, honeycomb, waves, diamonds, bricks or checks) at its own depth: it's cut in one layer, open in front of that and plain wood behind. Each region keeps a border of wood along its strings. Coarse patterns are in front, fine ones at the back, and neighbours lie at different depths wherever they can.
 
 Isohedral tilings: `ll-cli mandala --style isohedral` covers each layer with copies of one tile whose edges are bent into waves that interlock with its neighbours, as in tessellation art; every layer uses its own symmetry (wallpaper group), the biggest tiles in front. Thin legs and tails are trimmed to what the wood can hold.
 
@@ -239,7 +239,7 @@ L-system wreaths: `ll-cli mandala --style lsystem --lsystem fern` (or `tree`, `b
 
 Reaction–diffusion: `ll-cli mandala --style reaction --reaction coral` (or `spots`, `labyrinth`) grows a Turing pattern, the kind seen on shells and animal coats, and cuts it at levels opening wider toward the front.
 
-A quasicrystal: `ll-cli mandala --style quasicrystal` makes lace from de Bruijn's multigrids, families of parallel lines crossing in patterns that never repeat, 5-fold at the back to 12-fold in front.
+A quasicrystal: `ll-cli mandala --style quasicrystal` lays a star of ten diamonds in the middle of a tiling that never repeats (de Bruijn's), the same on every layer. The front is the net between the tiles, and each ring of like tiles goes down to a layer of its own, a step further in on every layer. In the app, **Points** under Pattern makes it a star of 8, 12, 14 or 16, and **Roll** deals out the depths anew.
 
 A landscape: `ll-cli mandala --style landscape --outline rect --width 300 --height 200` makes a layered scene, a plain sky at the back and a ridge of land on each layer in front, peaked mountains far off and rolling hills near, each lower than the one behind. `--seed 7` gives another scene (the same seed always gives the same one), `--faceted` straight-sided ridges, and `--layers` how many. A sun is cut through the sky at the scene's focal point, setting behind the farthest ridge; light the piece from behind and it glows (`--no-sun` for a plain sky). Pines stand in groups of one, three or five on the nearest ridges, a cabin with a lit window sits in the nearest valley, and a flock of gulls flies across the sky away from the sun (`--no-trees` for bare hills and an empty sky). The assembly sheet gives an ombre stain plan, the sky clear and each ridge darker toward the front, so the far hills look distant; `--finish none` leaves it off. In the app, pick Landscape in the new piece's style.
 

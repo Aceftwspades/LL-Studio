@@ -5,6 +5,7 @@
 pub mod chladni;
 pub mod choice;
 pub mod curve;
+mod deal;
 pub mod deco;
 pub mod dotfield;
 pub mod doyle;

@@ -169,7 +169,7 @@ fn even_out(r: &[P], mut pos: Vec<f64>, spacing: f64) -> Vec<P> {
 }
 
 /// Whether `p` is inside `shape` (even-odd over every ring).
-fn inside(p: P, shape: &[Shape]) -> bool {
+pub(crate) fn inside(p: P, shape: &[Shape]) -> bool {
     let mut c = false;
     for ring in shape.iter().flatten() {
         let n = ring.len();

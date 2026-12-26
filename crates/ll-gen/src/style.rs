@@ -68,7 +68,7 @@ pub enum Style {
     Landscape,
     /// Theta mazes, coarse in front of fine.
     Maze,
-    /// De Bruijn multigrids (quasicrystals), fine to coarse.
+    /// De Bruijn's rhomb tilings (quasicrystals), one on every layer.
     Quasicrystal,
     /// A coral pattern grown by reaction–diffusion.
     Reaction,
@@ -253,7 +253,7 @@ impl Style {
                 "Spirals of round holes growing outwards, each a stepped bowl you look down into."
             }
             Style::Bokeh => {
-                "Dots, fine at the back and large at the front, that glow when it's lit from behind."
+                "Discs large and small, one layer behind another, like lights out of focus."
             }
             Style::Kumiko => "The hemp-leaf lattice of Japanese screens, on its frame.",
             Style::Moire => "Fine gratings one behind another: the bands move as you walk past.",
@@ -276,7 +276,9 @@ impl Style {
                 "A sun and birds over mountains and hills, stained darker toward the front."
             }
             Style::Maze => "Round mazes one behind another, the coarse one in front.",
-            Style::Quasicrystal => "Star patterns that never quite repeat, finer toward the back.",
+            Style::Quasicrystal => {
+                "A star of diamonds that never quite repeats, each ring sunk to its own depth."
+            }
             Style::Reaction => {
                 "Winding shapes like brain coral, grown in a simulated chemical reaction."
             }
@@ -291,7 +293,9 @@ impl Style {
             }
             Style::Growth => "Veins branching out to the edge, as in a leaf held up to the light.",
             Style::Isohedral => "One curved tile that fits copies of itself without a gap.",
-            Style::RegionFill => "The piece split into parts, each with a pattern of its own.",
+            Style::RegionFill => {
+                "The piece split into parts, each with its own pattern at its own depth."
+            }
             Style::Kolam => {
                 "Looping lines round a grid of dots, as drawn on South Indian doorsteps."
             }
@@ -385,7 +389,7 @@ fn styled(
         Style::Sunflower => recipe::sunflower(layers, d, wood, pick),
         Style::Apollonian => recipe::apollonian(layers, d, wood, pick),
         Style::Doyle => recipe::doyle(layers, wood, pick),
-        Style::Bokeh => recipe::bokeh(layers, wood, pick),
+        Style::Bokeh => recipe::bokeh(layers, d, wood, pick),
         Style::Kumiko => recipe::kumiko(layers, d, wood, pick),
         Style::Moire => recipe::moire(layers, d, wood, pick),
         Style::Fractal => recipe::fractal(layers, d, wood, pick),
@@ -408,7 +412,7 @@ fn styled(
         Style::Hyperbolic => recipe::hyperbolic(layers, wood, pick),
         Style::Growth => recipe::growth(layers, wood, pick),
         Style::Isohedral => recipe::isohedral(layers, d, wood, pick),
-        Style::RegionFill => recipe::regionfill(layers, wood, pick),
+        Style::RegionFill => recipe::regionfill(layers, d, wood, pick),
         Style::Kolam => recipe::kolam(layers, d, wood, pick),
         Style::Topo => recipe::topo(layers, wood, None, pick),
         Style::Lsystem => recipe::lsystem(layers, wood, pick),

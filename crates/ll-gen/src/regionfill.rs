@@ -12,13 +12,25 @@
 //!   neighbours differ.
 //! - **Border:** each region is shrunk by half a bar before its pattern is
 //!   cut, so every region keeps a rim of wood along its strings.
+//! - **In a stack** ([`Place`]) the layers share their strings, and each
+//!   region's pattern is on one of them: those in front of it are open
+//!   there, each edge a step further in than the last, and the one behind it
+//!   is plain wood, or open too for light to come through. The regions are
+//!   dealt out so that each layer has as much to show as the next, and
+//!   neighbours are on different ones. One too small for a pattern is open
+//!   all the way down. The strings are the best of a few draws, by how much
+//!   alike the regions are in size.
 //! - **Cut clean:** the shared clean-up ([`crate::tidy`]) fills narrow
 //!   gaps, cuts back thin wood (crescent tips, pattern slivers at a
 //!   region's edge) and keeps the wood joined to the rim.
 
+use crate::deal::{Part, deal};
 use crate::family::Grain;
+use crate::recent::Recent;
 use ll_core::geom::Point;
-use ll_core::ops::{Bool, OpError, Shape, boolean, offset};
+use ll_core::ops::{Bool, OpError, Shape, boolean, offset, total_area2};
+use std::cmp::Ordering;
+use std::sync::Arc;
 
 /// A region's pattern.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +85,29 @@ pub struct Spec {
     pub bar: i32,
     /// Wall, µm.
     pub wall: i32,
+    /// Its place among the layers that share its regions; none if they're
+    /// its own.
+    pub place: Option<Place>,
 }
+
+/// Where a layer stands among those that share their regions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// How many of them are in front of it.
+    pub behind: u32,
+    /// How many there are.
+    pub of: u32,
+    /// Light comes from behind: what's behind a pattern is open too, where
+    /// it would be plain wood.
+    pub lit: bool,
+}
+
+/// How far apart shared regions are before a layer's bar comes between
+/// them, µm: the same whatever wood the layer is of.
+const APART: i32 = 1_000;
+
+/// The least of a region that a pattern is made for, µm².
+const LEAST: i64 = 220_000_000;
 
 type P = (f64, f64);
 
@@ -330,21 +364,64 @@ fn bounds(shapes: &[Shape]) -> (Point, Point) {
     (lo, hi)
 }
 
+/// The window of radius `r` parted by strings along `lines`, `wide` across.
+fn parted(r: f64, lines: &[Vec<P>], wide: i32) -> Result<Vec<Shape>, OpError> {
+    let all: Vec<Shape> = lines.iter().map(|l| band(l, f64::from(wide))).collect();
+    let strings = boolean(&all, &[], Bool::Union)?;
+    boolean(&[crate::tidy::circle(r)], &strings, Bool::Difference)
+}
+
+/// One of eight, by a draw in [0, 1).
+fn one_of_eight(draw: f64) -> usize {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "an index from a uniform in [0, 1)"
+    )]
+    let k = (draw * 8.0) as usize;
+    k
+}
+
+/// A pattern's holes in `room`, turned `turn`.
+fn filled(
+    pattern: Pattern,
+    room: &[Shape],
+    (r, cell, g): (f64, f64, f64),
+    turn: f64,
+) -> Result<Vec<Shape>, OpError> {
+    let mut cut = holes_of(pattern, r, cell, g, turn);
+    let (lo, hi) = bounds(room);
+    cut.retain(|s| {
+        let (a, b) = bounds(std::slice::from_ref(s));
+        a.x <= hi.x && b.x >= lo.x && a.y <= hi.y && b.y >= lo.y
+    });
+    boolean(&cut, room, Bool::Intersect)
+}
+
 /// The holes the piece cuts in its window.
 ///
 /// # Errors
 /// A geometry failure.
 pub fn holes(spec: &Spec, min_gap: i32, grain: &Grain, tol: i32) -> Result<Vec<Shape>, OpError> {
     let r = f64::from(spec.diameter / 2 - spec.rim);
-    let bar = spec.bar.max(spec.wall);
     // Walls between a region's holes: a quarter of a cell, but never under
     // the wall rule with a margin (so the clean-up keeps them).
     let wall = f64::from(spec.wall);
     // A cell holds a wall and a hole at least two gaps across.
     let cell = f64::from(spec.cell).max(1.3 * wall + 2.0 * f64::from(min_gap));
     let g = (1.3 * wall).max(0.25 * cell);
+    let glass = match spec.place {
+        Some(place) => shared(spec, place, (r, cell, g), tol)?,
+        None => alone(spec, (r, cell, g), tol)?,
+    };
+    let stone = boolean(&[crate::tidy::circle(r)], &glass, Bool::Difference)?;
+    crate::tidy::holes(r, &stone, spec.wall, min_gap, grain, tol)
+}
+
+/// The holes of a layer with regions of its own, each filled.
+fn alone(spec: &Spec, size: (f64, f64, f64), tol: i32) -> Result<Vec<Shape>, OpError> {
+    let bar = spec.bar.max(spec.wall);
     let mut rng = Rng(spec.seed ^ 0x7A6E_0F11_5EED_0000);
-    let window: Vec<Shape> = vec![crate::tidy::circle(r)];
     // Strings: their ends spread round the rim, each bent its own way.
     let n = spec.strings.clamp(1, 9);
     let mut strings = Vec::new();
@@ -354,36 +431,220 @@ pub fn holes(spec: &Spec, min_gap: i32, grain: &Grain, tol: i32) -> Result<Vec<S
         let b = a + core::f64::consts::PI * (0.55 + 0.4 * rng.next());
         let bend = 0.12 * (2.0 * rng.next() - 1.0);
         // Past the rim at both ends, so a string meets it cleanly.
-        let line = string(r + f64::from(bar), a, b, bend);
-        strings.push(band(&line, f64::from(bar)));
+        strings.push(string(size.0 + f64::from(bar), a, b, bend));
     }
-    let strings = boolean(&strings, &[], Bool::Union)?;
-    let regions = boolean(&window, &strings, Bool::Difference)?;
-    let start = rng.next();
+    let regions = parted(size.0, &strings, bar)?;
+    let first = one_of_eight(rng.next());
     let mut glass = Vec::new();
     for (k, region) in regions.iter().enumerate() {
         let inner = offset(std::slice::from_ref(region), -bar / 2, tol)?;
         if inner.is_empty() {
             continue;
         }
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "an index from a uniform in [0, 1)"
-        )]
-        let first = (start * 8.0) as usize;
         let pattern = Pattern::ALL[(first + k) % Pattern::ALL.len()];
         let turn = core::f64::consts::PI * rng.next();
-        let mut cut = holes_of(pattern, r, cell, g, turn);
-        let (lo, hi) = bounds(&inner);
-        cut.retain(|s| {
-            let (a, b) = bounds(std::slice::from_ref(s));
-            a.x <= hi.x && b.x >= lo.x && a.y <= hi.y && b.y >= lo.y
-        });
-        glass.extend(boolean(&cut, &inner, Bool::Intersect)?);
+        glass.extend(filled(pattern, &inner, size, turn)?);
     }
-    let stone = boolean(&window, &glass, Bool::Difference)?;
-    crate::tidy::holes(r, &stone, spec.wall, min_gap, grain, tol)
+    Ok(glass)
+}
+
+/// The holes of a layer that shares its regions.
+fn shared(
+    spec: &Spec,
+    place: Place,
+    size: (f64, f64, f64),
+    tol: i32,
+) -> Result<Vec<Shape>, OpError> {
+    let of = place.of.max(1);
+    let behind = place.behind.min(of - 1);
+    let key = (spec.diameter, spec.rim, spec.strings, spec.seed, of);
+    let plan = PLANS.get(key, || {
+        Plan::of(size.0, spec.strings, of, spec.seed).map(Arc::new)
+    })?;
+    let half = f64::from(spec.bar.max(spec.wall) - APART) / 2.0;
+    let mut glass = Vec::new();
+    for (k, (region, begin)) in plan.regions.iter().enumerate() {
+        // Behind a pattern it's plain wood, or for light to come through it,
+        // as open as the strings leave it.
+        if behind > *begin && !place.lit {
+            continue;
+        }
+        let steps = if behind > *begin { 0 } else { behind };
+        #[expect(clippy::cast_possible_truncation, reason = "µm")]
+        let inset = (half + step(of) * f64::from(steps)).round() as i32;
+        let room = offset(std::slice::from_ref(region), -inset, tol)?;
+        if behind != *begin {
+            glass.extend(room);
+        } else if !room.is_empty() {
+            let pattern = Pattern::ALL[(plan.first + k) % Pattern::ALL.len()];
+            let mut own = Rng(spec.seed ^ (k as u64 + 1));
+            let turn = core::f64::consts::PI * own.next();
+            glass.extend(filled(pattern, &room, size, turn)?);
+        }
+    }
+    Ok(glass)
+}
+
+/// How a stack's window is parted, the same for every layer of it.
+struct Plan {
+    /// Each region, and the layer, counted from the front, that its pattern
+    /// is on. (One after the last: it's open all the way down.)
+    regions: Vec<(Shape, u32)>,
+    /// The first region's pattern.
+    first: usize,
+}
+
+/// What a plan is made from: the piece's size, its rim, the strings, the
+/// seed and how many layers there are.
+type Of = (i32, i32, u32, u64, u32);
+
+/// The plans asked for last: every layer of a piece needs the same.
+static PLANS: Recent<Of, Result<Arc<Plan>, OpError>> = Recent::new(8);
+
+impl Plan {
+    /// The best of a few ways to lay `strings` across a window of radius
+    /// `r`: the one whose regions are the most alike in size, and hold a
+    /// pattern for each of `of` layers.
+    fn of(r: f64, strings: u32, of: u32, seed: u64) -> Result<Self, OpError> {
+        let mut rng = Rng(seed ^ 0x7A6E_0F11_5EED_0000);
+        let whole = core::f64::consts::PI * r * r;
+        let mut best: Option<(f64, Vec<Part>, Vec<Shape>)> = None;
+        for _ in 0..TRIES {
+            let regions = parted(r, &evenly(r, strings, &mut rng), APART)?;
+            let mut parts = Vec::with_capacity(regions.len());
+            for region in &regions {
+                parts.push(Part {
+                    shows: shows(region, of)?,
+                    beside: Vec::new(),
+                });
+            }
+            // What the last layer would have of each.
+            let last = |p: &Part| p.shows.last().map_or(0.0, |s| s.iter().rev().take(2).sum());
+            let held = parts.iter().filter(|p| last(p) > 0.0).count();
+            let few = |n: usize| f64::from(u32::try_from(n).unwrap_or(u32::MAX));
+            let short = (f64::from(of) + 1.0 - few(held)).max(0.0);
+            let uneven: f64 = parts.iter().map(|p| last(p) / whole).map(|s| s * s).sum();
+            let worse = uneven + 0.02 * few(parts.len() - held) + 0.2 * short;
+            if best.as_ref().is_none_or(|(b, ..)| worse < *b) {
+                best = Some((worse, parts, regions));
+            }
+        }
+        let (_, mut parts, regions) = best.unwrap_or_default();
+        for (k, part) in parts.iter_mut().enumerate() {
+            part.beside = beside(&regions, k);
+        }
+        let dealt = deal(&parts, seed);
+        let on = dealt.into_iter().map(|l| {
+            let l = l.and_then(|l| u32::try_from(l).ok());
+            l.unwrap_or(of)
+        });
+        Ok(Self {
+            regions: regions.into_iter().zip(on).collect(),
+            first: one_of_eight(rng.next()),
+        })
+    }
+}
+
+/// How much each of `of` layers and what's behind them show of `region`, by
+/// the layer its pattern is on, µm²: a step of each layer in front, and what
+/// the pattern leaves of its own, the rest showing through. Nothing where
+/// it's too small for a pattern.
+fn shows(region: &Shape, of: u32) -> Result<Vec<Vec<f64>>, OpError> {
+    let mut open = Vec::new();
+    for behind in 0..of {
+        #[expect(clippy::cast_possible_truncation, reason = "µm")]
+        let inset = (1_250.0 + step(of) * f64::from(behind)).round() as i32;
+        let room = offset(std::slice::from_ref(region), -inset, 50)?;
+        open.push(total_area2(&room) / 2);
+    }
+    #[expect(clippy::cast_precision_loss, reason = "µm² of a piece")]
+    let area = |k: usize| open.get(k).copied().unwrap_or(0) as f64;
+    let on = |own: usize| -> Vec<f64> {
+        if open.get(own).is_none_or(|a| *a < LEAST) {
+            return Vec::new();
+        }
+        let shown = |layer: usize| {
+            let in_front = layer.checked_sub(1).map_or(area(layer), area);
+            match layer.cmp(&own) {
+                Ordering::Less => in_front - area(layer),
+                Ordering::Equal => in_front - HOLES * area(layer),
+                Ordering::Greater if layer == own + 1 => HOLES * area(own),
+                Ordering::Greater => 0.0,
+            }
+        };
+        (0..=open.len()).map(shown).collect()
+    };
+    Ok((0..open.len()).map(on).collect())
+}
+
+/// How much of a region its pattern opens, about.
+const HOLES: f64 = 0.4;
+
+/// How far a layer's edge comes in from the one in front of it, among `of`
+/// layers, µm.
+fn step(of: u32) -> f64 {
+    (6_000.0 / f64::from(of.max(2) - 1)).min(1_200.0)
+}
+
+/// How many ways to lay the strings are tried.
+const TRIES: u32 = 12;
+
+/// `n` strings across the window that go every which way, at every distance
+/// from its middle: their lines.
+fn evenly(r: f64, n: u32, rng: &mut Rng) -> Vec<Vec<P>> {
+    let n = n.clamp(1, 9);
+    let mut places: Vec<u32> = (0..n).collect();
+    let turn = core::f64::consts::PI * rng.next();
+    let out = r + 2.0 * f64::from(APART);
+    (0..n)
+        .map(|k| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "an index from a uniform in [0, 1)"
+            )]
+            let at = (rng.next() * f64::from(n - k)) as usize;
+            let place = places.swap_remove(at.min(places.len() - 1));
+            let way = turn
+                + core::f64::consts::PI * (f64::from(k) + 0.7 * (rng.next() - 0.5)) / f64::from(n);
+            // From the middle, one way or the other.
+            let off = 0.6 * r * ((2.0 * f64::from(place) + 2.0 * rng.next()) / f64::from(n) - 1.0);
+            let half = libm::acos((off / out).clamp(-1.0, 1.0));
+            let bend = 0.05 + 0.1 * rng.next();
+            let bend = if rng.next() < 0.5 { -bend } else { bend };
+            string(out, way - half, way + half, bend)
+        })
+        .collect()
+}
+
+/// The regions that have a stretch of string in common with region `k`.
+fn beside(regions: &[Shape], k: usize) -> Vec<usize> {
+    let Some(ring) = regions[k].first() else {
+        return Vec::new();
+    };
+    let mut met = vec![0_u32; regions.len()];
+    let reach = 1.5 * f64::from(APART);
+    for (i, a) in ring.iter().enumerate() {
+        let b = ring[(i + 1) % ring.len()];
+        let (dx, dy) = (f64::from(b.x - a.x), f64::from(b.y - a.y));
+        let long = libm::hypot(dx, dy).max(1.0);
+        // Every 2 mm, just across the string: outside is to the right of a
+        // ring that runs counter-clockwise.
+        let mut at = 1_000.0;
+        while at < long {
+            let p = (
+                f64::from(a.x) + (dx * at + dy * reach) / long,
+                f64::from(a.y) + (dy * at - dx * reach) / long,
+            );
+            for (j, other) in regions.iter().enumerate() {
+                if j != k && crate::flow::inside(p, std::slice::from_ref(other)) {
+                    met[j] += 1;
+                }
+            }
+            at += 2_000.0;
+        }
+    }
+    (0..regions.len()).filter(|&j| met[j] >= 3).collect()
 }
 
 #[cfg(test)]
@@ -408,6 +669,7 @@ mod tests {
             seed: 5,
             bar: 3_500,
             wall: 2_500,
+            place: None,
         };
         let h = holes(&spec, 2_500, &Grain::PLY, 10).unwrap_or_else(|e| unreachable!("{e}"));
         assert!(h.len() > 40, "{} holes", h.len());
@@ -419,5 +681,53 @@ mod tests {
             h,
             holes(&spec, 2_500, &Grain::PLY, 10).unwrap_or_else(|e| unreachable!("{e}"))
         );
+    }
+
+    #[test]
+    fn layers_that_share_their_strings_show_one_as_well_as_the_next() {
+        // What each layer of `of` leaves open, the front one first.
+        let stack = |of: u32, lit: bool| -> Vec<Vec<Shape>> {
+            (0..of)
+                .map(|behind| {
+                    let spec = Spec {
+                        diameter: 260_000,
+                        rim: 18_000,
+                        strings: 4 + of / 3,
+                        cell: 9_000,
+                        seed: 41,
+                        bar: 3_500,
+                        wall: 2_500,
+                        place: Some(Place { behind, of, lit }),
+                    };
+                    holes(&spec, 2_500, &Grain::PLY, 10).unwrap_or_else(|e| unreachable!("{e}"))
+                })
+                .collect()
+        };
+        let both = |a: &[Shape], b: &[Shape], how| {
+            boolean(a, b, how).unwrap_or_else(|e| unreachable!("{e}"))
+        };
+        let all = total_area2(&[circle(112_000.0)]);
+        for of in [2, 4, 6] {
+            let through = [false, true].map(|lit| {
+                let layers = stack(of, lit);
+                let mut open = vec![circle(112_000.0)];
+                for (k, mine) in layers.iter().enumerate() {
+                    let left = both(&open, mine, Bool::Intersect);
+                    let shows = total_area2(&open) - total_area2(&left);
+                    assert!(20 * shows > all, "layer {k} of {of} shows {shows}, {lit}");
+                    // Nothing's cut that the layer in front hides, but to
+                    // let the light through.
+                    if k > 0 && !lit {
+                        let hidden = both(mine, &layers[k - 1], Bool::Difference);
+                        assert_eq!(total_area2(&hidden), 0, "layer {k} of {of}, {lit}");
+                    }
+                    open = left;
+                }
+                total_area2(&open)
+            });
+            // Lit from behind, the light comes through every pattern, not
+            // the deepest ones alone.
+            assert!(2 * through[1] > 3 * through[0], "{of}: {through:?}");
+        }
     }
 }

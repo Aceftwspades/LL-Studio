@@ -1,0 +1,198 @@
+//! Deals the parts of a picture that a stack's layers share (a window's
+//! regions, a tiling's tiles) out among those layers, so that each has about
+//! as much to show as the next, and parts side by side are on different ones.
+//!
+//! A few draws by chance, each bettered by moving one part at a time or
+//! swapping two for as long as that helps; the best of them is taken.
+
+use ll_model::rng::Rng;
+
+/// A part to be dealt out.
+#[derive(Clone, Debug)]
+pub(crate) struct Part {
+    /// How much each layer shows of it, by the layer it's on: its own shows
+    /// it, those in front a step round it. Nothing at all where it can't be
+    /// on that one.
+    pub(crate) shows: Vec<Vec<f64>>,
+    /// The parts beside it.
+    pub(crate) beside: Vec<usize>,
+}
+
+impl Part {
+    /// Whether it can be on layer `l`.
+    fn fits(&self, l: usize) -> bool {
+        self.shows.get(l).is_some_and(|s| !s.is_empty())
+    }
+}
+
+/// How many draws are tried.
+const DRAWS: u32 = 6;
+
+/// How many rounds of moves and swaps a draw is bettered for at most.
+const ROUNDS: u32 = 40;
+
+/// Which layer each part is on, by the roll of `seed`; `None` for one that
+/// can be on none.
+pub(crate) fn deal(parts: &[Part], seed: u64) -> Vec<Option<usize>> {
+    let mut rng = Rng::new(seed);
+    let mut best: (f64, Vec<Option<usize>>) = (f64::MIN, vec![None; parts.len()]);
+    for _ in 0..DRAWS {
+        let mut on: Vec<Option<usize>> = parts
+            .iter()
+            .map(|p| {
+                let can: Vec<usize> = (0..p.shows.len()).filter(|&l| p.fits(l)).collect();
+                let most = u64::try_from(can.len()).unwrap_or(1).max(1);
+                let k = usize::try_from(rng.below(most)).unwrap_or(0);
+                can.get(k).copied()
+            })
+            .collect();
+        let score = better(parts, &mut on);
+        if score > best.0 {
+            best = (score, on);
+        }
+    }
+    best.1
+}
+
+/// Moves one part or swaps two until nothing gains by it; the score then.
+fn better(parts: &[Part], on: &mut [Option<usize>]) -> f64 {
+    let mut now = score(parts, on);
+    for _ in 0..ROUNDS {
+        let before = now;
+        for a in 0..parts.len() {
+            if on[a].is_none() {
+                continue;
+            }
+            for l in 0..parts[a].shows.len() {
+                if parts[a].fits(l) && on[a] != Some(l) {
+                    let back = on[a].replace(l);
+                    let then = score(parts, on);
+                    if then > now + 1e-9 {
+                        now = then;
+                    } else {
+                        on[a] = back;
+                    }
+                }
+            }
+            for b in a + 1..parts.len() {
+                let (Some(x), Some(y)) = (on[a], on[b]) else {
+                    continue;
+                };
+                if x == y || !parts[a].fits(y) || !parts[b].fits(x) {
+                    continue;
+                }
+                on.swap(a, b);
+                let then = score(parts, on);
+                if then > now + 1e-9 {
+                    now = then;
+                } else {
+                    on.swap(a, b);
+                }
+            }
+        }
+        if now <= before {
+            break;
+        }
+    }
+    now
+}
+
+/// The higher the better: worse the less a layer has to show, what one lacks
+/// counting far more than what another has to spare, and worse for every two
+/// parts side by side on one layer.
+fn score(parts: &[Part], on: &[Option<usize>]) -> f64 {
+    let mut shows: Vec<f64> = Vec::new();
+    let mut together = 0_u32;
+    for (p, l) in parts.iter().zip(on) {
+        let Some(l) = *l else { continue };
+        let own = p.shows.get(l).map(Vec::as_slice).unwrap_or_default();
+        shows.resize(shows.len().max(own.len()), 0.0);
+        for (all, one) in shows.iter_mut().zip(own) {
+            *all += one;
+        }
+        for &b in &p.beside {
+            together += u32::from(on.get(b).is_some_and(|m| *m == Some(l)));
+        }
+    }
+    // What there would be for each if they all had the same, and a third more
+    // of the front one, a third less of the back one: the shallow parts are
+    // the light ones.
+    let few = |n: usize| f64::from(u32::try_from(n.max(1)).unwrap_or(u32::MAX));
+    let even = shows.iter().sum::<f64>().max(1.0) / few(shows.len());
+    let last = few(shows.len().saturating_sub(1));
+    let lack: f64 = (0_u32..)
+        .zip(&shows)
+        .map(|(l, s)| {
+            let fair = even * (4.0 - 2.0 * f64::from(l) / last) / 3.0;
+            1.0 / (s / fair + 0.1)
+        })
+        .sum();
+    // Each pair is met from both sides.
+    -lack - 0.1 * f64::from(together)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A row of `n` parts, each a tenth smaller than the last, that lose a
+    /// tenth to each layer in front of the one they're on.
+    fn row(n: usize, layers: usize) -> Vec<Part> {
+        (0..n)
+            .map(|k| {
+                let whole = 1_000.0 * libm::pow(0.9, f64::from(u32::try_from(k).unwrap()));
+                let on = |l: usize| {
+                    let mut left = whole;
+                    let mut shows = vec![0.0; layers];
+                    for step in shows.iter_mut().take(l) {
+                        *step = left / 10.0;
+                        left -= *step;
+                    }
+                    shows[l] = left;
+                    shows
+                };
+                Part {
+                    shows: (0..layers).map(on).collect(),
+                    beside: [k.checked_sub(1), (k + 1 < n).then_some(k + 1)]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_layer_gets_as_much_as_the_next_and_neighbours_differ() {
+        for layers in [2, 4, 6] {
+            let parts = row(14, layers);
+            let on = deal(&parts, 7);
+            let mut shows = vec![0.0; layers];
+            for (p, l) in parts.iter().zip(&on) {
+                for (all, one) in shows.iter_mut().zip(&p.shows[l.unwrap()]) {
+                    *all += one;
+                }
+            }
+            let least = shows.iter().copied().fold(f64::MAX, f64::min);
+            let most = shows.iter().copied().fold(0.0, f64::max);
+            assert!(least > 0.45 * most, "{layers}: {shows:?}");
+            assert!(on.windows(2).all(|w| w[0] != w[1]), "{layers}: {on:?}");
+            // The same roll deals the same, another one something else (but
+            // that two layers can only take turns).
+            assert_eq!(deal(&parts, 7), on);
+            assert!(layers == 2 || deal(&parts, 8) != on);
+        }
+    }
+
+    #[test]
+    fn a_part_is_only_where_it_can_be() {
+        let mut parts = row(6, 3);
+        parts[2].shows = vec![vec![500.0, 0.0, 0.0], Vec::new(), Vec::new()];
+        parts[4].shows = vec![Vec::new(); 3];
+        for seed in 0..20 {
+            let on = deal(&parts, seed);
+            assert_eq!((on[2], on[4]), (Some(0), None), "{seed}");
+        }
+        assert!(deal(&[], 1).is_empty());
+    }
+}
