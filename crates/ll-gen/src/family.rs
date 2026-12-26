@@ -849,13 +849,18 @@ fn drawn(
             // The scale and a default level, when not given: the plan for
             // a stack (the web's rings are its levels after the front).
             let windows = if form == "web" { rings as usize + 1 } else { 7 };
+            /// How far the steps go for an even width: half way.
+            const EVEN: f64 = 0.5;
             let planned = if scale == 0 || (form != "set" && level == 0) {
                 Some(
-                    crate::julia::plan(c, windows, r_win, f64::from(depth)).ok_or_else(|| {
-                        FamilyError::Geometry(
-                            "the piece is too small to keep that depth clear of the set".to_owned(),
-                        )
-                    })?,
+                    crate::julia::plan(c, windows, r_win, f64::from(depth), EVEN).ok_or_else(
+                        || {
+                            FamilyError::Geometry(
+                                "the piece is too small to keep that depth clear of the set"
+                                    .to_owned(),
+                            )
+                        },
+                    )?,
                 )
             } else {
                 None
@@ -893,7 +898,7 @@ fn drawn(
                         Some(p) => p.levels[1..].to_vec(),
                         // A given scale: plan the levels for it all the same
                         // (the plan's own scale is set aside).
-                        None => crate::julia::plan(c, windows, r_win, f64::from(depth))
+                        None => crate::julia::plan(c, windows, r_win, f64::from(depth), EVEN)
                             .map(|p| p.levels[1..].to_vec())
                             .unwrap_or_default(),
                     };
@@ -1449,6 +1454,7 @@ fn drawn(
                 rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, d / 2))?,
                 level: level.max(1),
                 levels,
+                even: p.count("even", 0, (0, 1_000))?,
                 seed: band.seed,
                 wall: p.len("wall", 2_500, (500, 20_000))?,
             };

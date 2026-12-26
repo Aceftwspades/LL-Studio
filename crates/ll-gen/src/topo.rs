@@ -6,8 +6,10 @@
 //!   over a dome that falls away toward the rim, so the land rises from a
 //!   sea at the edge to peaks inland. The same seed raises the same land.
 //! - **Levels:** layer k (1 the first above the backer) is the land above
-//!   the k-th of `levels` heights spread evenly between the window's
-//!   lowest and highest ground.
+//!   the k-th of `levels` heights between the window's lowest and highest
+//!   ground: the same height apart, as on a map, or some way (`even`) toward
+//!   the heights at which every layer shows as much of the window as the
+//!   next. At even heights a stack's lowest and highest layers show little.
 //! - **Islands:** a layer may be several pieces (a peak, a ridge cut off
 //!   by a saddle); each rests on the layer below. To make sure, every
 //!   layer's land is kept a step (0.8 mm) inside the layer below's,
@@ -39,6 +41,9 @@ pub struct Spec {
     pub level: u32,
     /// Levels in the stack.
     pub levels: u32,
+    /// How far the levels go for steps of the same width instead of the same
+    /// height, ‰: 0 not at all, 1000 all the way.
+    pub even: u32,
     /// The terrain: the same seed raises the same land.
     pub seed: u64,
     /// Wall, µm.
@@ -451,6 +456,8 @@ struct Lands {
     /// The window's lowest and highest ground.
     lo: f64,
     hi: f64,
+    /// The heights of places spread evenly over the window, lowest first.
+    ground: Vec<f64>,
     window: Vec<Shape>,
     frame: Vec<Shape>,
     /// Index 0 the window, k the land above level k.
@@ -479,6 +486,7 @@ impl Lands {
         let grid = Grid::sample((-r, -r), (r, r), step, |x, y| -t.height(x / r, y / r));
         // The window's lowest and highest ground, from the samples.
         let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+        let mut ground = Vec::new();
         let n = 48;
         for j in 0..=n {
             for i in 0..=n {
@@ -490,9 +498,11 @@ impl Lands {
                     let h = t.height(u, v);
                     lo = lo.min(h);
                     hi = hi.max(h);
+                    ground.push(h);
                 }
             }
         }
+        ground.sort_by(f64::total_cmp);
         let window = vec![crate::tidy::circle(r)];
         // A ring of frame round the window, as the shared clean-up adds: land
         // reaching the edge joins the rim (which every layer keeps) rather
@@ -509,6 +519,7 @@ impl Lands {
             grid,
             lo,
             hi,
+            ground,
             window,
             frame,
             made: vec![Arc::new(outer)],
@@ -530,13 +541,26 @@ impl Lands {
         Ok(self.made.get(at).cloned())
     }
 
+    /// How high level `k` of `levels` is.
+    fn height(&self, k: u32, levels: u32) -> f64 {
+        let high = self.lo + (self.hi - self.lo) * f64::from(k) / f64::from(levels + 1);
+        if self.spec.even == 0 {
+            return high;
+        }
+        // The height that k of every `levels + 1` places are under.
+        let part = |n: u32| usize::try_from(n).unwrap_or(1);
+        let at = self.ground.len().saturating_sub(1) * part(k) / part(levels + 1);
+        let wide = self.ground.get(at).copied().unwrap_or(high);
+        high + (wide - high) * f64::from(self.spec.even.min(1_000)) / 1_000.0
+    }
+
     /// The land above level `k`, cleaned and a step inside the one below.
     fn make(&self, k: u32, levels: u32) -> Result<Vec<Shape>, OpError> {
         let (tol, wall) = (self.tol, self.spec.wall);
         let half_gap = self.min_gap / 2 + crate::tidy::past(tol);
         // Specks under four walls square aren't worth a piece.
         let least = 4 * i64::from(wall) * i64::from(wall);
-        let h = self.lo + (self.hi - self.lo) * f64::from(k) / f64::from(levels + 1);
+        let h = self.height(k, levels);
         let raw = crate::field::region(&self.grid.loops(-h, None), f64::from(tol))?;
         let below = self.made.last().map_or(&[][..], |l| l.as_slice());
         let inside = offset(below, -STEP_IN, tol)?;
@@ -635,6 +659,7 @@ mod tests {
             rim: 18_000,
             level,
             levels: 6,
+            even: 0,
             seed: 11,
             wall: 2_500,
         }
@@ -689,6 +714,36 @@ mod tests {
             guides(&spec(3), None, 2_500, &Grain::PLY, 10).unwrap_or_else(|e| unreachable!("{e}"))
         );
         assert!(!g.is_empty());
+    }
+
+    #[test]
+    fn even_steps_show_as_much_of_every_layer() {
+        // What each layer shows of the window, the backer first, ‰.
+        let shows = |even: u32| -> Vec<i64> {
+            let spec = Spec { even, ..spec(6) };
+            let levels = [1, 2, 3, 4, 5, 6];
+            let l = lands(&spec, None, levels, 2_500, &Grain::PLY, 10)
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            let window = vec![crate::tidy::circle(82_000.0)];
+            let whole = total_area2(&window);
+            let inside = |land: &[Shape]| {
+                boolean(land, &window, Bool::Intersect).map_or(0, |l| total_area2(&l))
+            };
+            let mut land = vec![whole];
+            land.extend(l.iter().flatten().map(|l| inside(l)));
+            land.push(0);
+            land.windows(2)
+                .map(|w| (w[0] - w[1]) * 1_000 / whole)
+                .collect()
+        };
+        let (high, wide) = (shows(0), shows(1_000));
+        assert_eq!((high.len(), wide.len()), (7, 7));
+        let spread = |s: &[i64]| s.iter().max().unwrap_or(&0) - s.iter().min().unwrap_or(&0);
+        assert!(spread(&high) > 150, "at even heights: {high:?}");
+        assert!(spread(&wide) < 40, "at even widths: {wide:?}");
+        // Between the two, between them.
+        let some = spread(&shows(600));
+        assert!(spread(&wide) < some && some < spread(&high), "{some}");
     }
 
     #[test]

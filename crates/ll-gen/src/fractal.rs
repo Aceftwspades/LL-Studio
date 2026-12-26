@@ -17,6 +17,9 @@
 //!
 //! Holes get rounded corners (at least half the minimum gap). Lengths are
 //! µm; the piece is centred on (0, 0), y down.
+//!
+//! In a stack ([`steps`]) every layer has the same fractal, those farther
+//! back fewer levels of it and smaller holes, so you look down steps.
 
 use crate::lace::{circle, round};
 use ll_core::geom::{Contour, Point};
@@ -125,6 +128,93 @@ impl FractalSpec {
             .last()
             .unwrap_or(0)
     }
+}
+
+/// A layer's place in a stack of one fractal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    /// How many levels of it are cut.
+    pub depth: u32,
+    /// How much smaller its holes are than the front's, all round, µm.
+    pub inset: i32,
+}
+
+/// The steps down from the front of `layers` layers cut with `spec`'s
+/// fractal, over a plain back: the front all of it, those behind at most as
+/// many levels as the one before them. The second one's holes are `first` µm
+/// smaller all round, and each farther back takes as much off or a little
+/// more. Of all the ways to do that, it's the one that leaves every layer
+/// about as much to show as the next ([`crate::deal::lack`]).
+pub fn steps(spec: &FractalSpec, layers: u32, first: i32, min_gap: i32) -> Vec<Step> {
+    let finest = spec.depth_used(min_gap).max(1);
+    let behind = usize::try_from(layers.saturating_sub(1)).unwrap_or(0);
+    // Every way for the layers to go less deep, front to back.
+    let mut ways = vec![vec![finest]];
+    for _ in 0..behind {
+        ways = ways
+            .into_iter()
+            .flat_map(|w| {
+                let most = w.last().copied().unwrap_or(1);
+                (1..=most).map(move |d| [&w[..], &[d]].concat())
+            })
+            .collect();
+    }
+    let mut best: Option<(f64, Vec<Step>)> = None;
+    for more in 0..=12 {
+        // What each takes off, against the first: as much, or up to 1.2
+        // times that more each time.
+        let mut insets = vec![0.0];
+        let mut off = f64::from(first);
+        for _ in 0..behind {
+            insets.push(insets.last().copied().unwrap_or(0.0) + off);
+            off += f64::from(first) * f64::from(more) / 10.0;
+        }
+        for way in &ways {
+            let open: Vec<Vec<f64>> = (way.iter().zip(&insets))
+                .map(|(&depth, &inset)| openings(spec, depth, inset, min_gap))
+                .collect();
+            let all = |k: usize| open.get(k).map_or(0.0, |o| o.iter().sum::<f64>());
+            let shows: Vec<f64> = (0..open.len()).map(|k| all(k) - all(k + 1)).collect();
+            let lack = crate::deal::lack(&shows);
+            if best.as_ref().is_none_or(|b| lack < b.0 - 1e-9) {
+                let steps = way.iter().zip(&insets);
+                let steps = steps.map(|(&depth, &inset)| Step {
+                    depth,
+                    inset: round(inset),
+                });
+                best = Some((lack, steps.collect()));
+            }
+        }
+    }
+    best.map(|b| b.1).unwrap_or_default()
+}
+
+/// How much is open at each of the first `depth` levels, µm², where every
+/// hole is `inset` smaller all round.
+fn openings(spec: &FractalSpec, depth: u32, inset: f64, min_gap: i32) -> Vec<f64> {
+    let s = spec.size();
+    let least = f64::from(spec.min_hole.max(min_gap));
+    (1..=depth)
+        .map(|k| {
+            // How many there are, the radius of the circle inside one, and
+            // what its area is of that squared.
+            let k = f64::from(k);
+            let (many, r, area) = match spec.kind {
+                Kind::Carpet => (libm::pow(8.0, k - 1.0), s / libm::pow(3.0, k) / 2.0, 4.0),
+                Kind::Triangle => {
+                    let s3 = libm::sqrt(3.0);
+                    let r = s / libm::pow(2.0, k) / (2.0 * s3) - f64::from(spec.wall) / 2.0;
+                    (libm::pow(3.0, k - 1.0), r, 3.0 * s3)
+                }
+            };
+            let r = r - inset;
+            if 2.0 * r < least {
+                0.0
+            } else {
+                many * area * r * r
+            }
+        })
+        .collect()
 }
 
 /// The holes as polygons (corners still sharp), µm, in the piece's frame.
@@ -305,6 +395,42 @@ mod tests {
         let (_, shapes, depth) = fractal(&spec, 2_500, 10);
         assert_eq!(depth, 4);
         assert_eq!(shapes.len(), 1 + 8 + 64 + 512);
+    }
+
+    #[test]
+    fn every_layer_of_a_stack_shows() {
+        for kind in [Kind::Carpet, Kind::Triangle] {
+            for (d, layers) in [(120, 5), (160, 5), (200, 3), (260, 2), (260, 4), (290, 5)] {
+                let spec = FractalSpec {
+                    kind,
+                    diameter: d * 1_000,
+                    ..FractalSpec::carpet_260()
+                };
+                let stack = steps(&spec, layers, 1_500, 2_500);
+                assert_eq!(stack.len(), usize::try_from(layers).unwrap());
+                let finest = spec.depth_used(2_500);
+                assert_eq!((stack[0].depth, stack[0].inset), (finest, 0));
+                assert_eq!(stack[1].inset, 1_500);
+                assert!(stack.windows(2).all(|w| w[0].depth >= w[1].depth));
+                // What's cut, and what shows of each and of the back.
+                let mut open: Vec<i64> = (stack.iter())
+                    .map(|s| {
+                        let spec = FractalSpec {
+                            depth: s.depth,
+                            inset: s.inset,
+                            hang_hole: 0,
+                            ..spec.clone()
+                        };
+                        ll_core::ops::total_area2(&fractal(&spec, 2_500, 10).1)
+                    })
+                    .collect();
+                open.push(0);
+                for (k, w) in open.windows(2).enumerate() {
+                    let shows = (w[0] - w[1]) * 1_000 / open[0];
+                    assert!(shows > 55, "{kind:?} {d} mm, layer {k}: {shows} ‰");
+                }
+            }
+        }
     }
 
     #[test]

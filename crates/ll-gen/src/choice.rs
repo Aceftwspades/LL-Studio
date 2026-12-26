@@ -513,11 +513,11 @@ pub(crate) const STAR_ANGLE: Choice = Choice::number(
     span(0, (-15_000, 12_000), (-10_000, 10_000, 5_000)),
 );
 pub(crate) const STAR_SIZE: Choice = cells(800, 1_500);
-pub(crate) const STAR_WINDOW: Choice = window(150);
+pub(crate) const STAR_WINDOW: Choice = window(200);
 
 // Voronoi and sunflower.
 pub(crate) const VORONOI_CELLS: Choice = cells(800, 1_500);
-pub(crate) const VORONOI_WINDOW: Choice = window(150);
+pub(crate) const VORONOI_WINDOW: Choice = window(200);
 pub(crate) const SUNFLOWER_TURN: Choice = Choice::number(
     "turn",
     "Turn",
@@ -645,7 +645,7 @@ pub(crate) const FRACTAL_TURN: Choice = Choice::number(
 pub(crate) const FRACTAL_STEP: Choice = Choice::number(
     "step",
     "Steps",
-    "How much smaller every hole is on each layer back, all round",
+    "How much smaller the holes are on the second layer, all round. Those behind it take off as much again or a little more",
     Unit::Length,
     span(1_500, (0, 4_000), (500, 2_500, 500)),
 );
@@ -863,6 +863,15 @@ pub(crate) const TIER: Choice = Choice::number(
     span(520, (350, 700), (420, 660, 60)),
 );
 
+// Topographic reliefs.
+pub(crate) const EVEN_STEPS: Choice = Choice::number(
+    "even",
+    "Even steps",
+    "How alike they are in width. 0 %: the same height apart, as on a map",
+    Unit::Percent,
+    span(600, (0, 1_000), (0, 1_000, 200)),
+);
+
 // Hyperbolic tilings.
 pub(crate) const TILES: Choice = Choice::new(
     "tiles",
@@ -1069,7 +1078,7 @@ impl Style {
             Style::Isohedral => &[ROLL, SYMMETRY, BEND, TILE_SIZE],
             Style::RegionFill => &[ROLL, STRINGS, FILL_CELLS],
             Style::Kolam => &[KOLAM_DOTS, LOOPS, KOLAM_TURN, ROLL],
-            Style::Topo => &[ROLL],
+            Style::Topo => &[ROLL, EVEN_STEPS],
             Style::Lsystem => &[PLANT, PLANTS, REACH],
             Style::Landscape => &[ROLL, RIDGES, SKY, TREES],
             Style::Vortex => &[VORTEX_SIDES, VORTEX_STEP, VORTEX_WINDOW, BACK],

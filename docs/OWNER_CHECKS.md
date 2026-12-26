@@ -300,4 +300,7 @@ says why it matters and what to report. Remove an item once it's answered.
     whether the hills, the sun and the birds stand well. If you cut one,
     a quasicrystal of 130 mm with four layers takes one sheet: say whether
     the steps in its tiles (1.2 mm or less on each layer) come out as you'd
-    expect, or whether they'd be better wider.
+    expect, or whether they'd be better wider. Then make a Topographic relief
+    of seven layers and drag Even steps under Pattern from 0 % (the same height
+    apart, as on a map) to 100 % (every step as wide as the next): say where
+    you'd leave it. It comes at 60 %.

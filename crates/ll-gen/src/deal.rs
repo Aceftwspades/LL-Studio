@@ -106,9 +106,8 @@ fn better(parts: &[Part], on: &mut [Option<usize>]) -> f64 {
     now
 }
 
-/// The higher the better: worse the less a layer has to show, what one lacks
-/// counting far more than what another has to spare, and worse for every two
-/// parts side by side on one layer.
+/// The higher the better: worse the less a layer has to show ([`lack`]), and
+/// worse for every two parts side by side on one layer.
 fn score(parts: &[Part], on: &[Option<usize>]) -> f64 {
     let mut shows: Vec<f64> = Vec::new();
     let mut together = 0_u32;
@@ -123,21 +122,27 @@ fn score(parts: &[Part], on: &[Option<usize>]) -> f64 {
             together += u32::from(on.get(b).is_some_and(|m| *m == Some(l)));
         }
     }
+    // Each pair is met from both sides.
+    -lack(&shows) - 0.1 * f64::from(together)
+}
+
+/// How far the layers that show `shows`, front to back, are from each showing
+/// its fair share: the higher the worse, what one lacks counting far more
+/// than what another has to spare.
+pub(crate) fn lack(shows: &[f64]) -> f64 {
     // What there would be for each if they all had the same, and a third more
     // of the front one, a third less of the back one: the shallow parts are
     // the light ones.
     let few = |n: usize| f64::from(u32::try_from(n.max(1)).unwrap_or(u32::MAX));
     let even = shows.iter().sum::<f64>().max(1.0) / few(shows.len());
     let last = few(shows.len().saturating_sub(1));
-    let lack: f64 = (0_u32..)
-        .zip(&shows)
+    (0_u32..)
+        .zip(shows)
         .map(|(l, s)| {
             let fair = even * (4.0 - 2.0 * f64::from(l) / last) / 3.0;
             1.0 / (s / fair + 0.1)
         })
-        .sum();
-    // Each pair is met from both sides.
-    -lack - 0.1 * f64::from(together)
+        .sum()
 }
 
 #[cfg(test)]

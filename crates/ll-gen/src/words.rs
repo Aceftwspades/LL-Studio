@@ -346,6 +346,11 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
         ),
 
         ("topo", "levels") => w("Steps", "Heights in the whole stack", Count),
+        ("topo", "even") => w(
+            "Even steps",
+            "How alike they are in width. 0 %: the same height apart, as on a map",
+            Percent,
+        ),
         ("topo", "level") => w(
             "This layer's step",
             "1 is the lowest (0: a plain layer)",

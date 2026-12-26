@@ -13,10 +13,11 @@
 //!   just fills the pattern circle (which fixes the scale); the deepest
 //!   keeps a mean clearance `depth` from the set (the near-set cap: closer
 //!   in, the level curves' detail gets finer than a wall); between, the
-//!   levels are spaced half evenly in the bands' mean width and half evenly
-//!   in log G (each halving of G brings one more generation of the set's
-//!   detail). A band's mean width comes from the coarea formula: the mean
-//!   of 1/|∇G| over the level curve.
+//!   levels are spaced evenly in a mix of the bands' mean width and log G:
+//!   each halving of G brings one more generation of the set's detail, and
+//!   the widths see to it that each layer of a deep stack shows. A band's
+//!   mean width comes from the coarea formula: the mean of 1/|∇G| over the
+//!   level curve.
 //! - **Cleaning:** a window is opened by g/2 (no part of the hole narrower
 //!   than g), closed by w/2 (the material fingers reaching in between the
 //!   set's lobes end in round tips a wall across) and opened again; an
@@ -56,9 +57,6 @@ const ITER: u32 = 256;
 const BAIL2: f64 = 1.0e10;
 /// The set's reach over the front window's.
 const FRONT: f64 = 0.62;
-/// The level spacing's share that follows the bands' mean width (the rest
-/// follows log G).
-const EVEN: f64 = 0.5;
 /// The level taken for the filled set itself.
 const SET_LEVEL: f64 = 1.0e-12;
 
@@ -316,9 +314,11 @@ fn around(c: (f64, f64)) -> Option<Around> {
 
 /// Plans `windows` windows for c: the front one fits radius `r_win` µm, the
 /// deepest keeps a mean clearance `depth` µm from the set (see the module
-/// notes); a single window is the deepest. None if c's set isn't connected
-/// or the piece is too small for that clearance.
-pub fn plan(c: (f64, f64), windows: usize, r_win: f64, depth: f64) -> Option<Plan> {
+/// notes); a single window is the deepest. `even` is the share of the levels'
+/// spacing that follows the bands' mean width, the rest following log G.
+/// None if c's set isn't connected or the piece is too small for that
+/// clearance.
+pub fn plan(c: (f64, f64), windows: usize, r_win: f64, depth: f64, even: f64) -> Option<Plan> {
     if windows == 0 || r_win <= 0.0 {
         return None;
     }
@@ -354,7 +354,7 @@ pub fn plan(c: (f64, f64), windows: usize, r_win: f64, depth: f64) -> Option<Pla
     let (db, df) = (d_at(t_back), d_at(t_front));
     let span = libm::log(t_front / t_back);
     let w =
-        |t: f64| EVEN * (d_at(t) - db) / (df - db) + (1.0 - EVEN) * libm::log(t / t_back) / span;
+        |t: f64| even * (d_at(t) - db) / (df - db) + (1.0 - even) * libm::log(t / t_back) / span;
     #[expect(clippy::cast_precision_loss, reason = "a few windows")]
     let last = (windows - 1) as f64;
     let levels = (0..windows)
@@ -719,7 +719,7 @@ mod tests {
         // Often-pictured c whose sets are dust.
         assert!(!connected((0.285, 0.01)));
         assert!(!connected((-0.8, 0.156)));
-        assert!(plan((0.285, 0.01), 5, 100_000.0, 4_000.0).is_none());
+        assert!(plan((0.285, 0.01), 5, 100_000.0, 4_000.0, 0.5).is_none());
     }
 
     #[test]
@@ -827,7 +827,7 @@ mod tests {
 
     #[test]
     fn levels_fill_the_piece_and_stop_short_of_the_set() {
-        let p = plan(c_of(RABBIT), 7, 112_000.0, 4_000.0).unwrap();
+        let p = plan(c_of(RABBIT), 7, 112_000.0, 4_000.0, 0.5).unwrap();
         assert_eq!(p.levels.len(), 7);
         assert!(p.levels.windows(2).all(|w| w[0] > w[1]), "{:?}", p.levels);
         assert!((40_000.0..55_000.0).contains(&p.unit), "{}", p.unit);
@@ -860,11 +860,27 @@ mod tests {
     }
 
     #[test]
+    fn a_tunnel_of_wide_steps_shows_more_of_its_deep_ones() {
+        // What the narrowest step's ring takes of the front window, ‰.
+        let least = |even: f64| -> i64 {
+            let p = plan(c_of(RABBIT), 8, 112_000.0, 4_000.0, even).unwrap();
+            let view = View::new(c_of(RABBIT), p.unit, 0);
+            let open: Vec<i64> = (p.levels.iter())
+                .map(|&t| total_area2(&window(&view, t, 112_000.0, 2_500, 2_500, 20).unwrap()))
+                .collect();
+            let ring = open.windows(2).map(|w| (w[0] - w[1]) * 1_000 / open[0]);
+            ring.min().unwrap()
+        };
+        let (by_detail, by_width) = (least(0.0), least(1.0));
+        assert!(by_detail < 25 && by_width > 60, "{by_detail} {by_width}");
+    }
+
+    #[test]
     fn every_window_and_the_set_cut_clean() {
         for name in ["rabbit", "basilica", "dendrite", "siegel"] {
             let c = c_of(preset(name).unwrap());
             let r = 70_000.0;
-            let p = plan(c, 5, r, 4_000.0).unwrap();
+            let p = plan(c, 5, r, 4_000.0, 0.5).unwrap();
             let view = View::new(c, p.unit, 30_000);
             let outline = circle(0, 0, 180_000, true);
             for &t in &p.levels {
@@ -906,7 +922,7 @@ mod tests {
     fn a_web_cuts_one_clean_sheet() {
         let c = c_of(RABBIT);
         let r = 88_000.0;
-        let p = plan(c, 5, r, 5_000.0).unwrap();
+        let p = plan(c, 5, r, 5_000.0, 0.5).unwrap();
         let view = View::new(c, p.unit, 0);
         let spec = Web {
             levels: p.levels[1..].to_vec(),

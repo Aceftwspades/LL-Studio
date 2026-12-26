@@ -254,6 +254,32 @@ fn stepped_styles_step_down() {
     });
 }
 
+/// No layer of a piece as LL Studio makes it hides behind those in front of
+/// it: none gets the note that says so, with few layers or many.
+#[test]
+fn every_layer_of_every_style_shows() {
+    let jobs: Vec<(Style, u32)> = Style::ALL
+        .into_iter()
+        .flat_map(|s| [3, 5, 7].map(|n| (s, n)))
+        .filter(|(s, n)| s.layers().contains(n))
+        .collect();
+    none_wrong(3, &jobs, |&(style, n)| {
+        let mut r = Recipe::new(style.id(), n, mm(260));
+        if style == Style::Photo {
+            r.photo = Some(ll_gen::photo::sample_portrait().encode().into());
+        }
+        let piece = ll_gen::style::make(&r, ll_gen::recipe::Wood::PLY).expect("it's made");
+        let e = evaluated(&piece);
+        let hidden = e
+            .issues
+            .iter()
+            .filter(|i| i.finding.code == ll_model::issue::IssueCode::LayerHidden);
+        hidden
+            .map(|i| format!("{} of {n} layers: layer {}", style.id(), i.index + 1))
+            .collect()
+    });
+}
+
 /// A summit close to a drawn shape's frame pinches the sky to less than a
 /// gap, and filling that leaves a wall too thin: the wall is made a full one.
 #[test]

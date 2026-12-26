@@ -137,10 +137,15 @@ fn forward(i: u32, n: u32) -> f64 {
 
 /// How wide a layer's window is, as a share of the pattern's radius: as
 /// chosen on the deepest layer that has one (`t` 0), and in front (`t` 1)
-/// `grow` more than the style's own, whatever was chosen.
+/// `grow` more than the style's own, whatever was chosen. In steps as wide as
+/// one another a deep layer would show less than those in front, its ring
+/// being smaller; so they get wider the deeper they are, halfway to where the
+/// rings are of a size.
 fn opening(pick: Chosen<'_>, window: &Choice, grow: f64, t: f64) -> f64 {
-    let (own, w) = (Chosen::OWN.share(window), pick.share(window));
-    w + (grow + (own - w)) * t
+    let (deep, front) = (pick.share(window), Chosen::OWN.share(window) + grow);
+    let wide = deep + (front - deep) * t;
+    let of_a_size = libm::sqrt(deep * deep + (front * front - deep * deep) * t);
+    f64::midpoint(wide, of_a_size)
 }
 
 fn rim() -> (&'static str, ParamValue) {
@@ -414,7 +419,7 @@ pub(crate) fn islamic(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<
             return back(d, wood, &pick.name(&choice::BACK));
         }
         let t = forward(i, n);
-        let share = opening(pick, &choice::STAR_WINDOW, 0.55, t);
+        let share = opening(pick, &choice::STAR_WINDOW, 0.5, t);
         let window = round(f64::from(inner) * share);
         let name = tilings[usize::try_from(i - 1).unwrap_or(0) % tilings.len()];
         let tiling = crate::islamic::Tiling::parse(name);
@@ -489,7 +494,7 @@ fn cellular(
             return back(d, wood, &pick.name(&choice::BACK));
         }
         let t = forward(i, n);
-        let window = round(f64::from(inner) * opening(pick, &choice::VORONOI_WINDOW, 0.55, t));
+        let window = round(f64::from(inner) * opening(pick, &choice::VORONOI_WINDOW, 0.5, t));
         let cell = f64::from(d) * (0.075 - 0.03 * t) * pick.share(&choice::VORONOI_CELLS);
         let s = vec![
             rim(),
@@ -639,32 +644,33 @@ pub(crate) fn moire(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<La
 /// allows and each layer behind it coarser. So the front's smallest holes are
 /// one layer deep, the next larger ones two, and the one in the middle goes
 /// all the way down, every hole a little smaller on each layer back: steps
-/// you look down into.
+/// you look down into. How deep each layer goes and how wide its step is
+/// leaves each about as much to show as the next ([`crate::fractal::steps`]).
 pub(crate) fn fractal(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     use crate::fractal::{FractalSpec, Kind};
     let n = layers.clamp(2, 6);
     let kind = Kind::parse(&pick.name(&choice::FRACTAL)).unwrap_or(Kind::Carpet);
-    // How many levels there's room for.
-    let finest = FractalSpec {
+    let spec = FractalSpec {
         diameter: d,
         rim: MANDALA_RIM,
         kind,
         wall: wood.wall,
         ..FractalSpec::carpet_260()
-    }
-    .depth_used(wood.min_gap)
-    .max(1);
+    };
+    let first = pick.number(&choice::FRACTAL_STEP);
+    let mut steps = crate::fractal::steps(&spec, n - 1, first, wood.min_gap);
+    // Back to front.
+    steps.reverse();
     stack(n, |i| {
         if i == 0 {
             return plain();
         }
-        // One level just over the back, all of them in front.
-        let depth = 1 + round(forward(i, n) * f64::from(finest - 1));
-        let back = i32::try_from(n - 1 - i).unwrap_or(0);
+        let at = usize::try_from(i - 1).unwrap_or(0);
+        let (depth, inset) = steps.get(at).map_or((1, 0), |s| (s.depth, s.inset));
         let mut s = vec![
             ("kind", text(kind.name())),
             ("depth", int(depth)),
-            ("inset", len(back * pick.number(&choice::FRACTAL_STEP))),
+            ("inset", len(inset)),
             rim(),
             wall(wood),
             hang(),
@@ -790,6 +796,9 @@ pub(crate) fn bokeh(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<La
     })
 }
 
+/// How far a Julia tunnel's steps go for an even width.
+const JULIA_EVEN: f64 = 0.8;
+
 /// A **Julia** tunnel (PLAN §4's escape-time fractals on the iso-field
 /// stack, M3b): every layer in front of the back is a window {G ≤ tᵢ} of
 /// the Julia set's potential, the levels planned so the front window just
@@ -809,6 +818,7 @@ pub(crate) fn julia(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Option
         usize::try_from(n - 1).ok()?,
         r_win,
         4_000.0,
+        JULIA_EVEN,
     )?;
     let scale = round(plan.unit);
     Some(stack(n, |i| {
@@ -1085,8 +1095,10 @@ fn photo(layers: u32, wood: Wood, photo: &crate::topo::Heights) -> Vec<LayerPlan
 /// the land above its contour level of one seeded island terrain, every
 /// layer a step inside the one below and scored with the outline of the
 /// layer above (so its islands go back in place). A layer may be several
-/// pieces, each resting on the one below. `heights` (a heightmap's text,
-/// [`crate::topo::Heights::encode`]) is real ground in the island's place.
+/// pieces, each resting on the one below. The levels are as chosen between
+/// steps of the same height and of the same width. `heights` (a heightmap's
+/// text, [`crate::topo::Heights::encode`]) is real ground in the island's
+/// place, with its levels the same height apart.
 pub(crate) fn topo(
     layers: u32,
     wood: Wood,
@@ -1096,8 +1108,9 @@ pub(crate) fn topo(
     let n = layers.clamp(2, 9);
     stack(n, |i| {
         let mut s = vec![rim(), ("level", int(i)), ("levels", int(n - 1)), wall(wood)];
-        if let Some(h) = heights {
-            s.push(("heights", text(h)));
+        match heights {
+            Some(h) => s.push(("heights", text(h))),
+            None => s.push(("even", int(pick.number(&choice::EVEN_STEPS)))),
         }
         // One terrain for every layer.
         ("topo", s, pick.seed(0, 97))
