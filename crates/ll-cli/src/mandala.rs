@@ -143,8 +143,8 @@ pub(crate) struct Options {
     pub(crate) faceted: bool,
     /// `--seed N`: a landscape's skylines.
     pub(crate) seed: u64,
-    /// `--no-sun`: a landscape's sky left whole.
-    pub(crate) no_sun: bool,
+    /// `--sky`: what's in a landscape's sky, if it's said.
+    pub(crate) sky: Option<ll_gen::recipe::Sky>,
     /// `--no-trees`: a landscape's ridges bare.
     pub(crate) no_trees: bool,
     /// Glued flat (with registration pins) instead of spaced.
@@ -328,7 +328,7 @@ impl Default for Options {
             texture_tone: ll_gen::texture::Tone::Sun,
             faceted: false,
             seed: 1,
-            no_sun: false,
+            sky: None,
             no_trees: false,
             folk: None,
             glued: false,
@@ -529,7 +529,7 @@ fn drawn(o: &Options, wood: Wood) -> Piece {
         ll_gen::recipe::maze_piece(o.layers, d, gap, wood)
     } else if o.landscape {
         ll_gen::recipe::landscape(
-            o.layers,
+            lit_sky(o).unwrap_or(o.layers),
             outline.clone().unwrap_or(Outline::Circle {
                 diameter: um(o.diameter),
             }),
@@ -537,7 +537,8 @@ fn drawn(o: &Options, wood: Wood) -> Piece {
             wood,
             ll_gen::recipe::Scene {
                 faceted: o.faceted,
-                sun: !o.no_sun,
+                sky: sky(o),
+                lit: lit_sky(o).is_some(),
                 trees: !o.no_trees,
                 seed: o.seed,
             },
@@ -647,7 +648,9 @@ fn drawn(o: &Options, wood: Wood) -> Piece {
     p.make.combs = o.combs && !o.glued;
     p.make.comb_ribs = p.make.combs && o.crush_ribs;
     p.make.printed_diffuser = o.printed_diffuser && o.backlit;
-    if o.backlit {
+    if lit_sky(o).is_some() {
+        p.make.backlit = true;
+    } else if o.backlit {
         ll_gen::recipe::backlit(&mut p);
     }
     if o.through_dots {
@@ -667,6 +670,18 @@ fn drawn(o: &Options, wood: Wood) -> Piece {
     }
     p.make.tabs = o.tabs;
     p
+}
+
+/// What's in a landscape's sky.
+fn sky(o: &Options) -> ll_gen::recipe::Sky {
+    o.sky
+        .unwrap_or_else(|| ll_gen::recipe::Scene::default().sky)
+}
+
+/// The layers of wood of a landscape whose sky the light comes through.
+fn lit_sky(o: &Options) -> Option<u32> {
+    let lit = o.landscape && o.backlit;
+    lit.then(|| sky(o).lit(o.layers)).flatten()
 }
 
 /// "spaced 6 mm" or "glued".
@@ -2058,11 +2073,17 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--faceted" | "--no-sun" | "--no-trees" => {
                 match name {
                     "--faceted" => o.faceted = true,
-                    "--no-sun" => o.no_sun = true,
+                    "--no-sun" => o.sky = Some(ll_gen::recipe::Sky::Empty),
                     _ => o.no_trees = true,
                 }
                 i += 1;
                 continue;
+            }
+            "--sky" => {
+                o.sky = Some(
+                    val.and_then(|v| ll_gen::recipe::Sky::named(v))
+                        .ok_or("--sky must be sun, rings, moon or empty")?,
+                );
             }
             "--seed" => {
                 o.seed = val
@@ -2471,9 +2492,10 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     if o.landscape && o.finish.is_none() {
         o.finish = Some("ombre".to_owned());
     }
-    if !o.landscape && (o.faceted || o.no_sun || o.no_trees || o.seed != 1) {
+    if !o.landscape && (o.faceted || o.sky.is_some() || o.no_trees || o.seed != 1) {
         return Err(
-            "--faceted, --no-sun, --no-trees and --seed go with --style landscape".to_owned(),
+            "--faceted, --sky, --no-sun, --no-trees and --seed go with --style landscape"
+                .to_owned(),
         );
     }
     let framed = o.import_opts.frame == ll_engine::byo::Frame::Border;
@@ -4286,6 +4308,46 @@ mod tests {
         );
         assert!(parse(&args(&["--seed", "4"])).is_err());
         assert!(parse(&args(&["--faceted"])).is_err());
+    }
+
+    #[test]
+    fn a_landscapes_sky_is_the_one_asked_for() {
+        use ll_gen::recipe::Sky;
+        use ll_model::project::ParamKey;
+        let scene = |more: &[&str]| {
+            let all = ["--style", "landscape", "--layers", "6"].iter().chain(more);
+            parse(&all.map(|s| (*s).to_owned()).collect::<Vec<_>>())
+        };
+        let of = |more: &[&str]| scene(more).unwrap().0.sky;
+        assert_eq!(of(&[]), None);
+        for sky in Sky::ALL {
+            assert_eq!(of(&["--sky", sky.name()]), Some(sky));
+        }
+        assert_eq!(of(&["--no-sun"]), Some(Sky::Empty));
+        assert!(scene(&["--sky", "green"]).is_err() && scene(&["--sky"]).is_err());
+        let lace = ["--sky", "moon"].map(str::to_owned);
+        assert!(parse(&lace).is_err());
+        // The settings of the back layer, and how many there are of wood.
+        let made = |more: &[&str]| {
+            let p = piece(&scene(more).unwrap().0);
+            let has = |k: &str| {
+                let back = &p.layers[0].bands[0].params;
+                back.contains_key(&ParamKey(k.to_owned()))
+            };
+            let sky = (has("ring"), has("sun"), has("stars"));
+            (sky, p.layers.len(), p.make.backlit)
+        };
+        assert_eq!(made(&[]), ((true, true, false), 6, false));
+        assert_eq!(made(&["--sky", "sun"]), ((false, true, false), 6, false));
+        assert_eq!(made(&["--sky", "moon"]), ((false, true, true), 6, false));
+        assert_eq!(made(&["--no-sun"]), ((false, false, false), 6, false));
+        // Lit from behind, a ridge makes room for the diffuser.
+        assert_eq!(made(&["--backlit"]), ((true, true, false), 5, true));
+        let night = made(&["--backlit", "--sky", "moon"]);
+        assert_eq!(night, ((false, true, true), 5, true));
+        // An empty sky is the diffuser.
+        let empty = made(&["--backlit", "--sky", "empty"]);
+        assert_eq!(empty, ((false, false, false), 5, true));
     }
 
     #[test]

@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn a_layer_hidden_behind_the_ones_in_front_gets_a_note() {
-        // A landscape whose second ridge sits wholly behind a taller one in
+        // A landscape whose farthest ridge sits wholly behind a taller one in
         // front: the reveal stage notes it (Info); the scene as made shows
         // every layer.
         use ll_model::project::{ParamKey, ParamValue};
@@ -563,7 +563,10 @@ mod tests {
             160_000,
             6_000,
             wood,
-            ll_gen::recipe::Scene::default(),
+            ll_gen::recipe::Scene {
+                sky: ll_gen::recipe::Sky::Sun,
+                ..ll_gen::recipe::Scene::default()
+            },
         );
         let hidden = |p: &Piece| -> Vec<usize> {
             let e = Evaluator::new(1 << 28)
@@ -577,7 +580,7 @@ mod tests {
         };
         assert!(hidden(&p).is_empty());
         let mut q = p.clone();
-        // The second ridge low and flat, the third high: it hides it.
+        // That ridge low and flat, the next one high: it hides it.
         let set = |q: &mut Piece, k: usize, key: &str, v: ParamValue| {
             let l = Arc::make_mut(&mut q.layers[k]);
             let b = Arc::make_mut(&mut l.bands[0]);

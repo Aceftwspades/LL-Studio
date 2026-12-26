@@ -21,6 +21,8 @@
 //!   if every wall round it is a wall thick.
 //! - **Birds** ([`birds`]): a flock of gulls cut through the sky backdrop,
 //!   flying away from the sun.
+//! - **Sun, moon and stars** ([`Heavens`]): cut through the sky, the sun with
+//!   rings round it if the sky is several layers deep.
 //! - **Where it all stands** ([`plan`]): the sky takes about four tenths of
 //!   the window, the nearest ridge its lowest fifth, and those between stand
 //!   where each shows about as much as the next, the pines in front of it
@@ -46,6 +48,11 @@
 //!   piece with the frame. A layer with trees is then checked as the
 //!   validator will; trees near a finding are left off and the layer cut
 //!   again, and if it still isn't clean the ridge goes bare.
+
+mod heavens;
+
+pub(crate) use heavens::BIRD;
+pub use heavens::{Heavens, Openings, Stars};
 
 use crate::family::Grain;
 use crate::tidy::past;
@@ -93,6 +100,10 @@ pub struct Spec {
     pub tree: i32,
     /// A cabin's width at the focal point, µm (0: none).
     pub cabin: i32,
+    /// `focal` goes across the whole window at the skyline's height. (In a
+    /// drawn shape saved before it did it goes along the widest stretch there,
+    /// and in one with two as wide, such as a heart, either can be that.)
+    pub whole: bool,
 }
 
 /// What a scene is drawn in: the window inside the frame.
@@ -106,6 +117,8 @@ struct Window {
     y1: i32,
     /// The whole of a drawn shape; `None` for a circle or a rectangle.
     drawn: Option<Vec<Shape>>,
+    /// See [`Spec::whole`].
+    whole: bool,
     /// How wide it is at even steps down it ([`Self::widths`]).
     widths: OnceCell<Vec<f64>>,
 }
@@ -161,8 +174,14 @@ impl Window {
             y0,
             y1,
             drawn,
+            whole: false,
             widths: OnceCell::new(),
         })
+    }
+
+    /// It, with places in it measured as [`Spec::whole`] says.
+    fn measured(self, whole: bool) -> Self {
+        Self { whole, ..self }
     }
 
     /// The window's width and height, µm.
@@ -279,15 +298,19 @@ impl Window {
         (self.across(across, y), y)
     }
 
-    /// The place `share` ‰ of the way across at height `y`: along a drawn
-    /// window's widest stretch there, else across the whole window.
+    /// The place `share` ‰ of the way across at height `y`: in a drawn window
+    /// from one side of it to the other there, or along its widest stretch
+    /// ([`Spec::whole`]).
     fn across(&self, share: i32, y: f64) -> f64 {
-        let widest = self
-            .chords(y)
-            .into_iter()
-            .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
-            .filter(|_| self.drawn.is_some());
-        let (l, r) = widest.unwrap_or((f64::from(self.x0), f64::from(self.x1)));
+        let chords = self.chords(y).into_iter();
+        let there = if self.drawn.is_none() {
+            None
+        } else if self.whole {
+            chords.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+        } else {
+            chords.max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+        };
+        let (l, r) = there.unwrap_or((f64::from(self.x0), f64::from(self.x1)));
         l + (r - l) * f64::from(share) / 1_000.0
     }
 
@@ -391,9 +414,59 @@ impl<'a> Room<'a> {
             return Some((x, y));
         }
         let room = self.drawn.get_or_init(|| {
-            Window::new(offset(&self.win.shapes, -self.clear, self.tol).ok()?, None)
+            // It takes much less to ask whether there's any.
+            let shapes = &self.win.shapes;
+            if !crate::orders::fits(shapes, f64::from(self.clear - ROUGH)) {
+                return None;
+            }
+            Window::new(offset(shapes, -self.clear, self.tol).ok()?, None)
         });
         room.as_ref()?.nearest(x, y)
+    }
+}
+
+/// A drawn window at the even steps of a [`Line`].
+struct Edges {
+    x0: f64,
+    step: f64,
+    /// How far from its edge something is clear of it, µm.
+    keep: f64,
+    /// Over all of it and under it, `keep` away.
+    beyond: (f64, f64),
+    /// Where each step is, and the top and bottom there: the window's, and
+    /// those of what's clear of its edge.
+    at: Vec<(f64, Span, Span)>,
+}
+
+/// From where to where down a line, if anywhere, µm.
+type Span = Option<(f64, f64)>;
+
+impl Edges {
+    /// `None` for a circle or a rectangle.
+    fn new(win: &Window, keep: i32, tol: i32) -> Result<Option<Self>, OpError> {
+        if win.drawn.is_none() {
+            return Ok(None);
+        }
+        let clear = Window::new(offset(&win.shapes, -keep, tol)?, None);
+        let (x0, x1) = (f64::from(win.x0), f64::from(win.x1));
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a window's width in steps"
+        )]
+        let n = ((x1 - x0) / LINE_STEP).ceil().max(2.0) as u32;
+        let step = (x1 - x0) / f64::from(n);
+        let at = |i| {
+            let x = (x0 + step * f64::from(i)).clamp(x0 + 1.0, x1 - 1.0);
+            (x, win.span(x), clear.as_ref().and_then(|c| c.span(x)))
+        };
+        Ok(Some(Self {
+            x0,
+            step,
+            keep: f64::from(keep),
+            beyond: (f64::from(win.y0 - keep), f64::from(win.y1 + keep)),
+            at: (0..=n).map(at).collect(),
+        }))
     }
 }
 
@@ -410,25 +483,16 @@ struct Line {
 }
 
 impl Line {
-    /// `hills` (a height for each x, µm) across `win`. Where it comes nearer
-    /// the window's edge than `keep`:
+    /// `hills` (a height for each x, µm) across a window. Where it comes
+    /// nearer the window's `edges` than what they keep clear:
     ///
     /// - at the window's sides, and wherever a wide stretch goes past the
     ///   edge, the hills run on into the frame, and past the place where
     ///   they meet it the layer is all land (or, below the window, all sky);
     /// - else it keeps `keep` clear of the edge: a summit just under the
     ///   frame would leave a neck of wood too thin to cut.
-    fn new(win: &Window, hills: &dyn Fn(f64) -> f64, keep: i32, tol: i32) -> Result<Self, OpError> {
-        let clear = Window::new(offset(&win.shapes, -keep, tol)?, None);
-        let keep = f64::from(keep);
-        let (x0, x1) = (f64::from(win.x0), f64::from(win.x1));
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a window's width in steps"
-        )]
-        let n = ((x1 - x0) / LINE_STEP).ceil().max(2.0) as u32;
-        let step = (x1 - x0) / f64::from(n);
+    fn new(edges: &Edges, hills: &dyn Fn(f64) -> f64) -> Self {
+        let step = edges.step;
         /// Which edge the line is too near.
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Near {
@@ -445,16 +509,14 @@ impl Line {
             clear: f64,
             ceiling: f64,
         }
-        let mut line: Vec<At> = (0..=n)
-            .map(|i| {
-                let x = (x0 + step * f64::from(i)).clamp(x0 + 1.0, x1 - 1.0);
+        let mut line: Vec<At> = edges
+            .at
+            .iter()
+            .map(|&(x, all, clear)| {
                 let y = hills(x);
-                let (top, bottom) = win.span(x).unwrap_or((y, y));
+                let (top, bottom) = all.unwrap_or((y, y));
                 let middle = f64::midpoint(top, bottom);
-                let (t, b) = clear
-                    .as_ref()
-                    .and_then(|c| c.span(x))
-                    .unwrap_or((middle, middle));
+                let (t, b) = clear.unwrap_or((middle, middle));
                 let near = if y >= t && y <= b {
                     Near::Neither
                 } else if y < middle {
@@ -481,16 +543,16 @@ impl Line {
             if near != Near::Neither {
                 let past: Vec<usize> = (i..=j).filter(|&k| line[k].past).collect();
                 #[expect(clippy::cast_precision_loss, reason = "a few hundred steps")]
-                let wide = run as f64 * step >= 4.0 * keep;
+                let wide = run as f64 * step >= 4.0 * edges.keep;
                 if i == 0 || j == last || (wide && !past.is_empty()) {
                     if let (Some(&a), Some(&b)) = (past.first(), past.last()) {
                         // The steps where it meets the edge keep its slope.
                         let from = if i == 0 { 0 } else { a + 1 };
                         let to = if j == last { last + 1 } else { b };
                         let y = if near == Near::Top {
-                            f64::from(win.y0) - keep
+                            edges.beyond.0
                         } else {
-                            f64::from(win.y1) + keep
+                            edges.beyond.1
                         };
                         for at in line.iter_mut().take(to).skip(from) {
                             at.y = y;
@@ -504,13 +566,13 @@ impl Line {
             }
             i = j + 1;
         }
-        Ok(Self {
-            x0,
+        Self {
+            x0: edges.x0,
             step,
             free,
             ceilings: line.iter().map(|a| a.ceiling).collect(),
             ys: line.into_iter().map(|a| a.y).collect(),
-        })
+        }
     }
 
     /// The step at or before `x`, and how far on from it `x` is (0 to 1).
@@ -665,7 +727,7 @@ pub fn sun(
 }
 
 /// A flock of birds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flock {
     /// How many there are.
     pub count: u32,
@@ -674,6 +736,12 @@ pub struct Flock {
     /// How far down the window the nearest one flies, ‰ of its height; 0 for
     /// a little above the sun.
     pub down: i32,
+    /// Where across the window the middle of the flock is, ‰ of its width; 0
+    /// for beside the sun. Only for `curved` ones.
+    pub across: i32,
+    /// Their wings are curved and they fly in a loose flock. (A scene saved
+    /// before they did has straight ones in a line.)
+    pub curved: bool,
     /// What their sizes and places are drawn from.
     pub seed: u64,
 }
@@ -697,10 +765,21 @@ pub fn birds(
     wall: i32,
     tol: i32,
 ) -> Result<Vec<Shape>, OpError> {
-    let Some(win) = window(outline, rim, tol) else {
-        return Ok(Vec::new());
-    };
-    let gulls = gulls(&win, sun, flock, min_gap, wall);
+    window(outline, rim, tol).map_or(Ok(Vec::new()), |win| {
+        birds_in(&win, sun, flock, min_gap, wall, tol)
+    })
+}
+
+/// [`birds`] in a window.
+fn birds_in(
+    win: &Window,
+    sun: Option<Sun>,
+    flock: &Flock,
+    min_gap: i32,
+    wall: i32,
+    tol: i32,
+) -> Result<Vec<Shape>, OpError> {
+    let gulls = flying(win, sun, flock, min_gap, wall);
     if gulls.is_empty() {
         return Ok(gulls);
     }
@@ -718,10 +797,26 @@ pub fn birds(
 }
 
 /// The gulls of `flock` that fit in `win`, before they're tidied up.
-fn gulls(win: &Window, sun: Option<Sun>, flock: &Flock, min_gap: i32, wall: i32) -> Vec<Shape> {
+fn flying(win: &Window, sun: Option<Sun>, flock: &Flock, min_gap: i32, wall: i32) -> Vec<Shape> {
     if flock.count == 0 || flock.size <= 0 {
-        return Vec::new();
+        Vec::new()
+    } else if flock.curved {
+        heavens::flock(win, sun, flock, min_gap, wall)
+            .flatten()
+            .collect()
+    } else {
+        straight_gulls(win, sun, flock, min_gap, wall)
     }
+}
+
+/// Gulls in a line, their wings two straight lines each.
+fn straight_gulls(
+    win: &Window,
+    sun: Option<Sun>,
+    flock: &Flock,
+    min_gap: i32,
+    wall: i32,
+) -> Vec<Shape> {
     let (x0, x1, y0) = (win.x0, win.x1, win.y0);
     let (w, h) = win.size();
     let mut rng = Rng::new(flock.seed ^ 0x6269_7264);
@@ -961,6 +1056,20 @@ impl Steps {
         let on = t - i;
         hills(self.at(i)) * (1.0 - on) + hills(self.at(i + 1.0)) * on
     }
+
+    /// The same where it's `heights` at the steps, the first to the last.
+    fn between(&self, heights: &[f64], x: f64) -> f64 {
+        let t = (x - self.at(0.0)) / (self.at(1.0) - self.at(0.0));
+        let t = t.clamp(0.0, f64::from(self.many));
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "one of the steps"
+        )]
+        let i = (libm::floor(t) as u32).min(self.many - 1);
+        let on = t - f64::from(i);
+        heights[i as usize] * (1.0 - on) + heights[i as usize + 1] * on
+    }
 }
 
 /// `land` opened by the wood's width rule, as the checks apply it: an
@@ -1075,61 +1184,186 @@ fn cabin(
     Some((outline, window))
 }
 
-/// The trees `spec` asks for on its ridge: `trees` groups of 1, 3 or 5
-/// pines (odd groupings), placed by dart throwing (Poisson-disc) along the
-/// window `x0`..`x0 + w`, clear of the focal dip and of each other, each
-/// standing on `skyline` and no taller than its `ceiling` allows, where
-/// there's `ground` for one.
-fn trees(
-    spec: &Spec,
-    x0: i32,
-    w: f64,
-    skyline: &dyn Fn(f64) -> f64,
-    ceiling: &dyn Fn(f64) -> Option<f64>,
-    ground: &dyn Fn(f64) -> bool,
-) -> Vec<(f64, Shape)> {
-    if spec.trees == 0 || spec.tree <= 0 {
-        return Vec::new();
+/// A layer's ridge across its window: how high it is, and where there's room
+/// on it for something to stand.
+struct Ridge<'a> {
+    win: &'a Window,
+    spec: &'a Spec,
+    hills: Hills,
+    steps: Steps,
+    /// Where its horizon is, µm.
+    base: f64,
+    /// How far it keeps from the window's top and bottom, µm: no summit comes
+    /// near the frame above (where filling the narrow sky between would leave
+    /// a thin neck of wood) and no valley reaches it below. Ridges meet the
+    /// frame only at the sides, square on.
+    keep: f64,
+    /// Its line in a drawn window. The edge of one goes up and down: the hills
+    /// run into it or keep clear of it.
+    line: Option<Line>,
+    /// In any other, how high it is where its straight sides meet, if it has
+    /// them. (Trees stood on the smooth hills once: a project saved then has
+    /// none of these.)
+    corners: Vec<f64>,
+}
+
+impl<'a> Ridge<'a> {
+    /// `spec`'s in `win`, whose `edges` these are if it's a drawn one.
+    fn new(win: &'a Window, spec: &'a Spec, edges: Option<&Edges>, keep: i32) -> Self {
+        let hills = Hills::new(spec, 0.0, &mut Rng::new(spec.seed));
+        let steps = Steps::new((f64::from(win.x0), win.size().0), &hills, spec.faceted);
+        let mut ridge = Self {
+            win,
+            spec,
+            hills,
+            steps,
+            base: 0.0,
+            keep: f64::from(keep),
+            line: None,
+            corners: Vec::new(),
+        };
+        ridge.raise(win.level(spec.horizon), edges);
+        ridge
     }
-    let mut rng = Rng::new(spec.seed ^ 0x7265_6573);
-    let h0 = f64::from(spec.tree);
-    let width = 0.6 * h0;
-    let focal = f64::from(spec.focal) / 1_000.0;
-    let mut centres: Vec<f64> = Vec::new();
-    for _ in 0..spec.trees {
-        for _ in 0..40 {
-            let u = rng.range_f64(0.08, 0.92);
-            let x = f64::from(x0) + u * w;
-            if (u - focal).abs() < 0.2
-                || centres.iter().any(|c| (c - x).abs() < 3.0 * width)
-                || !ground(x)
-            {
-                continue;
-            }
-            centres.push(x);
-            break;
+
+    /// Its horizon goes to `base`.
+    fn raise(&mut self, base: f64, edges: Option<&Edges>) {
+        self.base = base;
+        self.hills.focal = self.part(self.focal());
+        self.line = edges.map(|e| Line::new(e, &|x| self.straight(x)));
+        if self.spec.faceted && self.spec.whole && self.line.is_none() {
+            let there = (0..=self.steps.many).map(|i| self.steps.at(f64::from(i)));
+            self.corners = there.map(|x| self.held(x, self.span(x))).collect();
         }
     }
-    let mut out = Vec::new();
-    for c in centres {
-        let n = [1, 3, 3, 5][usize::try_from(rng.below(4)).unwrap_or(0)];
-        for k in 0..n {
-            let off = (f64::from(k) - f64::from(n - 1) / 2.0) * width * rng.range_f64(0.55, 0.8);
-            let x = c + off;
-            // The middle of a group tallest.
-            let middle = 1.0 - 0.25 * (f64::from(k) - f64::from(n - 1) / 2.0).abs() / 2.0;
-            let mut h = h0 * middle * rng.range_f64(0.8, 1.1);
-            let base = skyline(x);
-            if let Some(top) = ceiling(x) {
-                h = h.min(base - top);
-            }
-            // A tree under 8 walls tall is mostly its rounded point: left off.
-            if h > 8.0 * f64::from(spec.wall) && ground(x) {
-                out.push((x, pine(x, base, h)));
-            }
+
+    /// Where the layers dip, µm.
+    fn focal(&self) -> f64 {
+        self.win.across(self.spec.focal, self.base)
+    }
+
+    /// How far across the window `x` is, 0 to 1.
+    fn part(&self, x: f64) -> f64 {
+        (x - f64::from(self.win.x0)) / self.win.size().0
+    }
+
+    /// Its hills at `x`, as high as they'd be if the window had no edge.
+    fn smooth(&self, x: f64) -> f64 {
+        self.hills.at(self.base, self.part(x))
+    }
+
+    /// The same with straight sides, if it has them.
+    fn straight(&self, x: f64) -> f64 {
+        if self.spec.faceted {
+            self.steps.straight(&|x| self.smooth(x), x)
+        } else {
+            self.smooth(x)
         }
     }
-    out
+
+    /// The window's top and bottom at `x`, or at its side.
+    fn span(&self, x: f64) -> Span {
+        let (x0, x1) = (f64::from(self.win.x0), f64::from(self.win.x1));
+        self.win.span(x.clamp(x0 + 1.0, x1 - 1.0))
+    }
+
+    /// How high it is at `x`.
+    fn at(&self, x: f64) -> f64 {
+        match &self.line {
+            Some(l) => l.at(x),
+            None => self.within(x, self.span(x)),
+        }
+    }
+
+    /// How high it is at `x` in a circle or a rectangle that goes from the top
+    /// to the bottom of `span` there.
+    fn within(&self, x: f64, span: Span) -> f64 {
+        if self.corners.is_empty() {
+            self.held(x, span)
+        } else {
+            self.steps.between(&self.corners, x)
+        }
+    }
+
+    /// Its smooth hills at `x`, held clear of the ends of `span`.
+    fn held(&self, x: f64, span: Span) -> f64 {
+        let (y, keep) = (self.smooth(x), self.keep);
+        match span {
+            Some((top, bottom)) if bottom - top > 2.0 * keep => y.clamp(top + keep, bottom - keep),
+            Some((top, bottom)) => f64::midpoint(top, bottom),
+            None => y,
+        }
+    }
+
+    /// How high something on it may reach at `x`.
+    fn ceiling(&self, x: f64) -> Option<f64> {
+        match &self.line {
+            Some(l) => Some(l.ceiling(x)),
+            None => self.span(x).map(|(top, _)| top + self.keep),
+        }
+    }
+
+    /// Whether a tree can stand at `x`: in a drawn shape there's ground only
+    /// where the hills run free of the shape's edge. Beyond, one would grow
+    /// out of the frame's flank.
+    fn ground(&self, x: f64) -> bool {
+        let half = 0.3 * f64::from(self.spec.tree);
+        self.line
+            .as_ref()
+            .is_none_or(|l| l.free(x - half, x + half))
+    }
+
+    /// The trees on it: groups of 1, 3 or 5 pines (odd groupings), placed by
+    /// dart throwing (Poisson-disc) along the window, clear of the focal dip
+    /// and of each other, none taller than there's room for.
+    fn trees(&self) -> Vec<(f64, Shape)> {
+        let spec = self.spec;
+        if spec.trees == 0 || spec.tree <= 0 {
+            return Vec::new();
+        }
+        let (x0, w) = (f64::from(self.win.x0), self.win.size().0);
+        let mut rng = Rng::new(spec.seed ^ 0x7265_6573);
+        let h0 = f64::from(spec.tree);
+        let width = 0.6 * h0;
+        let focal = f64::from(spec.focal) / 1_000.0;
+        let mut centres: Vec<f64> = Vec::new();
+        for _ in 0..spec.trees {
+            for _ in 0..40 {
+                let u = rng.range_f64(0.08, 0.92);
+                let x = x0 + u * w;
+                if (u - focal).abs() < 0.2
+                    || centres.iter().any(|c| (c - x).abs() < 3.0 * width)
+                    || !self.ground(x)
+                {
+                    continue;
+                }
+                centres.push(x);
+                break;
+            }
+        }
+        let mut out = Vec::new();
+        for c in centres {
+            let n = [1, 3, 3, 5][usize::try_from(rng.below(4)).unwrap_or(0)];
+            for k in 0..n {
+                let off =
+                    (f64::from(k) - f64::from(n - 1) / 2.0) * width * rng.range_f64(0.55, 0.8);
+                let x = c + off;
+                // The middle of a group tallest.
+                let middle = 1.0 - 0.25 * (f64::from(k) - f64::from(n - 1) / 2.0).abs() / 2.0;
+                let mut h = h0 * middle * rng.range_f64(0.8, 1.1);
+                let base = self.at(x);
+                if let Some(top) = self.ceiling(x) {
+                    h = h.min(base - top);
+                }
+                // A tree under 8 walls tall is mostly its rounded point: left
+                // off.
+                if h > 8.0 * f64::from(spec.wall) && self.ground(x) {
+                    out.push((x, pine(x, base, h)));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The sky `spec` cuts from the window inside `outline`'s rim (the holes
@@ -1146,44 +1380,27 @@ pub fn sky(
     tol: i32,
 ) -> Result<Vec<Shape>, String> {
     let win = window(outline, spec.rim, tol)
-        .ok_or_else(|| "a landscape needs room inside its rim".to_owned())?;
+        .ok_or_else(|| "a landscape needs room inside its rim".to_owned())?
+        .measured(spec.whole);
     let geometry = |e: OpError| e.to_string();
     let (x0, x1, y0) = (win.x0, win.x1, win.y0);
     let (w, _) = win.size();
-    let mut rng = Rng::new(spec.seed);
-    let base = win.level(spec.horizon);
-    let focal_x = win.across(spec.focal, base);
-    let hills = Hills::new(spec, (focal_x - f64::from(x0)) / w, &mut rng);
-    let steps = Steps::new((f64::from(x0), w), &hills, spec.faceted);
-    // The skyline keeps a gap and a wall inside the window's top and bottom
-    // edges, so no summit comes near the frame above (where filling the
-    // narrow sky between would leave a thin neck of wood) and no valley
-    // reaches it below: ridges meet the frame only at the sides, square on.
-    let keep = f64::from(min_gap + spec.wall);
-    let room = |x: f64| win.span(x.clamp(f64::from(x0) + 1.0, f64::from(x1) - 1.0));
-    let hills_at = |x: f64| hills.at(base, (x - f64::from(x0)) / w);
-    // A drawn window's edge goes up and down: the hills run into it or keep
-    // clear of it ([`Line`]).
-    let line = if win.drawn.is_some() {
-        let facets = |x: f64| steps.straight(&hills_at, x);
-        let natural: &dyn Fn(f64) -> f64 = if spec.faceted { &facets } else { &hills_at };
-        let line = Line::new(&win, natural, min_gap + spec.wall, tol).map_err(geometry)?;
-        Some(line)
+    // Just as its [`Plan`] has it: the same ridge and the same trees whatever
+    // wood it's cut from and however finely it's drawn.
+    let planned = if spec.whole {
+        window(&rough(outline), spec.rim, FINE).map(|w| w.measured(true))
     } else {
         None
     };
-    let skyline = |x: f64| {
-        if let Some(l) = &line {
-            return l.at(x);
-        }
-        let y = hills_at(x);
-        match room(x) {
-            Some((top, bottom)) if bottom - top > 2.0 * keep => y.clamp(top + keep, bottom - keep),
-            Some((top, bottom)) => f64::midpoint(top, bottom),
-            None => y,
-        }
+    let room = min_gap + spec.wall;
+    let (seen, room, fine) = match &planned {
+        Some(p) => (p, room.max(KEEP), FINE),
+        None => (&win, room, tol),
     };
-    let xs: Vec<f64> = match &line {
+    let edges = Edges::new(seen, room, fine).map_err(geometry)?;
+    let ridge = Ridge::new(seen, spec, edges.as_ref(), room);
+    let (keep, focal_x) = (ridge.keep, ridge.focal());
+    let xs: Vec<f64> = match &ridge.line {
         Some(l) => {
             let at = |i: usize| l.x0 + l.step * f64::from(u32::try_from(i).unwrap_or(0));
             let ends = [f64::from(x0) - Steps::PAST, f64::from(x1) + Steps::PAST];
@@ -1195,12 +1412,15 @@ pub fn sky(
                 .chain(ends[1..].iter().copied())
                 .collect()
         }
-        None => (0..=steps.many).map(|i| steps.at(f64::from(i))).collect(),
+        None => {
+            let steps = &ridge.steps;
+            (0..=steps.many).map(|i| steps.at(f64::from(i))).collect()
+        }
     };
     #[expect(clippy::cast_possible_truncation, reason = "µm")]
     let mut ring: Vec<Point> = xs
         .into_iter()
-        .map(|x| Point::new(x.round() as i32, skyline(x).round() as i32))
+        .map(|x| Point::new(x.round() as i32, ridge.at(x).round() as i32))
         .collect();
     let top = y0 - 2 * min_gap - 1_000;
     ring.push(Point::new(x1 + 1_000, top));
@@ -1374,18 +1594,7 @@ pub fn sky(
     // the grain-aware width, on the land with a ring of frame), the trees
     // nearest each finding dropped, at most three times; then the ridge
     // goes bare, as it always cuts clean.
-    // In a drawn shape there's ground only where the hills run free of the
-    // shape's edge: a tree beyond would grow out of the frame's flank.
-    let half_tree = 0.3 * f64::from(spec.tree);
-    let ground = |x: f64| {
-        line.as_ref()
-            .is_none_or(|l| l.free(x - half_tree, x + half_tree))
-    };
-    let ceiling = |x: f64| match &line {
-        Some(l) => Some(l.ceiling(x)),
-        None => room(x).map(|(t, _)| t + keep),
-    };
-    let mut kept = trees(spec, x0, w, &skyline, &ceiling, &ground);
+    let mut kept = ridge.trees();
     // The cabin at the focal point, and its window (cut once the land is
     // settled, if it lies wholly in wood with a wall all round).
     let mut window: Option<Shape> = None;
@@ -1394,9 +1603,9 @@ pub fn sky(
     // In a drawn shape, the place nearest the focal point with room for all
     // of it, a gap clear of the edge.
     let site = |x: f64| {
-        let base = skyline(x);
+        let base = ridge.at(x);
         let (half, up) = (0.6 * cw + f64::from(min_gap), cw + keep);
-        ground(x) && win.holds((x - half, base - up, x + half, base))
+        ridge.ground(x) && win.holds((x - half, base - up, x + half, base))
     };
     let x = if win.drawn.is_none() || site(focal_x) {
         Some(focal_x)
@@ -1406,7 +1615,7 @@ pub fn sky(
             .find(|&x| site(x))
     };
     if let Some(x) = x.filter(|_| spec.cabin > 0)
-        && let Some((c, win)) = cabin(x, skyline(x), cw, min_gap, spec.wall, ceiling(x))
+        && let Some((c, win)) = cabin(x, ridge.at(x), cw, min_gap, spec.wall, ridge.ceiling(x))
     {
         kept.push((x, c));
         window = win;
@@ -1524,11 +1733,13 @@ impl Plan {
         high
     }
 
-    /// How far down the window ([`Flock::down`]) the birds of `flock` fly to
-    /// be clear of the hills, the lowest that does; `None` where there's no
-    /// room for them.
+    /// `flock` (of [curved](Flock::curved) wings) where it's clear of the
+    /// hills: beside `sun`, as low as it can be, or elsewhere. Where there's
+    /// no room for it, its birds are smaller, and then there are fewer. All
+    /// that are left fit wherever walls and gaps are no larger than these.
+    /// `None` where there's no room for one.
     #[must_use]
-    pub fn clear(&self, sun: Option<Sun>, flock: &Flock, min_gap: i32, wall: i32) -> Option<i32> {
+    pub fn clear(&self, sun: Option<Sun>, flock: &Flock, min_gap: i32, wall: i32) -> Option<Flock> {
         let (win, hills) = self.seen.as_ref()?;
         // Wholly over the hills, a wall away from them.
         let flies = |gull: &Shape| {
@@ -1538,16 +1749,34 @@ impl Plan {
                 hill.is_none_or(|(_, y)| f64::from(p.y + wall) < *y)
             })
         };
-        // The more of them the better, but none behind a hill.
-        let mut best = (0, None);
-        for down in (4..=20).rev().map(|k| 20 * k) {
-            let gulls = gulls(win, sun, &Flock { down, ..*flock }, min_gap, wall);
-            let (over, behind): (Vec<_>, Vec<_>) = gulls.iter().partition(|g| flies(g));
-            if over.len() > best.0 + behind.len() {
-                best = (over.len() - behind.len(), Some(down));
+        let fits = |f: &Flock| {
+            let mut gulls = heavens::flock(win, sun, f, min_gap, wall + ROUGH);
+            gulls.all(|g| g.is_some_and(|g| flies(&g)))
+        };
+        let sizes = [1_000, 800, 650].map(|k| {
+            let smaller = crate::family::scaled(flock.size, k, 1_000);
+            smaller.max(flock.size.min(BIRD))
+        });
+        for count in (1..=flock.count).rev() {
+            for (k, size) in sizes.into_iter().enumerate() {
+                if size <= 0 || (k > 0 && size == sizes[k - 1]) {
+                    continue;
+                }
+                for across in [flock.across, 330, 670, 250, 750, 500, 170, 830] {
+                    let mut there = (4..=20).rev().map(|k| Flock {
+                        count,
+                        size,
+                        down: 20 * k,
+                        across,
+                        ..*flock
+                    });
+                    if let Some(f) = there.find(&fits) {
+                        return Some(f);
+                    }
+                }
             }
         }
-        best.1
+        None
     }
 }
 
@@ -1574,10 +1803,17 @@ pub(crate) fn rough(outline: &Outline) -> Outline {
     rough
 }
 
-/// Raises or lowers the ridges behind the nearest until each shows about as
-/// much of itself as the next: at even heights one can happen to stand hardly
-/// over what's in front of it. How high they all reach then.
-fn share_out(plan: &mut [Option<Spec>], win: &Window) -> Hilltops {
+/// What the walls and gaps of any wood take beside a [`Plan`]'s ridges, µm.
+const KEEP: i32 = 7_500;
+
+/// The thinnest walls of any wood, µm: the most trees stand with them.
+const THIN: i32 = 2_500;
+
+/// Raises or lowers the ridges behind the nearest until each, with the pines
+/// on it, shows about as much of itself as the next: at even heights one can
+/// happen to stand hardly over what's in front of it. How high they all reach
+/// then.
+fn share_out(plan: &mut [Option<Spec>], win: &Window) -> Result<Hilltops, OpError> {
     const COLUMNS: u32 = 240;
     let (w, _) = win.size();
     let x0 = f64::from(win.x0);
@@ -1589,32 +1825,29 @@ fn share_out(plan: &mut [Option<Spec>], win: &Window) -> Hilltops {
         })
         .collect();
     let all: f64 = columns.iter().map(|(_, top, bottom)| bottom - top).sum();
+    let edges = Edges::new(win, KEEP, FINE)?;
     // The line of what's in front, and how much of the window a ridge shows
     // over it.
     let mut front: Vec<f64> = columns.iter().map(|c| c.2).collect();
-    let line = |spec: &Spec, hills: &mut Hills, base: f64| -> Vec<f64> {
-        hills.focal = (win.across(spec.focal, base) - x0) / w;
-        let steps = Steps::new((x0, w), hills, spec.faceted);
-        let smooth = |x: f64| hills.at(base, (x - x0) / w);
-        // In a drawn shape the hills run on into its edge.
-        let keep = if win.drawn.is_some() {
-            0.0
-        } else {
-            2.0 * f64::from(spec.wall)
+    let line = |ridge: &Ridge<'_>| -> Vec<f64> {
+        let at = |&(x, top, bottom): &(f64, f64, f64)| match &ridge.line {
+            Some(l) => l.at(x).clamp(top, bottom),
+            None => ridge.within(x, Some((top, bottom))).clamp(top, bottom),
         };
-        let at = |&(x, top, bottom): &(f64, f64, f64)| {
-            if bottom - top > 2.0 * keep {
-                let y = if spec.faceted {
-                    steps.straight(&smooth, x)
-                } else {
-                    smooth(x)
-                };
-                y.clamp(top + keep, bottom - keep)
-            } else {
-                f64::midpoint(top, bottom)
+        let mut with_pines: Vec<f64> = columns.iter().map(at).collect();
+        for (x, pine) in ridge.trees() {
+            let Some([side, top, _]) = pine.first().map(Vec::as_slice) else {
+                continue;
+            };
+            let (top, foot) = (f64::from(top.y), f64::from(side.y));
+            for (y, (at, ..)) in with_pines.iter_mut().zip(&columns) {
+                let off = (at - x).abs() / (x - f64::from(side.x)).max(1.0);
+                if off < 1.0 {
+                    *y = y.min(top + (foot - top) * off);
+                }
             }
-        };
-        columns.iter().map(at).collect()
+        }
+        with_pines
     };
     let shows = |line: &[f64], front: &[f64]| -> f64 {
         let over = line.iter().zip(front).map(|(y, f)| (f - y).max(0.0));
@@ -1623,48 +1856,33 @@ fn share_out(plan: &mut [Option<Spec>], win: &Window) -> Hilltops {
     let tops: Vec<f64> = columns.iter().map(|c| c.1).collect();
     let ridges = u32::try_from(plan.iter().flatten().count()).unwrap_or(1);
     for (spec, behind) in plan.iter_mut().rev().flatten().zip((1..=ridges).rev()) {
-        let mut hills = Hills::new(spec, 0.0, &mut Rng::new(spec.seed));
-        let mut base = win.level(spec.horizon);
+        // The scene is the same in every wood.
+        let mut thin = Spec {
+            wall: THIN,
+            ..*spec
+        };
         if behind < ridges {
             // The height at which it shows its share of what's left.
             let share = (shows(&tops, &front) - SKY) / f64::from(behind);
             let (mut low, mut high) = (f64::from(win.y1), f64::from(win.y0));
+            let mut ridge = Ridge::new(win, &thin, edges.as_ref(), KEEP);
             for _ in 0..14 {
-                base = f64::midpoint(low, high);
-                if shows(&line(spec, &mut hills, base), &front) < share {
-                    low = base;
+                ridge.raise(f64::midpoint(low, high), edges.as_ref());
+                if shows(&line(&ridge), &front) < share {
+                    low = ridge.base;
                 } else {
-                    high = base;
+                    high = ridge.base;
                 }
             }
-            spec.horizon = win.share(base);
+            thin.horizon = win.share(f64::midpoint(low, high));
+            spec.horizon = thin.horizon;
         }
-        let line = line(spec, &mut hills, base);
-        // Its pines hide some of what's behind it, too.
-        let skyline = |x: f64| {
-            let at = columns.partition_point(|c| c.0 < x);
-            line[at.min(line.len() - 1)]
-        };
-        let pines = trees(spec, win.x0, w, &skyline, &|_| None, &|_| true);
-        let tops = pines.iter().filter_map(|(x, pine)| {
-            let [side, top, _] = pine.first()?.as_slice() else {
-                return None;
-            };
-            Some((*x, f64::from(top.y), f64::from(side.y), f64::from(side.x)))
-        });
-        for (f, y) in front.iter_mut().zip(&line) {
-            *f = f.min(*y);
-        }
-        for (x, top, foot, side) in tops {
-            for (f, (at, ..)) in front.iter_mut().zip(&columns) {
-                let off = (at - x).abs() / (x - side).max(1.0);
-                if off < 1.0 {
-                    *f = f.min(top + (foot - top) * off);
-                }
-            }
+        let there = line(&Ridge::new(win, &thin, edges.as_ref(), KEEP));
+        for (f, y) in front.iter_mut().zip(there) {
+            *f = f.min(y);
         }
     }
-    columns.iter().map(|c| c.0).zip(front).collect()
+    Ok(columns.iter().map(|c| c.0).zip(front).collect())
 }
 
 /// The scene's layers, back first: `layers` skylines (2–9) for the window
@@ -1672,7 +1890,9 @@ fn share_out(plan: &mut [Option<Spec>], win: &Window) -> Hilltops {
 /// (the sky); the others descend toward the front, each showing about as much
 /// as the next, alternate their lean, and dip together at one focal point: the
 /// farthest are peaked mountains, tallest and most jagged, the nearest low
-/// rolling hills, with pines and a cabin if there are to be `trees`.
+/// rolling hills, with pines and a cabin if there are to be `trees`. But for
+/// the `wall`, and small trees that are nothing but that, it's the same scene
+/// in every wood.
 #[must_use]
 pub fn plan(
     layers: u32,
@@ -1701,6 +1921,8 @@ pub fn plan(
             } else {
                 0.5
             };
+            // How near it is, for its pines: a scene's only ridge has them too.
+            let near = if art > 1 { t } else { 1.0 };
             #[expect(clippy::cast_possible_truncation, reason = "‰ and µm")]
             let spec = Spec {
                 rim,
@@ -1722,27 +1944,29 @@ pub fn plan(
                 // Pines on the nearest ridges only, bigger the nearer.
                 trees: if !trees {
                     0
-                } else if t > 0.99 {
+                } else if near > 0.99 {
                     3
-                } else if t > 0.6 {
+                } else if near > 0.6 {
                     2
                 } else {
                     0
                 },
-                tree: (f64::from(height) * (0.06 + 0.12 * t)).round() as i32,
+                tree: (f64::from(height) * (0.06 + 0.12 * near)).round() as i32,
                 // A cabin at the focal point of the nearest ridge.
                 cabin: if trees && t > 0.99 {
                     (f64::from(height) * 0.11).round() as i32
                 } else {
                     0
                 },
+                whole: true,
             };
             Some(spec)
         })
         .collect();
-    let seen = window(&rough(outline), rim, FINE).map(|win| {
-        let hills = share_out(&mut layers, &win);
-        (win, hills)
+    let seen = window(&rough(outline), rim, FINE).and_then(|win| {
+        let win = win.measured(true);
+        let hills = share_out(&mut layers, &win).ok()?;
+        Some((win, hills))
     });
     Plan { layers, seen }
 }
@@ -1804,7 +2028,7 @@ mod tests {
 
     /// What's still open of the window past each of a scene's ridges, the
     /// nearest first; before those, the window.
-    fn open_past(outline: &Outline, plan: &Plan) -> Vec<Vec<Shape>> {
+    pub(super) fn open_past(outline: &Outline, plan: &Plan) -> Vec<Vec<Shape>> {
         let win = window(outline, 18_000, 20).unwrap_or_else(|| unreachable!("room"));
         let mut out = vec![win.shapes];
         for spec in plan.layers.iter().flatten().rev() {
@@ -1817,7 +2041,7 @@ mod tests {
     }
 
     /// A round window, an upright one and one in a drawn shape.
-    fn windows() -> [Outline; 3] {
+    pub(super) fn windows() -> [Outline; 3] {
         let round = Outline::Circle {
             diameter: um(260_000),
         };
@@ -1877,30 +2101,32 @@ mod tests {
                 let share = total_area2(&seen) * 100 / total_area2(&disc);
                 assert!((55..=95).contains(&share), "{of}: {share} % of the sun");
                 let flock = Flock {
-                    count: 3,
+                    count: 5,
                     size: height * 12 / 100,
                     down: 0,
+                    across: 0,
+                    curved: true,
                     seed,
                 };
-                let down = plan.clear(Some(sun), &flock, 2_500, 2_500);
-                let flock = Flock {
-                    down: down.unwrap_or_else(|| unreachable!("{of}: no room for birds")),
-                    ..flock
-                };
-                let gulls = birds(&outline, 18_000, Some(sun), &flock, 2_500, 2_500, 20)
-                    .unwrap_or_default();
-                assert!(!gulls.is_empty(), "{of}: no birds, {sun:?}, {flock:?}");
-                let hidden = boolean(&gulls, &open, Bool::Difference).unwrap_or_default();
-                assert!(
-                    total_area2(&hidden) * 100 <= total_area2(&gulls),
-                    "{of}: a hill hides part of a bird"
-                );
+                // Room for the thickest walls, and all of them there with any.
+                let flock = plan
+                    .clear(Some(sun), &flock, 2_800, 4_700)
+                    .unwrap_or_else(|| unreachable!("{of}: no room for birds"));
+                for (gap, wall) in [(2_500, 2_500), (2_500, 3_500), (2_800, 4_700)] {
+                    for tol in [10, 50] {
+                        let gulls = birds(&outline, 18_000, Some(sun), &flock, gap, wall, tol)
+                            .unwrap_or_default();
+                        assert_eq!(gulls.len(), flock.count as usize, "{of}: {flock:?}");
+                        let hidden = boolean(&gulls, &open, Bool::Difference).unwrap_or_default();
+                        assert!(hidden.is_empty(), "{of}: a hill hides part of a bird");
+                    }
+                }
             }
         }
     }
 
     /// A drawn shape of `n` points, `far` µm from its middle at each angle.
-    fn drawn(n: u32, far: impl Fn(f64) -> f64) -> Outline {
+    pub(super) fn drawn(n: u32, far: impl Fn(f64) -> f64) -> Outline {
         let at = |k: u32| {
             let a = core::f64::consts::TAU * f64::from(k) / f64::from(n);
             (
@@ -1957,7 +2183,59 @@ mod tests {
         let (coarse, fine) = (of(180), of(9_000));
         let at = |p: &Plan| -> Vec<i32> { p.layers.iter().flatten().map(|s| s.horizon).collect() };
         for (a, b) in at(&coarse).iter().zip(at(&fine)) {
-            assert!((a - b).abs() <= 6, "{:?} and {:?}", at(&coarse), at(&fine));
+            // A pine can stand a little further on.
+            assert!((a - b).abs() <= 12, "{:?} and {:?}", at(&coarse), at(&fine));
+        }
+    }
+
+    /// The sun and the birds go by the plan, and it's cut from any wood.
+    #[test]
+    fn nothing_is_cut_higher_than_its_plan_has_it() {
+        let heart = drawn(90, |a| {
+            let up = (-libm::sin(a)).max(0.0);
+            100_000.0 * (1.0 - 0.45 * libm::pow(up, 12.0))
+        });
+        let grain = |min_width, milli| Grain {
+            min_width,
+            milli,
+            along_x: true,
+        };
+        let woods = [
+            (2_500, 2_500, Grain::PLY),
+            (2_500, 3_500, grain(2_200, 1_500)),
+            (2_800, 4_700, grain(2_500, 1_800)),
+        ];
+        for outline in windows().into_iter().chain([heart]) {
+            for (layers, seed) in [(2, 1), (4, 2), (7, 3)] {
+                let plan = plan(layers, &outline, 18_000, 2_500, seed == 2, true, seed);
+                let (win, hills) = plan.seen.as_ref().unwrap();
+                // All that's a bird's wall over them.
+                let point =
+                    |x: f64, y: f64| Point::new(crate::lace::round(x), crate::lace::round(y));
+                let over = |p: &(f64, f64)| point(p.0, p.1 - 4_000.0);
+                let mut air: Vec<Point> = hills.iter().map(over).collect();
+                let top = win.y0 - 1_000;
+                air.extend([Point::new(win.x1, top), Point::new(win.x0, top)]);
+                let air = boolean(&[vec![air]], &win.shapes, Bool::Intersect).unwrap();
+                for (gap, wall, grain) in &woods {
+                    for spec in plan.layers.iter().flatten() {
+                        let spec = Spec {
+                            wall: *wall,
+                            ..*spec
+                        };
+                        let sky = sky(&outline, &spec, *gap, grain, 50).unwrap();
+                        let land = boolean(&air, &sky, Bool::Difference).unwrap();
+                        // But for corners too narrow to cut.
+                        let land = offset(&land, -gap / 2 - 100, 50).unwrap();
+                        assert!(
+                            land.is_empty(),
+                            "{:?}, {layers} layers, {seed}, a wall of {wall}: {:?}",
+                            outline.size(),
+                            land[0][0][0]
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -1985,6 +2263,101 @@ mod tests {
                 "{i}: {down}% ({want})"
             );
         }
+    }
+
+    /// What was cut before places went across the whole window and gulls had
+    /// curved wings: a project saved then has none of those settings.
+    #[test]
+    fn a_saved_landscape_keeps_its_cut() {
+        use crate::family::{Ctx, holes};
+        use ll_model::ids::BandId;
+        use ll_model::project::{Band, ParamKey, ParamValue};
+        let heart = drawn(200, |a| {
+            let up = (-libm::sin(a)).max(0.0);
+            100_000.0 * (1.0 - 0.45 * libm::pow(up, 12.0))
+        });
+        let round = Outline::Circle {
+            diameter: um(260_000),
+        };
+        let len = |v: i32| ParamValue::Len(um(v));
+        let int = ParamValue::Int;
+        let sky = vec![
+            ("backdrop", int(1)),
+            ("rim", len(18_000)),
+            ("wall", len(2_500)),
+            ("sun", len(14_000)),
+            ("sun_x", int(333)),
+            ("sun_y", int(330)),
+            ("birds", int(5)),
+            ("bird", len(20_000)),
+            ("bird_y", int(240)),
+        ];
+        let ridge = |horizon: i64| {
+            vec![
+                ("rim", len(18_000)),
+                ("horizon", int(horizon)),
+                ("amp", len(22_000)),
+                ("hills", int(2_100)),
+                ("octaves", int(3)),
+                ("lean", int(-600)),
+                ("focal", int(667)),
+                ("dip", len(14_000)),
+                ("faceted", int(0)),
+                ("ridged", int(1)),
+                ("trees", int(3)),
+                ("tree", len(34_000)),
+                ("cabin", len(22_000)),
+                ("wall", len(2_500)),
+            ]
+        };
+        let ctx = Ctx {
+            min_gap: 2_500,
+            tol: 10,
+            cover: None,
+            grain: Grain::PLY,
+        };
+        // The holes, the points of those that aren't round, and twice the
+        // area of all of them.
+        let mut cut = Vec::new();
+        for outline in [&round, &heart] {
+            for params in [sky.clone(), ridge(300), ridge(620)] {
+                let band = Band {
+                    id: BandId::new(1),
+                    family: "landscape".to_owned(),
+                    params: params
+                        .into_iter()
+                        .map(|(k, v)| (ParamKey(k.to_owned()), v))
+                        .collect(),
+                    seed: 11,
+                };
+                let cut_here = holes(&band, outline, &ctx).unwrap();
+                let discs = cut_here
+                    .contours
+                    .iter()
+                    .map(|c| ll_core::flatten::area2(&ll_core::flatten::flatten(c, 10)).abs());
+                cut.push((
+                    cut_here.contours.len() + cut_here.shapes.len(),
+                    cut_here
+                        .shapes
+                        .iter()
+                        .flatten()
+                        .map(Vec::len)
+                        .sum::<usize>(),
+                    discs.sum::<i64>() + total_area2(&cut_here.shapes),
+                ));
+            }
+        }
+        assert_eq!(
+            cut,
+            [
+                (3, 260, 1_546_101_453),
+                (2, 405, 19_940_575_375),
+                (2, 457, 50_514_650_649),
+                (2, 126, 1_372_132_327),
+                (2, 457, 10_340_685_537),
+                (2, 374, 23_673_790_049),
+            ]
+        );
     }
 
     #[test]

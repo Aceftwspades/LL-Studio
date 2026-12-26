@@ -373,11 +373,11 @@ fn scaled(r: &Recipe, size: i32) -> Option<Scaled> {
 }
 
 /// A style's piece: `layers` layers in a circle `d` µm across, as `made`
-/// chose; a landscape fills the whole piece, `outline`. `None` for a photo,
-/// which needs its picture.
+/// chose; a landscape fills the whole piece, `outline`, its sun as large as
+/// one that's `lit` from behind. `None` for a photo, which needs its picture.
 fn styled(
     style: Style,
-    layers: u32,
+    (layers, lit): (u32, bool),
     d: i32,
     outline: &Outline,
     wood: Wood,
@@ -424,7 +424,10 @@ fn styled(
         Style::Lsystem => recipe::lsystem(layers, wood, pick),
         Style::Ornament => return Some(recipe::ornament(d, wood, pick)),
         Style::Landscape => {
-            let scene = recipe::Scene::chosen(pick);
+            let scene = recipe::Scene {
+                lit,
+                ..recipe::Scene::chosen(pick)
+            };
             return Some(recipe::landscape(layers, outline.clone(), GAP, wood, scene));
         }
         Style::Photo => return None,
@@ -461,6 +464,10 @@ pub fn make(r: &Recipe, wood: Wood) -> Option<Piece> {
         size
     };
     let um = |v: i32| Um::new_checked(i64::from(v)).unwrap_or(Um::ZERO);
+    // The layers of a landscape whose sky lights up.
+    let lit = (style == Style::Landscape && r.backlit)
+        .then(|| recipe::Scene::chosen(Chosen(&r.choices)).sky.lit(r.layers))
+        .flatten();
     let mut piece = if style == Style::Photo {
         let photo = crate::topo::Heights::decode(r.photo.as_deref()?)?;
         recipe::photo_piece(r.layers, size, GAP, wood, &photo)
@@ -492,7 +499,8 @@ pub fn make(r: &Recipe, wood: Wood) -> Option<Piece> {
         };
         let round = Outline::Circle { diameter: um(d) };
         let within = outline.as_ref().unwrap_or(&round);
-        let mut piece = styled(style, r.layers, d, within, wood, &r.choices)?;
+        let layers = (lit.unwrap_or(r.layers), lit.is_some());
+        let mut piece = styled(style, layers, d, within, wood, &r.choices)?;
         if let Some(outline) = outline {
             piece.outline = outline;
             recipe::without_hang_holes(&mut piece);
@@ -503,7 +511,9 @@ pub fn make(r: &Recipe, wood: Wood) -> Option<Piece> {
         if let Some(kind) = r.texture.as_deref().and_then(crate::texture::Kind::parse) {
             piece = recipe::with_texture(piece, kind, crate::texture::Tone::Sun);
         }
-        if r.backlit {
+        if lit.is_some() {
+            piece.make.backlit = true;
+        } else if r.backlit {
             recipe::backlit(&mut piece);
         }
         if r.dots {
@@ -542,6 +552,37 @@ mod tests {
             assert_eq!(Style::from_id(s.id()), Some(s));
         }
         assert_eq!(Style::from_id("hologram"), None);
+    }
+
+    #[test]
+    fn a_landscape_lit_from_behind_keeps_its_sun_or_its_moon() {
+        let has = |p: &Piece, k: &str| {
+            let sky = &p.layers[0].bands[0].params;
+            sky.contains_key(&ll_model::project::ParamKey(k.to_owned()))
+        };
+        for sky in recipe::Sky::ALL {
+            for layers in 2..=9 {
+                let mut r = Recipe::new("landscape", layers, mm(260));
+                r.backlit = true;
+                let name = ll_model::project::ParamValue::Text(sky.name().to_owned());
+                r.choices.insert("sky".to_owned(), name);
+                let p = make(&r, Wood::PLY).unwrap();
+                assert!(p.make.backlit);
+                // As many of wood as any other style has.
+                r.style = "lace".to_owned();
+                let lace = make(&r, Wood::PLY).unwrap();
+                assert_eq!(p.layers.len(), lace.layers.len(), "{sky:?}, {layers}");
+                // The light comes through the sky, or that's the diffuser.
+                let empty = sky == recipe::Sky::Empty;
+                assert_eq!(
+                    has(&p, "backdrop"),
+                    !empty || layers == 2,
+                    "{sky:?}, {layers}"
+                );
+                assert_eq!(has(&p, "sun"), !empty, "{sky:?}, {layers}");
+                assert_eq!(has(&p, "moon"), sky == recipe::Sky::Moon);
+            }
+        }
     }
 
     #[test]

@@ -707,10 +707,11 @@ impl App {
             };
             if let Some((_, n)) = shared.filter(|(at, _)| *at == k) {
                 ui.add_space(4.0);
-                ui.label(theme::small(
-                    format!("On all {} in step", count(n, "layer")),
-                    ui,
-                ));
+                let words = match n {
+                    2 => "On both layers in step".to_owned(),
+                    _ => format!("On all {} in step", count(n, "layer")),
+                };
+                ui.label(theme::small(words, ui));
             }
             let yours = made
                 .as_ref()
@@ -821,6 +822,8 @@ impl App {
             let mates = self.doc.project.piece.in_step(&shown).len() + usize::from(old.is_some());
             shared = (mates > 1).then_some(mates);
         }
+        // What there are no words for isn't anyone's to change.
+        list.retain(|s| words::setting(&family, &s.key.0).is_some());
         // How many are in step is where a layer steps out of line.
         let ours = |s: &Setting| {
             shared.is_some() && s.key.0 != "levels" && drawing::is_shared(&family, &s.key)
@@ -1513,6 +1516,29 @@ mod tests {
         click(&mut h, "Put back Layers in step");
         until(&mut h, "in line", |a| {
             each(&a.doc.project, "rim") == [Some(18_000); 3]
+        });
+    }
+
+    /// A landscape's sky, whose first setting nobody is shown.
+    #[test]
+    fn a_sky_on_two_layers_is_one_drawing() {
+        let mut h = open(Style::Landscape);
+        click(&mut h, "1 Back, Landscape");
+        drawn(&mut h);
+        let first = ["Layers in step", "Its place", "Hang hole", "Sun"];
+        assert_eq!(boxes(&h)[..4], first);
+        let own = h
+            .get_by_role_and_label(Role::SpinButton, "Hang hole")
+            .rect();
+        let shared = h.get_by_label("On both layers in step").rect();
+        let sun = h.get_by_role_and_label(Role::SpinButton, "Sun").rect();
+        assert!(own.bottom() < shared.top() && shared.bottom() < sun.top());
+        type_in(&mut h, "Sun", "12");
+        until(&mut h, "both", |a| {
+            let key = ParamKey("sun".to_owned());
+            let of = |l: &Arc<Layer>| l.bands[0].params.get(&key).and_then(ParamValue::number);
+            let suns: Vec<_> = a.doc.project.piece.layers.iter().map(of).collect();
+            suns == [Some(12_000), Some(12_000), None, None]
         });
     }
 

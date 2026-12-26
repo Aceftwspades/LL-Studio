@@ -307,11 +307,13 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
             "That share one figure, each set back inside the one in front (0: this one has a figure of its own)",
             Count,
         ),
-        ("deco" | "tracery" | "multigrid" | "isohedral" | "hyperbolic", "level") => w(
-            "Its place",
-            "This layer's among them: 1 is the one at the back",
-            Count,
-        ),
+        ("deco" | "tracery" | "multigrid" | "isohedral" | "hyperbolic" | "landscape", "level") => {
+            w(
+                "Its place",
+                "This layer's among them: 1 is the one at the back",
+                Count,
+            )
+        }
         ("deco" | "tracery", "lit") => w(
             "Let light through",
             "Through the floor of every opening, but for a ledge round it",
@@ -510,6 +512,22 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
         ("landscape", "sun") => w("Sun", "Its radius (0: none)", Length),
         ("landscape", "sun_x") => w("Sun across", "From the left", Percent),
         ("landscape", "sun_y") => w("Sun down", "From the top", Percent),
+        ("landscape", "levels") => w(
+            "Layers in step",
+            "That share one sky, each with a wider opening round the sun than the one behind it (0: this one has a sky of its own)",
+            Count,
+        ),
+        ("landscape", "ring") => w(
+            "Rings",
+            "How much wider the sun's opening is on each layer than on the one behind it, all round",
+            Length,
+        ),
+        ("landscape", "moon") => w("Crescent", "A moon instead of a sun", Switch),
+        ("landscape", "stars") => w("Stars", "As many as there's room for, at most", Count),
+        ("landscape", "star") => w("Star size", "The largest, from point to point", Length),
+        ("landscape", "star_y") => w("Stars down", "From the top, how far they go", Percent),
+        ("landscape", "bird_x") => w("Birds across", "From the left (0: beside the sun)", Percent),
+        ("landscape", "curved") => w("Curved wings", "And in a loose flock, not a line", Switch),
         ("landscape", "birds") => w("Birds", "", Count),
         ("landscape", "bird") => w("Bird size", "From wing tip to wing tip", Length),
         ("landscape", "bird_y") => w("Birds down", "From the top (0: by the sun)", Percent),
@@ -754,12 +772,13 @@ mod tests {
             .collect()
     });
 
-    /// Worked out for the whole stack, or what makes a layer a sky: not for
-    /// setting by hand.
-    const HIDDEN: [(&str, &str); 3] = [
+    /// Worked out for the whole stack, what makes a layer a sky, or how its
+    /// places are measured: not for setting by hand.
+    const HIDDEN: [(&str, &str); 4] = [
         ("julia", "scale"),
         ("julia", "level"),
         ("landscape", "backdrop"),
+        ("landscape", "whole"),
     ];
 
     #[test]

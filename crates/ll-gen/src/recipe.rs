@@ -1455,14 +1455,70 @@ pub(crate) fn maze(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Vec<Lay
     })
 }
 
+/// What a landscape's sky has in it, over the focal point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sky {
+    /// A sun setting behind the farthest ridge, with one to three rings round
+    /// it, a third of the layers: each is a layer of its own, opened wider than
+    /// the one behind it.
+    Rings,
+    /// The sun alone.
+    Sun,
+    /// A crescent moon and stars.
+    Moon,
+    /// Nothing: plain wood, or all light when lit from behind.
+    Empty,
+}
+
+impl Sky {
+    /// Every one, the style's own first.
+    pub const ALL: [Self; 4] = [Self::Rings, Self::Sun, Self::Moon, Self::Empty];
+
+    /// What it's called in a project.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Rings => "rings",
+            Self::Sun => "sun",
+            Self::Moon => "moon",
+            Self::Empty => "empty",
+        }
+    }
+
+    /// The one with that name.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    /// How many layers of wood a scene of `layers` has when it's lit from
+    /// behind and the light comes through this sky: the sun, or the moon and
+    /// the stars. A ridge makes room for the diffuser. `None` for an empty one,
+    /// whose own place the diffuser takes ([`backlit`]).
+    #[must_use]
+    pub fn lit(self, layers: u32) -> Option<u32> {
+        (self != Self::Empty).then(|| layers - u32::from(layers > 2))
+    }
+
+    /// How many layers of a scene `n` deep are rings.
+    fn rings(self, n: u32) -> u32 {
+        if self == Self::Rings {
+            (n / 3).clamp(1, 3).min(n - 2)
+        } else {
+            0
+        }
+    }
+}
+
 /// A landscape scene's choices ([`landscape_piece`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scene {
     /// Straight-sided ridges.
     pub faceted: bool,
-    /// A sun (or moon) cut through the sky at the focal point, setting
-    /// behind the farthest ridge.
-    pub sun: bool,
+    /// What's in the sky.
+    pub sky: Sky,
+    /// Light comes through that from behind, so it's larger.
+    pub lit: bool,
     /// Pines on the nearest ridges, in odd groups.
     pub trees: bool,
     /// The skylines' and trees' seed.
@@ -1479,7 +1535,8 @@ impl Scene {
     pub(crate) fn chosen(pick: Chosen<'_>) -> Self {
         Self {
             faceted: pick.name(&choice::RIDGES) == "faceted",
-            sun: pick.name(&choice::SKY) == "sun",
+            sky: Sky::named(&pick.name(&choice::SKY)).unwrap_or(Sky::Rings),
+            lit: false,
             trees: pick.name(&choice::TREES) == "trees",
             seed: pick.seed(0, 1),
         }
@@ -1503,58 +1560,45 @@ pub fn landscape_piece(layers: u32, w: i32, h: i32, gap: i32, wood: Wood, scene:
 }
 
 /// A **landscape scene** ([`crate::landscape`]) in `outline`, `layers` deep
-/// (2–9: a plain sky at the back, ridges in front, the nearest lowest),
-/// spaced `gap` µm; made as `scene` says.
+/// (2–9: a sky at the back, ridges in front, the nearest lowest), spaced `gap`
+/// µm; made as `scene` says.
 pub fn landscape(layers: u32, outline: Outline, gap: i32, wood: Wood, scene: Scene) -> Piece {
     let Scene {
         faceted,
-        sun,
+        sky,
         trees,
         seed,
+        ..
     } = scene;
     let n = layers.clamp(2, 9);
-    let height = outline.size().1 - 2 * MANDALA_RIM;
-    let plan = crate::landscape::plan(n, &outline, MANDALA_RIM, wood.wall, faceted, trees, seed);
-    let sky = || -> Cut {
-        let mut s = vec![("backdrop", int(1)), rim(), wall(wood)];
-        // The sun sets behind the hills at the focal point. In a drawn shape
-        // it's as much smaller as it needs to be, or left out where there's no
-        // room for one 8 mm across.
-        let focal = plan.layers.iter().flatten().next().map_or(500, |s| s.focal);
-        let at = |r: i32, down: i32| plan.sun(focal, down, r, wood.wall);
-        let r = core::iter::successors(sun.then_some(height * 9 / 100), |r| Some(r * 9 / 10))
-            .take_while(|r| *r >= 4_000)
-            .find(|r| at(*r, 330).is_some())
-            .unwrap_or(0);
-        let down = plan.sunset(focal, r, wood.wall);
-        if trees {
-            // Birds, if the scene has life in it: 3 or 5.
-            let flock = crate::landscape::Flock {
-                count: if seed % 2 == 0 { 3 } else { 5 },
-                size: height * 12 / 100,
-                down: 0,
-                seed,
-            };
-            // Over the hills, or none.
-            let clear = plan.clear(at(r, down), &flock, wood.min_gap, wood.wall);
-            s.extend([
-                ("birds", int(clear.map_or(0, |_| flock.count))),
-                ("bird", len(flock.size)),
-                ("bird_y", int(clear.unwrap_or(0))),
-            ]);
-        }
-        if sun {
-            s.extend([("sun", len(r)), ("sun_x", int(focal)), ("sun_y", int(down))]);
-        }
-        ("landscape", s, seed)
-    };
-    let layers = stack(u32::try_from(plan.layers.len()).unwrap_or(n), |i| {
-        let Some(s) = plan
-            .layers
-            .get(usize::try_from(i).unwrap_or(0))
-            .and_then(Option::as_ref)
-        else {
-            return sky();
+    let hills =
+        |n: u32| crate::landscape::plan(n, &outline, MANDALA_RIM, wood.wall, faceted, trees, seed);
+    // As many rings as show. (The scene is the same in every wood: a layer of
+    // another is taken from the one made for that, and has to fit in with the
+    // others.)
+    let (rings, plan, mut above) = (1..=sky.rings(n))
+        .rev()
+        .find_map(|rings| {
+            let plan = hills(n - rings);
+            let above = heavens(&plan, &outline, rings, scene)?;
+            Some((rings, plan, above))
+        })
+        .unwrap_or_else(|| {
+            let plan = hills(n);
+            let above = heavens(&plan, &outline, 0, scene).unwrap_or_default();
+            (0, plan, above)
+        });
+    above.push(("wall", len(wood.wall)));
+    let layers = stack(n, |i| {
+        let ridge = i
+            .checked_sub(rings)
+            .and_then(|i| plan.layers.get(usize::try_from(i).ok()?)?.as_ref());
+        let Some(s) = ridge else {
+            let mut s = above.clone();
+            if rings > 0 {
+                s.push(("level", int(i32::try_from(i).unwrap_or(0) + 1)));
+            }
+            return ("landscape", s, seed);
         };
         let ridge = vec![
             ("rim", len(s.rim)),
@@ -1571,6 +1615,7 @@ pub fn landscape(layers: u32, outline: Outline, gap: i32, wood: Wood, scene: Sce
             ("tree", len(s.tree)),
             ("cabin", len(s.cabin)),
             ("wall", len(s.wall)),
+            ("whole", int(s.whole)),
         ];
         ("landscape", ridge, s.seed)
     });
@@ -1580,6 +1625,110 @@ pub fn landscape(layers: u32, outline: Outline, gap: i32, wood: Wood, scene: Sce
         without_hang_holes(&mut p);
     }
     p
+}
+
+/// The settings of a landscape's sky: what's in it stands over the hills of
+/// `plan`, or sets behind them. With `rings` they're the same on each of its
+/// layers but for `level`; `None` where there's no room for so many.
+fn heavens(
+    plan: &crate::landscape::Plan,
+    outline: &Outline,
+    rings: u32,
+    scene: Scene,
+) -> Option<Vec<(&'static str, ParamValue)>> {
+    let Scene {
+        sky,
+        lit,
+        trees,
+        seed,
+        ..
+    } = scene;
+    // Room for any wood's walls and gaps.
+    const WOOD: Wood = Wood {
+        min_gap: 2_800,
+        wall: 4_700,
+    };
+    let height = outline.size().1 - 2 * MANDALA_RIM;
+    let mut s = vec![("backdrop", int(1)), rim(), ("curved", int(1))];
+    // At the focal point. In a drawn shape it's as much smaller as it needs to
+    // be, or left out where there's no room for one 8 mm across.
+    let focal = plan.layers.iter().flatten().next().map_or(500, |s| s.focal);
+    let down_to = |r: i32, least: i32| {
+        core::iter::successors(Some(r), |r| Some(r * 9 / 10)).take_while(move |r| *r >= least)
+    };
+    let deep = i32::try_from(rings).unwrap_or(0);
+    let none = (0, (500, 330), 0);
+    let (r, (across, down), ring) = match sky {
+        Sky::Empty => none,
+        // Large enough to be cut as a crescent.
+        Sky::Moon => {
+            let r = (if lit { 1.9 } else { 1.4 }) * plan.sun_size();
+            let mut sizes = down_to(round(r).max(4 * WOOD.min_gap), 5 * WOOD.min_gap / 2);
+            sizes
+                .find_map(|r| Some((r, plan.moonrise(focal, r, WOOD.wall)?, 0)))
+                .unwrap_or(none)
+        }
+        Sky::Rings if rings > 0 => {
+            let (r, down, ring) = plan.ringed(focal, WOOD.wall, deep, lit)?;
+            (r, (focal, down), ring)
+        }
+        // Lit from behind, about a twentieth of the window has to be open.
+        Sky::Sun | Sky::Rings => {
+            let r = if lit {
+                round(3.2 * plan.sun_size())
+            } else {
+                height * 9 / 100
+            };
+            plan.setting(focal, WOOD.wall, down_to(r, 4_000))
+                .map_or(none, |(r, down)| (r, (focal, down), 0))
+        }
+    };
+    let sun = plan.sun(across, down, r, WOOD.wall);
+    if let Some(sun) = sun {
+        let (x, y) = plan.told(sun);
+        s.extend([
+            ("sun", len(r)),
+            ("sun_x", int(x)),
+            ("sun_y", int(y)),
+            ("whole", int(1)),
+        ]);
+    }
+    if ring > 0 {
+        s.extend([("levels", int(deep + 1)), ("ring", len(ring))]);
+    }
+    if sky == Sky::Moon {
+        let (stars, low) = plan.starry(f64::from(height) * 0.09);
+        s.extend([
+            ("moon", int(1)),
+            ("stars", int(i32::try_from(stars.max(5)).unwrap_or(5))),
+            ("star", len((height / 26).clamp(7_500, 10_000))),
+            ("star_y", int(low)),
+        ]);
+    } else if trees {
+        // Birds, if the scene has life in it: 3 or 5.
+        let flock = crate::landscape::Flock {
+            count: if seed % 2 == 0 { 3 } else { 5 },
+            size: (height * 12 / 100).max(crate::landscape::BIRD),
+            down: 0,
+            across: 0,
+            curved: true,
+            seed,
+        };
+        // Over the hills and clear of the widest ring, or none.
+        let widest = sun.map(|s| crate::landscape::Sun {
+            r: r + ring * deep,
+            ..s
+        });
+        if let Some(f) = plan.clear(widest, &flock, WOOD.min_gap, WOOD.wall) {
+            s.extend([
+                ("birds", int(i32::try_from(f.count).unwrap_or(0))),
+                ("bird", len(f.size)),
+                ("bird_x", int(f.across)),
+                ("bird_y", int(f.down)),
+            ]);
+        }
+    }
+    Some(s)
 }
 
 /// A round piece of `plan`'s layers, spaced `gap` µm.
@@ -1998,6 +2147,117 @@ mod tests {
     use super::*;
     use crate::family::{Ctx, holes};
     use ll_model::project::Outline;
+
+    /// The settings of a landscape's sky, a layer each, and how many layers it
+    /// has in all.
+    fn sky_of(p: &Piece) -> (Vec<BTreeMap<ParamKey, ParamValue>>, usize) {
+        let bands = p.layers.iter().map(|l| l.bands[0].params.clone());
+        let sky = bands.filter(|b| b.contains_key(&ParamKey("backdrop".into())));
+        (sky.collect(), p.layers.len())
+    }
+
+    /// A round scene, an upright one and one in a shape with two lobes.
+    fn frames(size: i32) -> [Outline; 3] {
+        let um = |v: i32| Um::new_checked(i64::from(v)).unwrap();
+        let at = |k: u32| {
+            let a = core::f64::consts::TAU * f64::from(k) / 200.0;
+            let up = (-libm::sin(a)).max(0.0);
+            let far = f64::from(size) / 2.0 * (1.0 - 0.45 * libm::pow(up, 12.0));
+            (round(far * libm::cos(a)), round(far * libm::sin(a)))
+        };
+        [
+            Outline::Circle { diameter: um(size) },
+            Outline::RoundedRect {
+                w: um(size * 3 / 4),
+                h: um(size),
+                r: um(6_000),
+            },
+            Outline::Silhouette {
+                w: um(size),
+                h: um(size),
+                frame: um(18_000),
+                points: Arc::new((0..200).map(at).collect()),
+                regions: Arc::new(Vec::new()),
+            },
+        ]
+    }
+
+    #[test]
+    fn a_landscapes_sky_is_the_same_in_every_wood() {
+        // A layer of another wood is taken from the scene made for that.
+        let of = |outline: &Outline, wood: Wood, scene: Scene| {
+            let (mut sky, layers) = sky_of(&landscape(6, outline.clone(), 6_000, wood, scene));
+            let walls: Vec<_> = sky
+                .iter_mut()
+                .map(|s| s.remove(&ParamKey("wall".into())))
+                .collect();
+            assert!(
+                walls.iter().all(|w| *w == Some(len(wood.wall))),
+                "{walls:?}"
+            );
+            (sky, layers)
+        };
+        for (outline, sky) in frames(180_000)
+            .iter()
+            .flat_map(|o| Sky::ALL.map(|s| (o, s)))
+        {
+            for (lit, seed) in [(false, 1), (true, 2), (false, 3)] {
+                let scene = Scene {
+                    sky,
+                    lit,
+                    seed,
+                    ..Scene::default()
+                };
+                let ply = of(outline, Wood::PLY, scene);
+                for wood in [Wood::of(2_200, 2_500, 1_500), Wood::of(2_500, 2_800, 1_800)] {
+                    assert_eq!(of(outline, wood, scene), ply, "{scene:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_sun_has_a_ring_for_every_three_layers() {
+        let key = |k: &str| ParamKey(k.into());
+        for outline in frames(260_000) {
+            for (layers, rings) in [(2, 0), (3, 1), (5, 1), (6, 2), (8, 2), (9, 3)] {
+                let p = landscape(layers, outline.clone(), 6_000, Wood::PLY, Scene::default());
+                let (sky, all) = sky_of(&p);
+                assert_eq!((sky.len(), all), (rings + 1, layers as usize));
+                // Together: the same sun, a step apart.
+                for (i, s) in sky.iter().enumerate() {
+                    let level = i64::try_from(i + 1).unwrap();
+                    if rings > 0 {
+                        assert_eq!(s[&key("level")], ParamValue::Int(level));
+                    }
+                    let mut s = s.clone();
+                    s.insert(key("level"), ParamValue::Int(1));
+                    let mut back = sky[0].clone();
+                    back.insert(key("level"), ParamValue::Int(1));
+                    assert_eq!(s, back);
+                    assert!(s.contains_key(&key("sun")));
+                }
+                let bands = p.layers.iter().map(|l| &l.bands[0]);
+                let deep = bands.filter(|b| ll_model::drawing::in_step(b)).count();
+                assert_eq!(deep, if rings > 0 { rings + 1 } else { 0 });
+            }
+        }
+        // One of any other kind takes one layer.
+        for sky in [Sky::Sun, Sky::Moon, Sky::Empty] {
+            let scene = Scene {
+                sky,
+                ..Scene::default()
+            };
+            let p = landscape_piece(9, 260_000, 0, 6_000, Wood::PLY, scene);
+            let (above, _) = sky_of(&p);
+            assert_eq!(above.len(), 1);
+            let has = |k: &str| above[0].contains_key(&key(k));
+            assert_eq!(has("sun"), sky != Sky::Empty);
+            assert_eq!(has("moon") && has("stars"), sky == Sky::Moon);
+            // Birds by day.
+            assert_eq!(has("birds"), sky != Sky::Moon);
+        }
+    }
 
     #[test]
     fn light_from_behind_comes_through_tiles_and_fills() {

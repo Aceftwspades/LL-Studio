@@ -56,7 +56,7 @@ pub(crate) fn alike(a: &Band, b: &Band) -> bool {
 pub fn is_shared(family: &str, key: &ParamKey) -> bool {
     match key.0.as_str() {
         "level" | "hang_hole" | "corner" => false,
-        "wall" => matches!(family, "deco" | "tracery"),
+        "wall" => matches!(family, "deco" | "tracery" | "landscape"),
         "cell" => family != "regionfill",
         _ => true,
     }

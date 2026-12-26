@@ -309,3 +309,11 @@ says why it matters and what to report. Remove an item once it's answered.
     160 mm with seven layers, and go through the shapes in the list under
     Pattern (Heart and Snowflake are new): say which you'd cut, and which one
     you miss.
+40. **Skies for landscapes (M7).** Make a New piece in Landscape, 260 mm with
+    seven layers, and go through the four under Pattern → Sky (Sun with rings,
+    Sun, Moon and stars, Empty), in 3D by day, and with Backlit on and a light
+    board under Make → Lights, at night. Say which you'd hang on your wall,
+    whether the rings read as the glow round a setting sun or rather as a
+    target, whether the stars are too many or too small, and whether the birds
+    look like birds. Try nine layers too (three rings), and Variations. If you
+    cut one: 130 mm with four layers takes one sheet.

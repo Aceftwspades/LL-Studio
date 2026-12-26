@@ -277,6 +277,47 @@ fn bad(key: &str, why: &str) -> FamilyError {
     }
 }
 
+/// What a landscape's sky has in it, in a piece `h` µm high. What only counts
+/// for a sun, stars or birds is read when there are some.
+fn heavens(p: &Params<'_>, h: i32, seed: u64) -> Result<crate::landscape::Heavens, FamilyError> {
+    let mut sky = crate::landscape::Heavens {
+        rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, h / 3))?,
+        wall: p.len("wall", 2_500, (500, 20_000))?,
+        sun: p.len("sun", 0, (0, h / 2))?,
+        ..crate::landscape::Heavens::default()
+    };
+    if sky.sun > 0 {
+        sky.at = (
+            p.int("sun_x", 500, (0, 1_000))?,
+            p.int("sun_y", 300, (0, 1_000))?,
+        );
+        sky.whole = p.count("whole", 0, (0, 1))? == 1;
+        sky.crescent = p.count("moon", 0, (0, 1))? == 1;
+        let deep = p.int("levels", 0, (0, 5))?;
+        if deep > 0 {
+            let level = p.int("level", deep.into(), (1, deep.into()))?;
+            let ring = p.len("ring", h / 12, (0, h / 2))?;
+            (sky.ring, sky.widest) = (ring * (level - 1), ring * (deep - 1));
+        }
+    }
+    sky.stars.count = p.count("stars", 0, (0, 60))?;
+    if sky.stars.count > 0 {
+        sky.stars.size = p.len("star", 8_000, (3_000, 20_000))?;
+        sky.stars.down = p.int("star_y", 400, (0, 1_000))?;
+    }
+    sky.flock.count = p.count("birds", 0, (0, 9))?;
+    sky.flock.seed = seed;
+    if sky.flock.count > 0 {
+        sky.flock.size = p.len("bird", h / 16, (0, h / 4))?;
+        sky.flock.down = p.int("bird_y", 0, (0, 1_000))?;
+        sky.flock.curved = p.count("curved", 0, (0, 1))? == 1;
+        if sky.flock.curved {
+            sky.flock.across = p.int("bird_x", 0, (0, 1_000))?;
+        }
+    }
+    Ok(sky)
+}
+
 fn one_of(names: &[&str]) -> String {
     format!("must be one of: {}", names.join(", "))
 }
@@ -1755,32 +1796,19 @@ fn drawn(
         }
         "landscape" => {
             let (_, h) = outline.size();
-            // The back of a scene is its sky: a backdrop, with a sun (or
-            // moon) cut through it if asked.
+            // The back of a scene is its sky: a backdrop, with a sun or a
+            // moon, stars and birds cut through it if asked. It can be a few
+            // layers deep, for rings round the sun.
             if p.count("backdrop", 0, (0, 1))? == 1 {
-                let rim = p.len("rim", crate::recipe::MANDALA_RIM, (1_000, h / 3))?;
-                let wall = p.len("wall", 2_500, (500, 20_000))?;
-                let r = p.len("sun", 0, (0, h / 2))?;
-                let (sun_x, sun_y) = (
-                    p.int("sun_x", 500, (0, 1_000))?,
-                    p.int("sun_y", 300, (0, 1_000))?,
-                );
-                let sun = crate::landscape::sun(outline, rim, sun_x, sun_y, r, wall, ctx.tol);
-                if r > 0 && sun.is_none() {
-                    return Err(bad("sun", "is too big for the window"));
-                }
-                let mut out = BandHoles::default();
-                out.contours.extend(sun.map(|s| s.disc()));
-                let flock = crate::landscape::Flock {
-                    count: p.count("birds", 0, (0, 9))?,
-                    size: p.len("bird", h / 16, (0, h / 4))?,
-                    down: p.int("bird_y", 0, (0, 1_000))?,
-                    seed: band.seed,
-                };
-                out.shapes =
-                    crate::landscape::birds(outline, rim, sun, &flock, ctx.min_gap, wall, ctx.tol)
-                        .map_err(|e| FamilyError::Geometry(e.to_string()))?;
-                return Ok(out);
+                let cut = heavens(p, h, band.seed)?
+                    .cut(outline, ctx.min_gap, ctx.tol)
+                    .map_err(|e| FamilyError::Geometry(e.to_string()))?
+                    .ok_or_else(|| bad("sun", "is too big for the window"))?;
+                return Ok(BandHoles {
+                    contours: cut.round,
+                    shapes: cut.shapes,
+                    ..BandHoles::default()
+                });
             }
             let spec = crate::landscape::Spec {
                 rim: p.len("rim", crate::recipe::MANDALA_RIM, (1_000, h / 3))?,
@@ -1798,6 +1826,7 @@ fn drawn(
                 trees: p.count("trees", 0, (0, 12))?,
                 tree: p.len("tree", h / 6, (0, h))?,
                 cabin: p.len("cabin", 0, (0, h / 3))?,
+                whole: p.count("whole", 0, (0, 1))? == 1,
             };
             let sky = crate::landscape::sky(outline, &spec, ctx.min_gap, &ctx.grain, ctx.tol)
                 .map_err(FamilyError::Geometry)?;
@@ -1860,6 +1889,58 @@ mod tests {
         cover: None,
         grain: crate::family::Grain::PLY,
     };
+
+    /// What's shown for a layer of a sky is what counts there.
+    #[test]
+    fn a_skys_settings_are_those_of_whats_in_it() {
+        let read = |params: &[(&str, ParamValue)]| -> Vec<String> {
+            let mut params = params.to_vec();
+            params.push(("backdrop", ParamValue::Int(1)));
+            let band = band("landscape", &params);
+            let settings = settings(&band, &circle(260), &CTX);
+            settings.into_iter().map(|s| s.key.0).collect()
+        };
+        let plain = [
+            "backdrop",
+            "rim",
+            "wall",
+            "sun",
+            "stars",
+            "birds",
+            "hang_hole",
+        ];
+        assert_eq!(read(&[]), plain);
+        let sun = ("sun", ParamValue::Len(Um::new_checked(12_000).unwrap()));
+        let with = |after: &str, more: &[&str], of: &[&str]| -> Vec<String> {
+            let at = of.iter().position(|k| *k == after).unwrap() + 1;
+            let all = of[..at].iter().chain(more).chain(&of[at..]);
+            all.map(|k| (*k).to_owned()).collect()
+        };
+        let place = ["sun_x", "sun_y", "whole", "moon", "levels"];
+        let sunny = with("sun", &place, &plain);
+        assert_eq!(read(std::slice::from_ref(&sun)), sunny);
+        let sunny: Vec<&str> = sunny.iter().map(String::as_str).collect();
+        // Rings round it, and which of them this is.
+        assert_eq!(
+            read(&[sun.clone(), ("levels", ParamValue::Int(3))]),
+            with("levels", &["level", "ring"], &sunny)
+        );
+        // Birds with straight wings, as they were, go by the sun.
+        let bird = ["bird", "bird_y", "curved"];
+        assert_eq!(
+            read(&[sun, ("birds", ParamValue::Int(3))]),
+            with("birds", &bird, &sunny)
+        );
+        let curved = ("curved", ParamValue::Int(1));
+        assert_eq!(
+            read(&[("birds", ParamValue::Int(3)), curved]),
+            with("birds", &[&bird[..], &["bird_x"]].concat(), &plain)
+        );
+        assert_eq!(
+            read(&[("stars", ParamValue::Int(9))]),
+            with("stars", &["star", "star_y"], &plain)
+        );
+    }
 
     /// Once blank on every round piece: the ring it fills ran backwards.
     #[test]

@@ -280,6 +280,37 @@ fn every_layer_of_every_style_shows() {
     });
 }
 
+/// Every sky a landscape can have, by day and lit from behind, in every
+/// shape: clean, and no layer hidden.
+#[test]
+fn every_sky_works_in_every_shape() {
+    let mut jobs = Vec::new();
+    for kind in ["round", "rectangle", "drawn"] {
+        for sky in ll_gen::recipe::Sky::ALL {
+            for (layers, lit) in [(3, false), (6, false), (9, false), (4, true), (7, true)] {
+                jobs.push((kind, sky, layers, lit));
+            }
+        }
+    }
+    none_wrong(2, &jobs, |&(kind, sky, layers, lit)| {
+        let mut r = recipe(kind, "landscape", layers);
+        r.backlit = lit;
+        let name = ll_model::project::ParamValue::Text(sky.name().to_owned());
+        r.choices.insert("sky".into(), name);
+        let piece = ll_gen::style::make(&r, Wood::PLY).expect("made");
+        let e = evaluated(&piece);
+        let lit = if lit { ", lit from behind" } else { "" };
+        let what = format!("{kind}, {sky:?} over {layers} layers{lit}");
+        let mut out = faults(&what, &e);
+        for i in &e.issues {
+            if i.finding.code == ll_model::issue::IssueCode::LayerHidden {
+                out.push(format!("{what}: layer {} hardly shows", i.index + 1));
+            }
+        }
+        out
+    });
+}
+
 /// A summit close to a drawn shape's frame pinches the sky to less than a
 /// gap, and filling that leaves a wall too thin: the wall is made a full one.
 #[test]

@@ -107,7 +107,8 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
             wood,
             ll_gen::reaction::Preset::ALL[(layers as usize) % 3],
         ),
-        // A seed per size and depth, so the matrix sees many skylines.
+        // A seed per size and depth, so the matrix sees many skylines, and
+        // every sky.
         "landscape" => ll_gen::recipe::landscape_piece(
             layers,
             diameter,
@@ -116,7 +117,9 @@ fn piece(style: &str, layers: u32, diameter: i32, wood: Wood) -> Piece {
             wood,
             ll_gen::recipe::Scene {
                 faceted: layers.is_multiple_of(2),
-                sun: true,
+                sky: ll_gen::recipe::Sky::ALL
+                    [(layers as usize + usize::try_from(diameter / 10_000).unwrap_or(0)) % 4],
+                lit: diameter / 40_000 % 2 == 1,
                 trees: true,
                 seed: u64::from(layers) * 1_000 + u64::try_from(diameter).unwrap_or(0),
             },
@@ -231,7 +234,7 @@ fn run_styles(materials: &[&str], styles: &[&str], sizes: &[i32], layers: &[u32]
 }
 
 /// Landscape scenes, round and rectangular, organic and faceted, on every
-/// acceptance wood, two seeds each: clean.
+/// acceptance wood, with every sky, by day and lit from behind: clean.
 #[test]
 fn landscape_scenes_are_clean() {
     let b = ll_export::builtins::builtins().expect("built-in profiles");
@@ -252,8 +255,8 @@ fn landscape_scenes_are_clean() {
         .into_iter()
         .enumerate()
         {
-            for seed in 0..2_u64 {
-                jobs.push((material, k, layers, w, h, seed));
+            for (seed, sky) in (0..).zip(ll_gen::recipe::Sky::ALL) {
+                jobs.push((material, k, layers, w, h, (seed, sky)));
             }
         }
     }
@@ -264,7 +267,7 @@ fn landscape_scenes_are_clean() {
             scope.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(&(material, k, layers, w, h, seed)) = jobs.get(i) else {
+                    let Some(&(material, k, layers, w, h, (seed, sky))) = jobs.get(i) else {
                         break;
                     };
                     let m = b.material(material).expect("material");
@@ -277,7 +280,8 @@ fn landscape_scenes_are_clean() {
                         wood,
                         ll_gen::recipe::Scene {
                             faceted: k % 2 == 1,
-                            sun: seed % 2 == 0,
+                            sky,
+                            lit: (k as u64 + seed) % 2 == 1,
                             trees: true,
                             seed,
                         },
@@ -289,7 +293,7 @@ fn landscape_scenes_are_clean() {
                         .issues
                         .iter()
                         .filter(|i| i.finding.code.severity() != Severity::Info)
-                        .map(|i| format!("{material} {layers} layers {w}×{h} seed {seed}: layer {} {:?} at {:?}", i.index + 1, i.finding.code, i.finding.at))
+                        .map(|i| format!("{material} {layers} layers {w}×{h} {sky:?} seed {seed}: layer {} {:?} at {:?}", i.index + 1, i.finding.code, i.finding.at))
                         .collect();
                     found.lock().expect("no worker panicked").extend(bad);
                 }

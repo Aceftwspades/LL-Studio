@@ -1008,10 +1008,14 @@ pub(crate) const RIDGES: Choice = Choice::new(
 pub(crate) const SKY: Choice = Choice::new(
     "sky",
     "Sky",
-    "",
-    Of::Name(&[("sun", "With a sun"), ("empty", "Empty")]),
-)
-.stays();
+    "A ring round the sun takes the place of a ridge",
+    Of::Name(&[
+        ("rings", "Sun with rings"),
+        ("sun", "Sun"),
+        ("moon", "Moon and stars"),
+        ("empty", "Empty"),
+    ]),
+);
 pub(crate) const TREES: Choice = Choice::new(
     "trees",
     "Life",
@@ -1483,14 +1487,18 @@ mod tests {
             };
             let piece = make(&own, Wood::PLY).unwrap();
             assert_eq!(piece.in_step(one).len(), bands.len(), "{style:?}");
-            // (All but a plain back.)
-            assert!(bands.len() >= 4, "{style:?}: {}", bands.len());
+            // All but a plain back; of a landscape, the rings of its sky.
+            let least = if style == Style::Landscape { 2 } else { 4 };
+            assert!(bands.len() >= least, "{style:?}: {}", bands.len());
             for b in &bands {
                 for k in b.params.keys().filter(|k| is_shared(&b.family, k)) {
                     assert_eq!(b.params.get(k), one.params.get(k), "{style:?} {}", k.0);
                 }
             }
-            for c in style.choices().iter().filter(|c| c.of != Of::Roll) {
+            // (Its sun finds its place over whatever hills there are, so
+            // every choice moves it and none says where it is.)
+            let choices = style.choices().iter();
+            for c in choices.filter(|c| style != Style::Landscape && c.of != Of::Roll) {
                 for v in some(c) {
                     let mut r = own.clone();
                     c.set(&mut r.choices, v);
@@ -1565,11 +1573,30 @@ mod tests {
             .map(|c| c.key.to_owned())
             .collect();
         assert_eq!(others(&r, Leap::All, 8, 1, Wood::PLY), Vec::new());
-        // What a landscape shows is for you to say.
+        // Whether there's life in a landscape is for you to say.
         let r = recipe(Style::Landscape);
         for o in others(&r, Leap::All, 8, 1, Wood::PLY) {
-            assert!(!o.choices.contains_key("sky") && !o.choices.contains_key("trees"));
+            assert!(!o.choices.contains_key("trees"));
         }
+    }
+
+    #[test]
+    fn a_landscape_has_every_sky_thats_on_its_list() {
+        let Of::Name(list) = SKY.of else {
+            unreachable!("a list of names");
+        };
+        let names: Vec<&str> = list.iter().map(|n| n.0).collect();
+        assert_eq!(names, crate::recipe::Sky::ALL.map(crate::recipe::Sky::name));
+        // And they all come up when it's shuffled.
+        let r = recipe(Style::Landscape);
+        let seen: BTreeSet<String> = others(&r, Leap::All, 24, 1, Wood::PLY)
+            .iter()
+            .map(|o| match SKY.read(&o.choices) {
+                ParamValue::Text(name) => name,
+                v => unreachable!("{v:?}"),
+            })
+            .collect();
+        assert_eq!(seen.len(), names.len(), "{seen:?}");
     }
 
     #[test]
