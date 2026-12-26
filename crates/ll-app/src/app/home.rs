@@ -176,7 +176,7 @@ fn makers() -> Vec<(Maker, Icon, &'static str, &'static str)> {
         Window::StreetMap,
         Icon::MAP_TRIFOLD,
         "Street map",
-        "A place's roads in layers, lakes and rivers cut through, from an OpenStreetMap export",
+        "A place's roads in layers, its water cut through, from an OpenStreetMap export",
     )];
     all.extend(tools);
     all.push(window(

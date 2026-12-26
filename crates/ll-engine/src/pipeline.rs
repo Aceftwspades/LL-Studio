@@ -1165,12 +1165,14 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
             if !added.is_empty() {
                 // Where a bar meets a line of the drawing at a slant, the
                 // wedge between them is too narrow to cut: it stays wood,
-                // no farther than a gap from the bar.
+                // no farther than a gap from the bar. Grown a little, or the
+                // rounding along its edge could part it from the wood by a
+                // hair: a speck that would fall out.
                 let (gap, half) = (setup.min_gap + 2 * t, setup.min_gap / 2 + 2 * t);
                 let opened = offset(&offset(&bridged.holes, -half, t)?, half, t)?;
                 let narrow = boolean(&bridged.holes, &opened, Bool::Difference)?;
                 let near = offset(&added, gap, t)?;
-                let wedges = boolean(&narrow, &near, Bool::Intersect)?;
+                let wedges = offset(&boolean(&narrow, &near, Bool::Intersect)?, t, t)?;
                 let cut = boolean(&sheet, &bridged.holes, Bool::Difference)?;
                 material = boolean(&cut, &wedges, Bool::Union)?;
             }

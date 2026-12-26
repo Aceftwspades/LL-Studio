@@ -9,6 +9,7 @@ pub mod calibration;
 pub mod canon;
 pub mod edit;
 pub mod format;
+pub mod geo;
 pub mod history;
 pub mod ids;
 pub mod imported;

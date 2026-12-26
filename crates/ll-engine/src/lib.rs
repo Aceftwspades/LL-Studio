@@ -30,6 +30,7 @@ pub mod print_check;
 pub mod puzzle;
 pub mod relief;
 pub mod scene;
+mod shore;
 pub mod sign;
 pub mod soundwave;
 pub mod stages;

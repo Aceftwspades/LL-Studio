@@ -1558,7 +1558,6 @@ fn street_map(
     radius: Option<f64>,
     centre: Option<(f64, f64)>,
 ) -> Result<(), String> {
-    use ll_engine::streetmap::Rank;
     let (a, b, c, d) = data.bounds.unwrap_or((0.0, 0.0, 0.0, 0.0));
     let centre = centre.unwrap_or(((a + c) / 2.0, (b + d) / 2.0));
     let half_ns = (c - a) / 2.0 * 110_574.0;
@@ -1576,20 +1575,6 @@ fn street_map(
             along_x: p.grain_along_x,
         });
     let (w, h) = o.rect.map_or((o.diameter, 0), |(w, h, _)| (w, h));
-    let roads: Vec<(Rank, Vec<(f64, f64)>)> = data
-        .roads
-        .iter()
-        .map(|(c, l)| {
-            let r = match c {
-                ll_io::osm::Class::Major => Rank::Major,
-                ll_io::osm::Class::Main => Rank::Main,
-                ll_io::osm::Class::Rail => Rank::Rail,
-                ll_io::osm::Class::Street => Rank::Street,
-                ll_io::osm::Class::Service => Rank::Service,
-            };
-            (r, l.clone())
-        })
-        .collect();
     let map = ll_engine::streetmap::Map {
         w,
         h,
@@ -1601,23 +1586,24 @@ fn street_map(
         min_gap: wood.min_gap,
         grain,
     };
-    let water = ll_engine::streetmap::Water {
-        areas: data.water.clone(),
-        rivers: data.rivers.clone(),
-    };
-    let (layers, mut notes) = ll_engine::streetmap::layers(&roads, &water, &map)?;
+    let made = ll_engine::streetmap::layers(&data.roads, &data.water, &map)?;
+    let mut notes = made.notes;
     if data.broken > 0 {
         notes.push(format!(
             "{} left out: the file doesn't have every point",
             count(data.broken, "way")
         ));
     }
-    o.import = Some((layers, Vec::new()));
-    o.import_opts.frame = ll_engine::byo::Frame::Border;
-    // A river can cut the back plate in two: bridged, behind the roads.
-    if !water.areas.is_empty() || !water.rivers.is_empty() {
-        o.import_opts.bridge = ll_engine::byo::Bridge::Back;
-    }
+    o.import = Some((made.layers, Vec::new()));
+    // With --bridge the roads get bars too, not only the land.
+    let bridge = match o.import_opts.bridge {
+        ll_engine::byo::Bridge::All => ll_engine::byo::Bridge::All,
+        _ => made.bridge,
+    };
+    o.import_opts = ll_engine::byo::Opts {
+        frame: ll_engine::byo::Frame::Border,
+        bridge,
+    };
     o.map = Some((ll_io::osm::CREDIT.to_owned(), notes));
     Ok(())
 }
@@ -2450,8 +2436,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
             "--faceted, --no-sun, --no-trees and --seed go with --style landscape".to_owned(),
         );
     }
-    if o.import.is_none() && o.import_opts != ll_engine::byo::Opts::default() {
-        return Err("--replace-frame and --bridge go with --import".to_owned());
+    let framed = o.import_opts.frame == ll_engine::byo::Frame::Border;
+    if o.import.is_none() && framed {
+        return Err("--replace-frame goes with --import".to_owned());
+    }
+    let bridged = o.import_opts.bridge != ll_engine::byo::Bridge::None;
+    if o.import.is_none() && osm.is_none() && bridged {
+        return Err("--bridge goes with --import or --osm".to_owned());
     }
     if osm.is_none() && (osm_radius.is_some() || osm_centre.is_some() || o.map_title.is_some()) {
         return Err("--osm-radius, --osm-centre and --osm-title go with --osm".to_owned());
@@ -4319,6 +4310,31 @@ mod tests {
             xml.push_str(&format!("<nd ref=\"{r}\"/>"));
         }
         xml.push_str("<tag k=\"waterway\" v=\"river\"/></way>\n");
+        // The coast, the sea on its right in the south, and a round lake.
+        let mut way = |xml: &mut String, id: u32, places: &[(f64, f64)], (k, v): (&str, &str)| {
+            let on = places
+                .iter()
+                .map(|&(x, y)| (lat0 + y * dlat, lon0 + x * dlon));
+            let ids: Vec<u32> = on.map(|(lat, lon)| node(xml, lat, lon)).collect();
+            let closed = v == "water";
+            let refs = ids.iter().chain(ids.first().filter(|_| closed));
+            let refs: String = refs.map(|r| format!("<nd ref=\"{r}\"/>")).collect();
+            xml.push_str(&format!(
+                "<way id=\"{id}\">{refs}<tag k=\"{k}\" v=\"{v}\"/></way>\n"
+            ));
+        };
+        let coast = [(-9.0, -4.4), (-2.0, -4.6), (4.0, -4.3), (9.0, -4.5)];
+        way(&mut xml, 2_001, &coast, ("natural", "coastline"));
+        let lake = (0..24).map(|k| {
+            let a = core::f64::consts::TAU * f64::from(k) / 24.0;
+            (2.0 + 1.2 * libm::cos(a), 2.5 + 1.2 * libm::sin(a))
+        });
+        way(
+            &mut xml,
+            2_002,
+            &lake.collect::<Vec<_>>(),
+            ("natural", "water"),
+        );
         xml.push_str("</osm>\n");
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/ll-test-town.osm").to_owned();
         crate::out::write_file(&path, &xml).unwrap();
@@ -4356,11 +4372,17 @@ mod tests {
         assert!(
             out.report
                 .iter()
-                .any(|l| l.contains("water cut through the back plate")),
+                .any(|l| l.contains("3 stretches of water cut through the back plate")),
             "{:?}",
             out.report
         );
-        // Bad flags: a radius without a map, a centre out of range.
+        // Bars among the roads as well, if asked for.
+        let bridge = |with: &[&str]| {
+            let asked = [&["--osm", &path, "--osm-radius", "600"][..], with].concat();
+            parse(&args(&asked)).unwrap().0.import_opts.bridge
+        };
+        assert_eq!(bridge(&[]), ll_engine::byo::Bridge::Back);
+        assert_eq!(bridge(&["--bridge"]), ll_engine::byo::Bridge::All);
         // A title scored on the frame still exports cleanly.
         let (titled, _) = parse(&args(&[
             "--osm",
@@ -4383,7 +4405,9 @@ mod tests {
             "{:?}",
             out.report
         );
+        // Bad flags: a radius without a map, a centre out of range.
         assert!(parse(&args(&["--osm-title", "X"])).is_err());
+        assert!(parse(&args(&["--osm", &path, "--replace-frame"])).is_err());
         assert!(parse(&args(&["--osm-radius", "500"])).is_err());
         assert!(parse(&args(&["--osm", &path, "--osm-centre", "95,0"])).is_err());
     }

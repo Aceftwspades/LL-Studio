@@ -1969,6 +1969,23 @@ mod tests {
             (lat0 + 0.5 * dlat, lon0 + 7.0 * dlon),
             "primary",
         );
+        // A lake 160 m across in it, which the streets cross.
+        ways.push_str("<way id=\"900\">");
+        for k in 0..=24 {
+            let a = core::f64::consts::TAU * f64::from(k % 24) / 24.0;
+            let (lat, lon) = (
+                lat0 + (-1.5 + 0.8 * libm::sin(a)) * dlat,
+                lon0 + (1.5 + 0.8 * libm::cos(a)) * dlon,
+            );
+            if k < 24 {
+                xml.push_str(&format!(
+                    "<node id=\"{}\" lat=\"{lat:.7}\" lon=\"{lon:.7}\"/>\n",
+                    901 + k
+                ));
+            }
+            ways.push_str(&format!("<nd ref=\"{}\"/>", 901 + k % 24));
+        }
+        ways.push_str("<tag k=\"natural\" v=\"water\"/></way>\n");
         xml.push_str(&ways);
         xml.push_str("</osm>\n");
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/test-map");
@@ -1993,6 +2010,12 @@ mod tests {
         let names: Vec<_> = layers.map(|l| l.name.as_deref()).collect();
         let are = ["Back plate", "Streets", "Main roads"].map(Some);
         assert_eq!(names, are);
+        // The lake is a hole in the plate, which gets bars where it needs
+        // them; the roads get none.
+        let bands = |l: usize| &app.doc.project.piece.layers[l].bands[0];
+        assert_eq!(ll_model::imported::rings(bands(0)).unwrap().len(), 2);
+        let bridged = [0, 1, 2].map(|l| ll_model::imported::bridged(bands(l)));
+        assert_eq!(bridged, [true, false, false]);
         let said = app.notices.last();
         assert!(said.contains("OpenStreetMap"), "{said}");
         assert_eq!(app.doc.project.name, "Street map: Gridton");

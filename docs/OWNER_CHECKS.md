@@ -270,3 +270,13 @@ says why it matters and what to report. Remove an item once it's answered.
     screen: say whether the brown on screen is about the brown on the
     board, and whether a scored line is as wide as it's drawn (0.3 mm). A
     photo of the two side by side is worth more than words here.
+37. **A place by the water (M7).** On the next Mac build, make a street map
+    of a place you know on a coast, a lake or a wide river (openstreetmap.org
+    → Export, 1 to 2 km across with some of the water in it). Look at Stack
+    and 3D: say whether the water's edge is where you know it to be, whether
+    a pier or an island is missing, and whether the slim bars that hold an
+    island's roads look right to you or like bridges that aren't there. If
+    you've made a map of the same place before, compare the two: roundabouts
+    and loop drives are new as well. Then give one of its layers another name
+    (select it under Layers, or double-click its row), and say whether that
+    was where you'd have looked for it.

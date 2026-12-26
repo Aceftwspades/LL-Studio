@@ -355,6 +355,47 @@ mod tests {
     }
 
     #[test]
+    fn a_bar_at_a_slant_leaves_no_speck_beside_it() {
+        // Islands with ragged edges in ragged holes, which their bars meet
+        // at every slant. The wedge between a bar and an edge stays wood,
+        // and rounding used to part it from the rest in one drawing of
+        // fifty: these, then.
+        for seed in [26, 72, 87, 119, 177, 249, 301, 413, 431, 536, 593] {
+            let mut rng = ll_model::rng::Rng::new(seed);
+            let n = 14 + u32::try_from(rng.below(20)).unwrap_or(0);
+            let mut ragged = |r: f64, by: f64, n: u32| -> Vec<(i32, i32)> {
+                let mut at = |k: u32| {
+                    let a = core::f64::consts::TAU * f64::from(k) / f64::from(n);
+                    let r = r + rng.range_f64(-by, by);
+                    #[expect(clippy::cast_possible_truncation, reason = "µm on a piece")]
+                    let on = |v: f64| (r * v).round() as i32;
+                    (on(libm::cos(a)), on(libm::sin(a)))
+                };
+                (0..n).map(&mut at).collect()
+            };
+            let h = 50_000;
+            let square = vec![(-h, -h), (h, -h), (h, h), (-h, h)];
+            let hole = ragged(34_000.0, 5_000.0, n);
+            let island = ragged(21_000.0, 4_000.0, n + 3);
+            let layers = [
+                ("Back".to_owned(), vec![square.clone(), hole, island]),
+                ("Front".to_owned(), vec![square]),
+            ];
+            let gap = Um::new_checked(6_000).unwrap_or(Um::ZERO);
+            let opts = Opts {
+                frame: Frame::Drawn,
+                bridge: Bridge::Back,
+            };
+            let made = piece(&layers, Assembly::Spaced { gap }, opts);
+            let made = made.unwrap_or_else(|e| unreachable!("{e}"));
+            let e = Evaluator::new(1 << 28).evaluate(&made.piece, profiles(), Lod::Full);
+            let e = e.unwrap_or_else(|e| unreachable!("{e:?}"));
+            let material = &e.layers[0].written.written().material;
+            assert_eq!(material.len(), 1, "drawing {seed}");
+        }
+    }
+
+    #[test]
     fn a_big_part_on_one_thin_bar_is_told_of_and_held_by_choice() {
         use ll_model::issue::IssueCode;
         // A 140 mm square with a 100 mm window, and in it an 80 mm square

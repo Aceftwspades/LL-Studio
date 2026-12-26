@@ -11,13 +11,9 @@ use crate::controls::{Controls, Primary, Tone, amount, tally};
 use crate::{io, theme};
 use eframe::egui;
 use egui::{Label, ScrollArea, TextEdit, Ui};
-use ll_engine::byo::DrawnLayer;
-use ll_engine::streetmap::{Map, Rank, Water};
+use ll_engine::streetmap::{Drawn, Map};
 use ll_model::project::Assembly;
 use ll_model::units::Um;
-
-/// A map's layers, notes, and whether it has water.
-type Made = (Vec<DrawnLayer>, Vec<String>, bool);
 
 /// The window's settings and what it made.
 pub(super) struct MapState {
@@ -33,9 +29,9 @@ pub(super) struct MapState {
     layers: u32,
     /// Scored along the bottom of the frame (empty: none).
     pub(super) title: String,
-    /// What the file and settings gave: the layers and notes, or why not;
-    /// for the settings they were made with.
-    made: Option<(String, Result<Made, String>)>,
+    /// What the file and settings gave, or why not; for the settings it was
+    /// made with.
+    made: Option<(String, Result<Drawn, String>)>,
 }
 
 impl Default for MapState {
@@ -49,16 +45,6 @@ impl Default for MapState {
             title: String::new(),
             made: None,
         }
-    }
-}
-
-fn rank(c: ll_io::osm::Class) -> Rank {
-    match c {
-        ll_io::osm::Class::Major => Rank::Major,
-        ll_io::osm::Class::Main => Rank::Main,
-        ll_io::osm::Class::Rail => Rank::Rail,
-        ll_io::osm::Class::Street => Rank::Street,
-        ll_io::osm::Class::Service => Rank::Service,
     }
 }
 
@@ -76,12 +62,8 @@ impl App {
         (self.map.part, self.map.radius) = (true, m);
     }
 
-    /// The map's layers for the window's settings: the layers, notes, and
-    /// whether it has water (so the bridger ties the plate back).
-    fn make_map_layers(
-        &self,
-        diameter: i32,
-    ) -> Result<(Vec<DrawnLayer>, Vec<String>, bool), String> {
+    /// The map's layers for the window's settings.
+    fn make_map_layers(&self, diameter: i32) -> Result<Drawn, String> {
         let path = self.map.path.trim();
         if path.is_empty() {
             return Err(
@@ -116,23 +98,13 @@ impl App {
             min_gap: wood.min_gap,
             grain: self.usual_grain(),
         };
-        let roads: Vec<(Rank, Vec<(f64, f64)>)> = data
-            .roads
-            .iter()
-            .map(|(c, l)| (rank(*c), l.clone()))
-            .collect();
-        let water = Water {
-            areas: data.water.clone(),
-            rivers: data.rivers.clone(),
-        };
-        let wet = !water.areas.is_empty() || !water.rivers.is_empty();
-        let (layers, mut notes) = ll_engine::streetmap::layers(&roads, &water, &map)?;
-        notes.push(ll_io::osm::CREDIT.to_owned());
-        Ok((layers, notes, wet))
+        let mut made = ll_engine::streetmap::layers(&data.roads, &data.water, &map)?;
+        made.notes.push(ll_io::osm::CREDIT.to_owned());
+        Ok(made)
     }
 
     pub(super) fn map_body(&mut self, ui: &mut Ui) {
-        ui.label("The roads of a place, in layers: the main roads stand proud at the front, and lakes and rivers are cut through the back.");
+        ui.label("The roads of a place, in layers: the main roads stand proud at the front, and the sea, lakes and rivers are cut through the back.");
         let words = (
             "Map file",
             "an OpenStreetMap export (.osm)",
@@ -209,7 +181,7 @@ impl App {
             Some((_, Err(e))) => {
                 ui.notice(Tone::Error, e.as_str());
             }
-            Some((_, Ok((layers, notes, _)))) => {
+            Some((_, Ok(Drawn { layers, notes, .. }))) => {
                 let half = diameter / 2;
                 let bbox = (-half, -half, half, half);
                 ScrollArea::horizontal().show(ui, |ui| {
@@ -244,7 +216,7 @@ impl App {
     }
 
     fn make_map(&mut self) {
-        let Some((_, Ok((layers, notes, wet)))) = &self.map.made else {
+        let Some((_, Ok(made))) = &self.map.made else {
             return;
         };
         let assembly = Assembly::Spaced {
@@ -252,15 +224,11 @@ impl App {
         };
         let opts = ll_engine::byo::Opts {
             frame: ll_engine::byo::Frame::Border,
-            bridge: if *wet {
-                ll_engine::byo::Bridge::Back
-            } else {
-                ll_engine::byo::Bridge::None
-            },
+            bridge: made.bridge,
         };
-        match ll_engine::byo::piece(layers, assembly, opts) {
+        match ll_engine::byo::piece(&made.layers, assembly, opts) {
             Ok(mut b) => {
-                let notes = notes.join(". ");
+                let notes = made.notes.join(". ");
                 let title = self.map.title.trim();
                 if !title.is_empty()
                     && let Some(front) = b.piece.layers.last_mut()
