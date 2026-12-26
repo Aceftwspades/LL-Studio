@@ -18,7 +18,7 @@ use egui::{
     Ui, UiBuilder, Vec2, vec2,
 };
 use ll_engine::byo;
-use ll_engine::streetmap::{self, Drawn, Map};
+use ll_engine::streetmap::{self, Drawn, Map, Names, Which};
 use ll_gen::family::Grain;
 use ll_gen::recipe::Wood;
 use ll_io::osm::Osm;
@@ -47,6 +47,8 @@ pub(super) struct MapState {
     layers: u32,
     /// Scored along the bottom of the frame (empty: none).
     pub(super) title: String,
+    /// Which roads have their names on them.
+    names: Which,
     pub(super) preview: Option<Preview<Place>>,
     /// When it was last dragged or zoomed (Unix ms).
     moved: u64,
@@ -61,6 +63,7 @@ impl Default for MapState {
             centre: String::new(),
             layers: 3,
             title: String::new(),
+            names: Which::None,
             preview: None,
             moved: 0,
         }
@@ -109,6 +112,7 @@ pub(super) struct Place {
     layers: u32,
     mm: i32,
     title: String,
+    names: Which,
     wood: Wood,
     grain: Grain,
 }
@@ -121,12 +125,13 @@ pub(super) struct Mapped {
     notes: Vec<String>,
 }
 
-/// The file that was read last, and the map that was made last: another
-/// title is lettered on the same one.
+/// The file that was read last, the map that was made last and the names on
+/// it: another title is lettered on the same one.
 #[derive(Default)]
 pub(super) struct Atlas {
     file: Option<(Stamp, Arc<Osm>)>,
     drawn: Option<((Stamp, Place), (Look, Drawn))>,
+    names: Option<((Stamp, Place), Names)>,
 }
 
 impl Place {
@@ -170,8 +175,7 @@ impl Place {
 
     fn draw(&self, osm: &Osm) -> Result<(Look, Drawn), String> {
         let look = self.look(osm)?;
-        let mut drawn = streetmap::layers(&osm.roads, &osm.water, &self.map(look))?;
-        drawn.notes.push(ll_io::osm::CREDIT.to_owned());
+        let drawn = streetmap::layers(&osm.roads, &osm.water, &self.map(look))?;
         Ok((look, drawn))
     }
 }
@@ -195,7 +199,18 @@ impl Settings for Place {
             title: String::new(),
             ..self.clone()
         };
-        let (look, drawn) = kept(&mut atlas.drawn, (at, untitled), || self.draw(osm))?;
+        let bare = Self {
+            names: Which::None,
+            ..untitled.clone()
+        };
+        let (look, drawn) = kept(&mut atlas.drawn, (at.clone(), bare), || self.draw(osm))?;
+        let names = kept(&mut atlas.names, (at, untitled), || {
+            let map = self.map(*look);
+            let (roads, called) = (&osm.roads, &osm.called);
+            Ok(streetmap::street_names(
+                roads, called, self.names, drawn, &map,
+            ))
+        })?;
         let assembly = Assembly::Spaced {
             gap: um(2 * THICKNESS),
         };
@@ -205,6 +220,7 @@ impl Settings for Place {
             across: None,
         };
         let mut piece = byo::piece(&drawn.layers, assembly, opts)?.piece;
+        names.onto(&mut piece);
         if !self.title.is_empty()
             && let Some(front) = piece.layers.last_mut()
             && let Some(band) = Arc::make_mut(front).bands.first_mut()
@@ -216,11 +232,13 @@ impl Settings for Place {
         } else {
             format!("Street map: {}", self.title)
         };
+        let credit = Some(ll_io::osm::CREDIT.to_owned());
+        let told = drawn.notes.iter().cloned();
         let mapped = Mapped {
             path: self.path.clone(),
             osm: Arc::clone(osm),
             look: *look,
-            notes: drawn.notes.clone(),
+            notes: told.chain(names.note.clone()).chain(credit).collect(),
         };
         Ok((document_of(piece, &name), mapped))
     }
@@ -275,6 +293,7 @@ impl App {
             // The New piece window's size, which can be an ornament's.
             mm: self.new.mm.clamp(120, 290),
             title: m.title.trim().to_owned(),
+            names: m.names,
             wood: self.usual_walls(),
             grain: self.usual_grain(),
         }
@@ -343,6 +362,26 @@ impl App {
             ui.field(e)
                 .labelled_by(id)
                 .tip("The place's name, scored along the bottom of the frame");
+        });
+        ui.row("Street names", |ui, _| {
+            ui.choose(
+                &mut m.names,
+                &[
+                    (Which::None, None, "None", ""),
+                    (
+                        Which::Main,
+                        None,
+                        "Main roads",
+                        "Scored along the motorways and main roads, in single lines",
+                    ),
+                    (
+                        Which::All,
+                        None,
+                        "All",
+                        "Along the streets as well, wherever there's room",
+                    ),
+                ],
+            );
         });
         ui.add_space(4.0);
         self.map_facts(ui);
@@ -498,7 +537,7 @@ impl App {
             return;
         };
         let button = ("Make the map", "Open it in the editor (Enter)");
-        let about = "The wood, the title and the marks can be changed afterwards too; the place, the size and the number of layers only here.";
+        let about = "The wood, the title and the marks can be changed afterwards too; the place, the size, the layers and the street names only here.";
         p.foot(ui, button, "Making it…", about);
         // The window closes once the piece is open: an unsaved one asks
         // first, and can be kept.
@@ -526,12 +565,13 @@ mod tests {
     }
 
     /// The export of a town: streets 100 m apart round 51.5, 0, a main road
-    /// across, and a lake 160 m wide that the streets cross.
+    /// across, and a lake 160 m wide that the streets cross. The main road and
+    /// the streets across have names.
     fn gridton(name: &str) -> String {
         let (north, east) = streetmap::degree(51.5);
         let at = |x: f64, y: f64| (51.5 + 100.0 * y / north, 100.0 * x / east);
         let (mut nodes, mut ways, mut id) = (String::new(), String::new(), 0);
-        let mut way = |line: &[(f64, f64)], ring: bool, tag: &str| {
+        let mut way = |line: &[(f64, f64)], ring: bool, tags: &[(&str, &str)]| {
             let first = id + 1;
             let mut refs = String::new();
             for &(x, y) in line {
@@ -545,24 +585,26 @@ mod tests {
             if ring {
                 refs.push_str(&format!("<nd ref=\"{first}\"/>"));
             }
-            ways.push_str(&format!("<way id=\"{first}\">{refs}<tag {tag}/></way>\n"));
+            let tags = tags.iter();
+            let tags: String = tags
+                .map(|(k, v)| format!("<tag k=\"{k}\" v=\"{v}\"/>"))
+                .collect();
+            ways.push_str(&format!("<way id=\"{first}\">{refs}{tags}</way>\n"));
         };
         for k in -6..=6 {
             let f = f64::from(k);
-            let street = "k=\"highway\" v=\"residential\"";
-            way(&[(-7.0, f), (7.0, f)], false, street);
-            way(&[(f, -7.0), (f, 7.0)], false, street);
+            let street = ("highway", "residential");
+            let name = format!("Street {}", k + 7);
+            way(&[(-7.0, f), (7.0, f)], false, &[street, ("name", &name)]);
+            way(&[(f, -7.0), (f, 7.0)], false, &[street]);
         }
-        way(
-            &[(-7.0, 0.5), (7.0, 0.5)],
-            false,
-            "k=\"highway\" v=\"primary\"",
-        );
+        let main = [("highway", "primary"), ("name", "High Street")];
+        way(&[(-7.0, 0.5), (7.0, 0.5)], false, &main);
         let lake: Vec<(f64, f64)> = (0..24)
             .map(|k| f64::from(k) * core::f64::consts::TAU / 24.0)
             .map(|a| (1.5 + 0.8 * libm::cos(a), -1.5 + 0.8 * libm::sin(a)))
             .collect();
-        way(&lake, true, "k=\"natural\" v=\"water\"");
+        way(&lake, true, &[("natural", "water")]);
         let osm = format!("<osm version=\"0.6\">\n{nodes}{ways}</osm>\n");
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/test-map");
         io::write_bytes(dir, name, osm.as_bytes()).unwrap()
@@ -747,8 +789,47 @@ mod tests {
         assert_eq!(h.state().doc.project.name, "Street map: Gridton");
     }
 
+    /// Which roads have their names on them is chosen under the title; they
+    /// can be switched off in the editor, layer by layer.
+    #[test]
+    fn the_roads_names_are_written_on_them() {
+        use ll_model::imported::named;
+        let mut h = window("names.osm", 500.0);
+        let on = |a: &App| -> Vec<Option<bool>> {
+            let of = preview(a).newest().unwrap();
+            let layers = of.doc.project.piece.layers.iter();
+            layers.map(|l| named(&l.bands[0])).collect()
+        };
+        assert_eq!(on(h.state()), [None, None, None]);
+        click(&mut h, "Main roads");
+        until(&mut h, "the main road's", |a| {
+            preview(a).settled() && on(a) == [None, None, Some(true)]
+        });
+        let _ = h.get_by_label("1 road named");
+        click(&mut h, "All");
+        until(&mut h, "the streets'", |a| {
+            preview(a).settled() && on(a) == [None, Some(true), Some(true)]
+        });
+        let _ = h.get_by_label_contains("roads named");
+        click(&mut h, "Make the map");
+        click(&mut h, "3 Front, Main roads");
+        testing::drawn(&mut h);
+        let scored = |a: &App| {
+            let (_, _, e) = a.eval.as_ref().unwrap();
+            let on = e.layers.iter().map(|l| l.geom.layer().score.len());
+            on.collect::<Vec<_>>()
+        };
+        let was = scored(h.state());
+        assert!(was[0] == 0 && was[1] > 50 && was[2] > 10, "{was:?}");
+        click(&mut h, "Street names");
+        until(&mut h, "the layer without", |a| scored(a)[2] == 0);
+        assert_eq!(scored(h.state()), [0, was[1], 0]);
+        click(&mut h, "Street names");
+        until(&mut h, "them again", |a| scored(a) == was);
+    }
+
     /// Another setting doesn't read the file again, nor another title draw
-    /// the map again.
+    /// the map again or place the names again.
     #[test]
     fn what_was_read_and_drawn_is_kept() {
         let app = testing::window_with(|a| {
@@ -759,13 +840,21 @@ mod tests {
         let mut atlas = Atlas::default();
         let (_, first) = place.make(&mut atlas).unwrap();
         let drawn = atlas.drawn.clone();
-        let titled = Place {
-            title: "Gridton".to_owned(),
+        let named = Place {
+            names: Which::All,
             ..place.clone()
         };
-        let (doc, second) = titled.make(&mut atlas).unwrap();
+        let (_, second) = named.make(&mut atlas).unwrap();
         assert!(Arc::ptr_eq(&first.osm, &second.osm));
         assert!(atlas.drawn == drawn && drawn.is_some());
+        let names = atlas.names.clone();
+        assert!(names.as_ref().unwrap().1.lines[2].len() > 10);
+        let titled = Place {
+            title: "Gridton".to_owned(),
+            ..named
+        };
+        let (doc, _) = titled.make(&mut atlas).unwrap();
+        assert!(atlas.drawn == drawn && atlas.names == names);
         assert_eq!(doc.project.name, "Street map: Gridton");
         let fewer = Place { layers: 2, ..place };
         let (doc, third) = fewer.make(&mut atlas).unwrap();

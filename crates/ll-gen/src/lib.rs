@@ -27,6 +27,7 @@ pub mod kumiko;
 pub mod label;
 pub mod lace;
 pub mod landscape;
+pub mod lettering;
 mod level;
 pub mod lsystem;
 pub mod maze;

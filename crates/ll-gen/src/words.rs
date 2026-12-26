@@ -207,6 +207,11 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
             Switch,
         ),
         ("imported", "title") => w("Title", "Scored along the bottom of the frame", Name),
+        ("imported", "names") => w(
+            "Street names",
+            "Scored along the roads, in single lines",
+            Switch,
+        ),
 
         ("lace", "motif") => w("Petal shape", "", Name),
         ("lace" | "frame", "petals") => w("Petals", "How many round the middle", Count),

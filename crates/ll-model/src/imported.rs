@@ -6,7 +6,8 @@
 //! The text is the rings in µm, design coordinates (y down), centred like
 //! the piece's outline: `x,y x,y …` per ring, rings separated by `;`. The
 //! rings are read even–odd (the outline solid, a hole in it, an island in
-//! the hole…).
+//! the hole…). The lines of the names along a street map's roads, [`LINES`],
+//! are written the same way, but open unless they end where they begin.
 
 use crate::ids::BandId;
 use crate::project::{Band, ParamKey, ParamValue};
@@ -26,6 +27,15 @@ pub const BRIDGE: &str = "bridge";
 pub const TITLE: &str = "title";
 /// Set (1) when the title follows a round frame; else it runs straight.
 pub const TITLE_ARC: &str = "title_arc";
+
+/// The parameter holding lines to score on the layer: the names of a street
+/// map's roads, in single strokes.
+pub const LINES: &str = "lines";
+/// The switch that scores them.
+pub const NAMES: &str = "names";
+
+/// Places in a row, µm.
+type Places = Vec<(i32, i32)>;
 
 /// An imported band's title, and whether it follows a round frame.
 #[must_use]
@@ -83,10 +93,36 @@ pub fn with_bridge(b: &Band, on: bool) -> Arc<Band> {
     Arc::new(b)
 }
 
-/// A band holding `rings` (µm, y down, centred like the outline).
+/// Whether an imported band has names along its roads, and has them scored;
+/// `None` if there are none.
 #[must_use]
-pub fn band(id: BandId, rings: &[Vec<(i32, i32)>]) -> Arc<Band> {
-    let text = rings
+pub fn named(b: &Band) -> Option<bool> {
+    let on = b.params.get(&ParamKey(NAMES.to_owned()));
+    let has = b.family == FAMILY && b.params.contains_key(&ParamKey(LINES.to_owned()));
+    has.then(|| on != Some(&ParamValue::Bool(false)))
+}
+
+/// The lines of the names an imported band has scored.
+#[must_use]
+pub fn names(b: &Band) -> Option<Vec<Places>> {
+    if named(b) != Some(true) {
+        return None;
+    }
+    read(b, LINES)
+}
+
+/// `b` with names along its roads: their `lines`, µm, placed as the rings are.
+#[must_use]
+pub fn with_names(b: &Band, lines: &[Places]) -> Arc<Band> {
+    let mut b = b.clone();
+    let mut set = |key: &str, value| b.params.insert(ParamKey(key.to_owned()), value);
+    set(LINES, ParamValue::Text(written(lines)));
+    set(NAMES, ParamValue::Bool(true));
+    Arc::new(b)
+}
+
+fn written(places: &[Places]) -> String {
+    places
         .iter()
         .map(|r| {
             r.iter()
@@ -95,9 +131,14 @@ pub fn band(id: BandId, rings: &[Vec<(i32, i32)>]) -> Arc<Band> {
                 .join(" ")
         })
         .collect::<Vec<_>>()
-        .join(";");
+        .join(";")
+}
+
+/// A band holding `rings` (µm, y down, centred like the outline).
+#[must_use]
+pub fn band(id: BandId, rings: &[Places]) -> Arc<Band> {
     let mut params = BTreeMap::new();
-    params.insert(ParamKey(RINGS.to_owned()), ParamValue::Text(text));
+    params.insert(ParamKey(RINGS.to_owned()), ParamValue::Text(written(rings)));
     Arc::new(Band {
         id,
         family: FAMILY.to_owned(),
@@ -109,11 +150,16 @@ pub fn band(id: BandId, rings: &[Vec<(i32, i32)>]) -> Arc<Band> {
 /// The rings an imported band holds, or `None` for another band (or one
 /// whose text doesn't read).
 #[must_use]
-pub fn rings(b: &Band) -> Option<Vec<Vec<(i32, i32)>>> {
+pub fn rings(b: &Band) -> Option<Vec<Places>> {
     if b.family != FAMILY {
         return None;
     }
-    let Some(ParamValue::Text(t)) = b.params.get(&ParamKey(RINGS.to_owned())) else {
+    read(b, RINGS)
+}
+
+/// What [`written`] wrote into the parameter `key`.
+fn read(b: &Band, key: &str) -> Option<Vec<Places>> {
+    let Some(ParamValue::Text(t)) = b.params.get(&ParamKey(key.to_owned())) else {
         return None;
     };
     t.split(';')
@@ -124,7 +170,7 @@ pub fn rings(b: &Band) -> Option<Vec<Vec<(i32, i32)>>> {
                     let (x, y) = p.split_once(',')?;
                     Some((x.parse().ok()?, y.parse().ok()?))
                 })
-                .collect::<Option<Vec<(i32, i32)>>>()
+                .collect::<Option<Places>>()
         })
         .collect()
 }
@@ -153,5 +199,19 @@ mod tests {
             ..(*b).clone()
         };
         assert_eq!(rings(&other), None);
+    }
+
+    #[test]
+    fn names_are_scored_unless_theyre_switched_off() {
+        let b = band(BandId::new(7), &[vec![(0, 0), (9_000, 0), (0, 9_000)]]);
+        assert_eq!((named(&b), names(&b)), (None, None));
+        let lines = vec![vec![(-5, 10), (20, -30)], vec![(1, 2), (3, 4), (1, 2)]];
+        let b = with_names(&b, &lines);
+        assert_eq!((named(&b), names(&b)), (Some(true), Some(lines)));
+        assert_eq!(rings(&b).map(|r| r.len()), Some(1));
+        let mut off = (*b).clone();
+        let switch = ParamKey(NAMES.to_owned());
+        off.params.insert(switch, ParamValue::Bool(false));
+        assert_eq!((named(&off), names(&off)), (Some(false), None));
     }
 }

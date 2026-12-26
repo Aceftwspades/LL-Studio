@@ -332,6 +332,14 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 - **Arc fitting fix (finalize stage 1→2): regenerate any `ll-cli ornament` file made before this change, and don't cut the old one.** The arc fitter checked that each fitted arc passed through the polyline's points, but not what it did *between* them. Where points bunched at the ends of a stretch, it could fit a small arc that bulged outward. On the default ornament this left visible 1–1.5 mm bumps near the petal tips and many arcs 0.02–0.1 mm off. Each arc is now also checked against every edge it replaces: it must stay within 0.02 mm of the edge, or 2 × the 0.01 mm fitting tolerance. The ornament is now 412 segments with 143 arcs, up from 275; the extra segments are short straight lines where an arc wouldn't fit closely enough.
 
 ### Added
+- **A street map can have its streets' names on it (Street names, in the Street map window; `--osm-names main|all` on the command line).**
+  - **Which:** **Main roads** names the motorways and main roads, **All** the streets as well. A map comes without, as before.
+  - **How they look:** capitals in single lines along the middle of the road, as on a printed map. They follow its bends, and along a road that goes up the map they read from below. The laser goes over each letter once: 56 names on a map of an old town take about five minutes.
+  - **How large:** half as high as the road is wide. In 3 mm ply that's 1.9 mm on main roads and 2.5 mm on motorways, and 1.6 mm in the streets, which is as small as it goes. Walnut and oak have wider roads, so their names are larger.
+  - **Where:** each name is there once, where its road is straightest, and clear of the road's edges, of other names and of whatever stands in front; beside a crossing sooner than on it. Two carriageways that have grown into one road have it between them.
+  - **What doesn't fit** is written shorter (St, Ave, Rd, Str.…), or the road's number stands for it. If that doesn't fit either, the road goes without, and the window says so: "56 roads named, 52 too short or winding for their names".
+  - **Letters:** Latin with Europe's accents, Greek and Cyrillic. A name in others is written the way the map has it for people from abroad, if it does.
+  - **Afterwards** each layer has a tick for its **Street names** under Layers. They're saved with the piece, and show in every view, mock-ups and 3D models too.
 - **Real trees stand on a landscape's hills (Trees, under Pattern; `--trees` on the command line).** They were plain triangles.
   - **Firs** is how a landscape comes now: boughs in two to five tiers, the more the taller the tree, and no two alike. They stand close together in groups of up to five.
   - **Forest:** smaller firs all along the ridges, with a clearing round the cabin.

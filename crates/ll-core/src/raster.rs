@@ -94,19 +94,24 @@ impl Raster {
         }
     }
 
-    /// Whether the cell at `p` is on (none is, outside the box).
+    /// Which cell `p` is in, if it's in the box.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "a bitmap index, range-checked"
     )]
-    pub(crate) fn at(&self, p: (f64, f64)) -> bool {
+    fn cell_of(&self, p: (f64, f64)) -> Option<usize> {
         let (cx, cy) = ((p.0 - self.x0) / self.cell, (p.1 - self.y0) / self.cell);
         if cx < 0.0 || cy < 0.0 {
-            return false;
+            return None;
         }
         let (c, r) = (cx as usize, cy as usize);
-        c < self.w && r < self.h && self.on[r * self.w + c]
+        (c < self.w && r < self.h).then_some(r * self.w + c)
+    }
+
+    /// Whether the cell at `p` is on (none is, outside the box).
+    pub(crate) fn at(&self, p: (f64, f64)) -> bool {
+        self.cell_of(p).is_some_and(|k| self.on[k])
     }
 }
 
@@ -125,6 +130,53 @@ impl Near {
         x: 0,
         y: 0,
     };
+}
+
+/// How far the places of a shape lie from its edge.
+pub struct Depth {
+    inside: Raster,
+    near: Vec<Near>,
+}
+
+impl Depth {
+    /// Of what's in every one of `of` and in none of `without`, each the
+    /// rings of some shapes read even–odd, looked at in cells `cell` µm across
+    /// from `least` to `most` (corners, µm), which leaves room round it.
+    #[must_use]
+    pub fn new(
+        (least, most): (Point, Point),
+        cell: i32,
+        of: &[&[Vec<Point>]],
+        without: &[&[Vec<Point>]],
+    ) -> Self {
+        let at = |p: Point| (f64::from(p.x), f64::from(p.y));
+        let (lo, hi) = (at(least), at(most));
+        let frame = (lo.0, lo.1, hi.0, hi.1);
+        let cell = f64::from(cell.max(1));
+        let mut inside = Raster::empty(frame, cell);
+        inside.on.fill(true);
+        for (rings, keep) in
+            (of.iter().map(|r| (r, true))).chain(without.iter().map(|r| (r, false)))
+        {
+            let there = Raster::new(*rings, frame, cell);
+            for (on, there) in inside.on.iter_mut().zip(&there.on) {
+                *on &= *there == keep;
+            }
+        }
+        let near = nearest(inside.w, inside.h, |x, y| !inside.on[y * inside.w + x]);
+        Self { inside, near }
+    }
+
+    /// How far `p` is from the shape's edge, µm, to about half a cell; 0
+    /// outside it.
+    #[must_use]
+    pub fn at(&self, p: (f64, f64)) -> f64 {
+        self.inside.cell_of(p).map_or(0.0, |k| {
+            let d2 = f64::from(self.near[k].d2);
+            // (From the middle of a cell to the edge of another.)
+            (d2.sqrt() - 0.5).max(0.0) * self.inside.cell
+        })
+    }
 }
 
 /// For every cell of a grid `w` × `h` the nearest one that's a `site`
@@ -251,6 +303,36 @@ mod tests {
         assert_eq!(all, ["####.", "#..#.", "#..#.", "####.", "....."]);
         assert!(r.at((50.0, 50.0)) && !r.at((150.0, 250.0)));
         assert!(!r.at((-1.0, 50.0)) && !r.at((50.0, 1e9)));
+    }
+
+    #[test]
+    fn a_places_depth_is_how_far_it_is_from_the_edge() {
+        let square = |x: i32, y: i32, side: i32| {
+            vec![
+                Point::new(x, y),
+                Point::new(x + side, y),
+                Point::new(x + side, y + side),
+                Point::new(x, y + side),
+            ]
+        };
+        // 20 mm across with a hole of 4 mm in its middle, less a corner that
+        // something covers.
+        let shape = [square(0, 0, 20_000), square(8_000, 8_000, 4_000)];
+        let over = [square(-1_000, -1_000, 6_000)];
+        let all = (Point::new(-2_000, -2_000), Point::new(22_000, 22_000));
+        let depth = Depth::new(all, 200, &[&shape], &[&over]);
+        let near = |p: (f64, f64), is: f64| {
+            let d = depth.at(p);
+            assert!((d - is).abs() < 200.0, "{d} µm at {p:?}, not {is}");
+        };
+        near((4_000.0, 10_000.0), 4_000.0);
+        near((18_000.0, 10_000.0), 2_000.0);
+        near((10_000.0, 10_000.0), 0.0);
+        near((3_000.0, 3_000.0), 0.0);
+        // From the covered corner: 1 mm beyond it each way.
+        near((6_000.0, 6_000.0), 1_414.0);
+        near((-1_500.0, 10_000.0), 0.0);
+        assert!(depth.at((1e9, 0.0)) == 0.0 && depth.at((-1e9, 0.0)) == 0.0);
     }
 
     #[test]

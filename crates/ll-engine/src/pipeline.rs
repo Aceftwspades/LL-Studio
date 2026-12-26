@@ -1199,6 +1199,9 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
                 Err(e) => failures.push(e),
             }
         }
+        // The names along a street map's roads.
+        let names = i.bands.iter().filter_map(|b| ll_model::imported::names(b));
+        score.extend(names.flatten().filter_map(|line| stroke(&line, tol(lod))));
         let read = i
             .bands
             .iter()
@@ -1338,10 +1341,21 @@ fn compose(i: &ComposeIn, lod: Lod) -> Result<LayerGeom, EvalError> {
 /// How far engraving keeps from a cut edge, µm.
 const ENGRAVE_CLEAR: i32 = 500;
 
+/// A line to score through `places`, µm: closed where it ends where it begins.
+fn stroke(places: &[(i32, i32)], tol: i32) -> Option<Contour> {
+    let mut at: Vec<Point> = places.iter().map(|&(x, y)| Point::new(x, y)).collect();
+    let closed = at.len() > 3 && at.first() == at.last();
+    if closed {
+        at.pop();
+    }
+    ll_core::finalize::refit(&at, closed, tol.max(10))
+}
+
 /// What can be changed about an imported band: whether its loose pieces are
-/// bridged, and its title where it has one. (Not its rings.)
+/// bridged, and its title and the names along its roads where it has them.
+/// (Not its rings.)
 fn imported_settings(b: &Band) -> Vec<Setting> {
-    use ll_model::imported::{BRIDGE, TITLE, bridged};
+    use ll_model::imported::{BRIDGE, NAMES, TITLE, bridged, named};
     let setting = |key: &str, value| Setting {
         key: ParamKey(key.to_owned()),
         value,
@@ -1350,7 +1364,9 @@ fn imported_settings(b: &Band) -> Vec<Setting> {
     let title = b.params.get(&ParamKey(TITLE.to_owned()));
     let title = title.map(|t| setting(TITLE, t.clone()));
     let bridge = setting(BRIDGE, ParamValue::Bool(bridged(b)));
-    core::iter::once(bridge).chain(title).collect()
+    let names = named(b).map(|on| setting(NAMES, ParamValue::Bool(on)));
+    let all = core::iter::once(bridge).chain(title).chain(names);
+    all.collect()
 }
 
 /// `text` as scored outlines along the bottom of a `frame` µm frame round

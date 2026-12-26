@@ -172,6 +172,8 @@ pub(crate) struct Options {
     pub(crate) map: Option<(String, Vec<String>)>,
     /// `--osm-title TEXT`: scored along the bottom of the map's frame.
     pub(crate) map_title: Option<String>,
+    /// `--osm-names main|all`: the names scored along the map's roads.
+    pub(crate) map_names: ll_engine::streetmap::Names,
     /// Saved offcuts of this material to cut spacers and fence arcs into
     /// (loaded by the caller; empty with `--no-offcuts`).
     pub(crate) offcuts: Vec<ll_model::offcut::Offcut>,
@@ -344,6 +346,7 @@ impl Default for Options {
             import_opts: ll_engine::byo::Opts::default(),
             map: None,
             map_title: None,
+            map_names: ll_engine::streetmap::Names::default(),
             offcuts: Vec::new(),
             no_offcuts: false,
             frame: false,
@@ -611,6 +614,7 @@ fn drawn(o: &Options, wood: Wood) -> Piece {
         p.layers = b.piece.layers;
         p.form = b.piece.form;
         p.next_id = b.piece.next_id;
+        o.map_names.onto(&mut p);
         // A street map's title, scored along the bottom of the front frame.
         if let Some(t) = &o.map_title
             && let Some(front) = p.layers.last_mut()
@@ -1633,12 +1637,13 @@ fn drawing(
 /// The street map from OSM `data` (PLAN M7): its layers into `o.import`,
 /// LL Studio's frame, and the credit. The map's centre is `centre` or the
 /// middle of the data's bounds, its radius `radius` or half the bounds'
-/// shorter side; 2–4 layers.
+/// shorter side; 2–4 layers. `names` have the roads' names on them.
 fn street_map(
     o: &mut Options,
     data: &ll_io::osm::Osm,
     radius: Option<f64>,
     centre: Option<(f64, f64)>,
+    names: ll_engine::streetmap::Which,
 ) -> Result<(), String> {
     let (a, b, c, d) = data.bounds.unwrap_or((0.0, 0.0, 0.0, 0.0));
     let centre = centre.unwrap_or(((a + c) / 2.0, (b + d) / 2.0));
@@ -1669,7 +1674,10 @@ fn street_map(
         grain,
     };
     let made = ll_engine::streetmap::layers(&data.roads, &data.water, &map)?;
+    let names = ll_engine::streetmap::street_names(&data.roads, &data.called, names, &made, &map);
     let mut notes = made.notes;
+    notes.extend(names.note.clone());
+    o.map_names = names;
     if data.broken > 0 {
         notes.push(format!(
             "{} left out: the file doesn't have every point",
@@ -1701,6 +1709,7 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     let mut dpi = None;
     let mut osm: Option<ll_io::osm::Osm> = None;
     let (mut osm_radius, mut osm_centre) = (None::<f64>, None::<(f64, f64)>);
+    let mut osm_names = ll_engine::streetmap::Which::None;
     let mut i = 0;
     while i < args.len() {
         let name = args[i].as_str();
@@ -1801,6 +1810,13 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
                     val.ok_or("--osm-title needs the words, e.g. \"Hackney\"")?
                         .clone(),
                 );
+            }
+            "--osm-names" => {
+                osm_names = match val.map(String::as_str) {
+                    Some("main") => ll_engine::streetmap::Which::Main,
+                    Some("all") => ll_engine::streetmap::Which::All,
+                    _ => return Err("--osm-names is main (the main roads') or all".to_owned()),
+                };
             }
             "--osm-radius" => {
                 osm_radius = Some(
@@ -2525,14 +2541,18 @@ pub(crate) fn parse(args: &[String]) -> Result<(Options, String), String> {
     if o.import.is_none() && osm.is_none() && bridged {
         return Err("--bridge goes with --import or --osm".to_owned());
     }
-    if osm.is_none() && (osm_radius.is_some() || osm_centre.is_some() || o.map_title.is_some()) {
-        return Err("--osm-radius, --osm-centre and --osm-title go with --osm".to_owned());
+    let named = osm_names != ll_engine::streetmap::Which::None;
+    let placed = osm_radius.is_some() || osm_centre.is_some();
+    if osm.is_none() && (placed || o.map_title.is_some() || named) {
+        return Err(
+            "--osm-radius, --osm-centre, --osm-title and --osm-names go with --osm".to_owned(),
+        );
     }
     if let Some(data) = osm {
         if o.import.is_some() {
             return Err("--osm and --import each bring their own layers: give one".to_owned());
         }
-        street_map(&mut o, &data, osm_radius, osm_centre)?;
+        street_map(&mut o, &data, osm_radius, osm_centre, osm_names)?;
     }
     if o.import.is_some() && o.map.is_none() && (svg.is_some() || o.rect.is_some()) {
         return Err(
@@ -4413,7 +4433,7 @@ mod tests {
         ways.push((a, b, "motorway"));
         ways.push((1, 2, "footway"));
         for (k, (a, b, h)) in ways.iter().enumerate() {
-            xml.push_str(&format!("<way id=\"{}\"><nd ref=\"{a}\"/><nd ref=\"{b}\"/><tag k=\"highway\" v=\"{h}\"/></way>\n", 1_000 + k));
+            xml.push_str(&format!("<way id=\"{}\"><nd ref=\"{a}\"/><nd ref=\"{b}\"/><tag k=\"highway\" v=\"{h}\"/><tag k=\"name\" v=\"{h} {k}\"/></way>\n", 1_000 + k));
         }
         // A river winding right across, between the streets.
         let river: Vec<u32> = (0..19)
@@ -4504,7 +4524,8 @@ mod tests {
         };
         assert_eq!(bridge(&[]), ll_engine::byo::Bridge::Back);
         assert_eq!(bridge(&["--bridge"]), ll_engine::byo::Bridge::All);
-        // A title scored on the frame still exports cleanly.
+        // A title scored on the frame and the names along the roads still
+        // export cleanly.
         let (titled, _) = parse(&args(&[
             "--osm",
             &path,
@@ -4516,18 +4537,22 @@ mod tests {
             "3",
             "--osm-title",
             "Testville",
+            "--osm-names",
+            "all",
         ]))
         .unwrap();
+        let named = piece(&titled).layers;
+        let named = named.iter().map(|l| ll_model::imported::named(&l.bands[0]));
+        assert_eq!(named.collect::<Vec<_>>(), [None, Some(true), Some(true)]);
         let out = run(&titled).unwrap();
-        assert!(
-            out.report
-                .iter()
-                .all(|l| !l.starts_with("error") && !l.starts_with("warning")),
-            "{:?}",
-            out.report
-        );
+        let clean = |l: &String| !l.starts_with("error") && !l.starts_with("warning");
+        assert!(out.report.iter().all(clean), "{:?}", out.report);
+        let told = out.report.iter().any(|l| l.contains(" roads named"));
+        assert!(told, "{:?}", out.report);
         // Bad flags: a radius without a map, a centre out of range.
         assert!(parse(&args(&["--osm-title", "X"])).is_err());
+        assert!(parse(&args(&["--osm-names", "all"])).is_err());
+        assert!(parse(&args(&["--osm", &path, "--osm-names", "some"])).is_err());
         assert!(parse(&args(&["--osm", &path, "--replace-frame"])).is_err());
         assert!(parse(&args(&["--osm-radius", "500"])).is_err());
         assert!(parse(&args(&["--osm", &path, "--osm-centre", "95,0"])).is_err());

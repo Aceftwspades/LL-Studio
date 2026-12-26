@@ -11,6 +11,9 @@
 //!   narrow_gauge`) are a class of their own. Tunnels are left out, and so
 //!   are paved areas (`area=yes`), whose outlines are no roads: the ones
 //!   that cross them are mapped as lines.
+//! - **What they're called** ([`Called`]): `name`, then `int_name` and
+//!   `name:en`, and the first of the numbers in `ref`. A slip road
+//!   (`_link`) has none of its own.
 //! - **Water:** closed ways tagged as water ([`is_water`]), multipolygon
 //!   relations so tagged with the islands in them (their member ways joined
 //!   end to end), and rivers and canals mapped as lines
@@ -24,7 +27,7 @@
 //!   which side is wet (`ll_engine::shore`).
 //! - Every point is (latitude, longitude) in degrees, as in the file.
 
-use ll_model::geo::{Line, Road, Shore, Water};
+use ll_model::geo::{Called, Line, Road, Shore, Water};
 use roxmltree::Document;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,6 +51,8 @@ fn road_of(highway: &str) -> Option<Road> {
 pub struct Osm {
     /// Roads, by class.
     pub roads: Vec<(Road, Line)>,
+    /// What each of the roads is called, in the same order.
+    pub called: Vec<Called>,
     /// Its water.
     pub water: Water,
     /// The file's bounds (min lat, min lon, max lat, max lon), if it gives
@@ -176,6 +181,30 @@ fn tags_of<'a>(n: &roxmltree::Node<'a, '_>) -> BTreeMap<&'a str, &'a str> {
         .collect()
 }
 
+/// What a road tagged so is called.
+fn called(tags: &BTreeMap<&str, &str>) -> Called {
+    if tags.get("highway").is_some_and(|h| h.ends_with("_link")) {
+        return Called::default();
+    }
+    let said = |key: &str| {
+        let words = tags.get(key)?.split(';').next()?.trim();
+        (!words.is_empty()).then(|| words.to_owned())
+    };
+    let mut names: Vec<String> = Vec::new();
+    for name in ["name", "int_name", "name:en"]
+        .iter()
+        .filter_map(|k| said(k))
+    {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    Called {
+        names,
+        number: said("ref"),
+    }
+}
+
 /// The roads and water in OSM XML `text`.
 ///
 /// # Errors
@@ -280,6 +309,7 @@ pub fn read(text: &str) -> Result<Osm, OsmError> {
         }
         if let Some(c) = road {
             out.roads.push((c, pts));
+            out.called.push(called(&tags));
         } else {
             out.water.rivers.push(pts);
         }
@@ -361,6 +391,55 @@ mod tests {
         assert_eq!(o.bounds, Some((51.50, -0.13, 51.51, -0.12)));
         assert!(read("<svg/>").is_err());
         assert_eq!(read(r#"<osm version="0.6"/>"#), Err(OsmError::NoRoads));
+    }
+
+    #[test]
+    fn roads_are_called_what_their_tags_say() {
+        let road = |k: u32, class: &str, more: &[(&str, &str)]| {
+            way(k, &[k, k + 1], &[&[("highway", class)], more].concat())
+        };
+        let ways = [
+            road(
+                10,
+                "primary",
+                &[("name", "High Street"), ("ref", "A 10;A 1010")],
+            ),
+            road(12, "residential", &[]),
+            road(
+                14,
+                "tertiary",
+                &[
+                    ("name", "Οδός Ερμού"),
+                    ("int_name", "Ermou"),
+                    ("name:en", "Ermou"),
+                ],
+            ),
+            road(16, "motorway", &[("name", " "), ("ref", "M25")]),
+            road(
+                18,
+                "primary_link",
+                &[("name", "High Street"), ("ref", "A 10")],
+            ),
+        ];
+        let row: String = (10..=20)
+            .map(|k| format!(r#"<node id="{k}" lat="{k}" lon="0"/>"#))
+            .collect();
+        let osm = read(&format!("<osm>{row}{}</osm>", ways.concat()));
+        let osm = osm.unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(osm.called.len(), osm.roads.len());
+        let called = |names: &[&str], number: Option<&str>| Called {
+            names: names.iter().map(|n| (*n).to_owned()).collect(),
+            number: number.map(str::to_owned),
+        };
+        // (A slip road is part of another's junction, not that road.)
+        let all = [
+            called(&["High Street"], Some("A 10")),
+            called(&[], None),
+            called(&["Οδός Ερμού", "Ermou"], None),
+            called(&[], Some("M25")),
+            called(&[], None),
+        ];
+        assert_eq!(osm.called, all);
     }
 
     /// How many points each line of each area has.

@@ -324,3 +324,12 @@ says why it matters and what to report. Remove an item once it's answered.
     with four layers takes one sheet). If you cut one, look at the trunks and at
     the tips of the firs: whether anything charred away or broke when you
     lifted it off the bed.
+42. **Street names (M7).** Make a street map of a place you know with Street
+    names on All: 260 mm, reaching about 500 m. Look at it close up: whether
+    the names stand where you'd look for them, whether a road is missing its
+    name that you'd want there, and whether any reads the wrong way up to you.
+    Then cut the layer with the most names. Say whether you can read the
+    streets' (1.6 mm capitals in ply) from where the piece would hang, and
+    whether the lines fill the letters in; if they do, score them faster and
+    tell me at which speed they came out clean. And say what a new map should
+    start with: no names, the main roads', or all.

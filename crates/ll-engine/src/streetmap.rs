@@ -51,6 +51,9 @@ use ll_core::ops::{Bool, OpError, Shape, boolean, even_odd, offset, total_area2}
 use ll_model::geo::{Line, Road, Water};
 use ll_model::words::count;
 
+mod names;
+pub use names::{Names, Stroke, Which, street_names};
+
 /// Roads are simplified to this on the piece, µm.
 pub const SIMPLIFY: f64 = 200.0;
 
@@ -1143,7 +1146,7 @@ mod tests {
         (lat0 + y / 110_574.0, lon0 + x / east)
     }
 
-    fn line(places: &[P]) -> Line {
+    pub(super) fn line(places: &[P]) -> Line {
         places.iter().copied().map(at).collect()
     }
 
@@ -1172,7 +1175,7 @@ mod tests {
     }
 
     /// A round map 200 mm across that reaches 600 m each way: 1 mm is 7.3 m.
-    fn map() -> Map {
+    pub(super) fn map() -> Map {
         Map {
             w: 200_000,
             h: 0,
@@ -1226,7 +1229,7 @@ mod tests {
         assert!(sketch(&roads, &Map { w: 30_000, ..map() }).is_empty());
     }
 
-    fn drawn(roads: &[(Road, Line)], water: &Water, map: &Map) -> Drawn {
+    pub(super) fn drawn(roads: &[(Road, Line)], water: &Water, map: &Map) -> Drawn {
         layers(roads, water, map).unwrap_or_else(|e| unreachable!("{e}"))
     }
 

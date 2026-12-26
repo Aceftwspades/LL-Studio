@@ -21,6 +21,16 @@ pub enum Road {
     Service,
 }
 
+/// What a road is called, as its map has it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Called {
+    /// Its names: the one on its signs first, then those for people who read
+    /// another alphabet.
+    pub names: Vec<String>,
+    /// Its number, such as "A 99" or "M25".
+    pub number: Option<String>,
+}
+
 /// A place's water.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Water {
