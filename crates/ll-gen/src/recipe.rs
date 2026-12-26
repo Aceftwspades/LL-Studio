@@ -1209,28 +1209,23 @@ pub(crate) fn isohedral(layers: u32, d: i32, wood: Wood, pick: Chosen<'_>) -> Ve
 }
 
 /// An **art deco sunburst stack** ([`crate::deco`]), 2–9 layers deep: a
-/// plain backer, then sunbursts, more rays toward the back and fewer, wider
-/// ones in front, the sun growing and the tier ring moving out toward the
-/// front, each turned half a ray.
+/// plain backer, then one sunburst for all the layers, each a step inside the
+/// one in front, the long rays' zigzags farther back.
 pub(crate) fn deco(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
     stack(n, |i| {
         if i == 0 {
             return ("deco", vec![rim(), ("rays", int(0))], 0);
         }
-        let rays = i64::from(pick.number(&choice::RAYS)) + 2 * i64::from(n - 1 - i);
-        let grown = |c: &Choice| f64::from(pick.number(c)) + 160.0 * up(i, n);
-        #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
-        let (sun, tier) = (
-            grown(&choice::SUN).round() as i64,
-            grown(&choice::TIER).round() as i64,
-        );
         let s = vec![
             rim(),
-            ("rays", int(rays)),
-            ("sun", int(sun)),
-            ("tier", int(tier)),
-            ("turn", int(i64::from(i) * 90_000 / rays)),
+            ("rays", int(pick.number(&choice::RAYS))),
+            ("sun", int(pick.number(&choice::SUN))),
+            ("tier", int(pick.number(&choice::TIER))),
+            // A long ray straight up.
+            ("turn", int(-90_000)),
+            ("level", int(i)),
+            ("levels", int(n - 1)),
             wall(wood),
         ];
         ("deco", s, 0)
@@ -1238,25 +1233,22 @@ pub(crate) fn deco(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> 
 }
 
 /// A **rose window stack** ([`crate::tracery`]), 2–9 layers deep: a plain
-/// backer, then Gothic rose windows, fine at the back (more lancets, a
-/// smaller central oculus) and coarse in front, each turned half a lancet.
+/// backer, then one Gothic rose window for all the layers, its bold lights in
+/// front and the tracery that divides them set back inside.
 pub(crate) fn tracery(layers: u32, wood: Wood, pick: Chosen<'_>) -> Vec<LayerPlan> {
     let n = layers.clamp(2, 9);
     stack(n, |i| {
         if i == 0 {
             return ("tracery", vec![rim(), ("lancets", int(0))], 0);
         }
-        // Two more for each layer behind the front.
-        let lancets = i64::from(pick.number(&choice::LIGHTS)) + 2 * i64::from(n - 1 - i);
-        let centre =
-            f64::from(pick.number(&choice::OCULUS)) + 140.0 * f64::from(i) / f64::from(n - 1);
-        #[expect(clippy::cast_possible_truncation, reason = "thousandths")]
-        let centre = centre.round() as i64;
         let mut s = vec![
             rim(),
-            ("lancets", int(lancets)),
-            ("centre", int(centre)),
-            ("turn", int(i64::from(i) * 180_000 / lancets)),
+            ("lancets", int(pick.number(&choice::LIGHTS))),
+            ("centre", int(pick.number(&choice::OCULUS))),
+            // A lancet straight up.
+            ("turn", int(-90_000)),
+            ("level", int(i)),
+            ("levels", int(n - 1)),
             wall(wood),
         ];
         if !pick.is_own(&choice::FOILS) {
@@ -1651,7 +1643,7 @@ fn let_light_through(piece: &mut Piece) {
         for band in &mut Arc::make_mut(layer).bands {
             let shares = matches!(
                 &*band.family,
-                "regionfill" | "multigrid" | "isohedral" | "hyperbolic"
+                "regionfill" | "multigrid" | "isohedral" | "hyperbolic" | "deco" | "tracery"
             );
             if shares && band.params.contains_key(&key("levels")) {
                 Arc::make_mut(band).params.insert(key("lit"), int(1));

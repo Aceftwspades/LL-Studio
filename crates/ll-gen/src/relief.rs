@@ -25,6 +25,11 @@ pub struct Place {
 }
 
 impl Place {
+    /// The front one's, among the same layers.
+    pub(crate) fn front(self) -> Self {
+        Self { behind: 0, ..self }
+    }
+
     /// How far the walls of a tile that's open on `deep` layers come in on
     /// this one, a `step` on each, µm; none where it's closed here.
     pub(crate) fn come_in(self, deep: u32, step: f64) -> Option<f64> {
@@ -42,7 +47,7 @@ impl Place {
 
 /// How wide the ledge round a tile's opening is where light comes through
 /// it, µm.
-const LEDGE: f64 = 2_600.0;
+pub(crate) const LEDGE: f64 = 2_600.0;
 
 /// How far a floor's edge is from its middle at the least, µm.
 const FLOOR: f64 = 2_600.0;
@@ -107,12 +112,12 @@ pub(crate) fn sink(kin: Vec<Kin>, of: u32, seed: u64) -> Vec<Sunk> {
         .map(|k| {
             #[expect(clippy::cast_precision_loss, reason = "µm² of a piece")]
             let whole = total_area2(&k.shapes) as f64 / 2.0;
-            Part {
-                shows: (1..=of)
+            Part::by_layer(
+                (1..=of)
                     .map(|deep| floors(k.room, deep, of, whole))
                     .collect(),
-                beside: k.beside.iter().copied().collect(),
-            }
+                k.beside.iter().copied().collect(),
+            )
         })
         .collect();
     let dealt = deal(&parts, seed);

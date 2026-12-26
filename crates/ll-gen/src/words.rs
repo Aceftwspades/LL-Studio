@@ -302,10 +302,20 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
             "That share their tiles, each going down to a layer of its own (0: this one has a pattern of its own)",
             Count,
         ),
-        ("multigrid" | "isohedral" | "hyperbolic", "level") => w(
-            "This layer's place",
-            "Among them: 1 is the one at the back",
+        ("deco" | "tracery", "levels") => w(
+            "Layers in step",
+            "That share one figure, each set back inside the one in front (0: this one has a figure of its own)",
             Count,
+        ),
+        ("deco" | "tracery" | "multigrid" | "isohedral" | "hyperbolic", "level") => w(
+            "Its place",
+            "This layer's among them: 1 is the one at the back",
+            Count,
+        ),
+        ("deco" | "tracery", "lit") => w(
+            "Let light through",
+            "Through the floor of every opening, but for a ledge round it",
+            Switch,
         ),
         ("multigrid" | "isohedral" | "hyperbolic", "lit") => w(
             "Let light through",
@@ -352,8 +362,8 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
             Percent,
         ),
         ("topo", "level") => w(
-            "This layer's step",
-            "1 is the lowest (0: a plain layer)",
+            "Its step",
+            "This layer's: 1 is the lowest (0: a plain layer)",
             Count,
         ),
 
@@ -431,8 +441,8 @@ pub fn setting(family: &str, key: &str) -> Option<Words> {
             Count,
         ),
         ("regionfill", "level") => w(
-            "This layer's place",
-            "Among them: 1 is the one at the back",
+            "Its place",
+            "This layer's among them: 1 is the one at the back",
             Count,
         ),
         ("regionfill", "lit") => w(

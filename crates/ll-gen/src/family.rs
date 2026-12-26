@@ -1642,6 +1642,7 @@ fn drawn(
                 bar: p.len("bar", (wall * 7 / 5).max(3_500), (wall, 30_000))?,
                 turn: p.int("turn", 0, (-360_000, 360_000))?,
                 wall,
+                place: p.place()?,
             };
             Ok(BandHoles {
                 shapes: crate::deco::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)
@@ -1665,6 +1666,7 @@ fn drawn(
                 bar: p.len("bar", (wall * 8 / 5).max(4_000), (wall, 30_000))?,
                 turn: p.int("turn", 0, (-360_000, 360_000))?,
                 wall,
+                place: p.place()?,
             };
             Ok(BandHoles {
                 shapes: crate::tracery::holes(&spec, ctx.min_gap, &ctx.grain, ctx.tol)

@@ -821,9 +821,9 @@ pub(crate) const KNOT_WINDOW: Choice = Choice::number(
 pub(crate) const LIGHTS: Choice = Choice::number(
     "windows",
     "Windows",
-    "Long lights round the front layer: two more on each layer behind it",
+    "Long lights round the middle one",
     Unit::Count,
-    span(6, (3, 16), (5, 12, 1)),
+    span(8, (3, 16), (6, 12, 1)),
 );
 pub(crate) const FOILS: Choice = Choice::number(
     "lobes",
@@ -835,32 +835,32 @@ pub(crate) const FOILS: Choice = Choice::number(
 pub(crate) const OCULUS: Choice = Choice::number(
     "centre",
     "Centre",
-    "The middle window's share of the radius on the deepest layer. It grows toward the front",
+    "The middle window's share of the radius",
     Unit::Percent,
-    span(180, (100, 400), (120, 320, 40)),
+    span(300, (100, 500), (180, 420, 40)),
 );
 
 // Art deco sunbursts.
 pub(crate) const RAYS: Choice = Choice::number(
     "rays",
     "Rays",
-    "Pairs of a long and a short one on the front layer: two more on each layer behind it",
+    "Pairs of a long and a short one",
     Unit::Count,
-    span(6, (3, 16), (5, 11, 1)),
+    span(8, (4, 24), (6, 14, 1)),
 );
 pub(crate) const SUN: Choice = Choice::number(
     "sun",
     "Sun",
-    "Its share of the radius on the deepest layer. It grows toward the front",
+    "Its share of the radius",
     Unit::Percent,
-    span(140, (80, 350), (100, 300, 40)),
+    span(220, (80, 450), (140, 380, 40)),
 );
 pub(crate) const TIER: Choice = Choice::number(
     "tier",
     "Ring",
-    "How far out it sits on the deepest layer. It moves out toward the front",
+    "How far out the points of the short rays reach",
     Unit::Percent,
-    span(520, (350, 700), (420, 660, 60)),
+    span(560, (350, 800), (440, 680, 60)),
 );
 
 // Topographic reliefs.

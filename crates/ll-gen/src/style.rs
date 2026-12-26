@@ -344,12 +344,16 @@ impl Style {
     }
 
     /// Whether its layers are one pattern together, so that all of them have
-    /// to be drawn for the same wood: a moiré's gratings are a hair apart,
-    /// and a kumiko lattice runs on from layer to layer. In every other
-    /// style a layer drawn for another wood fits among the rest.
+    /// to be drawn for the same wood: a moiré's gratings are a hair apart, a
+    /// kumiko lattice runs on from layer to layer, and a rose window's or a
+    /// sunburst's openings are set back step by step. In every other style a
+    /// layer drawn for another wood fits among the rest.
     #[must_use]
     pub const fn in_step(self) -> bool {
-        matches!(self, Style::Moire | Style::Kumiko)
+        matches!(
+            self,
+            Style::Moire | Style::Kumiko | Style::Tracery | Style::Deco
+        )
     }
 }
 

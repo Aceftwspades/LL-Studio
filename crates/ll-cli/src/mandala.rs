@@ -438,11 +438,14 @@ pub(crate) fn piece(o: &Options) -> Piece {
     let Ok(stock) = stock(o, p.layers.len()) else {
         return p;
     };
-    let in_step = if o.moire.is_some() {
-        Style::Moire.in_step()
-    } else {
-        o.kumiko.is_some() && Style::Kumiko.in_step()
-    };
+    let in_step = [
+        (o.moire.is_some(), Style::Moire),
+        (o.kumiko.is_some(), Style::Kumiko),
+        (o.tracery, Style::Tracery),
+        (o.deco, Style::Deco),
+    ]
+    .iter()
+    .any(|(on, style)| *on && style.in_step());
     stock.made(own, p, in_step, |wood| Some(drawn(o, wood)))
 }
 
@@ -5050,21 +5053,35 @@ mod tests {
         }
     }
 
-    /// A moiré's gratings only make their bands when they're drawn alike.
+    /// A moiré's gratings only make their bands when they're drawn alike, and
+    /// a rose window's tracery only fits its lights.
     #[test]
     fn layers_in_step_are_drawn_for_the_strictest_wood() {
-        let mixed = Options {
-            moire: Some(ll_gen::moire::Form::Lines),
+        let plain = Options {
             layers: 3,
-            layer_materials: vec![(0, "walnut-3mm-20w".to_owned())],
             ..Options::default()
         };
-        let mut walnut = Options {
-            layer_materials: Vec::new(),
-            ..mixed.clone()
+        let moire = Options {
+            moire: Some(ll_gen::moire::Form::Lines),
+            ..plain.clone()
         };
-        walnut.rules.material = "walnut-3mm-20w".to_owned();
-        assert_eq!(piece(&mixed).layers, piece(&walnut).layers);
+        let tracery = Options {
+            tracery: true,
+            ..plain.clone()
+        };
+        let deco = Options {
+            deco: true,
+            ..plain
+        };
+        for one in [moire, tracery, deco] {
+            let mixed = Options {
+                layer_materials: vec![(0, "walnut-3mm-20w".to_owned())],
+                ..one.clone()
+            };
+            let mut walnut = one;
+            walnut.rules.material = "walnut-3mm-20w".to_owned();
+            assert_eq!(piece(&mixed).layers, piece(&walnut).layers);
+        }
     }
 
     #[test]

@@ -290,11 +290,13 @@ says why it matters and what to report. Remove an item once it's answered.
     does now or the other way round, and about how long it takes until the
     map is back in wood after you stop. Try the largest `.osm` file you have,
     too.
-39. **Six styles drawn anew (M12).** Make a New piece in each of
-    Quasicrystal, Region fills, Bokeh, Isohedral tiling, Hyperbolic tiling and
-    Landscape, 260 mm with five layers, and look at it in the Stack, in 3D and
-    with Backlit on. Say whether you can tell every layer from the next, and
-    which of the six you'd cut. Under Pattern, try Points on the quasicrystal
+39. **Eight styles drawn anew (M12).** Make a New piece in each of Rose
+    window, Art deco sunburst, Quasicrystal, Region fills, Bokeh, Isohedral
+    tiling, Hyperbolic tiling and Landscape, 260 mm with five layers, and look
+    at it in the Stack, in 3D and with Backlit on. Say whether you can tell
+    every layer from the next, and which of the eight you'd cut. Under
+    Pattern, try Windows on the rose window (5 to 12) and say from how many
+    on you like it best, Rays on the sunburst, Points on the quasicrystal
     (8 to 16), Symmetry on the isohedral tiling, In the middle on the
     hyperbolic one, and Roll on the others. On a landscape of seven layers, say
     whether the hills, the sun and the birds stand well. If you cut one,

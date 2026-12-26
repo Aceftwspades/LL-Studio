@@ -11,18 +11,41 @@ use ll_model::rng::Rng;
 /// A part to be dealt out.
 #[derive(Clone, Debug)]
 pub(crate) struct Part {
-    /// How much each layer shows of it, by the layer it's on: its own shows
-    /// it, those in front a step round it. Nothing at all where it can't be
-    /// on that one.
-    pub(crate) shows: Vec<Vec<f64>>,
+    /// The ways to deal it out.
+    pub(crate) ways: Vec<Way>,
     /// The parts beside it.
     pub(crate) beside: Vec<usize>,
 }
 
+/// One way to deal a part out.
+#[derive(Clone, Debug)]
+pub(crate) struct Way {
+    /// The layer it's on.
+    pub(crate) on: usize,
+    /// How much each layer shows of it then: its own shows it, those in front
+    /// a step round it. Nothing at all where it can't be on that one.
+    pub(crate) shows: Vec<f64>,
+    /// How much worse it looks than its best way, in terms of [`lack`].
+    pub(crate) worse: f64,
+}
+
 impl Part {
-    /// Whether it can be on layer `l`.
-    fn fits(&self, l: usize) -> bool {
-        self.shows.get(l).is_some_and(|s| !s.is_empty())
+    /// A part that can be on each layer in one way, by what they show of it.
+    pub(crate) fn by_layer(shows: Vec<Vec<f64>>, beside: Vec<usize>) -> Self {
+        let way = |(on, shows)| Way {
+            on,
+            shows,
+            worse: 0.0,
+        };
+        Self {
+            ways: shows.into_iter().enumerate().map(way).collect(),
+            beside,
+        }
+    }
+
+    /// Whether it can be dealt out by way `w`.
+    fn fits(&self, w: usize) -> bool {
+        self.ways.get(w).is_some_and(|w| !w.shows.is_empty())
     }
 }
 
@@ -36,8 +59,8 @@ const NEARLY: f64 = 0.15;
 /// How many rounds of moves and swaps a draw is bettered for at most.
 const ROUNDS: u32 = 40;
 
-/// Which layer each part is on, by the roll of `seed`; `None` for one that
-/// can be on none.
+/// Which of its ways each part is dealt out by, by the roll of `seed`; `None`
+/// for one that can be on no layer.
 pub(crate) fn deal(parts: &[Part], seed: u64) -> Vec<Option<usize>> {
     let mut rng = Rng::new(seed);
     let mut one_of = |n: usize| {
@@ -49,7 +72,7 @@ pub(crate) fn deal(parts: &[Part], seed: u64) -> Vec<Option<usize>> {
         let mut on: Vec<Option<usize>> = parts
             .iter()
             .map(|p| {
-                let can: Vec<usize> = (0..p.shows.len()).filter(|&l| p.fits(l)).collect();
+                let can: Vec<usize> = (0..p.ways.len()).filter(|&w| p.fits(w)).collect();
                 can.get(one_of(can.len())).copied()
             })
             .collect();
@@ -72,9 +95,9 @@ fn better(parts: &[Part], on: &mut [Option<usize>]) -> f64 {
             if on[a].is_none() {
                 continue;
             }
-            for l in 0..parts[a].shows.len() {
-                if parts[a].fits(l) && on[a] != Some(l) {
-                    let back = on[a].replace(l);
+            for w in 0..parts[a].ways.len() {
+                if parts[a].fits(w) && on[a] != Some(w) {
+                    let back = on[a].replace(w);
                     let then = score(parts, on);
                     if then > now + 1e-9 {
                         now = then;
@@ -106,24 +129,27 @@ fn better(parts: &[Part], on: &mut [Option<usize>]) -> f64 {
     now
 }
 
-/// The higher the better: worse the less a layer has to show ([`lack`]), and
-/// worse for every two parts side by side on one layer.
+/// The higher the better: worse the less a layer has to show ([`lack`]), worse
+/// for every two parts side by side on one layer, and by what each part's way
+/// costs.
 fn score(parts: &[Part], on: &[Option<usize>]) -> f64 {
     let mut shows: Vec<f64> = Vec::new();
     let mut together = 0_u32;
-    for (p, l) in parts.iter().zip(on) {
-        let Some(l) = *l else { continue };
-        let own = p.shows.get(l).map(Vec::as_slice).unwrap_or_default();
-        shows.resize(shows.len().max(own.len()), 0.0);
-        for (all, one) in shows.iter_mut().zip(own) {
+    let mut worse = 0.0;
+    let way = |k: usize| parts.get(k)?.ways.get((*on.get(k)?)?);
+    for (k, p) in parts.iter().enumerate() {
+        let Some(own) = way(k) else { continue };
+        shows.resize(shows.len().max(own.shows.len()), 0.0);
+        for (all, one) in shows.iter_mut().zip(&own.shows) {
             *all += one;
         }
+        worse += own.worse;
         for &b in &p.beside {
-            together += u32::from(on.get(b).is_some_and(|m| *m == Some(l)));
+            together += u32::from(way(b).is_some_and(|w| w.on == own.on));
         }
     }
     // Each pair is met from both sides.
-    -lack(&shows) - 0.1 * f64::from(together)
+    -lack(&shows) - 0.1 * f64::from(together) - worse
 }
 
 /// How far the layers that show `shows`, front to back, are from each showing
@@ -165,13 +191,11 @@ mod tests {
                     shows[l] = left;
                     shows
                 };
-                Part {
-                    shows: (0..layers).map(on).collect(),
-                    beside: [k.checked_sub(1), (k + 1 < n).then_some(k + 1)]
-                        .into_iter()
-                        .flatten()
-                        .collect(),
-                }
+                let near = [k.checked_sub(1), (k + 1 < n).then_some(k + 1)];
+                Part::by_layer(
+                    (0..layers).map(on).collect(),
+                    near.into_iter().flatten().collect(),
+                )
             })
             .collect()
     }
@@ -183,7 +207,7 @@ mod tests {
             let on = deal(&parts, 7);
             let mut shows = vec![0.0; layers];
             for (p, l) in parts.iter().zip(&on) {
-                for (all, one) in shows.iter_mut().zip(&p.shows[l.unwrap()]) {
+                for (all, one) in shows.iter_mut().zip(&p.ways[l.unwrap()].shows) {
                     *all += one;
                 }
             }
@@ -204,8 +228,12 @@ mod tests {
     #[test]
     fn a_part_is_only_where_it_can_be() {
         let mut parts = row(6, 3);
-        parts[2].shows = vec![vec![500.0, 0.0, 0.0], Vec::new(), Vec::new()];
-        parts[4].shows = vec![Vec::new(); 3];
+        parts[2].ways[0].shows = vec![500.0, 0.0, 0.0];
+        for (part, from) in [(2, 1), (4, 0)] {
+            for way in &mut parts[part].ways[from..] {
+                way.shows.clear();
+            }
+        }
         for seed in 0..20 {
             let on = deal(&parts, seed);
             assert_eq!((on[2], on[4]), (Some(0), None), "{seed}");

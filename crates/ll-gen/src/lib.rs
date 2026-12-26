@@ -34,6 +34,7 @@ pub mod multigrid;
 mod nearby;
 pub mod nest;
 pub mod opart;
+mod orders;
 pub mod outline;
 pub mod packing;
 pub mod penrose;

@@ -13,7 +13,7 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
 
 ## [Unreleased]
 ### Cut output
-- **Six styles have new patterns (bokeh, region fills, quasicrystals, landscapes, and isohedral and hyperbolic tilings; `--style bokeh`, `regionfill`, `quasicrystal`, `landscape`, `isohedral` and `hyperbolic`; no stage bump): don't mix layers of an old piece in one of these styles with new ones.** What's new, and why, is under Changed.
+- **Eight styles have new patterns (rose windows, Art deco sunbursts, bokeh, region fills, quasicrystals, landscapes, and isohedral and hyperbolic tilings; `--style tracery`, `deco`, `bokeh`, `regionfill`, `quasicrystal`, `landscape`, `isohedral` and `hyperbolic`; no stage bump): don't mix layers of an old piece in one of these styles with new ones.** What's new, and why, is under Changed.
   - **A saved project** keeps the pattern it was made with, and is cut as before. It gets the new one when you change something under Design, or choose Shuffle or a variation. So if you've cut some of its layers, export the others before you do.
   - **`ll-cli mandala`** draws the new one straight away. If you've cut part of a piece from there, finish it with the files you have, or cut it all again.
   - **Checked:** 492 pieces as the last version made them, in every style, round, as rectangles, backlit and in shapes of one's own, are cut line for line as they were, but for the one layer the next entry is about.
@@ -1014,7 +1014,9 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - **Listing:** `ll-cli profiles` marks your profiles with `*`. A file it can't use is listed with the reason and skipped, never fatal: broken text, an id that doesn't match the file name, or one saved by a newer LL Studio.
 
 ### Changed
-- **You see every layer of six styles that hid some of theirs (bokeh, region fills, quasicrystals, landscapes, and isohedral and hyperbolic tilings).** Each layer had a pattern of its own, laid over the others by chance, so the wood of the front ones hid much of what was behind: with five layers or more, one or two were often cut for hardly anything. Now the layers of a piece are made for each other.
+- **You see every layer of eight styles that hid some of theirs (rose windows, Art deco sunbursts, bokeh, region fills, quasicrystals, landscapes, and isohedral and hyperbolic tilings).** Each layer had a pattern of its own, laid over the others by chance, so the wood of the front ones hid much of what was behind: with five layers or more, one or two were often cut for hardly anything. Now the layers of a piece are made for each other.
+  - **Rose windows** are one Gothic window, set back layer by layer like a cathedral's doorway. In front are the bold lights: a round one in the middle, long pointed ones round it, and a round one between each two of their heads. Every layer behind comes in a step, and the tracery stands farther back: two narrower lights side by side with a round one above them and openings in the corners, then the same again inside those where there's room, and foils in the round ones. With few windows, up to seven at 260 mm, each has one large foil. It used to be another window on every layer, with more lights the deeper it was. **Windows**, **Centre** and **Centre lobes** hold for all of it now, and it points straight up.
+  - **Art deco sunbursts** are one sunburst, set back the same way. The long rays are whole in front and get their zigzags farther back; the short ones have theirs from the front. **Rays**, **Sun** and **Ring** hold for all of it, and Ring says how far out the points of the short rays reach. The sun is an opening now, with steps of its own. It was a plain disc of wood.
   - **Quasicrystal** is a star of diamonds in the middle of a tiling that never repeats, the same on every layer. Each ring of like tiles goes down to a depth of its own, with a step on every layer it passes, and the front is the net between them. Under Pattern you choose how many **Points** the star has (8, 10, 12, 14 or 16) and how large the **Tiles** are; a **Roll** deals the depths anew. They take the place of Points on every layer, Cells and Turn.
   - **Region fills** have one set of strings for the whole piece. Each part has its pattern on one layer, is open in front of it and plain wood behind, so the parts lie at different depths and none is seen through another. **Strings** says how many cross the piece; more layers add a few.
   - **Bokeh** has discs large and small side by side, like lights out of focus, larger toward the front. They leave about twice as much open as dots of one size did, so you look past the front ones onto those behind.
@@ -1023,13 +1025,14 @@ Planning history (review rounds 1–17) is in [docs/REVIEW_LOG.md](docs/REVIEW_L
   - **Landscapes** have their ridges where each shows about as much as the next, whatever the shape of the piece, with the pines in front of it counted in. They used to stand at even heights, and with seven layers one often hardly looked over the one in front of it. The sky takes about four tenths of the window, and the nearest ridge stays in its lowest fifth. The sun sets with about a quarter of it behind the hills, and the gulls fly clear of the peaks, or there are none where they've no room: some were cut in half by a ridge. How high they fly is a setting of the back layer (**Birds down**).
   - **What the layer you see least of shows,** in per cent of the window, on a 260 mm piece in ply, before and now:
 
-    | Layers | Bokeh | Region fills | Quasicrystal | Isohedral | Hyperbolic | Landscape |
-    |---|---|---|---|---|---|---|
-    | 5 | 1.6 → 10.2 | 5.3 → 12.0 | 4.9 → 18.1 | 13.9 → 19.2 | 13.5 → 22.0 | 11.5 → 15.1 |
-    | 7 (6 for bokeh, its most) | 0.4 → 8.2 | 0.6 → 12.8 | 1.1 → 11.5 | 9.6 → 8.7 | 10.0 → 13.9 | 2.9 → 9.4 |
-    | 9 | | 0.2 → 8.7 | 0.6 → 5.8 | 3.1 → 5.5 | 2.8 → 9.5 | 2.3 → 6.5 |
+    | Layers | Rose window | Sunburst | Bokeh | Region fills | Quasicrystal | Isohedral | Hyperbolic | Landscape |
+    |---|---|---|---|---|---|---|---|---|
+    | 5 | 14.3 → 22.6 | 12.5 → 23.6 | 1.6 → 10.2 | 5.3 → 12.0 | 4.9 → 18.1 | 13.9 → 19.2 | 13.5 → 22.0 | 11.5 → 15.1 |
+    | 7 (6 for bokeh, its most) | 6.1 → 14.5 | 5.4 → 13.3 | 0.4 → 8.2 | 0.6 → 12.8 | 1.1 → 11.5 | 9.6 → 8.7 | 10.0 → 13.9 | 2.9 → 9.4 |
+    | 9 | 1.7 → 9.7 | 2.3 → 9.0 | | 0.2 → 8.7 | 0.6 → 5.8 | 3.1 → 5.5 | 2.8 → 9.5 | 2.3 → 6.5 |
 
-  - **Lit from behind** (Backlit), the light comes through every tile and every pattern, not only the deepest: their floors are open there but for a narrow ledge, or an opening behind the pattern.
+  - **Lit from behind** (Backlit), the light comes through every light, ray, tile and pattern, not only the deepest: their floors are open there but for a narrow ledge, or an opening behind the pattern.
+  - **With a layer in another wood,** a rose window or a sunburst is made for the wood that needs the thickest walls on all its layers, as a kumiko or a moiré is. And **Thicken walls**, on a piece of any of these four, gives every layer the same walls. It used to do only the layers that were too thin, so the lattice or the tracery no longer lined up.
   - **In walnut and oak** the walls are thicker, so the discs and tiles are larger to leave as much open.
 - **Deep pieces show more of their deepest layers (reliefs, Julia tunnels, fractals, and the mandalas round an open middle).** With six layers or more, one of them often showed as a hairline, and Checks told you so. No piece that LL Studio makes at 260 mm has that note any more, with three, five or seven layers, whatever its style.
   - **Topographic reliefs** had their steps the same height apart, as on a map, and since there's little land that low or that high, the lowest and the highest layer showed least. Now they go some way toward steps of the same width. **Even steps** under Pattern says how far: 0 % is as it was, at 100 % every layer shows as much as the next, and a new piece has 60 %. Ground of your own (`--dem`) keeps its steps the same height apart.

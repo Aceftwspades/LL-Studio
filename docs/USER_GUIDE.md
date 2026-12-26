@@ -126,7 +126,7 @@ Any layer can be cut from another wood than the rest: a walnut front on ply, say
 
 - **Sheets:** each wood gets its own, named for it (`01_mandala_L5of5-FRONT_walnut-3mm-20w.svg`), with its own kerf. Spacers and the frame are cut from the piece's wood.
 - **At the laser:** each wood has its own speed and passes. **Cut it** and the assembly sheet list them, and say which sheet takes which. LightBurn projects and G-code have them already.
-- **Walls:** each layer is made and checked for what its own wood can hold, 3.5 mm walls on a walnut front and 2.5 mm on the ply behind it. (A moiré or a kumiko is one pattern across all its layers, so those are all made for the wood that needs the thickest.)
+- **Walls:** each layer is made and checked for what its own wood can hold, 3.5 mm walls on a walnut front and 2.5 mm on the ply behind it. (A moiré, a kumiko, a rose window or a sunburst is one pattern across all its layers, so those are all made for the wood that needs the thickest.)
 
 ### Regions (mandala animals)
 
@@ -229,9 +229,9 @@ Leaf veins: `ll-cli mandala --style growth` grows a leaf's veins in from the rim
 
 Hyperbolic tilings: `ll-cli mandala --style hyperbolic` cuts a {p, q} tiling of the Poincaré disc, the tiles shrinking into the rim like Escher's *Circle Limit* prints, the same tiling on every layer and each ring of tiles at a depth of its own. In the app, under Pattern, **Tiles** says how many sides they have and how many meet at a corner, and **In the middle** whether a tile is there or a corner.
 
-Art deco: `ll-cli mandala --style deco` cuts sunbursts, long rays stepped by a stone ring and short rays capped with stacked chevrons, round a stone sun; more, finer rays toward the back.
+Art deco: `ll-cli mandala --style deco` cuts one sunburst for the whole piece, every layer a step inside the one in front. Long and short rays stand round an open sun; the short ones have zigzags across them from the front, the long ones farther back. In the app, **Rays**, **Sun** and **Ring** (how far out the short rays' points reach) are under Pattern.
 
-Rose windows: `ll-cli mandala --style tracery` cuts Gothic tracery on every layer: pointed lancets round a foiled oculus, split into pairs of lights with a quatrefoil above where they're wide enough, trefoils between their heads. Fine at the back and coarse in front, so you look through the big front lights into the finer roses behind.
+Rose windows: `ll-cli mandala --style tracery` cuts one Gothic window for the whole piece, set back layer by layer like a cathedral's doorway. The bold lights are in front, and the tracery that divides them stands farther back: pairs of lights with a round one above, foils in the round ones. In the app, **Windows** says how many long lights there are; up to about seven are wide, and each has one large foil. **Centre** is the middle one's size and **Centre lobes** its foil. With Backlit on, light comes through every opening.
 
 Celtic knots: `ll-cli mandala --style knot` cuts a Turk's-head knot on every layer, one strand weaving over and under round a ring. The over-and-under is scored on the face rather than cut, so each layer stays in one piece; run the score layer first.
 

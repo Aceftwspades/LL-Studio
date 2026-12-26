@@ -502,13 +502,13 @@ impl Plan {
             let regions = parted(r, &evenly(r, strings, &mut rng), APART)?;
             let mut parts = Vec::with_capacity(regions.len());
             for region in &regions {
-                parts.push(Part {
-                    shows: shows(region, of)?,
-                    beside: Vec::new(),
-                });
+                parts.push(Part::by_layer(shows(region, of)?, Vec::new()));
             }
             // What the last layer would have of each.
-            let last = |p: &Part| p.shows.last().map_or(0.0, |s| s.iter().rev().take(2).sum());
+            let last = |p: &Part| {
+                let way = p.ways.last();
+                way.map_or(0.0, |w| w.shows.iter().rev().take(2).sum())
+            };
             let held = parts.iter().filter(|p| last(p) > 0.0).count();
             let few = |n: usize| f64::from(u32::try_from(n).unwrap_or(u32::MAX));
             let short = (f64::from(of) + 1.0 - few(held)).max(0.0);

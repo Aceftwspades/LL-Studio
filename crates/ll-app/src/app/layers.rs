@@ -1083,11 +1083,16 @@ mod tests {
         };
         let font = TextStyle::Body.resolve(&ctx.global_style());
         let mut long = std::collections::BTreeSet::new();
-        for family in ll_gen::family::FAMILIES {
+        // By itself, and as one of a few layers in step.
+        let alone = std::collections::BTreeMap::new();
+        let shares = [(ParamKey("levels".to_owned()), ParamValue::Int(4))];
+        let all = [alone, shares.into()];
+        let each = ll_gen::family::FAMILIES.iter();
+        for (family, params) in each.flat_map(|f| all.iter().map(move |p| (*f, p.clone()))) {
             let band = Band {
                 id: ll_model::ids::BandId::new(1),
                 family: family.to_owned(),
-                params: std::collections::BTreeMap::new(),
+                params,
                 seed: 7,
             };
             for s in ll_gen::family::settings(&band, &round, &with) {

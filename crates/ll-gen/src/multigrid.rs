@@ -255,15 +255,15 @@ fn tiling(r: i32, n: u32, side: i32, of: u32, seed: u64) -> Result<Vec<Tile>, Op
             let whole: i64 = ring.faces.iter().map(Face::area2).sum();
             #[expect(clippy::cast_precision_loss, reason = "µm² of a piece")]
             let whole = whole as f64 / 2.0;
-            Part {
-                shows: (1..=of)
+            Part::by_layer(
+                (1..=of)
                     .map(|deep| floors(*room, deep, of, whole))
                     .collect(),
-                beside: (0..all.len())
+                (0..all.len())
                     .filter(|&k| !std::ptr::eq(all[k].1, *ring))
                     .filter(|&k| touch(&all[k].1.corners, &ring.corners, f64::from(side)))
                     .collect(),
-            }
+            )
         })
         .collect();
     let dealt = deal(&parts, seed);

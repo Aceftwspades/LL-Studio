@@ -8,10 +8,12 @@ use crate::io;
 use crate::theme::{self, colors};
 use eframe::egui;
 use egui::{ComboBox, Ui};
+use ll_engine::pipeline::Profiles;
 use ll_engine::stock::{like, walls};
 use ll_export::assembly::Cutter;
 use ll_export::svg::write::mm;
 use ll_gen::recipe::Wood;
+use ll_gen::style::Style;
 use ll_model::edit::Edit;
 use ll_model::ids::{BandId, LayerId};
 use ll_model::profiles::{
@@ -384,14 +386,30 @@ impl App {
         ui.add_space(4.0);
     }
 
+    /// Whether the piece's layers are one pattern together, which has to have
+    /// the same walls on all of them.
+    fn in_step(&self) -> bool {
+        let recipe = self.doc.project.recipe.as_ref();
+        recipe
+            .and_then(|r| Style::from_id(&r.style))
+            .is_some_and(Style::in_step)
+    }
+
     /// The bands whose walls are thinner than the wood they're cut from asks
-    /// for, and how many bands have walls to set.
+    /// for (than any of the piece's woods does, where its layers are one
+    /// pattern together), and how many bands have walls to set.
     fn thin_walls(&self) -> (Vec<Thin>, usize) {
         let limits = self.limits();
         let wall = ParamKey("wall".to_owned());
         let (mut thin, mut all) = (Vec::new(), 0);
-        for l in &self.doc.project.piece.layers {
-            let want = limits.as_ref().map_or(Wood::PLY, |p| walls(p.of(l.id)));
+        let layers = &self.doc.project.piece.layers;
+        let together = limits.as_ref().filter(|_| self.in_step()).and_then(|p| {
+            let each = layers.iter().map(|l| *p.of(l.id));
+            each.reduce(|a, b| a.strictest(&b))
+        });
+        for l in layers {
+            let of = |p| walls(together.as_ref().unwrap_or(Profiles::of(p, l.id)));
+            let want = limits.as_ref().map_or(Wood::PLY, of);
             for b in &l.bands {
                 if let Some(ParamValue::Len(w)) = b.params.get(&wall) {
                     all += 1;
@@ -409,11 +427,17 @@ impl App {
     }
 
     /// The edits that make layer `i`'s walls as thick as its wood asks for,
-    /// and how thick in µm; `None` when they're thick enough already.
+    /// and how thick in µm; `None` when they're thick enough already. Where
+    /// the layers are one pattern together, all of them get the same.
     pub(super) fn thicken(&self, i: usize) -> Option<(Vec<Edit>, i32)> {
         let layer = self.doc.project.piece.layers.get(i)?.id;
         let (mut thin, _) = self.thin_walls();
-        thin.retain(|t| t.layer == layer);
+        if !thin.iter().any(|t| t.layer == layer) {
+            return None;
+        }
+        if !self.in_step() {
+            thin.retain(|t| t.layer == layer);
+        }
         let want = thin.first()?.want.wall;
         Some((self.thicker(&thin), want))
     }

@@ -169,11 +169,12 @@ USAGE:
                                         knot: Celtic interlace, a Turk's-head knot on every
                                         layer (one strand, over and under scored on the face),
                                         open in the middle wider toward the front;
-                                        tracery: Gothic rose windows, pointed lancets round a
-                                        foiled oculus with foiled oculi between their heads,
-                                        fine at the back and coarse in front, on a backer;
-                                        deco: art deco sunbursts, long rays stepped by a stone
-                                        ring and short ones with chevrons above, round a sun;
+                                        tracery: a Gothic rose window, pointed lancets round a
+                                        foiled light, the bold ones in front and the tracery
+                                        that divides them set back inside, on a backer;
+                                        deco: an art deco sunburst, long rays and zigzagged
+                                        short ones round a sun, each layer a step inside the
+                                        one in front, on a backer;
                                         hyperbolic: a {p, q} tiling of the Poincaré disc, the
                                         tiles shrinking into the rim, each ring of them at a
                                         depth of its own;

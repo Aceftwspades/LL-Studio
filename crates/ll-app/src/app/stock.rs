@@ -458,6 +458,28 @@ mod tests {
         assert_eq!(woods(&h), walnut_front());
     }
 
+    /// A rose window is one figure on all its layers: with a front of
+    /// walnut, all of them get walls that suit it.
+    #[test]
+    fn a_figure_for_the_whole_piece_keeps_one_wall() {
+        let mut h = piece_window(Recipe::new("tracery", 3, um(200_000)));
+        assert_eq!(checked(&mut h), [2_000; 3]);
+        h.state_mut().send_edit(layer_wood(3, Some(WALNUT)));
+        assert_eq!(checked(&mut h), [2_000, 2_000, 2_200]);
+        let made = h.state().doc.project.piece.layers.clone();
+        assert_eq!(drawn(&h)[1..], [2_500; 2]);
+        click(&mut h, "Thicken walls to suit its woods");
+        checked(&mut h);
+        assert_eq!(drawn(&h)[1..], [3_500; 2]);
+        assert_eq!(notes(&h), [0; 3]);
+        assert!(h.query_by_label_contains("Thicken").is_none());
+        // Made again, it's the same.
+        type_in(&mut h, "Size", "220");
+        assert_eq!(drawn(&h)[1..], [3_500; 2]);
+        // And the plain layer at the back never changed.
+        assert_eq!(h.state().doc.project.piece.layers[0], made[0]);
+    }
+
     /// Each wood's sheets have a name, a speed and settings of their own.
     #[test]
     fn a_second_wood_is_cut_with_its_own_settings() {
